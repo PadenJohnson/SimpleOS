@@ -18,7 +18,7 @@
 #                       "move:-560,-300" (relative mouse move), "click", "rclick" (right button),
 #                       "dblclick", "down", "up",
 #                       "wheel:down", "hold:w,1500", "wait:500" (ms), "shot:name" (test-out/name.png),
-#                       "plug:<id>", "unplug:<id>"
+#                       "plug:<id>", "unplug:<id>", "power" (press the power button)
 #   --photos DIR...     photo folders to put on the boot drive (default: ./samples)
 #   --music DIR         songs for the boot drive's "music" folder (as the demo songs on a stick;
 #                       tools/make-demo-music.sh makes them)
@@ -371,6 +371,7 @@ try:
             hmp(f"mouse_move 0 0 {1 if arg == 'up' else -1}"); ms(100)
         elif kind == "plug": Q("device_add", driver="usb-storage", bus=os.environ.get("USB_BUS", "xhci.0"), drive=arg, id="dev-" + arg)
         elif kind == "unplug": Q("device_del", id="dev-" + arg)
+        elif kind == "power": Q("system_powerdown")     # press the power button
         elif kind == "down": button(True)
         elif kind == "up": button(False)
         elif kind == "wait": ms(int(arg))
