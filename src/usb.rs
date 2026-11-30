@@ -16,6 +16,8 @@ use crate::pci;
 use crate::ps2;
 use crate::ehci::Ehci;
 use crate::hc::Hc;
+use crate::ohci::Ohci;
+use crate::uhci::Uhci;
 use crate::xhci::{dma_buf, EpConfig, EpType, Speed, UsbError, Xhci, CC_SHORT, CC_SUCCESS};
 
 pub struct Drive {
@@ -43,6 +45,8 @@ struct Hid {
     kind: HidKind,
     buf: Dma,
     prev: [u8; 8],
+    /// Its first report has come in (logged once, to show the path works).
+    seen: bool,
 }
 
 /// Where a device sits in the USB tree.
@@ -261,6 +265,7 @@ impl Usb {
     pub fn init(boot_disk: Option<[u8; 16]>, expect_stick: bool) -> Usb {
         let mut hcs = Vec::new();
         let mut ehcis = Vec::new();
+        let mut usb1 = Vec::new();
         for d in pci::scan() {
             if d.class == 0x0C && d.subclass == 0x03 {
                 match d.prog_if {
@@ -269,7 +274,7 @@ impl Usb {
                         None => kprintln!("usb: xHCI {:04x}:{:04x} failed to start", d.vendor, d.device),
                     },
                     0x20 => ehcis.push(d),
-                    0x00 | 0x10 => kprintln!("usb: UHCI/OHCI (USB 1) controller found; not supported yet"),
+                    0x00 | 0x10 => usb1.push(d),
                     _ => {}
                 }
             }
@@ -279,6 +284,14 @@ impl Usb {
             match Ehci::init(&d) {
                 Some(hc) => hcs.push(Hc::E(hc)),
                 None => kprintln!("usb: EHCI {:04x}:{:04x} failed to start", d.vendor, d.device),
+            }
+        }
+        // USB 1 last: as USB 2's companions they get the slow devices it hands over.
+        for d in usb1 {
+            let hc = if d.prog_if == 0x00 { Uhci::init(&d).map(Hc::U) } else { Ohci::init(&d).map(Hc::O) };
+            match hc {
+                Some(hc) => hcs.push(hc),
+                None => kprintln!("usb: {} {:04x}:{:04x} failed to start", if d.prog_if == 0 { "UHCI" } else { "OHCI" }, d.vendor, d.device),
             }
         }
         if hcs.is_empty() {
@@ -568,7 +581,7 @@ impl Usb {
             let _ = hc.control(slot, 0x21, 0x0B, 0, iface as u16, None); // SET_PROTOCOL(boot)
             let _ = hc.control(slot, 0x21, 0x0A, 0, iface as u16, None); // SET_IDLE(0)
             let len = (mps as usize).clamp(3, 8);
-            let hid = Hid { ctrl: ci, slot, dci, len, kind, buf: dma_buf(64), prev: [0; 8] };
+            let hid = Hid { ctrl: ci, slot, dci, len, kind, buf: dma_buf(64), prev: [0; 8], seen: false };
             hc.queue(slot, dci, hid.buf.phys(), len)?;
             kprintln!("usb:   {} ready", if kind == HidKind::Keyboard { "keyboard" } else { "mouse" });
             self.hids.push(hid);
@@ -715,6 +728,11 @@ impl Usb {
             let hc = &mut self.hcs[h.ctrl];
             let Some(c) = hc.take_completion(h.slot, h.dci) else { continue };
             if c.code == CC_SUCCESS || c.code == CC_SHORT {
+                if !h.seen {
+                    h.seen = true;
+                    let what = if h.kind == HidKind::Keyboard { "keyboard" } else { "mouse" };
+                    kprintln!("usb: {} on {} controller {} working", what, hc.kind(), hc.name());
+                }
                 let n = h.len.saturating_sub(c.residual as usize).min(8);
                 let mut r = [0u8; 8];
                 r[..n].copy_from_slice(&h.buf.bytes()[..n]);

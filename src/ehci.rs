@@ -1,12 +1,14 @@
-//! USB 2 (EHCI) host controllers: polled control and bulk transfers on the asynchronous
-//! schedule. Enough for USB drives, printers, phones and hubs on USB 2 ports (on many
-//! laptops some ports only reach the USB 2 controller, and older PCs have nothing else).
+//! USB 2 (EHCI) host controllers, polled: control and bulk transfers on the asynchronous
+//! schedule, interrupt transfers (keyboards, mice) on the periodic one. USB drives, printers,
+//! phones, hubs, keyboards and mice on USB 2 ports (on many laptops some ports only reach the
+//! USB 2 controller, and older PCs have nothing else).
 //!
-//! Each endpoint has a queue head (QH) that stays on the schedule; a transfer is a short
-//! chain of transfer descriptors (qTDs) hung under it. Interrupt transfers (keyboards,
-//! mice) aren't supported here. Full/low-speed devices only work behind a USB 2 hub (as on
-//! Intel chipsets, whose ports all sit behind a built-in hub); plugged straight into a root
-//! port they belong to a USB 1 companion controller, which Solon doesn't drive.
+//! Each endpoint has a queue head (QH) that stays on its schedule; a transfer is a short
+//! chain of transfer descriptors (qTDs) hung under it. An interrupt endpoint's QH is asked
+//! every frame (1 ms), with one qTD of its own. Full/low-speed devices work behind a USB 2
+//! hub (as on Intel chipsets since 2010, whose ports all sit behind a built-in hub); plugged
+//! straight into a root port they're handed to the USB 1 companion controller that shares
+//! the port (`uhci.rs`, `ohci.rs`).
 
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
@@ -24,6 +26,12 @@ const N_QH: usize = 320;
 const N_QTD: usize = 160;
 const QTD_AREA: usize = N_QH * QH_SIZE; // 30720
 const SETUP_AREA: usize = QTD_AREA + N_QTD * QTD_SIZE; // 40960
+/// The periodic frame list: 1024 links, one per millisecond, in the same pool (the
+/// controller's 64-bit segment register covers all its structures at once).
+const FRAMES_AREA: usize = 0xF000;
+/// The last qTDs belong to interrupt endpoints, one each.
+const INT_QTDS: usize = 16;
+const INT_QTD0: usize = N_QTD - INT_QTDS;
 /// Bytes per qTD (4 whole pages).
 const CHUNK: usize = 16 * 1024;
 const T: u32 = 1; // terminate bit
@@ -78,6 +86,19 @@ struct Dev {
     qh: [Option<usize>; 32],
 }
 
+/// An interrupt IN endpoint on the periodic schedule.
+struct IntEp {
+    slot: u8,
+    dci: u8,
+    qh: usize,
+    qtd: usize,
+    len: usize,
+    pending: bool,
+    /// The caller's buffer, and a low one in its place (32-bit controllers).
+    buf: u64,
+    low: Option<Dma>,
+}
+
 pub struct Ehci {
     pub name: alloc::string::String,
     pci: pci::Device,
@@ -89,7 +110,12 @@ pub struct Ehci {
     devs: Vec<Option<Dev>>,
     reserved: Vec<bool>,
     port_changes: Vec<u8>,
-    warned_interrupt: bool,
+    /// Interrupt endpoints; their queue heads form one chain every frame points at.
+    ints: Vec<IntEp>,
+    /// For a controller that only reaches the first 4 GiB: data goes through here.
+    bounce: Option<Dma>,
+    /// Queue heads that are on the periodic schedule.
+    periodic: Vec<bool>,
 }
 
 impl Ehci {
@@ -131,11 +157,14 @@ impl Ehci {
         }
         w32(op + 8, 0); // no interrupts: everything is polled
 
-        let pool = Dma::new(POOL, POOL);
-        if !ext64 && pool.phys() >> 32 != 0 {
-            kprintln!("ehci: controller can't reach memory above 4 GB; not used");
+        // A controller that only reaches the first 4 GiB gets its structures there, and data
+        // goes through a buffer there too (the heap is above 4 GiB on a PC with lots of memory).
+        let low = |size: usize, align: usize| if ext64 { Some(Dma::new(size, align)) } else { Dma::below_4g(size, align) };
+        let Some(pool) = low(POOL, POOL) else {
+            kprintln!("ehci: no memory below 4 GB for a 32-bit controller; not used");
             return None;
-        }
+        };
+        let bounce = if ext64 { None } else { Dma::below_4g(CHUNK * 4, 4096) };
         if ext64 {
             w32(op + 0x10, (pool.phys() >> 32) as u32);
         }
@@ -150,7 +179,9 @@ impl Ehci {
             devs: (0..128).map(|_| None).collect(),
             reserved: alloc::vec![false; 128],
             port_changes: Vec::new(),
-            warned_interrupt: false,
+            ints: Vec::new(),
+            periodic: alloc::vec![false; N_QH],
+            bounce,
         };
         // The head of the asynchronous schedule: a queue head that never runs anything.
         e.qh_used[0] = true;
@@ -160,9 +191,15 @@ impl Ehci {
         e.qw(0, 4, T);
         e.qw(0, 5, T);
         e.qw(0, 6, HALTED);
+        // An empty periodic schedule: every frame links nowhere until an endpoint arrives.
+        for f in 0..1024 {
+            w32(e.base() + (FRAMES_AREA + 4 * f) as u64, T);
+        }
         fence(Ordering::SeqCst);
         w32(op + 0x18, h);
-        w32(op, 8 << 16 | 1 << 5 | 1); // 1 ms interrupt threshold, async schedule on, run
+        w32(op + 0x14, (e.pool.phys() + FRAMES_AREA as u64) as u32);
+        // 1 ms interrupt threshold, 1024-entry frame list, async and periodic schedules on, run.
+        w32(op, 8 << 16 | 1 << 5 | 1 << 4 | 1);
         if !wait_until(100, || r32(op + 4) & (1 << 15) != 0 && r32(op + 4) & (1 << 12) == 0) {
             kprintln!("ehci: controller did not start");
             return None;
@@ -266,6 +303,69 @@ impl Ehci {
         self.qw(0, 0, self.qh_phys(q) | 2);
     }
 
+    /// What every frame points at (a link pointer).
+    fn first_periodic(&self) -> u32 {
+        r32(self.base() + FRAMES_AREA as u64)
+    }
+    fn set_first_periodic(&self, link: u32) {
+        fence(Ordering::SeqCst);
+        for f in 0..1024 {
+            w32(self.base() + (FRAMES_AREA + 4 * f) as u64, link);
+        }
+    }
+
+    /// A queue head for an interrupt IN endpoint, asked once a frame. Full and low-speed
+    /// devices behind a hub's transaction translator: start split in micro-frame 0, complete
+    /// splits in 2-4.
+    fn new_int_qh(&mut self, addr: u8, ep: u8, speed: Speed, mps: u16, tt: Option<(u8, u8)>) -> Option<usize> {
+        let i = (1..N_QH).find(|&i| !self.qh_used[i])?;
+        self.qh_used[i] = true;
+        for dw in 0..(QH_SIZE / 4) {
+            self.qw(i, dw, 0);
+        }
+        let eps = match speed {
+            Speed::Full => 0,
+            Speed::Low => 1,
+            _ => 2,
+        };
+        self.qw(i, 1, addr as u32 | (ep as u32) << 8 | eps << 12 | (mps as u32 & 0x7FF) << 16);
+        let (hub, port) = tt.unwrap_or((0, 0));
+        let (smask, cmask) = if speed_needs_tt(speed) { (0x01, 0x1C) } else { (0x01, 0) };
+        self.qw(i, 2, 1 << 30 | (port as u32 & 0x7F) << 23 | (hub as u32 & 0x7F) << 16 | cmask << 8 | smask);
+        self.qw(i, 4, T);
+        self.qw(i, 5, T);
+        self.qw(i, 0, self.first_periodic());
+        self.periodic[i] = true;
+        self.set_first_periodic(self.qh_phys(i) | 2);
+        Some(i)
+    }
+
+    /// Take a queue head off the periodic schedule; the controller is done with it a frame
+    /// later.
+    fn unlink_periodic(&mut self, q: usize) {
+        let target = self.qh_phys(q) | 2;
+        let next = self.qr(q, 0);
+        if self.first_periodic() == target {
+            self.set_first_periodic(next);
+        } else {
+            let mut link = self.first_periodic();
+            for _ in 0..N_QH {
+                if link & T != 0 {
+                    break;
+                }
+                let p = ((link & !0x1F) - self.pool.phys() as u32) as usize / QH_SIZE;
+                if self.qr(p, 0) == target {
+                    self.qw(p, 0, next);
+                    break;
+                }
+                link = self.qr(p, 0);
+            }
+        }
+        self.periodic[q] = false;
+        fence(Ordering::SeqCst);
+        wait_until(3, || false);
+    }
+
     // ---- ports ---------------------------------------------------------------------
 
     fn portsc_addr(&self, p: u8) -> u64 {
@@ -313,7 +413,7 @@ impl Ehci {
             return None;
         }
         if (v >> 10) & 3 == 1 {
-            kprintln!("ehci: port {}: low-speed device (needs USB 1 support); skipped", p);
+            // Low-speed (a keyboard or mouse): the USB 1 companion controller takes it.
             self.write_portsc(p, v | PO);
             return None;
         }
@@ -326,7 +426,7 @@ impl Ehci {
         let v = self.portsc(p);
         w32(self.portsc_addr(p), (v & !W1C) | (v & W1C)); // clear changes
         if v & PED == 0 {
-            kprintln!("ehci: port {}: full-speed device (needs USB 1 support); skipped", p);
+            // Full-speed: over to the USB 1 companion controller.
             self.write_portsc(p, v | PO);
             return None;
         }
@@ -345,10 +445,15 @@ impl Ehci {
     pub fn disable_slot(&mut self, slot: u8) {
         if let Some(d) = self.devs.get_mut(slot as usize).and_then(|d| d.take()) {
             let qhs: Vec<usize> = d.qh.iter().flatten().copied().collect();
-            self.unlink(&qhs);
+            let (periodic, asynchronous): (Vec<usize>, Vec<usize>) = qhs.iter().partition(|&&q| self.periodic[q]);
+            for &q in &periodic {
+                self.unlink_periodic(q);
+            }
+            self.unlink(&asynchronous);
             for q in qhs {
                 self.qh_used[q] = false;
             }
+            self.ints.retain(|e| e.slot != slot);
         }
         if let Some(r) = self.reserved.get_mut(slot as usize) {
             *r = false;
@@ -395,11 +500,21 @@ impl Ehci {
         };
         for ep in eps {
             if matches!(ep.kind, EpType::InterruptIn) {
-                if !self.warned_interrupt {
-                    kprintln!("ehci: interrupt endpoints (keyboards, mice) aren't supported on USB 2 ports yet");
-                    self.warned_interrupt = true;
+                let Some(qtd) = (INT_QTD0..N_QTD).find(|&t| !self.ints.iter().any(|e| e.qtd == t)) else {
+                    kprintln!("ehci: too many keyboards and mice on one controller");
+                    continue;
+                };
+                let q = self.new_int_qh(slot, ep.dci / 2, speed, ep.max_packet, tt).ok_or(UsbError::Failed(9))?;
+                self.tw(qtd, 2, 0);
+                if let Some(d) = self.devs[slot as usize].as_mut() {
+                    d.qh[ep.dci as usize] = Some(q);
                 }
+                let low = if self.ext64 { None } else { Dma::below_4g(1024, 64) };
+                self.ints.push(IntEp { slot, dci: ep.dci, qh: q, qtd, len: 0, pending: false, buf: 0, low });
                 continue;
+            }
+            if matches!(ep.kind, EpType::IsochOut) {
+                continue; // USB sound: USB 3 controllers only
             }
             let q = self.new_qh(slot, ep.dci / 2, speed, ep.max_packet, false, tt).ok_or(UsbError::Failed(9))?;
             if let Some(d) = self.devs[slot as usize].as_mut() {
@@ -500,25 +615,42 @@ impl Ehci {
             unsafe { write_volatile((sp + k as u64) as *mut u8, *b) };
         }
         let setup_phys = self.pool.phys() + SETUP_AREA as u64;
+        // A data buffer past 4 GiB on a 32-bit controller goes through the low buffer.
+        let bounced = data.is_some_and(|(b, l)| self.bounce.is_some() && hc_above(b.phys(), l));
+        let data_phys = data.map(|(b, l)| {
+            if bounced {
+                let low = self.bounce.as_mut().unwrap();
+                crate::hc::copy_in(low, b.phys(), l.min(low.len()));
+                low.phys()
+            } else {
+                b.phys()
+            }
+        });
         let mut lens = alloc::vec![8usize];
         let mut n = 1;
-        if let Some((buf, l)) = data {
+        if let Some((_, l)) = data {
             lens.push(l);
             n += 1;
-            let _ = buf;
         }
         lens.push(0);
         n += 1;
         // Status stage first (filled last-to-first so each qTD's next is ready).
         let status_pid = if len == 0 || !dir_in { PID_IN } else { PID_OUT };
         self.set_qtd(n - 1, None, None, ACTIVE | IOC | status_pid << 8 | 1 << 31, 0, 0);
-        if let Some((buf, l)) = data {
+        if let Some((_, l)) = data {
             let pid = if dir_in { PID_IN } else { PID_OUT };
-            self.set_qtd(1, Some(2), None, ACTIVE | pid << 8 | 1 << 31, buf.phys(), l);
+            self.set_qtd(1, Some(2), None, ACTIVE | pid << 8 | 1 << 31, data_phys.unwrap(), l);
         }
         self.set_qtd(0, Some(1), None, ACTIVE | PID_SETUP << 8, setup_phys, 8);
         match self.run(q, n, 1, &lens, 1000, false) {
-            Ok(_) => Ok(len),
+            Ok(_) => {
+                if bounced && dir_in {
+                    let (b, l) = data.unwrap();
+                    let low = self.bounce.as_ref().unwrap();
+                    crate::hc::copy_out(low, b.phys(), l.min(low.len()));
+                }
+                Ok(len)
+            }
             Err(e) => {
                 let _ = self.recover_endpoint(slot, 1);
                 Err(e)
@@ -528,10 +660,39 @@ impl Ehci {
 
     /// Bulk transfer and wait. Returns bytes actually transferred.
     pub fn bulk(&mut self, slot: u8, dci: u8, buf: u64, len: usize, timeout_ms: u64) -> Result<usize, UsbError> {
+        if self.bounce.is_some() && hc_above(buf, len) {
+            // Piece by piece through the low buffer; a short packet ends it.
+            let mut b = self.bounce.take().unwrap();
+            let mut done = 0;
+            let r = loop {
+                let n = (len - done).min(b.len());
+                if dci & 1 == 0 {
+                    crate::hc::copy_in(&mut b, buf + done as u64, n);
+                }
+                match self.bulk_direct(slot, dci, b.phys(), n, timeout_ms) {
+                    Ok(got) => {
+                        if dci & 1 == 1 {
+                            crate::hc::copy_out(&b, buf + done as u64, got);
+                        }
+                        done += got;
+                        if got < n || done >= len {
+                            break Ok(done);
+                        }
+                    }
+                    Err(e) => break Err(e),
+                }
+            };
+            self.bounce = Some(b);
+            return r;
+        }
+        self.bulk_direct(slot, dci, buf, len, timeout_ms)
+    }
+
+    fn bulk_direct(&mut self, slot: u8, dci: u8, buf: u64, len: usize, timeout_ms: u64) -> Result<usize, UsbError> {
         let q = self.devs.get(slot as usize).and_then(|d| d.as_ref()).and_then(|d| d.qh[dci as usize]).ok_or(UsbError::NoDevice)?;
         let pid = if dci & 1 == 1 { PID_IN } else { PID_OUT };
         let chunks = len.div_ceil(CHUNK).max(1);
-        if chunks + 1 > N_QTD {
+        if chunks + 1 > INT_QTD0 {
             return Err(UsbError::Failed(8));
         }
         // A spare, inactive qTD: after a short packet the controller moves there and stops.
@@ -553,9 +714,54 @@ impl Ehci {
         self.run(q, chunks, 0, &lens, timeout_ms, true)
     }
 
-    /// Interrupt transfers aren't supported on USB 2 ports.
-    pub fn queue(&mut self, _slot: u8, _dci: u8, _buf: u64, _len: usize) -> Result<(), UsbError> {
-        Err(UsbError::Failed(10))
+    /// Start an interrupt IN transfer (a keyboard's or mouse's next report); it finishes
+    /// whenever the device has something, and `take_completion` collects it.
+    pub fn queue(&mut self, slot: u8, dci: u8, buf: u64, len: usize) -> Result<(), UsbError> {
+        let k = self.ints.iter().position(|e| e.slot == slot && e.dci == dci).ok_or(UsbError::NoDevice)?;
+        let (q, t) = (self.ints[k].qh, self.ints[k].qtd);
+        // The data toggle stays in the queue head (DTC is 0), so only clear a halt.
+        let tok = self.qr(q, 6);
+        if tok & ACTIVE != 0 {
+            return Err(UsbError::Failed(11));
+        }
+        self.ints[k].buf = buf;
+        let at = match &self.ints[k].low {
+            Some(l) if hc_above(buf, len) => l.phys(),
+            _ => buf,
+        };
+        self.set_qtd(t, None, None, ACTIVE | IOC | PID_IN << 8, at, len.min(1024));
+        self.qw(q, 5, T);
+        self.qw(q, 6, tok & (1 << 31));
+        fence(Ordering::SeqCst);
+        self.qw(q, 4, self.qtd_phys(t));
+        self.ints[k].len = len;
+        self.ints[k].pending = true;
+        Ok(())
+    }
+
+    /// A finished interrupt transfer, in the USB 3 driver's terms.
+    pub fn take_completion(&mut self, slot: u8, dci: u8) -> Option<crate::xhci::Completion> {
+        let k = self.ints.iter().position(|e| e.slot == slot && e.dci == dci && e.pending)?;
+        let t = self.tr(self.ints[k].qtd, 2);
+        if t & ACTIVE != 0 {
+            return None;
+        }
+        self.ints[k].pending = false;
+        let residual = (t >> 16) & 0x7FFF;
+        let (buf, len) = (self.ints[k].buf, self.ints[k].len);
+        if let Some(l) = &self.ints[k].low {
+            if hc_above(buf, len) {
+                crate::hc::copy_out(l, buf, len.min(1024));
+            }
+        }
+        let code = if t & HALTED != 0 {
+            if t & ERRORS != 0 { 4 } else { 6 } // transaction error / stall
+        } else if residual == 0 {
+            crate::xhci::CC_SUCCESS
+        } else {
+            crate::xhci::CC_SHORT
+        };
+        Some(crate::xhci::Completion { slot, dci, code, residual, trb: 0 })
     }
 
     pub fn shutdown(&mut self) {
@@ -568,6 +774,10 @@ impl Ehci {
     pub fn ports(&self) -> u8 {
         self.ports
     }
+}
+
+fn hc_above(phys: u64, len: usize) -> bool {
+    crate::hc::above_4g(phys, len)
 }
 
 fn speed_needs_tt(s: Speed) -> bool {

@@ -1,15 +1,39 @@
-//! A USB host controller of either kind: USB 3 (xHCI) or USB 2 (EHCI). The device code
-//! (drives, printers, phones, hubs) talks to this and doesn't care which it is.
+//! A USB host controller of any kind: USB 3 (xHCI), USB 2 (EHCI) or USB 1 (UHCI on Intel
+//! and VIA chipsets, OHCI on the others). The device code (drives, printers, phones, hubs,
+//! keyboards and mice) talks to this and doesn't care which it is.
 
 use alloc::vec::Vec;
 
 use crate::ehci::Ehci;
 use crate::memory::Dma;
+use crate::ohci::Ohci;
+use crate::uhci::Uhci;
+
+/// Where the processor reaches a buffer a device was given the physical address of (heap and
+/// DMA buffers are in the direct map).
+pub fn virt(phys: u64) -> *mut u8 {
+    (phys + crate::memory::hhdm()) as *mut u8
+}
+
+/// Whether a buffer reaches past 4 GiB, where 32-bit controllers (USB 1, some USB 2) can't go.
+pub fn above_4g(phys: u64, len: usize) -> bool {
+    phys + len as u64 > 1 << 32
+}
+
+/// Copy between a device's buffer (by physical address) and a bounce buffer.
+pub fn copy_in(bounce: &mut Dma, phys: u64, len: usize) {
+    unsafe { core::ptr::copy_nonoverlapping(virt(phys), bounce.ptr::<u8>(), len) };
+}
+pub fn copy_out(bounce: &Dma, phys: u64, len: usize) {
+    unsafe { core::ptr::copy_nonoverlapping(bounce.ptr::<u8>(), virt(phys), len) };
+}
 use crate::xhci::{Completion, EpConfig, Speed, UsbError, Xhci};
 
 pub enum Hc {
     X(Xhci),
     E(Ehci),
+    U(Uhci),
+    O(Ohci),
 }
 
 macro_rules! both {
@@ -17,6 +41,8 @@ macro_rules! both {
         match $self {
             Hc::X($h) => $e,
             Hc::E($h) => $e,
+            Hc::U($h) => $e,
+            Hc::O($h) => $e,
         }
     };
 }
@@ -29,6 +55,7 @@ impl Hc {
         match self {
             Hc::X(_) => "USB 3",
             Hc::E(_) => "USB 2",
+            Hc::U(_) | Hc::O(_) => "USB 1",
         }
     }
     /// Intel ports were moved over from the USB 2 controller.
@@ -95,20 +122,22 @@ impl Hc {
     pub fn take_completion(&mut self, slot: u8, dci: u8) -> Option<Completion> {
         match self {
             Hc::X(h) => h.take_completion(slot, dci),
-            Hc::E(_) => None,
+            Hc::E(h) => h.take_completion(slot, dci),
+            Hc::U(h) => h.take_completion(slot, dci),
+            Hc::O(h) => h.take_completion(slot, dci),
         }
     }
     /// Isochronous packets (USB 3 controllers only; see Xhci::isoch).
     pub fn isoch(&mut self, slot: u8, dci: u8, packets: &[(u64, u32)]) -> Result<u64, UsbError> {
         match self {
             Hc::X(h) => h.isoch(slot, dci, packets),
-            Hc::E(_) => Err(UsbError::Failed(0)),
+            _ => Err(UsbError::Failed(0)),
         }
     }
     pub fn take_completions(&mut self, slot: u8, dci: u8) -> Vec<Completion> {
         match self {
             Hc::X(h) => h.take_completions(slot, dci),
-            Hc::E(_) => Vec::new(),
+            _ => Vec::new(),
         }
     }
     pub fn is_usb3(&self) -> bool {

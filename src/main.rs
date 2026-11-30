@@ -42,6 +42,8 @@ mod gfx;
 mod gpu;
 mod hda;
 mod hc;
+mod ohci;
+mod uhci;
 mod icons;
 mod ide;
 mod import;
