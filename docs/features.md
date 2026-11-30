@@ -202,8 +202,10 @@ click.
 
 ## USB, phones and printers
 
-- **USB**: USB 3 (xHCI) and USB 2 (EHCI) controllers: USB drives, SD card readers (FAT12/16/32
-  and exFAT), hubs, printers and phones on either; keyboards and mice on USB 3 ports. USB
+- **USB**: every kind of USB controller: USB 3 (xHCI), USB 2 (EHCI) and USB 1 (UHCI on Intel
+  and VIA chipsets, OHCI on AMD, NVIDIA and others, also as the companions that take a USB 2
+  port's slow devices). USB drives, SD card readers (FAT12/16/32 and exFAT), hubs, printers,
+  phones, keyboards and mice on any port; USB sound devices on USB 3 ports. USB
   drives are only changed when you ask: Files can add copies to them (never changing or
   deleting what is already there), and Disks can erase one after two warnings.
 - **Phones**: Android phones (MTP, "File transfer"), iPhones and cameras (PTP) show up in Files

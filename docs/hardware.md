@@ -174,3 +174,32 @@ hardware the pretend one doesn't imitate, such as AMD's SMU mailbox), and a test
 With Optimus the NVIDIA chip is powered off until something asks for it, and its registers
 then read all ones; Solon logged nonsense from them (a "Blackwell" with 4294967295 MiB). It
 now sees the all-ones and leaves the chip alone.
+
+# USB controllers
+
+Solon drove USB 3 (xHCI) controllers fully and USB 2 (EHCI) ones for drives, printers,
+phones and hubs, but keyboards and mice only on USB 3: EHCI had no interrupt transfers, and
+USB 1 controllers weren't driven at all. So on the E6530 a mouse in a USB-2-only port did
+nothing, and on PCs from before about 2010 (no USB 3, and slow devices on USB 1 controllers)
+only a PS/2 keyboard worked. Since 2026-11-30 every kind is driven, all polled:
+
+- **EHCI** (`ehci.rs`): interrupt transfers on the periodic schedule (a queue head per
+  endpoint, asked every frame, split transactions for keyboards behind a USB 2 hub). A
+  controller that only reaches the first 4 GiB used to be refused on PCs with more memory;
+  its structures now live below 4 GiB and data goes through a buffer there.
+- **UHCI** (`uhci.rs`), Intel and VIA: a frame list visiting one queue head per interrupt
+  endpoint, then one for control and bulk transfers (TD chains, depth first, data toggles
+  kept by Solon). The firmware's legacy keyboard emulation is switched off (PCI register
+  0xC0), as Linux does.
+- **OHCI** (`ohci.rs`), AMD, NVIDIA, SiS, ALi, Apple: control, bulk and periodic ED lists;
+  each data stage is one TD of up to 8 KiB. Taken from the firmware with an ownership change
+  request.
+- **Companions**: a USB 2 controller hands full and low-speed devices plugged straight into
+  its ports to the USB 1 controller sharing them; USB 1 controllers start after USB 2 ones so
+  they pick those up. (Intel chipsets since 2010 put a hub inside instead; there the devices
+  stay on USB 2 through the hub's transaction translator.)
+- USB 1 controllers only reach the first 4 GiB, so data goes through buffers there.
+
+Checked in QEMU (`./test.sh --usb-bus ehci|uhci|ohci|companion --usb kbd mouse disk:...`):
+on each, the keyboard and mouse work and a USB drive is read. The log says which controller
+each keyboard and mouse came in on ("usb: mouse on USB 1 controller 8086:7020 working").
