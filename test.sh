@@ -28,6 +28,7 @@
 #                       and compared afterwards), "rwdisk:<image>" (used in place, writable),
 #                       "hot:<id>=<image>" (ready to plug in later with "plug:<id>")
 #   --internal D...     internal disks, used in place: "nvme:<image>", "sata:<image>", "ide:<image>"
+#                       and CD/DVD drives with a disc in: "cd:<file.iso>" (SATA), "ide-cd:<file.iso>"
 #                       (an old IDE controller, as a laptop's SATA set to "ATA" mode looks)
 #   --no-boot-photos    boot drive without sample photos
 #   --boot-stick IMG    boot like a real PC from this image as the only USB stick (writable, in place)
@@ -201,12 +202,17 @@ fi
 i=0 pata=0 pata_n=0
 for d in "${internal[@]}"; do
   kind=${d%%:*} file=${d#*:}
-  args+=(-drive "if=none,id=int$i,format=raw,file=$(q "$file")")
+  case "$kind" in
+    cd|ide-cd) args+=(-drive "if=none,id=int$i,format=raw,media=cdrom,readonly=on,file=$(q "$file")") ;;
+    *) args+=(-drive "if=none,id=int$i,format=raw,file=$(q "$file")") ;;
+  esac
   if [ "$kind" = nvme ]; then args+=(-device "nvme,serial=SOLONTEST$i,drive=int$i")
-  elif [ "$kind" = ide ]; then
+  elif [ "$kind" = ide ] || [ "$kind" = ide-cd ]; then
     [ $pata = 1 ] || args+=(-device piix3-ide,id=pata)
-    args+=(-device "ide-hd,drive=int$i,bus=pata.$((pata_n / 2)),unit=$((pata_n % 2))")
+    dev=ide-hd; [ "$kind" = ide-cd ] && dev=ide-cd
+    args+=(-device "$dev,drive=int$i,bus=pata.$((pata_n / 2)),unit=$((pata_n % 2))")
     pata=1 pata_n=$((pata_n + 1))
+  elif [ "$kind" = cd ]; then args+=(-device "ide-cd,drive=int$i,bus=ide.$((i + 2))")
   else args+=(-device "ide-hd,drive=int$i,bus=ide.$((i + 2))"); fi
   i=$((i + 1))
 done
