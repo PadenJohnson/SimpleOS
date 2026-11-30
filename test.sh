@@ -22,7 +22,8 @@
 #   --photos DIR...     photo folders to put on the boot drive (default: ./samples)
 #   --music DIR         songs for the boot drive's "music" folder (as the demo songs on a stick;
 #                       tools/make-demo-music.sh makes them)
-#   --usb U...          USB devices: "kbd", "mouse", "audio" (a USB sound device whose output is
+#   --usb U...          USB devices: "kbd", "mouse", "tablet" (an absolute pointer, like a touch
+#                       screen), "audio" (a USB sound device whose output is
 #                       saved to test-out/usb-sound.wav), "disk:<image>" (read-only check: a copy is used
 #                       and compared afterwards), "rwdisk:<image>" (used in place, writable),
 #                       "hot:<id>=<image>" (ready to plug in later with "plug:<id>")
@@ -227,6 +228,7 @@ if [ ${#usb[@]} -gt 0 ]; then
     case "$kind" in
       kbd) args+=(-device "usb-kbd,bus=$bus$ver") ;;
       mouse) args+=(-device "usb-mouse,bus=$bus$ver") ;;
+      tablet) args+=(-device "usb-tablet,bus=$bus$ver") ;;
       audio)
         # A USB sound device (Audio Class 1); what it plays lands in test-out/usb-sound.wav.
         rm -f test-out/usb-sound.wav
