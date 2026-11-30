@@ -24,6 +24,7 @@ use crate::movieui::{MovieAction, MovieApp};
 use crate::videos::{VideosAction, VideosApp};
 use crate::music::{MusicAction, MusicApp};
 use crate::books::{BooksAction, BooksApp};
+use crate::wiki::{WikiAction, WikiApp};
 use crate::soundedit::{EditAction, SoundEditor};
 use crate::usb::Usb;
 
@@ -55,6 +56,7 @@ pub enum App {
     Calendar,
     Paint,
     Books,
+    Encyclopedia,
 }
 
 impl App {
@@ -74,6 +76,7 @@ impl App {
             App::Calendar => "Calendar",
             App::Paint => "Paint",
             App::Books => "Books",
+            App::Encyclopedia => "Encyclopedia",
             App::Printers => "Printers",
             App::Backup => "Backup",
             App::Import => "Import",
@@ -118,6 +121,7 @@ impl App {
             App::Videos => (560, 380),
             App::Calendar => (640, 540),
             App::Books => (640, 480),
+            App::Encyclopedia => (720, 480),
             App::PhotoFrame | App::Backup | App::Printers | App::Import | App::Disks | App::Files => (640, 440),
             _ => (600, 400),
         }
@@ -160,7 +164,7 @@ const INK_DIM: u32 = rgb(96, 104, 116);
 const WIN_BG: u32 = rgb(251, 251, 253);
 
 /// The Applications menu, in order (folders open in place).
-const APPS: [MenuEntry; 18] = [
+const APPS: [MenuEntry; 19] = [
     MenuEntry::App(App::Photos),
     MenuEntry::App(App::PhotoFrame),
     MenuEntry::Folder(Folder::Documents),
@@ -179,6 +183,7 @@ const APPS: [MenuEntry; 18] = [
     MenuEntry::App(App::Disks),
     MenuEntry::App(App::Settings),
     MenuEntry::App(App::Books),
+    MenuEntry::App(App::Encyclopedia),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -457,6 +462,7 @@ pub struct Desktop {
     videos: VideosApp,
     music: MusicApp,
     books: BooksApp,
+    wiki: WikiApp,
     sound_edit: SoundEditor,
     /// Spreadsheet pages waiting to be printed (on the next tick, after the notice shows).
     pending_sheet_print: Option<(Vec<Canvas>, Layout, PrinterInfo)>,
@@ -631,6 +637,7 @@ impl Desktop {
             videos: VideosApp::new(),
             music: MusicApp::new(),
             books: BooksApp::new(),
+            wiki: WikiApp::new(),
             sound_edit: SoundEditor::new(),
             pending_sheet_print: None,
             pending_phone_import: None,
@@ -2611,7 +2618,7 @@ impl Desktop {
         self.windows.push(Window { app, x, y, w, h, minimized: false, restore: None });
         self.order.push(app);
         // The editors want all the room they can get.
-        if matches!(app, App::Photos | App::Documents | App::Movie | App::Videos | App::Music | App::SoundEditor | App::Pinball | App::Shooter | App::Writer | App::Pdf | App::TextEdit | App::Calendar | App::Paint | App::Books) {
+        if matches!(app, App::Photos | App::Documents | App::Movie | App::Videos | App::Music | App::SoundEditor | App::Pinball | App::Shooter | App::Writer | App::Pdf | App::TextEdit | App::Calendar | App::Paint | App::Books | App::Encyclopedia) {
             self.set_maximized(app, true);
         }
         kprintln!("solon: open {}", app.name());
@@ -2663,6 +2670,9 @@ impl Desktop {
                 self.books.load_places(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
             }
             self.books.opened(&mut self.storage, &mut self.usb);
+        }
+        if app == App::Encyclopedia {
+            self.wiki.opened(&mut self.storage, &mut self.usb);
         }
         if app == App::SoundEditor {
             let a = self.sound_edit.opened();
@@ -3097,6 +3107,7 @@ impl Desktop {
                 App::Videos => self.videos.draw(c, body),
                 App::Music => self.music.draw(c, body),
                 App::Books => self.books.draw(c, body),
+                App::Encyclopedia => self.wiki.draw(c, body, &mut self.storage, &mut self.usb),
                 App::SoundEditor => self.sound_edit.draw(c, body),
                 App::Calculator => self.calculator.draw(c, body),
                 App::Printers => {
@@ -3162,6 +3173,7 @@ impl Desktop {
                 let a = self.books.on_wheel(wheel, body);
                 self.books_action(a)
             }
+            App::Encyclopedia => self.wiki.on_wheel(wheel, body),
             App::SoundEditor => self.sound_edit.on_wheel(wheel, x, body),
             App::Calendar => self.calendar.on_wheel(wheel),
             App::Settings => self.settings_app.on_wheel(wheel, body, &self.settings, self.screen),
@@ -3180,6 +3192,7 @@ impl Desktop {
             App::Documents => self.docs.scroll_info(body),
             App::Videos => self.videos.scroll_info(body),
             App::Music => self.music.scroll_info(body),
+            App::Encyclopedia => self.wiki.scroll_info(body),
             App::SoundEditor => self.sound_edit.scroll_info(body),
             App::Settings => self.settings_app.scroll_info(body, &self.settings, self.screen),
             app => self.doc_index(app).and_then(|k| self.doc_apps[k].1.scroll_info(body)),
@@ -3195,6 +3208,7 @@ impl Desktop {
             App::Documents => self.docs.set_scroll(v),
             App::Videos => self.videos.set_scroll(v),
             App::Music => self.music.set_scroll(v),
+            App::Encyclopedia => self.wiki.set_scroll(v),
             App::SoundEditor => self.sound_edit.set_scroll(v),
             App::Settings => self.settings_app.set_scroll(v),
             app => {
@@ -3313,6 +3327,10 @@ impl Desktop {
             App::Books => {
                 let a = self.books.on_press(x, y, body, &mut self.storage, &mut self.usb);
                 redraw |= self.books_action(a);
+            }
+            App::Encyclopedia => {
+                let a = self.wiki.on_press(x, y, body, &mut self.storage, &mut self.usb);
+                redraw |= matches!(a, WikiAction::Redraw);
             }
             App::SoundEditor => {
                 let a = self.sound_edit.on_press(x, y, body, now, &mut self.storage, &mut self.usb);
@@ -3441,6 +3459,7 @@ impl Desktop {
             App::Videos => self.videos.on_key(sc).map(|a| matches!(a, VideosAction::Redraw)),
             App::Music => Some(self.music.on_key(sc, &mut self.storage, &mut self.usb)),
             App::Books => self.books.on_key(sc).map(|a| self.books_action(a)),
+            App::Encyclopedia => self.wiki.on_key(sc, &mut self.storage, &mut self.usb).map(|a| matches!(a, WikiAction::Redraw)),
             App::SoundEditor => {
                 let a = self.sound_edit.on_key(sc, &mut self.storage, &mut self.usb);
                 Some(self.edit_action(a))

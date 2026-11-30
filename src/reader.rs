@@ -7,9 +7,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::font::{self, Face};
-use crate::gfx::{rgb, Canvas};
+use crate::gfx::{rgb, Canvas, Rect};
 use crate::html::{Block, Doc, Span};
-use crate::image::Image;
 
 pub struct Style {
     /// Body text size in pixels.
@@ -104,9 +103,10 @@ impl Laid {
         pages.iter().rposition(|p| p.0 <= y).unwrap_or(0)
     }
 
-    /// Draw the part of the layout from `top` to `bottom` with its top at (x0, y0).
-    pub fn draw(&self, c: &mut Canvas, x0: i32, y0: i32, top: i32, bottom: i32, images: &mut dyn FnMut(&str, i32, i32) -> Option<Image>) {
-        for l in self.lines.iter().filter(|l| l.y >= top && l.y < bottom) {
+    /// Draw the part of the layout from `top` to `bottom` with its top at (x0, y0). `picture`
+    /// draws a picture into the box (x, y, w, h), or says it can't (a grey box is drawn).
+    pub fn draw(&self, c: &mut Canvas, x0: i32, y0: i32, top: i32, bottom: i32, picture: &mut dyn FnMut(&mut Canvas, &str, Rect) -> bool) {
+        for l in self.lines.iter().filter(|l| l.y + l.h > top && l.y < bottom) {
             let ly = y0 + l.y - top;
             for p in &l.pieces {
                 match p {
@@ -116,17 +116,19 @@ impl Laid {
                             c.fill_rect(x0 + x, ly + l.base + 2, *w, 1, *color);
                         }
                     }
-                    Piece::Image { x, w, h, src } => match images(src, *w, *h) {
-                        Some(img) => c.draw_image(&img, x0 + x + (*w - img.w as i32) / 2, ly + (*h - img.h as i32) / 2),
-                        None => c.round_rect(x0 + x, ly, *w, *h, 6, rgb(232, 235, 240)),
-                    },
+                    Piece::Image { x, w, h, src } => {
+                        if !picture(c, src, Rect::new(x0 + x, ly, *w, *h)) {
+                            c.round_rect(x0 + x, ly, *w, *h, 6, rgb(232, 235, 240));
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-/// Lay a document out. `image_size` gives a picture's own size (None: left out).
+/// Lay a document out. `image_size` gives a picture's own size (None: it isn't there, and is
+/// left out); the size in the picture's tag is used when there is one.
 pub fn layout(doc: &Doc, st: &Style, image_size: &mut dyn FnMut(&str) -> Option<(u32, u32)>) -> Laid {
     let mut out = Laid::default();
     let mut y = 0;
@@ -147,15 +149,19 @@ pub fn layout(doc: &Doc, st: &Style, image_size: &mut dyn FnMut(&str) -> Option<
                 }
                 y += base + base / 2;
             }
-            Block::Image { src, .. } => {
-                let Some((iw, ih)) = image_size(src) else { continue };
+            Block::Image { src, w, h, .. } => {
+                // A size from the tag is how big it's meant to be shown: no bigger.
+                // `image_size` also says whether the picture is there at all.
+                let tagged = *w > 0 && *h > 0;
+                let Some(own) = image_size(src) else { continue };
+                let (iw, ih) = if tagged { (*w, *h) } else { own };
                 if iw == 0 || ih == 0 {
                     continue;
                 }
                 let max_w = st.width;
                 let max_h = st.max_image_h.max(40);
                 // Small pictures (decorations) aren't blown up.
-                let scale = (max_w as f32 / iw as f32).min(max_h as f32 / ih as f32).min(2.0);
+                let scale = (max_w as f32 / iw as f32).min(max_h as f32 / ih as f32).min(if tagged { 1.0 } else { 2.0 });
                 let (w, h) = (((iw as f32 * scale) as i32).max(1), ((ih as f32 * scale) as i32).max(1));
                 out.lines.push(Line { y, h: h + base / 2, base: 0, pieces: alloc::vec![Piece::Image { x: (st.width - w) / 2, w, h, src: src.clone() }], keep_with_next: false });
                 y += h + base;

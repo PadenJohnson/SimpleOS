@@ -33,6 +33,7 @@ pub fn tile_color(app: App) -> u32 {
         App::Calendar => rgb(240, 242, 246),
         App::Paint => rgb(255, 255, 255),
         App::Books => rgb(176, 98, 46),
+        App::Encyclopedia => rgb(250, 250, 250),
     }
 }
 
@@ -188,6 +189,14 @@ pub fn draw(c: &mut Canvas, app: App, x: i32, y: i32) {
             c.round_rect(x + 20, y + 8, 4, 9, 2, rgb(90, 96, 106));
             c.round_rect(x + 40, y + 8, 4, 9, 2, rgb(90, 96, 106));
             c.text_face((x + 22) * 64, y + 49, "31", crate::font::Face::SansBold, 20, rgb(40, 44, 52));
+        }
+        App::Encyclopedia => {
+            // A globe made of puzzle pieces: a grey ball with a W.
+            c.circle(x + 32, y + 32, 22, rgb(70, 74, 82));
+            c.circle(x + 32, y + 32, 20, rgb(236, 238, 242));
+            c.fill_rect(x + 12, y + 31, 40, 2, rgb(190, 194, 200));
+            c.fill_rect(x + 31, y + 12, 2, 40, rgb(190, 194, 200));
+            c.text_face((x + 18) * 64, y + 41, "W", crate::font::Face::SerifBold, 26, rgb(40, 44, 52));
         }
         App::Books => {
             // An open book: two pages with lines of text, and a ribbon.

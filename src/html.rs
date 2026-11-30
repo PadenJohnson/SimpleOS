@@ -26,7 +26,8 @@ pub enum Block {
     /// or number in front (list items).
     Para { spans: Vec<Span>, center: bool, indent: u8, bullet: Option<String> },
     /// A picture (its src as written) with its alternative text.
-    Image { src: String, alt: String },
+    /// A picture, with the size its tag gives (0 if none).
+    Image { src: String, alt: String, w: u32, h: u32 },
     Rule,
     /// Text kept as written (code, poetry marked as preformatted).
     Pre(String),
@@ -248,6 +249,17 @@ impl Builder {
             self.pre = Some(String::new());
             return;
         }
+        // A table row with only a heading cell: no ": " after it.
+        while self.spans.last().is_some_and(|s| s.text.trim().is_empty()) {
+            self.spans.pop();
+        }
+        if self.cells > 0 {
+            if let Some(l) = self.spans.last_mut() {
+                if l.text.ends_with(": ") {
+                    l.text.truncate(l.text.len() - 2);
+                }
+            }
+        }
         // Trim the ends.
         while self.spans.first().is_some_and(|s| s.text.trim().is_empty()) {
             self.spans.remove(0);
@@ -257,6 +269,10 @@ impl Builder {
         }
         if let Some(f) = self.spans.first_mut() {
             f.text = String::from(f.text.trim_start());
+            // A table heading that ended a paragraph of its own: its ": " isn't wanted here.
+            if self.cells > 0 && f.text.starts_with(": ") {
+                f.text = String::from(&f.text[2..]);
+            }
         }
         if let Some(l) = self.spans.last_mut() {
             l.text = String::from(l.text.trim_end());
@@ -361,8 +377,15 @@ pub fn parse(html: &str) -> Doc {
             continue; // its title is wanted; the rest is skipped by name
         }
         if !closing {
-            if let Some(id) = attr(body, "id") {
-                if !matches!(name.as_str(), "span" | "a" | "b" | "i" | "em" | "strong") || name == "a" {
+            // Wikipedia gives every element an id like "mwSg": only real ones are kept.
+            let auto = |id: &str| id.len() <= 7 && id.starts_with("mw");
+            if let Some(id) = attr(body, "id").filter(|id| !auto(id)) {
+                // Inside a paragraph (a footnote's link) the anchor is the paragraph's start.
+                let inline = matches!(
+                    name.as_str(),
+                    "span" | "a" | "b" | "i" | "em" | "strong" | "sup" | "sub" | "small" | "abbr" | "cite" | "code" | "q" | "u" | "s" | "mark" | "font" | "big" | "tt" | "time" | "var" | "dfn" | "bdi" | "img"
+                );
+                if !inline {
                     b.flush();
                 }
                 b.doc.blocks.push(Block::Anchor(id));
@@ -472,9 +495,12 @@ pub fn parse(html: &str) -> Doc {
             "img" | "image" => {
                 if !closing {
                     let src = attr(body, "src").or_else(|| attr(body, "xlink:href")).or_else(|| attr(body, "href"));
-                    if let Some(src) = src {
+                    // "data:" pictures are placeholders (Wikipedia files without pictures).
+                    if let Some(src) = src.filter(|s| !s.starts_with("data:")) {
                         b.flush();
-                        b.doc.blocks.push(Block::Image { src, alt: attr(body, "alt").unwrap_or_default() });
+                        let num = |n: &str| attr(body, n).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok()).map(|v| v as u32).unwrap_or(0);
+                        let (w, h) = (num("width"), num("height"));
+                        b.doc.blocks.push(Block::Image { src, alt: attr(body, "alt").unwrap_or_default(), w, h });
                     }
                 }
             }

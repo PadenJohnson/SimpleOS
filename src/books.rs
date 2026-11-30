@@ -389,18 +389,28 @@ impl BooksApp {
         let (x0, _) = Self::column(r, px);
         let area = Self::page_area(r);
         let (top, bottom) = rd.pages.get(rd.page).copied().unwrap_or((0, 0));
-        let pictures = &rd.pictures;
+        let book = &rd.book;
+        let pictures = &mut rd.pictures;
         let scaled = &mut rd.scaled;
         let dir = String::from(epub::dir_of(&rd.book.chapters[rd.chapter].0));
-        let mut pic = |src: &str, w: i32, h: i32| -> Option<Image> {
+        let mut pic = |c: &mut Canvas, src: &str, b: Rect| -> bool {
             let path = epub::join(&dir, src);
-            if let Some((_, _, _, i)) = scaled.iter().find(|(p, sw, sh, _)| *p == path && *sw == w && *sh == h) {
-                return Some(Image { w: i.w, h: i.h, px: i.px.clone(), opaque: i.opaque });
-            }
-            let full = pictures.iter().find(|(p, _)| *p == path)?.1.as_ref()?;
-            let s = full.shrink_to_fit(w.max(1) as usize, h.max(1) as usize);
-            scaled.push((path, w, h, Image { w: s.w, h: s.h, px: s.px.clone(), opaque: s.opaque }));
-            Some(s)
+            let k = match scaled.iter().position(|(p, sw, sh, _)| *p == path && *sw == b.w && *sh == b.h) {
+                Some(k) => k,
+                None => {
+                    // Decoded once per chapter, scaled once per size.
+                    if !pictures.iter().any(|(p, _)| *p == path) {
+                        let img = book.file(&path).and_then(|d| crate::image::decode(d).ok()).map(|i| i.shrink_to_fit(1600, 1600));
+                        pictures.push((path.clone(), img));
+                    }
+                    let Some(full) = pictures.iter().find(|(p, _)| *p == path).and_then(|(_, i)| i.as_ref()) else { return false };
+                    scaled.push((path, b.w, b.h, full.shrink_to_fit(b.w.max(1) as usize, b.h.max(1) as usize)));
+                    scaled.len() - 1
+                }
+            };
+            let img = &scaled[k].3;
+            c.draw_image(img, b.x + (b.w - img.w as i32) / 2, b.y + (b.h - img.h as i32) / 2);
+            true
         };
         c.set_clip(area);
         rd.laid.draw(c, x0, area.y, top, bottom.max(top + 1), &mut pic);
