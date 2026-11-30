@@ -1,0 +1,106 @@
+//! hidtest: Solon's HID report parser (src/hid.rs) against report descriptors of the kinds of
+//! device it should understand, with the input each report must turn into.
+//!
+//! Usage: cargo run --release --target <this computer>   (e.g. aarch64-unknown-linux-gnu)
+
+extern crate alloc;
+
+#[path = "../../../src/hid.rs"]
+#[allow(dead_code)]
+mod hid;
+
+use hid::{Media, Out};
+
+fn check(name: &str, got: Vec<Out>, want: &[Out], bad: &mut u32) {
+    if got == want {
+        println!("ok    {name}");
+    } else {
+        println!("FAIL  {name}\n      got  {got:?}\n      want {want:?}");
+        *bad += 1;
+    }
+}
+
+fn main() {
+    let mut bad = 0;
+
+    // QEMU's usb-tablet: 3 buttons, absolute X and Y 0..32767, a wheel.
+    let tablet = [
+        0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01,
+        0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05, 0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00,
+        0x26, 0xff, 0x7f, 0x35, 0x00, 0x46, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02, 0x05, 0x01, 0x09, 0x38, 0x15, 0x81,
+        0x25, 0x7f, 0x35, 0x00, 0x45, 0x00, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0,
+    ];
+    let mut d = hid::Device::new(hid::parse(&tablet));
+    println!("      tablet is a {}, {} bytes a report", hid::describe(&d.desc), d.report_len());
+    check("tablet: middle of the screen, left button", d.report(&[1, 0xff, 0x3f, 0xff, 0x3f, 0]), &[Out::Point { x: 32766, y: 32766, buttons: 1 }], &mut bad);
+    check("tablet: bottom right, released", d.report(&[0, 0xff, 0x7f, 0xff, 0x7f, 0]), &[Out::Point { x: 65535, y: 65535, buttons: 0 }], &mut bad);
+
+    // A wheel mouse in its full report format (the HID spec's example, with a wheel).
+    let mouse = [
+        0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01,
+        0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05, 0x81, 0x03, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38,
+        0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x03, 0x81, 0x06, 0xC0, 0xC0,
+    ];
+    let mut d = hid::Device::new(hid::parse(&mouse));
+    println!("      mouse is a {}", hid::describe(&d.desc));
+    check("mouse: left 5, down 3, right button", d.report(&[2, 0xFB, 3, 0]), &[Out::Move { dx: -5, dy: 3, buttons: 2, wheel: 0 }], &mut bad);
+    check("mouse: wheel up one", d.report(&[2, 0, 0, 1]), &[Out::Move { dx: 0, dy: 0, buttons: 2, wheel: -1 }], &mut bad);
+    check("mouse: still, button let go", d.report(&[0, 0, 0, 0]), &[Out::Move { dx: 0, dy: 0, buttons: 0, wheel: 0 }], &mut bad);
+
+    // Media keys as a keyboard's second interface: report ID 2, one 16-bit consumer usage.
+    let consumer = [
+        0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x02, 0x15, 0x00, 0x26, 0xFF, 0x03, 0x19, 0x00, 0x2A, 0xFF, 0x03, 0x75, 0x10,
+        0x95, 0x01, 0x81, 0x00, 0xC0,
+    ];
+    let mut d = hid::Device::new(hid::parse(&consumer));
+    println!("      consumer control is {}", hid::describe(&d.desc));
+    check("media: volume up pressed", d.report(&[2, 0xE9, 0]), &[Out::Media(Media::VolumeUp)], &mut bad);
+    check("media: still held (nothing new)", d.report(&[2, 0xE9, 0]), &[], &mut bad);
+    check("media: released", d.report(&[2, 0, 0]), &[], &mut bad);
+    check("media: play/pause", d.report(&[2, 0xCD, 0]), &[Out::Media(Media::PlayPause)], &mut bad);
+    check("media: another report ID is ignored", d.report(&[3, 0xE2, 0]), &[], &mut bad);
+
+    // A gamepad: 12 buttons, a hat switch, 8-bit X and Y sticks.
+    let pad = [
+        0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x15, 0x00, 0x25, 0x01, 0x35, 0x00, 0x45, 0x01, 0x75, 0x01, 0x95, 0x0C, 0x05, 0x09,
+        0x19, 0x01, 0x29, 0x0C, 0x81, 0x02, 0x95, 0x04, 0x81, 0x01, 0x05, 0x01, 0x25, 0x07, 0x46, 0x3B, 0x01, 0x75, 0x04, 0x95,
+        0x01, 0x65, 0x14, 0x09, 0x39, 0x81, 0x42, 0x65, 0x00, 0x95, 0x01, 0x81, 0x01, 0x26, 0xFF, 0x00, 0x46, 0xFF, 0x00, 0x09,
+        0x30, 0x09, 0x31, 0x75, 0x08, 0x95, 0x02, 0x81, 0x02, 0xC0,
+    ];
+    let mut d = hid::Device::new(hid::parse(&pad));
+    println!("      gamepad is a {}", hid::describe(&d.desc));
+    check("pad: centred, nothing", d.report(&[0, 0, 0x08, 0x80, 0x80]), &[], &mut bad);
+    check("pad: A pressed (Space)", d.report(&[1, 0, 0x08, 0x80, 0x80]), &[Out::Key(0x39)], &mut bad);
+    check("pad: A let go, hat up-right", d.report(&[0, 0, 0x01, 0x80, 0x80]), &[Out::Key(0xB9), Out::Key(0x48), Out::Key(0x4D)], &mut bad);
+    check("pad: hat back, stick far left", d.report(&[0, 0, 0x08, 0x00, 0x80]), &[Out::Key(0xC8), Out::Key(0xCD), Out::Key(0x4B)], &mut bad);
+    check("pad: Start (Enter), stick back", d.report(&[0, 0x02, 0x08, 0x80, 0x80]), &[Out::Key(0xCB), Out::Key(0x1C)], &mut bad);
+
+    // A keyboard in report format: report ID 1, modifiers, then a bitmap of 104 keys.
+    let kbd = [
+        0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
+        0x95, 0x08, 0x81, 0x02, 0x19, 0x00, 0x29, 0x67, 0x95, 0x68, 0x81, 0x02, 0xC0,
+    ];
+    let mut d = hid::Device::new(hid::parse(&kbd));
+    println!("      bitmap keyboard is a {}", hid::describe(&d.desc));
+    let mut r = [0u8; 15];
+    r[0] = 1;
+    r[1] = 0x02; // left shift
+    r[2 + 4 / 8] |= 1 << (4 % 8); // usage 4: A
+    check("keyboard: Shift+A", d.report(&r), &[Out::Key(0x2A), Out::Key(0x1E)], &mut bad);
+    let mut r2 = [0u8; 15];
+    r2[0] = 1;
+    check("keyboard: all up", d.report(&r2), &[Out::Key(0xAA), Out::Key(0x9E)], &mut bad);
+
+    // An Xbox 360 controller's report.
+    let mut x = hid::XInput::default();
+    let mut rep = [0u8; 20];
+    rep[1] = 0x14;
+    rep[3] = 0x10; // A
+    check("xbox: A (Space)", x.report(&rep), &[Out::Key(0x39)], &mut bad);
+    rep[3] = 0;
+    rep[8..10].copy_from_slice(&30000i16.to_le_bytes()); // stick up
+    check("xbox: A up, stick up", x.report(&rep), &[Out::Key(0xB9), Out::Key(0x48)], &mut bad);
+
+    println!("{}", if bad == 0 { String::from("all passed") } else { format!("{bad} failed") });
+    std::process::exit(if bad == 0 { 0 } else { 1 });
+}
