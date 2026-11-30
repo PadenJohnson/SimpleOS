@@ -71,6 +71,8 @@ extends the desktop), with the choices in Settings for anyone who wants them.
   Entertainer to Gershwin himself playing Rhapsody in Blue in 1924.
 - **Books to read.** A shelf and a page-turning reader for EPUB e-books that remembers your
   place, with ten classics on a new stick, from Pride and Prejudice to The Wind in the Willows.
+- **Wikipedia, offline.** The Encyclopedia reads Kiwix's ZIM files, from the 50,000 best-known
+  articles to all of Wikipedia with pictures, with title search and working links.
 - **Plug things in.** USB drives and SD cards, Android phones and iPhones, USB printers, and a
   second monitor that simply extends the desktop.
 - **Careful with your files.** USB drives are only read unless you ask; deleting goes to a
@@ -174,7 +176,7 @@ SimpleOS is built on:
   public domain (CC0); the list is in `tools/get-demo-books.sh` and in CREDITS.txt next to the
   books.
 - Small Rust crates: limine, x86_64, spin, linked_list_allocator (for big blocks), zune-jpeg and zune-png,
-  jpeg-encoder, miniz_oxide, ttf-parser, noto-sans-mono-bitmap and libm, and Isaac Woods'
+  jpeg-encoder, miniz_oxide, ruzstd, ttf-parser, noto-sans-mono-bitmap and libm, and Isaac Woods'
   [acpi](https://github.com/rust-osdev/acpi) crate for running laptops' battery code.
 - Laptop ACPI tables shared through the [Linux hardware database](https://github.com/linuxhw/ACPI),
   which the battery code is checked against.
