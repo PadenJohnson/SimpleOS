@@ -113,7 +113,7 @@ impl App {
             App::SoundEditor => (920, 560),
             App::Photos | App::Paint => (760, 500),
             App::Videos => (560, 380),
-            App::Calendar => (640, 480),
+            App::Calendar => (640, 540),
             App::PhotoFrame | App::Backup | App::Printers | App::Import | App::Disks | App::Files => (640, 440),
             _ => (600, 400),
         }
@@ -380,6 +380,11 @@ pub struct Desktop {
     volume_before_mute: u8,
     /// The taskbar item under the pointer.
     dock_hover: Option<DockItem>,
+    /// Calendar reminders showing (the first on screen), the ones already shown (so each
+    /// goes off once), and ones put off ("In 10 minutes") until a moment (abs_minutes).
+    reminders: Vec<crate::calendar::Due>,
+    reminded: Vec<String>,
+    snoozed: Vec<(i64, crate::calendar::Due)>,
     /// The pretend scanner (boot option "testscanner"), and a scan under way (on which
     /// device, and its name for the notices).
     test_scanner: Option<crate::scan::TestScanner>,
@@ -567,6 +572,9 @@ impl Desktop {
             power_warned: 100,
             volume_before_mute: 50,
             dock_hover: None,
+            reminders: Vec::new(),
+            reminded: Vec::new(),
+            snoozed: Vec::new(),
             test_scanner: None,
             scan_job: None,
             storage,
@@ -3083,6 +3091,7 @@ impl Desktop {
             c.text_centered(cx, y + 9, msg, Size::Small, true, rgb(255, 255, 255));
         }
         self.draw_handoff(c);
+        self.draw_reminder(c);
         self.draw_apps_menu(c);
         self.draw_desk_menu(c);
         self.draw_dock_menu(c);
@@ -3294,6 +3303,10 @@ impl Desktop {
                         crate::rtc::set(y, mo, d, h, mi);
                         self.date = (y, mo, d);
                         self.clock = (h, mi);
+                        // Whether that's summer or winter time is worked out afresh.
+                        let mut s = self.settings;
+                        s.dst_on = None;
+                        self.apply_settings(s);
                         self.toast = Some((String::from("Clock set"), now + 3 * HZ));
                         redraw = true;
                     }
@@ -3597,6 +3610,20 @@ impl Desktop {
         if let Some(k) = self.screens.iter().position(|r| r.contains(x, y)) {
             self.here = k;
         }
+        if !self.reminders.is_empty() {
+            let (ok, later) = self.reminder_buttons();
+            if ok.contains(x, y) || later.contains(x, y) {
+                let r = self.reminders.remove(0);
+                if later.contains(x, y) {
+                    let (h, m) = self.clock;
+                    self.snoozed.push((crate::calendar::abs_minutes(self.date, h, m) + 10, r));
+                }
+                return true;
+            }
+            if self.reminder_box().contains(x, y) {
+                return true;
+            }
+        }
         if self.display_trial.is_some() {
             let (keep, back) = self.trial_buttons();
             if keep.contains(x, y) {
@@ -3776,6 +3803,11 @@ impl Desktop {
     /// Scancode set 1. Returns true if the screen needs redrawing.
     pub fn on_key(&mut self, sc: u8) -> bool {
         self.last_input = Self::now();
+        // A reminder showing: Enter or Esc puts it away.
+        if !self.reminders.is_empty() && matches!(sc, 0x1C | 0x01) {
+            self.reminders.remove(0);
+            return true;
+        }
         if let Some(ss) = &mut self.slideshow {
             if sc & 0x80 != 0 {
                 return false;
@@ -3974,7 +4006,113 @@ impl Desktop {
     pub fn set_clock(&mut self, h: u8, m: u8) -> bool {
         let changed = self.clock != (h, m);
         self.clock = (h, m);
+        if changed {
+            self.check_dst();
+            self.check_reminders();
+        }
         changed
+    }
+
+    /// Daylight saving time: move the clock an hour when the US changes it (or at the next
+    /// start, if the computer was off then).
+    fn check_dst(&mut self) {
+        if !self.settings.dst_auto {
+            return;
+        }
+        let (y, mo, d) = crate::rtc::date();
+        let (h, _, _) = crate::rtc::time();
+        let mut s = self.settings;
+        let on = match s.dst_on {
+            Some(on) => on,
+            None => {
+                // Not known yet: the clock is taken as right, showing the time of the season
+                // (between 1 and 2 on November's change day, still summer time).
+                let on = crate::calendar::us_dst(y, mo, d, h, mo == 11);
+                s.dst_on = Some(on);
+                self.apply_settings(s);
+                on
+            }
+        };
+        let want = crate::calendar::us_dst(y, mo, d, h, on);
+        if want != on {
+            crate::rtc::shift_hours(if want { 1 } else { -1 });
+            s.dst_on = Some(want);
+            self.apply_settings(s);
+            let (h, m, _) = crate::rtc::time();
+            self.clock = (h, m);
+            self.date = crate::rtc::date();
+            let msg = if want { "The clock moved forward an hour (daylight saving time)" } else { "The clock moved back an hour (standard time)" };
+            kprintln!("clock: {}", msg);
+            self.toast = Some((String::from(msg), Self::now() + 15 * HZ));
+        }
+    }
+
+    /// Calendar reminders whose moment has come: shown with a chime until dismissed.
+    fn check_reminders(&mut self) {
+        if !self.calendar.loaded() {
+            return;
+        }
+        let (h, m) = self.clock;
+        let now = crate::calendar::abs_minutes(self.date, h, m);
+        let mut new = crate::calendar::due(&self.calendar.events, self.date, h, m, &self.reminded);
+        let (ready, later): (Vec<_>, Vec<_>) = core::mem::take(&mut self.snoozed).into_iter().partition(|(at, _)| *at <= now);
+        self.snoozed = later;
+        new.extend(ready.into_iter().map(|(_, d)| d));
+        if new.is_empty() {
+            return;
+        }
+        for d in &new {
+            kprintln!("calendar: reminder \"{}\"", d.title);
+            if !self.reminded.contains(&d.key) {
+                self.reminded.push(d.key.clone());
+            }
+        }
+        if self.reminded.len() > 200 {
+            self.reminded.drain(..100);
+        }
+        self.reminders.extend(new);
+        crate::hda::test(self.settings.sound_out);
+    }
+
+    fn reminder_box(&self) -> Rect {
+        let m = self.main_screen();
+        let w = 560.min(m.w - 40);
+        Rect::new(m.x + (m.w - w) / 2, m.y + 24, w, 176)
+    }
+
+    fn reminder_buttons(&self) -> (Rect, Rect) {
+        let b = self.reminder_box();
+        (Rect::new(b.x + b.w - 24 - 110, b.y + b.h - 58, 110, 40), Rect::new(b.x + b.w - 24 - 110 - 12 - 160, b.y + b.h - 58, 160, 40))
+    }
+
+    /// The reminder showing: a bell, what it is and when, OK and "In 10 minutes".
+    fn draw_reminder(&self, c: &mut Canvas) {
+        let Some(r) = self.reminders.first() else { return };
+        let b = self.reminder_box();
+        c.shadow(b.x, b.y + 8, b.w, b.h, 16, 28, 110);
+        c.round_rect(b.x, b.y, b.w, b.h, 16, rgb(255, 255, 255));
+        c.round_rect(b.x, b.y, 8, b.h, 4, rgb(214, 64, 52));
+        // A bell.
+        let (bx, by) = (b.x + 46, b.y + 50);
+        c.circle(bx, by, 16, rgb(240, 170, 40));
+        c.fill_rect(bx - 16, by, 33, 14, rgb(240, 170, 40));
+        c.round_rect(bx - 20, by + 12, 41, 6, 3, rgb(240, 170, 40));
+        c.circle(bx, by + 22, 5, rgb(200, 130, 20));
+        c.text(b.x + 84, b.y + 20, "Reminder", Size::Small, true, rgb(214, 64, 52));
+        let title = crate::photos::ellipsize(&r.title, b.w - 110, Size::Medium, true);
+        c.text(b.x + 84, b.y + 44, &title, Size::Medium, true, INK);
+        let day = if r.date == self.date { String::from("Today") } else { String::from("Tomorrow") };
+        let when = match r.time {
+            Some((h, m)) => format!("{} at {}", day, self.settings.clock_text(h, m)),
+            None => day,
+        };
+        c.text(b.x + 84, b.y + 80, &when, Size::Small, false, INK_DIM);
+        if self.reminders.len() > 1 {
+            c.text(b.x + 28, b.y + b.h - 46, &format!("{} more", self.reminders.len() - 1), Size::Small, false, INK_DIM);
+        }
+        let (ok, later) = self.reminder_buttons();
+        crate::docshell::button(c, later, "In 10 minutes", false, rgb(214, 64, 52));
+        crate::docshell::button(c, ok, "OK", true, rgb(214, 64, 52));
     }
 }
 

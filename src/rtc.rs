@@ -24,6 +24,35 @@ fn write(reg: u8, v: u8) {
 /// (BCD or binary, 12- or 24-hour) the clock already uses, since other systems on
 /// the PC (e.g. Windows) read it too.
 pub fn set(y: u16, mo: u8, d: u8, h: u8, mi: u8) {
+    set_seconds(y, mo, d, h, mi, 0);
+}
+
+/// Move the clock by whole hours, keeping minutes and seconds (daylight saving time).
+pub fn shift_hours(delta: i32) {
+    let (y, mo, d) = date();
+    let (h, mi, s) = time();
+    let mut day = crate::calendar::day_number(y, mo, d);
+    let mut hour = h as i32 + delta;
+    while hour < 0 {
+        hour += 24;
+        day -= 1;
+    }
+    while hour >= 24 {
+        hour -= 24;
+        day += 1;
+    }
+    // Back from a day number to a date: step from the current date (a day either way).
+    let (ny, nm, nd) = if day < crate::calendar::day_number(y, mo, d) {
+        if d > 1 { (y, mo, d - 1) } else if mo > 1 { (y, mo - 1, crate::settings::days_in_month(y, mo - 1)) } else { (y - 1, 12, 31) }
+    } else if day > crate::calendar::day_number(y, mo, d) {
+        if d < crate::settings::days_in_month(y, mo) { (y, mo, d + 1) } else if mo < 12 { (y, mo + 1, 1) } else { (y + 1, 1, 1) }
+    } else {
+        (y, mo, d)
+    };
+    set_seconds(ny, nm, nd, hour as u8, mi, s);
+}
+
+fn set_seconds(y: u16, mo: u8, d: u8, h: u8, mi: u8, sec: u8) {
     let b = read(0x0B);
     let binary = b & 0x04 != 0;
     let h24 = b & 0x02 != 0;
@@ -35,7 +64,7 @@ pub fn set(y: u16, mo: u8, d: u8, h: u8, mi: u8) {
         enc(h12) | if h >= 12 { 0x80 } else { 0 }
     };
     write(0x0B, b | 0x80); // SET: pause updates while writing
-    write(0x00, enc(0));
+    write(0x00, enc(sec));
     write(0x02, enc(mi));
     write(0x04, hour);
     write(0x07, enc(d));

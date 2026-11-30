@@ -100,6 +100,8 @@ enum Act {
     Size(usize),
     Clock24(bool),
     ShowDate,
+    /// Daylight saving time on or off.
+    Dst,
     /// Show the previous (-1) or next (1) month in the date picker.
     Month(i32),
     Day(u8),
@@ -599,6 +601,8 @@ impl SettingsApp {
         ui.seg(row, &[("12-hour", !s.clock24, true, Act::Clock24(false)), ("24-hour", s.clock24, true, Act::Clock24(true))]);
         let row = ui.row("Show the date", "Next to the clock at the bottom of the screen", ROW + 8);
         ui.items.push((Rect::new(row.x + row.w - 52, row.y + (row.h - 28) / 2, 52, 28), It::Toggle { on: s.show_date, act: Act::ShowDate }));
+        let row = ui.row("Daylight saving time", "Moves the clock in March and November, as in the US", ROW + 8);
+        ui.items.push((Rect::new(row.x + row.w - 52, row.y + (row.h - 28) / 2, 52, 28), It::Toggle { on: s.dst_auto, act: Act::Dst }));
         ui.end_card();
 
         ui.card("Date and time");
@@ -1131,6 +1135,11 @@ impl SettingsApp {
             Act::Size(i) => n.size = i,
             Act::Clock24(v) => n.clock24 = v,
             Act::ShowDate => n.show_date = !n.show_date,
+            Act::Dst => {
+                n.dst_auto = !n.dst_auto;
+                // Turned on: take the clock as right now, and work out which time it shows.
+                n.dst_on = None;
+            }
             Act::Month(k) => {
                 self.step_month(k);
                 return SettingsAction::Redraw;

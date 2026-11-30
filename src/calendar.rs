@@ -44,6 +44,40 @@ impl Repeat {
     }
 }
 
+/// When to remind: a notice with a chime, which stays until it's dismissed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Remind {
+    Off,
+    /// At the event's time (all-day events: 9 in the morning that day).
+    OnTime,
+    Min15,
+    Hour1,
+    /// The day before, at the same time (all-day events: 9 in the morning).
+    DayBefore,
+}
+
+impl Remind {
+    pub const ALL: [Remind; 5] = [Remind::Off, Remind::OnTime, Remind::Min15, Remind::Hour1, Remind::DayBefore];
+    fn label(self) -> &'static str {
+        match self {
+            Remind::Off => "No",
+            Remind::OnTime => "On time",
+            Remind::Min15 => "15 min",
+            Remind::Hour1 => "1 hour",
+            Remind::DayBefore => "1 day",
+        }
+    }
+    /// How long before the event, in minutes.
+    pub fn minutes_before(self) -> i64 {
+        match self {
+            Remind::Off | Remind::OnTime => 0,
+            Remind::Min15 => 15,
+            Remind::Hour1 => 60,
+            Remind::DayBefore => 1440,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Event {
     pub date: (u16, u8, u8),
@@ -51,9 +85,88 @@ pub struct Event {
     pub repeat: Repeat,
     pub color: u8,
     pub title: String,
+    pub remind: Remind,
 }
 
-/// "2026-11-21|14:30|yearly|1|Tom's birthday" per line ("-" for no time).
+/// A reminder that's due: what, and when the event is (minutes counted like `abs_minutes`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Due {
+    /// Unique per event, occurrence and reminder (so each goes off once).
+    pub key: String,
+    pub title: String,
+    pub date: (u16, u8, u8),
+    pub time: Option<(u8, u8)>,
+}
+
+/// Minutes since a fixed day, for comparing moments.
+pub fn abs_minutes(date: (u16, u8, u8), h: u8, m: u8) -> i64 {
+    day_number(date.0, date.1, date.2) * 1440 + h as i64 * 60 + m as i64
+}
+
+fn add_days(date: (u16, u8, u8), n: i64) -> (u16, u8, u8) {
+    let (mut y, mut m, mut d) = date;
+    for _ in 0..n {
+        if d < days_in_month(y, m) {
+            d += 1;
+        } else if m < 12 {
+            m += 1;
+            d = 1;
+        } else {
+            y += 1;
+            m = 1;
+            d = 1;
+        }
+    }
+    (y, m, d)
+}
+
+/// Reminders that are due now: their moment has come within the last hour (so one missed
+/// while the computer was off still shows when it starts), and hasn't been shown (`shown`).
+pub fn due(events: &[Event], today: (u16, u8, u8), h: u8, m: u8, shown: &[String]) -> Vec<Due> {
+    let now = abs_minutes(today, h, m);
+    let mut out = Vec::new();
+    for e in events.iter().filter(|e| e.remind != Remind::Off) {
+        // Occurrences today and tomorrow (a day-before reminder is for tomorrow's).
+        for k in 0..2 {
+            let date = add_days(today, k);
+            if !e.on(date.0, date.1, date.2) {
+                continue;
+            }
+            let (eh, em) = e.time.unwrap_or((9, 0));
+            let at = abs_minutes(date, eh, em) - e.remind.minutes_before();
+            if now >= at && now < at + 60 {
+                let key = format!("{}|{:04}-{:02}-{:02}|{:?}", e.title, date.0, date.1, date.2, e.remind);
+                if !shown.contains(&key) {
+                    out.push(Due { key, title: e.title.clone(), date, time: e.time });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Daylight saving time as the US has it (since 2007): from 2 AM on the second Sunday of
+/// March to 2 AM on the first Sunday of November. `clock_in_dst` says which time the clock
+/// shows now, which settles the hour that happens twice in November.
+pub fn us_dst(y: u16, m: u8, d: u8, h: u8, clock_in_dst: bool) -> bool {
+    let first_sunday = |mo: u8| 1 + (7 - weekday(y, mo, 1) as u8) % 7;
+    match m {
+        4..=10 => true,
+        3 => {
+            let start = first_sunday(3) + 7;
+            d > start || (d == start && (clock_in_dst || h >= 2))
+        }
+        11 => {
+            let end = first_sunday(11);
+            d < end || (d == end && clock_in_dst && h < 2)
+        }
+        _ => false,
+    }
+}
+
+/// "2026-11-21|14:30|yearly|1|Tom's birthday" per line ("-" for no time). The colour can
+/// carry the reminder after a semicolon ("1;2"); without one, timed events remind at their
+/// time and all-day ones don't.
 pub fn parse(text: &str) -> Vec<Event> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -67,7 +180,13 @@ pub fn parse(text: &str) -> Vec<Event> {
         }
         let time = f[1].split_once(':').and_then(|(h, m)| Some((h.parse::<u8>().ok()?.min(23), m.parse::<u8>().ok()?.min(59))));
         let repeat = Repeat::ALL.iter().copied().find(|r| r.code() == f[2]).unwrap_or(Repeat::Never);
-        out.push(Event { date: (d[0] as u16, d[1] as u8, d[2] as u8), time, repeat, color: f[3].parse().unwrap_or(0).min(5), title: String::from(f[4]) });
+        let (color, remind) = f[3].split_once(';').unwrap_or((f[3], ""));
+        let remind = match remind.parse::<usize>() {
+            Ok(k) => Remind::ALL.get(k).copied().unwrap_or(Remind::Off),
+            Err(_) if time.is_some() => Remind::OnTime,
+            Err(_) => Remind::Off,
+        };
+        out.push(Event { date: (d[0] as u16, d[1] as u8, d[2] as u8), time, repeat, color: color.parse().unwrap_or(0).min(5), title: String::from(f[4]), remind });
     }
     out
 }
@@ -76,7 +195,8 @@ pub fn to_text(events: &[Event]) -> String {
     let mut s = String::new();
     for e in events {
         let t = e.time.map(|(h, m)| format!("{:02}:{:02}", h, m)).unwrap_or_else(|| String::from("-"));
-        s += &format!("{:04}-{:02}-{:02}|{}|{}|{}|{}\n", e.date.0, e.date.1, e.date.2, t, e.repeat.code(), e.color, e.title.replace('\n', " "));
+        let r = Remind::ALL.iter().position(|&x| x == e.remind).unwrap_or(0);
+        s += &format!("{:04}-{:02}-{:02}|{}|{}|{};{}|{}\n", e.date.0, e.date.1, e.date.2, t, e.repeat.code(), e.color, r, e.title.replace('\n', " "));
     }
     s
 }
@@ -213,6 +333,7 @@ struct EventDialog {
     minute: u8,
     repeat: Repeat,
     color: u8,
+    remind: Remind,
 }
 
 pub enum CalAction {
@@ -302,9 +423,11 @@ impl CalendarApp {
 
     fn dlg(r: Rect) -> Rect {
         let w = 560.min(r.w - 40);
-        Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - 420) / 2, w, 420)
+        let h = 470.min(r.h - 8);
+        Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h)
     }
-    /// Dialog controls: title, all-day, hour -/+, minute -/+, 4 repeats, 6 colours, Save, Delete, Cancel.
+    /// Dialog controls: title, all-day, hour -/+, minute -/+, 4 repeats, 6 colours, Save,
+    /// Delete, Cancel, then 5 reminder choices.
     fn dlg_parts(r: Rect) -> Vec<Rect> {
         let d = Self::dlg(r);
         let x = d.x + 130;
@@ -320,11 +443,15 @@ impl CalendarApp {
             v.push(Rect::new(x + (k % 2) as i32 * 186, d.y + 196 + (k / 2) as i32 * 44, 176, 36));
         }
         for k in 0..6 {
-            v.push(Rect::new(x + k as i32 * 44, d.y + 296, 34, 34));
+            v.push(Rect::new(x + k as i32 * 44, d.y + 344, 34, 34));
         }
         v.push(Rect::new(d.x + d.w - 24 - 110, d.y + d.h - 58, 110, 40));
         v.push(Rect::new(d.x + 24, d.y + d.h - 58, 100, 40));
         v.push(Rect::new(d.x + d.w - 24 - 110 - 10 - 100, d.y + d.h - 58, 100, 40));
+        let bw = ((d.x + d.w - 24 - x) - 4 * 6) / 5;
+        for k in 0..5 {
+            v.push(Rect::new(x + k as i32 * (bw + 6), d.y + 294, bw, 36));
+        }
         v
     }
 
@@ -467,6 +594,11 @@ impl CalendarApp {
             for (k, rp) in Repeat::ALL.iter().enumerate() {
                 Self::button(c, p[6 + k], rp.name(), dl.repeat == *rp, ACCENT);
             }
+            c.text(d.x + 24, p[19].y + 9, "Remind me", Size::Small, true, INK);
+            for (k, rm) in Remind::ALL.iter().enumerate() {
+                let label = if *rm == Remind::OnTime && dl.all_day { "Morning" } else { rm.label() };
+                Self::button(c, p[19 + k], label, dl.remind == *rm, ACCENT);
+            }
             c.text(d.x + 24, p[10].y + 8, "Colour", Size::Small, true, INK);
             for k in 0..6 {
                 let b = p[10 + k];
@@ -488,9 +620,9 @@ impl CalendarApp {
         let d = match editing {
             Some(i) => {
                 let e = &self.events[i];
-                EventDialog { editing, date: e.date, title: TextField::any(&e.title, 80, false), all_day: e.time.is_none(), hour: e.time.map(|t| t.0).unwrap_or(9), minute: e.time.map(|t| t.1).unwrap_or(0), repeat: e.repeat, color: e.color }
+                EventDialog { editing, date: e.date, title: TextField::any(&e.title, 80, false), all_day: e.time.is_none(), hour: e.time.map(|t| t.0).unwrap_or(9), minute: e.time.map(|t| t.1).unwrap_or(0), repeat: e.repeat, color: e.color, remind: e.remind }
             }
-            None => EventDialog { editing, date, title: TextField::any("", 80, false), all_day: true, hour: 9, minute: 0, repeat: Repeat::Never, color: 0 },
+            None => EventDialog { editing, date, title: TextField::any("", 80, false), all_day: true, hour: 9, minute: 0, repeat: Repeat::Never, color: 0, remind: Remind::OnTime },
         };
         self.dialog = Some(d);
     }
@@ -502,7 +634,7 @@ impl CalendarApp {
             self.dialog = Some(d);
             return CalAction::Redraw;
         }
-        let ev = Event { date: d.date, time: if d.all_day { None } else { Some((d.hour, d.minute)) }, repeat: d.repeat, color: d.color, title };
+        let ev = Event { date: d.date, time: if d.all_day { None } else { Some((d.hour, d.minute)) }, repeat: d.repeat, color: d.color, title, remind: d.remind };
         match d.editing {
             Some(i) if i < self.events.len() => self.events[i] = ev,
             _ => self.events.push(ev),
@@ -546,6 +678,8 @@ impl CalendarApp {
                 d.repeat = Repeat::ALL[k];
             } else if let Some(k) = (0..6).find(|&k| hit(10 + k)) {
                 d.color = k as u8;
+            } else if let Some(k) = (0..5).find(|&k| hit(19 + k)) {
+                d.remind = Remind::ALL[k];
             } else if hit(16) {
                 return self.save_dialog();
             } else if hit(17) && d.editing.is_some() {

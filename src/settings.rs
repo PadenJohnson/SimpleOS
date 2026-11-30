@@ -74,6 +74,10 @@ pub struct Settings {
     /// (percent).
     pub sound_out: u32,
     pub volume: u8,
+    /// Move the clock for daylight saving time (US rules), and whether it shows daylight
+    /// saving time now (None: not known yet, worked out from the date at the next check).
+    pub dst_auto: bool,
+    pub dst_on: Option<bool>,
 }
 
 impl Settings {
@@ -99,6 +103,8 @@ impl Settings {
             dock_all: true,
             sound_out: crate::hda::AUTO,
             volume: 100,
+            dst_auto: true,
+            dst_on: None,
         };
         for i in (0..SIZES.len()).rev() {
             if screen_w >= 2400 && s.size_fits(i, screen_w, screen_h) {
@@ -142,9 +148,11 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "background={}\nsize={}\nclock24={}\nshow_date={}\nmouse={}\ninstall_notice={}\nsaver={}\nsaver_wait={}\nslide_time={}\nshuffle={}\nspelling={}\nresolution={}x{}\nscreens={}\nmain_screen={}\nside={}\nalign={}\ndock_all={}\nsound_out={}\nvolume={}\n",
+            "background={}\nsize={}\nclock24={}\nshow_date={}\nmouse={}\ninstall_notice={}\nsaver={}\nsaver_wait={}\nslide_time={}\nshuffle={}\nspelling={}\nresolution={}x{}\nscreens={}\nmain_screen={}\nside={}\nalign={}\ndock_all={}\nsound_out={}\nvolume={}\ndst={}\ndst_on={}\n",
             self.background, self.size, self.clock24 as u8, self.show_date as u8, self.mouse, self.install_notice as u8, self.saver, self.saver_wait, self.slide_time, self.shuffle as u8, self.spelling, self.resolution.0, self.resolution.1,
-            self.screens, self.main_screen, self.side, self.align, self.dock_all as u8, self.sound_out, self.volume
+            self.screens, self.main_screen, self.side, self.align, self.dock_all as u8, self.sound_out, self.volume,
+            self.dst_auto as u8,
+            match self.dst_on { Some(true) => 1, Some(false) => 0, None => 2 }
         )
     }
 
@@ -178,7 +186,9 @@ impl Settings {
                 "align" if n < ALIGNS_SIDE.len() => s.align = n,
                 "dock_all" if n <= 1 => s.dock_all = n == 1,
                 "sound_out" if n <= u32::MAX as usize => s.sound_out = n as u32,
-                "volume" if (5..=100).contains(&n) => s.volume = n as u8,
+                "volume" if n <= 100 => s.volume = n as u8,
+                "dst" if n <= 1 => s.dst_auto = n == 1,
+                "dst_on" if n <= 1 => s.dst_on = Some(n == 1),
                 _ => {}
             }
         }
