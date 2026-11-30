@@ -167,6 +167,24 @@ A folder in the Applications menu.
 - Big files open as quickly as small ones: the file is read in pieces as needed, with
   Solon's own xz decoder for files made before 2021 and zstd for newer ones.
 
+## CDs and DVDs
+
+- The CD/DVD drive inside the PC (SATA, or IDE on older machines): a disc shows up in Files,
+  Photos' Import, Videos and Music like a USB drive, a second or so after it goes in, and
+  Eject opens the tray. A notice says what the disc is good for.
+- Data discs (ISO 9660 with Joliet's or Rock Ridge's long names), as Windows, Macs and Linux
+  burn them, and .iso images written to a USB stick: open the photos, videos, songs and
+  documents on them, or copy them into Solon storage.
+- DVDs made at home (camcorders, DVD recorders, burning programs): each film plays whole in
+  Videos ("Title 1"), though DVD-Video keeps it in 1 GB pieces. Films sold on DVD are nearly
+  all copy-protected (CSS), and Solon says so rather than play them.
+- Audio CDs: the tracks are songs in Music, named from the disc's CD-Text when it has some.
+  "Copy CD to Music" saves the whole CD into Solon storage (Music/<album>) as FLAC: about
+  half the size of the CD's own sound, with every sample the same, and with titles, artist,
+  album and track numbers. Once copied, the songs are listed once, from your music.
+- Not yet: Blu-ray, discs in the UDF format only (some Windows "like a USB flash drive"
+  discs), writing CDs and DVDs, and CD drives on USB.
+
 ## Sound Editor
 
 A song (any file Music plays) as its waveform: drag across it to choose a part, then Cut, Copy,

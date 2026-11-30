@@ -124,7 +124,7 @@ AHCI looked like a disk to Solon:
   Cfg Sig." near its end) is part of a striped or mirrored volume and is left alone.
 - **ATA / IDE** (class 01:01), `ide.rs`: two channels of up to two devices each, at the old
   fixed ports (0x1F0 / 0x170) or at BARs 0-3 in "native" mode. Disks are identified, CD/DVD
-  drives (ATAPI) skipped, and data moves by bus-master DMA (BAR 4: a one-entry table and a
+  drives (ATAPI) handed to `optical.rs` (see below), and data moves by bus-master DMA (BAR 4: a one-entry table and a
   64 KiB buffer, both below 4 GiB, from a small pool kept aside there because the heap on a
   16 GB machine lies above it) when the first block reads the same as through the data
   port; otherwise through the data port (PIO). 48-bit commands where the disk has them.
@@ -245,3 +245,28 @@ the pointer and screen keep moving while the glass is scanned. The JPEG goes int
 "<date> Scans/Scan hh.mm.ss.jpg". Boot option `testscanner` adds a pretend scanner that answers
 the same requests (busy for two status checks, then a picture); in QEMU the scan comes through
 and is saved. Not yet tried on a real scanner.
+
+## CD and DVD drives (2026-11-30)
+
+`optical.rs`: drives found on SATA ports (signature 0xEB140101: IDENTIFY PACKET DEVICE, then
+SCSI commands in ATAPI packets, the command at 0x40 of the command table, data by DMA through
+the port's 64 KiB buffer) and on IDE channels (PACKET with the data through the data port, as
+many bytes as the drive says each time). TEST UNIT READY every 1.5 s finds discs going in and
+out (a "not ready" is cleared with REQUEST SENSE). For a disc: READ CAPACITY, READ TOC (format
+0: tracks, with the data bit; format 5: CD-Text), READ (12) for data in 64 KiB pieces, READ CD
+for audio (sector type CD-DA, user data only, 27 sectors of 2352 bytes at a time), READ DVD
+STRUCTURE format 1 for CSS, START STOP UNIT to eject. While a disc is in it is one more
+entry in `Usb::drives` (`Media::Disc`), so every app that reads USB drives reads discs.
+
+File systems: `fs/iso.rs` (ISO 9660, Joliet's UCS-2 names, Rock Ridge NM names, files over
+4 GB in several extents, a 512 KiB read-ahead since a disc command is slow) and
+`fs/audiocd.rs` (each track as a WAV file with a LIST/INFO header made on the fly). A
+DVD-Video disc's VTS_nn_1.VOB, _2, ... are laid one after another, so the top folder also
+lists each film as one file spanning them.
+
+Checked in QEMU with ISO images made by `mkimg iso` on its SATA (AHCI) and PIIX IDE CD drives:
+files listed with their long names and read; a two-piece DVD film played whole. QEMU can't
+emulate an audio CD, so `tools/cdtest` checks the audio side with a pretend disc (every sample
+compared, the WAV files checked with ffprobe, CD-Text read) and boot option `testcd` gives a
+pretend drive answering the same commands: Music lists its tracks with their CD-Text names and
+copies them into FLAC files that it then plays. Not yet tried on a real drive.

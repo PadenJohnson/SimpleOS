@@ -59,8 +59,9 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
   (screenshots land in `test-out/`).
 - `--wait-for "solon: desktop ready"`: go on as soon as a line appears in the serial log.
 - `--usb ...`: keyboard, mouse, read-only or writable USB drives, hot-plugging.
-- `--internal nvme:<image>` / `sata:<image>`: internal disks (`mkimg library` makes one with
-  Solon storage on it).
+- `--internal nvme:<image>` / `sata:<image>` / `ide:<image>`: internal disks (`mkimg library`
+  makes one with Solon storage on it); `cd:<file.iso>` / `ide-cd:<file.iso>`: a CD/DVD drive
+  with a disc in it (`mkimg iso` makes one from a folder).
 - `--boot-stick <image>` / `--legacy-bios`: boot from a USB image like a real PC.
 - `--sound`: a sound card whose output is saved to `test-out/sound.wav`.
 - `--usb audio`: a USB sound device whose output is saved to `test-out/usb-sound.wav`.
@@ -76,6 +77,7 @@ Boot options (`--cmdline`):
 |---|---|
 | `testprinter=ipp` (or `urf`, `pcl`, `pclmono`, `pclxl`, `ps`) | A pretend printer whose jobs are captured for checking |
 | `testphone` | A pretend phone with photos, a video and a document |
+| `testcd` | A pretend CD drive with an audio CD in it (three short tracks, with CD-Text) |
 | `secondtest` | The right part of the screen plays a second monitor (for the extended desktop) |
 | `novbe` | Leave QEMU's graphics alone, so resolution changes are scaled as on a real PC |
 | `soundtest` | Play a tone at start |
