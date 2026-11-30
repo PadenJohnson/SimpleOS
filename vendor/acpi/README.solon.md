@@ -32,6 +32,11 @@ each change is marked `Solon:` in the source. They are worth sending upstream.
   a package with more initializers than its declared size (allowed), a `Connect` entry in a
   field list (GPIO and serial-bus connections; skipped), and a block length past the end of
   its enclosing block (cut short).
+- **`Notify`** was dropped. It now goes to a new `Handler::handle_notify` with the device's
+  object (`WrappedObject::id` tells which device): the lid, brightness keys (0x86 / 0x87 on
+  the screen's device) and buttons.
+- **`Return (FIELD)`** handed back the field itself rather than its value (a Toshiba's
+  `_LID`).
 - `#![allow(unstable_name_collisions)]`: newer nightly compilers warn about `bit_field`'s
   `set_bit` on every build.
 

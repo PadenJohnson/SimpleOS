@@ -680,10 +680,10 @@ where
                         }
                     }
                     Opcode::Notify => {
-                        // TODO: support notify handlers (ACPICA without one ignores it too)
+                        // Solon: handed to the handler (which device, and the value).
                         extract_args!(op => [Argument::Object(object), Argument::Object(value)]);
                         let value = value.clone().unwrap_transparent_reference().as_integer()?;
-                        info!("Ignoring Notify of {} with value {}", object, value);
+                        self.handler.handle_notify(&object.clone().unwrap_transparent_reference(), value);
                         context.retire_op(op);
                     }
                     Opcode::FromBCD => self.do_from_bcd(&mut context, op)?,
@@ -1050,6 +1050,8 @@ where
                     Opcode::Return => {
                         extract_args!(op => [Argument::Object(object)]);
                         let object = object.clone().unwrap_transparent_reference();
+                        // Solon: `Return (FIELD)` gives the field's value, not the field.
+                        let object = if let Object::FieldUnit(ref field) = *object { self.do_field_read(field)? } else { object };
 
                         if let Some(last) = context_stack.pop() {
                             context = last;
