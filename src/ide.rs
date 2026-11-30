@@ -436,6 +436,19 @@ impl IdeDisk {
         Ok(())
     }
 
+    /// STANDBY IMMEDIATE (after a flush, so nothing is lost).
+    pub fn standby(&mut self) -> Result<(), u32> {
+        self.flush()?;
+        let ch = self.ch;
+        self.setup(0, 0)?;
+        outb(ch.cmd + 7, 0xE0);
+        ch.settle();
+        if !ch.not_busy(30_000) || ch.status() & (ERR | DF) != 0 {
+            return Err(0x900 | ch.alt() as u32);
+        }
+        Ok(())
+    }
+
     pub fn flush(&mut self) -> Result<(), u32> {
         let ch = self.ch;
         self.setup(0, 0)?;

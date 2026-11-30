@@ -440,6 +440,15 @@ pub struct Desktop {
     installed_disk: Option<usize>,
     confirm: Option<PowerRequest>,
     screen_off: bool,
+    /// Asleep: the screen dark, the backlight off, disks stopped (a key, a click, the lid or
+    /// the power button wakes it). Why it went to sleep, for the log.
+    asleep: bool,
+    /// The lid as last seen (None: no lid).
+    lid_seen: Option<bool>,
+    /// The battery nearly empty: turn off at this time unless the charger comes.
+    low_off_at: Option<u64>,
+    /// The Bluetooth state Settings last showed.
+    bt_shown: Option<crate::bt::Status>,
     files: Files,
     disks: DiskMgr,
     copy: Option<CopyJob>,
@@ -619,6 +628,10 @@ impl Desktop {
             installed_disk: None,
             confirm: None,
             screen_off: false,
+            asleep: false,
+            lid_seen: None,
+            low_off_at: None,
+            bt_shown: None,
             files: Files::new(),
             disks: DiskMgr::new(),
             copy: None,
@@ -824,7 +837,7 @@ impl Desktop {
             let (x, y, w, h) = (top.x - 6, top.y - 6, top.w + 12, 3 * 46 + 8);
             c.shadow(x, y + 4, w, h, 14, 18, 80);
             c.round_rect(x, y, w, h, 14, WIN_BG);
-            for (i, label) in ["Turn off screen", "Restart", "Shut down"].iter().enumerate() {
+            for (i, label) in ["Sleep", "Restart", "Shut down"].iter().enumerate() {
                 let r = self.power_item(i as i32);
                 c.round_rect(r.x, r.y, r.w, r.h, 10, rgb(238, 241, 246));
                 c.text(r.x + 16, r.y + 12, label, Size::Small, true, INK);
@@ -865,10 +878,7 @@ impl Desktop {
         if self.power_menu {
             self.power_menu = false;
             match (0..3).find(|&i| self.power_item(i).contains(x, y)) {
-                Some(0) => {
-                    kprintln!("power: screen off");
-                    self.screen_off = true;
-                }
+                Some(0) => self.sleep("the power menu"),
                 Some(1) => self.confirm = Some(PowerRequest::Restart),
                 Some(2) => self.confirm = Some(PowerRequest::ShutDown),
                 _ => {}
@@ -1220,7 +1230,15 @@ impl Desktop {
 
     /// Periodic work: USB plug/unplug and input, loading the next photo. Returns true to redraw.
     pub fn tick(&mut self, now: u64) -> bool {
-        let mut redraw = self.tick_scan(now);
+        let mut redraw = self.tick_power(now);
+        if self.asleep {
+            // Asleep: only USB (a keyboard may wake it) and the power events.
+            if self.usb.poll() {
+                self.drive_ids = self.usb.drives.iter().map(|d| d.id).chain(self.usb.phones.iter().map(|p| p.id)).collect();
+            }
+            return redraw;
+        }
+        redraw |= self.tick_scan(now);
         crate::hda::poll(now);
         if self.usb.poll() {
             let ids: Vec<u32> = self.usb.drives.iter().map(|d| d.id).chain(self.usb.phones.iter().map(|p| p.id)).collect();
@@ -1339,6 +1357,24 @@ impl Desktop {
             let t = self.storage.read_root_file(&mut self.usb, "Calendar.txt");
             self.calendar.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
             redraw = true;
+        }
+        // Bluetooth: the paired devices' keys, read once and saved when they change.
+        if self.usb.bt_saved.is_none() && self.storage.library.is_some() {
+            let t = self.storage.read_root_file(&mut self.usb, "Bluetooth.txt").and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
+            self.usb.bt_load(&t);
+        }
+        if let Some(t) = self.usb.bt_save.take() {
+            if self.storage.library.is_some() {
+                if let Err(e) = self.storage.write_root_file(&mut self.usb, "Bluetooth.txt", t.as_bytes()) {
+                    kprintln!("bt: couldn't save the paired devices: {:?}", e);
+                }
+            }
+            redraw = true;
+        }
+        let bt_now = crate::bt::STATUS.lock().clone();
+        if bt_now != self.bt_shown {
+            self.bt_shown = bt_now;
+            redraw |= self.is_open(App::Settings);
         }
         // A phone that's ready: offer to continue its newest document here.
         let phone_ids: Vec<u32> = self.usb.phones.iter().map(|p| p.id).collect();
@@ -3419,6 +3455,10 @@ impl Desktop {
                         self.open(App::PhotoFrame);
                         redraw = true;
                     }
+                    SettingsAction::Brightness(p) => {
+                        kprintln!("backlight: {}%", p);
+                        redraw = true;
+                    }
                     SettingsAction::TestSound(key) => {
                         crate::hda::test(key);
                         redraw = true;
@@ -3504,6 +3544,15 @@ impl Desktop {
         let pressed = buttons & 1 != 0 && prev & 1 == 0;
         let released = buttons & 1 == 0 && prev & 1 != 0;
         let mut redraw = false;
+        if self.asleep {
+            // A click wakes it (a mouse that's nudged doesn't).
+            if buttons != 0 && prev == 0 {
+                self.wake("a click");
+                self.pointer = (x, y);
+                return true;
+            }
+            return false;
+        }
 
         let moved = (x, y) != self.pointer;
         self.pointer = (x, y);
@@ -3910,6 +3959,12 @@ impl Desktop {
     /// Scancode set 1. Returns true if the screen needs redrawing.
     pub fn on_key(&mut self, sc: u8) -> bool {
         self.last_input = Self::now();
+        if self.asleep {
+            if sc & 0x80 == 0 && sc != 0xE0 {
+                self.wake("a key");
+            }
+            return true;
+        }
         // A reminder showing: Enter or Esc puts it away.
         if !self.reminders.is_empty() && matches!(sc, 0x1C | 0x01) {
             self.reminders.remove(0);
@@ -4047,6 +4102,127 @@ impl Desktop {
 
     /// A new battery reading: the taskbar shows it; unplugging and plugging in, and a low
     /// battery, get a notice.
+    // ---- sleeping, the lid, the buttons and brightness -----------------------------------------
+
+    /// Go to sleep: what plays stops, the screen goes dark with its backlight off, and the disks
+    /// stop spinning. The processor waits for a key, a click, the lid or the power button.
+    pub fn sleep(&mut self, why: &str) {
+        if self.asleep {
+            return;
+        }
+        kprintln!("power: going to sleep ({})", why);
+        self.music.pause();
+        if self.videos.playing() {
+            self.videos.play_pause();
+        }
+        self.apps_menu = None;
+        self.power_menu = false;
+        self.dock_menu = None;
+        self.desk_menu = None;
+        self.slideshow = None;
+        self.asleep = true;
+        self.screen_off = true;
+        crate::backlight::sleep();
+        self.storage.standby();
+    }
+
+    pub fn wake(&mut self, why: &str) {
+        if !self.asleep {
+            return;
+        }
+        kprintln!("power: awake ({})", why);
+        self.asleep = false;
+        self.screen_off = false;
+        self.last_input = Self::now();
+        crate::backlight::wake();
+    }
+
+    pub fn asleep(&self) -> bool {
+        self.asleep
+    }
+
+    /// The power button: a laptop sleeps (or wakes); a desktop shows the power menu.
+    pub fn on_power_button(&mut self) -> bool {
+        if self.asleep {
+            self.wake("the power button");
+        } else if self.lid_seen.is_some() || self.power.is_some() {
+            self.sleep("the power button");
+        } else {
+            self.screen_off = false;
+            self.power_menu = true;
+        }
+        true
+    }
+
+    /// Brightness up or down a step, with a notice.
+    fn step_brightness(&mut self, up: bool) -> bool {
+        if !crate::backlight::available() {
+            return false;
+        }
+        let now = crate::backlight::get().unwrap_or(50) as i32;
+        let next = (now + if up { 10 } else { -10 }).clamp(5, 100) as u8;
+        crate::backlight::set(next);
+        self.toast = Some((format!("Brightness {}%", next), Self::now() + 2 * HZ));
+        true
+    }
+
+    /// Once a tick: the firmware's keys and buttons, the lid, sleeping when unused, and
+    /// turning off before the battery runs out.
+    fn tick_power(&mut self, now: u64) -> bool {
+        let mut redraw = false;
+        for e in crate::aml::take_events() {
+            redraw |= match e {
+                crate::aml::Event::BrightnessUp => self.step_brightness(true),
+                crate::aml::Event::BrightnessDown => self.step_brightness(false),
+                crate::aml::Event::PowerButton => self.on_power_button(),
+                crate::aml::Event::SleepButton => {
+                    if self.asleep { self.wake("the sleep button") } else { self.sleep("the sleep button") }
+                    true
+                }
+            };
+        }
+        let lid = crate::aml::lid_open();
+        if lid != self.lid_seen {
+            match (self.lid_seen, lid) {
+                (Some(true), Some(false)) if self.settings.lid_sleep => self.sleep("the lid was closed"),
+                (Some(false), Some(true)) => self.wake("the lid was opened"),
+                _ => {}
+            }
+            self.lid_seen = lid;
+            redraw = true;
+        }
+        // Unused for a while (and not showing a video, playing music or a chosen slideshow).
+        let wait = crate::settings::SLEEP_WAIT[self.settings.sleep_wait.min(crate::settings::SLEEP_WAIT.len() - 1)].1 * 60 * HZ;
+        let busy = self.videos.playing() || self.movie.playing() || self.music.is_playing() || self.slideshow.as_ref().is_some_and(|s| s.manual) || self.backup.busy();
+        if !self.asleep && wait > 0 && !busy && now >= self.last_input + wait {
+            self.sleep("unused");
+            redraw = true;
+        }
+        // The battery almost empty: turn off safely in a minute, unless the charger comes.
+        let critical = self.power.as_ref().is_some_and(|p| p.on_battery() && p.percent().is_some_and(|pc| pc <= 3));
+        match (critical, self.low_off_at) {
+            (true, None) => {
+                kprintln!("power: the battery is almost empty: turning off in a minute");
+                self.wake("the battery is almost empty");
+                self.low_off_at = Some(now + 60 * HZ);
+                self.toast = Some((String::from("The battery is almost empty - plug in the charger, or Solon turns off in a minute"), now + 60 * HZ));
+                redraw = true;
+            }
+            (false, Some(_)) => {
+                self.low_off_at = None;
+                self.toast = None;
+                redraw = true;
+            }
+            (true, Some(at)) if now >= at => {
+                kprintln!("power: turning off before the battery runs out");
+                self.low_off_at = None;
+                self.request = Some(PowerRequest::ShutDown);
+            }
+            _ => {}
+        }
+        redraw
+    }
+
     pub fn set_power(&mut self, p: Option<crate::battery::Power>, now: u64) -> bool {
         use crate::battery::status_text;
         let Some(p) = p.filter(|p| p.has_battery()) else {
@@ -4097,6 +4273,12 @@ impl Desktop {
                 let text = if s.volume == 0 { String::from("Sound off") } else { format!("Volume {}%", s.volume) };
                 self.toast = Some((text, now + 2 * HZ));
                 self.apply_settings(s);
+                true
+            }
+            Media::BrightnessUp => self.step_brightness(true),
+            Media::BrightnessDown => self.step_brightness(false),
+            Media::Sleep => {
+                if self.asleep { self.wake("the sleep key") } else { self.sleep("the sleep key") }
                 true
             }
             Media::PlayPause if self.is_open(App::Videos) && self.videos.play_pause() => true,

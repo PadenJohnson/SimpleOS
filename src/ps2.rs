@@ -295,6 +295,7 @@ pub fn on_key_byte(scancode: u8) {
             0x24 => Some(Media::Stop),
             0x19 => Some(Media::Next),
             0x10 => Some(Media::Previous),
+            0x5F => Some(Media::Sleep),
             _ => None,
         };
         if let Some(m) = media {

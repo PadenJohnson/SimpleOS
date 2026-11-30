@@ -35,6 +35,10 @@ pub enum Media {
     Next,
     Previous,
     Stop,
+    /// A laptop's brightness keys, and a Sleep key.
+    BrightnessUp,
+    BrightnessDown,
+    Sleep,
 }
 
 // Usage pages and usages (HID Usage Tables).
@@ -52,6 +56,13 @@ const U_X: u16 = 0x30;
 const U_Y: u16 = 0x31;
 const U_WHEEL: u16 = 0x38;
 const U_HAT: u16 = 0x39;
+/// A precision touchpad's application collection (digitizer page, Touch Pad).
+const TOUCHPAD: u32 = (DIGITIZER as u32) << 16 | 0x05;
+const U_CONFIDENCE: u16 = 0x47;
+const U_CONTACT_ID: u16 = 0x51;
+const U_INPUT_MODE: u16 = 0x52;
+const U_CONTACT_COUNT: u16 = 0x54;
+const U_SCAN_TIME: u16 = 0x56;
 const U_TIP: u16 = 0x42;
 
 #[derive(Clone, Debug)]
@@ -71,10 +82,12 @@ pub struct Field {
     pub app: u32,
 }
 
-/// A parsed report descriptor (input reports only).
+/// A parsed report descriptor: input reports, and feature reports (settings a device keeps,
+/// such as a touchpad's mode).
 #[derive(Clone, Debug, Default)]
 pub struct Descriptor {
     pub fields: Vec<Field>,
+    pub features: Vec<Field>,
     pub uses_ids: bool,
     /// The application collections, in order (page << 16 | usage).
     pub apps: Vec<u32>,
@@ -114,6 +127,7 @@ pub fn parse(d: &[u8]) -> Descriptor {
     let (mut umin, mut umax): (Option<u32>, Option<u32>) = (None, None);
     let mut colls: Vec<u32> = Vec::new(); // application usage of each open collection (0: not one)
     let mut bits: Vec<(u8, usize)> = Vec::new(); // bit position per report ID
+    let mut fbits: Vec<(u8, usize)> = Vec::new(); // the same for feature reports
     let mut i = 0;
     while i < d.len() {
         let prefix = d[i];
@@ -166,7 +180,38 @@ pub fn parse(d: &[u8]) -> Descriptor {
                         }
                         *pos += len;
                     }
-                    0x9 | 0xB => {} // output, feature
+                    0xB => {
+                        // Feature.
+                        let mut list = core::mem::take(&mut usages);
+                        if let (Some(a), Some(z)) = (umin, umax) {
+                            if z >= a && z - a < 1024 {
+                                list.extend(a..=z);
+                            }
+                        }
+                        let pos = match fbits.iter_mut().find(|(id, _)| *id == g.id) {
+                            Some((_, p)) => p,
+                            None => {
+                                fbits.push((g.id, 0));
+                                &mut fbits.last_mut().unwrap().1
+                            }
+                        };
+                        if g.size > 0 && g.size <= 32 && g.count > 0 {
+                            out.features.push(Field {
+                                report_id: g.id,
+                                bit: *pos,
+                                size: g.size,
+                                count: g.count,
+                                usages: list,
+                                min: g.min,
+                                max: g.max_u.min(i32::MAX as u32) as i32,
+                                variable: v & 2 != 0,
+                                relative: false,
+                                app: colls.iter().rev().copied().find(|&a| a != 0).unwrap_or(0),
+                            });
+                        }
+                        *pos += g.size as usize * g.count as usize;
+                    }
+                    0x9 => {} // output
                     0xA => {
                         // Collection: application (1) ones say what the device is.
                         let usage = usages.first().copied().or(umin).unwrap_or(0);
@@ -251,6 +296,28 @@ pub struct Device {
     media: Vec<u16>,
     pad: Vec<u8>,
     buttons: u8,
+    touch: Touch,
+}
+
+/// A touchpad's gesture in progress.
+#[derive(Default)]
+struct Touch {
+    /// The fingers in the last report: (contact ID, x, y).
+    fingers: Vec<(i32, i32, i32)>,
+    /// Milliseconds, counted from the reports' scan times (or 8 ms a report).
+    time: u32,
+    last_scan: Option<i32>,
+    /// The gesture: when the first finger touched, the most fingers, how far they moved
+    /// (logical units), whether the pad was pressed down (a click).
+    since: u32,
+    most: usize,
+    moved: i32,
+    clicked: bool,
+    /// Scrolling left over below one notch, and movement below one pixel.
+    scroll: i32,
+    rest: (i32, i32),
+    /// The pad's own button (bit 0 left, 1 right).
+    button: u8,
 }
 
 /// What a descriptor makes a device, for the log.
@@ -258,6 +325,8 @@ pub fn describe(d: &Descriptor) -> &'static str {
     let has = |u: u16| d.apps.iter().any(|&a| a == (DESKTOP as u32) << 16 | u as u32);
     if has(U_GAMEPAD) || has(U_JOYSTICK) {
         "gamepad"
+    } else if d.apps.iter().any(|&a| a == TOUCHPAD) {
+        "touchpad"
     } else if d.apps.iter().any(|&a| page(a) == DIGITIZER) {
         "touch screen or drawing tablet"
     } else if has(U_KEYBOARD) {
@@ -335,6 +404,13 @@ impl Device {
         let app_of = |f: &Field| f.app;
         let is_pad = |f: &Field| app_of(f) == (DESKTOP as u32) << 16 | U_GAMEPAD as u32 || app_of(f) == (DESKTOP as u32) << 16 | U_JOYSTICK as u32;
 
+        // A precision touchpad's fingers: gestures.
+        if items.iter().any(|(_, _, f)| f.app == TOUCHPAD) {
+            let touch: Vec<(u32, i32, &Field)> = items.iter().filter(|(_, _, f)| f.app == TOUCHPAD).map(|&(u, v, f)| (u, v, f)).collect();
+            self.touchpad(&touch, &mut out);
+            items.retain(|(_, _, f)| f.app != TOUCHPAD);
+        }
+
         // Keyboard keys (modifiers are usages E0-E7, like the rest).
         if items.iter().any(|(u, _, _)| page(*u) == KEYBOARD) {
             let mut now: Vec<u8> = items.iter().filter(|(u, v, _)| page(*u) == KEYBOARD && *v != 0 && id(*u) > 3).map(|(u, _, _)| id(*u) as u8).collect();
@@ -371,6 +447,9 @@ impl Device {
                         0xB5 => Some(Media::Next),
                         0xB6 => Some(Media::Previous),
                         0xB7 => Some(Media::Stop),
+                        0x6F => Some(Media::BrightnessUp),
+                        0x70 => Some(Media::BrightnessDown),
+                        0x32 | 0x34 => Some(Media::Sleep),
                         _ => None,
                     };
                     if let Some(w) = what {
@@ -475,6 +554,152 @@ impl Device {
             self.buttons = buttons;
         }
         out
+    }
+
+    /// A precision touchpad's report: one finger moves the pointer, two scroll, a tap clicks
+    /// (two fingers: a right click), pressing the pad clicks (with two fingers on it: right).
+    fn touchpad(&mut self, items: &[(u32, i32, &Field)], out: &mut Vec<Out>) {
+        let t = &mut self.touch;
+        // The fingers: a new contact starts where one of its fields comes round again.
+        #[derive(Default, Clone, Copy)]
+        struct C {
+            tip: Option<bool>,
+            sure: Option<bool>,
+            id: Option<i32>,
+            x: Option<i32>,
+            y: Option<i32>,
+        }
+        let mut fingers: Vec<(i32, i32, i32)> = Vec::new();
+        let mut cur = C::default();
+        let (mut count, mut scan, mut button) = (None, None, 0u8);
+        let (mut xr, mut yr) = (1000, 1000);
+        let push = |c: &C, fingers: &mut Vec<(i32, i32, i32)>| {
+            if c.tip == Some(true) && c.sure != Some(false) {
+                if let (Some(x), Some(y)) = (c.x, c.y) {
+                    fingers.push((c.id.unwrap_or(0), x, y));
+                }
+            }
+        };
+        for &(u, v, f) in items {
+            let slot = match (page(u), id(u)) {
+                (DIGITIZER, U_TIP) => 0,
+                (DIGITIZER, U_CONFIDENCE) => 1,
+                (DIGITIZER, U_CONTACT_ID) => 2,
+                (DESKTOP, U_X) => 3,
+                (DESKTOP, U_Y) => 4,
+                (DIGITIZER, U_CONTACT_COUNT) => {
+                    count = Some(v);
+                    continue;
+                }
+                (DIGITIZER, U_SCAN_TIME) => {
+                    scan = Some((v, f.max));
+                    continue;
+                }
+                (BUTTON, 1) => {
+                    if v != 0 {
+                        button = 1;
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            let taken = [cur.tip.is_some(), cur.sure.is_some(), cur.id.is_some(), cur.x.is_some(), cur.y.is_some()][slot];
+            if taken {
+                push(&cur, &mut fingers);
+                cur = C::default();
+            }
+            match slot {
+                0 => cur.tip = Some(v != 0),
+                1 => cur.sure = Some(v != 0),
+                2 => cur.id = Some(v),
+                3 => {
+                    xr = (f.max - f.min).max(1);
+                    cur.x = Some(v);
+                }
+                _ => {
+                    yr = (f.max - f.min).max(1);
+                    cur.y = Some(v);
+                }
+            }
+        }
+        push(&cur, &mut fingers);
+        let _ = yr;
+        // A report that only continues the one before (more fingers than fit in one: its
+        // contact count is 0): skip it.
+        if count == Some(0) && !fingers.is_empty() {
+            return;
+        }
+        // Time: scan time counts 100 us and wraps.
+        let dt = match (scan, t.last_scan) {
+            (Some((s, max)), Some(last)) => ((s - last).rem_euclid(max.max(1) + 1) / 10).clamp(1, 200) as u32,
+            _ => 8,
+        };
+        t.last_scan = scan.map(|s| s.0);
+        t.time = t.time.wrapping_add(dt);
+        let n = fingers.len();
+        // Pixels per logical unit: the pad's width is about 1100 pixels of pointer travel.
+        let scale = |d: i32| d * 1100;
+        let mut dx = 0;
+        let mut dy = 0;
+        let mut wheel = 0i32;
+        if n > 0 && t.fingers.is_empty() {
+            t.since = t.time;
+            t.most = n;
+            t.moved = 0;
+            t.clicked = false;
+            t.scroll = 0;
+            t.rest = (0, 0);
+        }
+        t.most = t.most.max(n);
+        // How the matching fingers moved since the last report.
+        let moves: Vec<(i32, i32)> = fingers.iter().filter_map(|(id, x, y)| t.fingers.iter().find(|p| p.0 == *id).map(|p| (x - p.1, y - p.2))).collect();
+        if !moves.is_empty() && n == t.fingers.len() {
+            let (mx, my) = (moves.iter().map(|m| m.0).sum::<i32>() / moves.len() as i32, moves.iter().map(|m| m.1).sum::<i32>() / moves.len() as i32);
+            t.moved += mx.abs() + my.abs();
+            match n {
+                1 => {
+                    // Quicker movements go further (simple acceleration).
+                    let fast = if mx.abs() + my.abs() > xr / 60 { 3 } else { 2 };
+                    let (ax, ay) = (scale(mx) * fast / 2 + t.rest.0, scale(my) * fast / 2 + t.rest.1);
+                    dx = ax / xr;
+                    dy = ay / xr;
+                    t.rest = (ax % xr, ay % xr);
+                }
+                2 => {
+                    // The page follows the fingers: up scrolls down. A notch every 1/15 of the pad.
+                    t.scroll += my;
+                    let notch = (xr / 15).max(1);
+                    while t.scroll <= -notch {
+                        wheel += 1;
+                        t.scroll += notch;
+                    }
+                    while t.scroll >= notch {
+                        wheel -= 1;
+                        t.scroll -= notch;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // The pad pressed down: a right click with two fingers on it.
+        let pressed = if button != 0 { if n >= 2 { 2 } else { 1 } } else { 0 };
+        if pressed != 0 {
+            t.clicked = true;
+        }
+        if dx != 0 || dy != 0 || wheel != 0 || pressed != t.button {
+            out.push(Out::Move { dx, dy, buttons: pressed, wheel: wheel.clamp(-127, 127) as i8 });
+            t.button = pressed;
+        }
+        // All fingers up: a short touch that didn't move is a tap.
+        if n == 0 && !t.fingers.is_empty() {
+            let quick = t.time.wrapping_sub(t.since) < 250;
+            if quick && t.moved < xr / 40 && !t.clicked && t.most <= 2 {
+                let b = if t.most == 2 { 2 } else { 1 };
+                out.push(Out::Move { dx: 0, dy: 0, buttons: b, wheel: 0 });
+                out.push(Out::Move { dx: 0, dy: 0, buttons: 0, wheel: 0 });
+            }
+        }
+        t.fingers = fingers;
     }
 
     /// Key presses and releases for a gamepad's new set of held keys.
@@ -620,5 +845,27 @@ pub fn usage_to_set1(u: u8) -> u8 {
         0x51 => 0x50, // Down
         0x52 => 0x48, // Up
         _ => 0,
+    }
+}
+
+impl Descriptor {
+    /// A touchpad's "input mode" setting (Windows precision touchpads start as a mouse; mode 3
+    /// reports the fingers): the feature report to send, with the mode set to 3.
+    pub fn touchpad_mode_report(&self) -> Option<Vec<u8>> {
+        let f = self.features.iter().find(|f| f.usages.iter().any(|&u| u == (DIGITIZER as u32) << 16 | U_INPUT_MODE as u32))?;
+        let rid = f.report_id;
+        let bits = self.features.iter().filter(|g| g.report_id == rid).map(|g| g.bit + g.size as usize * g.count as usize).max()?;
+        let mut rep = alloc::vec![0u8; bits.div_ceil(8)];
+        for k in 0..f.size as usize {
+            if (3u32 >> k) & 1 != 0 {
+                rep[(f.bit + k) / 8] |= 1 << ((f.bit + k) % 8);
+            }
+        }
+        let mut out = Vec::new();
+        if self.uses_ids {
+            out.push(rid);
+        }
+        out.extend(rep);
+        Some(out)
     }
 }

@@ -85,6 +85,25 @@ struct Hid {
     seen: bool,
 }
 
+/// A Bluetooth adapter (class E0/01/01): commands by control transfer, events on an
+/// interrupt endpoint, data (ACL) on two bulk ones. The protocol is `bt.rs`.
+struct BtAdapter {
+    ctrl: usize,
+    slot: u8,
+    iface: u8,
+    ev_dci: u8,
+    ev_mps: usize,
+    in_dci: u8,
+    out_dci: u8,
+    ev_buf: Dma,
+    in_buf: Dma,
+    out_buf: Dma,
+    cmd_buf: Dma,
+    /// An event arriving in pieces (the endpoint's packets are small).
+    event: Vec<u8>,
+    stack: crate::bt::Stack,
+}
+
 /// Where a device sits in the USB tree.
 #[derive(Clone, Copy)]
 struct Place {
@@ -123,6 +142,11 @@ pub struct Usb {
     pub phones: Vec<Phone>,
     /// USB sound devices (headsets, speakers, headphones).
     audio: Vec<crate::usbaudio::Device>,
+    bt: Vec<BtAdapter>,
+    /// The paired Bluetooth devices, as saved (handed to an adapter when it appears).
+    pub bt_saved: Option<String>,
+    /// Paired devices changed: the desktop saves this.
+    pub bt_save: Option<String>,
     next_id: u32,
     next_hub_poll: u64,
     /// CD/DVD drives inside the PC; the disc in one shows up in `drives` while it's in.
@@ -315,6 +339,9 @@ impl Usb {
             printers: Vec::new(),
             phones: Vec::new(),
             audio: Vec::new(),
+            bt: Vec::new(),
+            bt_saved: None,
+            bt_save: None,
             next_id: 1,
             next_hub_poll: 0,
             optical: crate::optical::take(),
@@ -365,6 +392,7 @@ impl Usb {
             changed |= self.poll_hubs();
         }
         self.poll_hid();
+        self.poll_bt();
         changed |= self.poll_discs(false);
         // Sound to USB devices: keep their packets coming.
         for k in 0..self.audio.len() {
@@ -538,6 +566,19 @@ impl Usb {
         }
         let mut hid_plans = Vec::new();
         let mut msc_plan = None;
+        // Bluetooth: the first interface of class E0/01/01 (the second, for sound, is left).
+        let mut bt_plan = None;
+        if let Some(f) = ifaces.iter().find(|f| f.class == 0xE0 && f.sub == 1 && f.proto == 1) {
+            let ev = f.eps.iter().find(|e| e.0 & 0x80 != 0 && e.1 & 3 == 3).copied();
+            let bi = f.eps.iter().find(|e| e.0 & 0x80 != 0 && e.1 & 3 == 2).copied();
+            let bo = f.eps.iter().find(|e| e.0 & 0x80 == 0 && e.1 & 3 == 2).copied();
+            if let (Some(ev), Some(bi), Some(bo)) = (ev, bi, bo) {
+                eps.push(EpConfig { dci: (ev.0 & 0xF) * 2 + 1, kind: EpType::InterruptIn, max_packet: ev.2, interval: ev.3, max_burst: ev.4 });
+                eps.push(EpConfig { dci: (bi.0 & 0xF) * 2 + 1, kind: EpType::BulkIn, max_packet: bi.2, interval: 0, max_burst: bi.4 });
+                eps.push(EpConfig { dci: (bo.0 & 0xF) * 2, kind: EpType::BulkOut, max_packet: bo.2, interval: 0, max_burst: bo.4 });
+                bt_plan = Some((f.num, (ev.0 & 0xF) * 2 + 1, ev.2 as usize, (bi.0 & 0xF) * 2 + 1, (bo.0 & 0xF) * 2));
+            }
+        }
         // Phones and cameras: PTP (still image class 6/1/1: iPhones, cameras, many Android
         // phones), or Android's MTP as a vendor interface named "MTP".
         let mut phone_plan = None;
@@ -584,8 +625,8 @@ impl Usb {
                 let dci = (addr & 0xF) * 2 + 1;
                 eps.push(EpConfig { dci, kind: EpType::InterruptIn, max_packet: mps, interval, max_burst: burst });
                 hid_plans.push((f.num, dci, mps, HidKind::XInput(Box::default())));
-            } else if f.class == 7 {
-                // printer: handled above
+            } else if f.class == 7 || f.class == 0xE0 {
+                // printer, Bluetooth: handled above
             } else if f.class == 8 && f.sub == 6 && f.proto == 0x50 && msc_plan.is_none() {
                 let ein = f.eps.iter().find(|e| e.0 & 0x80 != 0 && e.1 & 3 == 2);
                 let eout = f.eps.iter().find(|e| e.0 & 0x80 == 0 && e.1 & 3 == 2);
@@ -608,6 +649,32 @@ impl Usb {
             crate::usbaudio::DEVICES.lock().push((d.id, d.name.clone(), d.info_kind()));
             kprintln!("usb:   sound device \"{}\" ready", d.name);
             self.audio.push(d);
+        }
+
+        if let Some((iface, ev_dci, ev_mps, in_dci, out_dci)) = bt_plan {
+            let mut a = BtAdapter {
+                ctrl: ci,
+                slot,
+                iface,
+                ev_dci,
+                ev_mps: ev_mps.clamp(8, 64),
+                in_dci,
+                out_dci,
+                ev_buf: dma_buf(64),
+                in_buf: dma_buf(1024),
+                out_buf: dma_buf(1024),
+                cmd_buf: dma_buf(260),
+                event: Vec::new(),
+                stack: crate::bt::Stack::new(self.bt_saved.as_deref()),
+            };
+            hc.queue(slot, a.ev_dci, a.ev_buf.phys(), a.ev_mps)?;
+            hc.queue(slot, a.in_dci, a.in_buf.phys(), 1024)?;
+            kprintln!("usb:   Bluetooth adapter \"{}\" {:04x}:{:04x}", product, vid, pid);
+            let acts = a.stack.start();
+            let mut adapters = core::mem::take(&mut self.bt);
+            Self::bt_do(hc, &mut a, acts, &mut self.bt_save);
+            adapters.push(a);
+            self.bt = adapters;
         }
 
         for (iface, dci, mps, kind) in hid_plans {
@@ -751,6 +818,7 @@ impl Usb {
         self.devs.retain(|d| !(d.ctrl == ci && gone.contains(&d.slot)));
         self.hubs.retain(|h| !(h.ctrl == ci && gone.contains(&h.slot)));
         self.hids.retain(|h| !(h.ctrl == ci && gone.contains(&h.slot)));
+        self.bt.retain(|b| !(b.ctrl == ci && gone.contains(&b.slot)));
         let printers_before = self.printers.len();
         self.printers.retain(|p| !(p.ctrl == ci && gone.contains(&p.slot)));
         let printer_gone = self.printers.len() != printers_before;
@@ -983,6 +1051,88 @@ impl Usb {
         Some((BootDisk { hc: &mut hcs[*ctrl], ms }, blocks))
     }
 
+    /// The paired Bluetooth devices from Solon storage (Bluetooth.txt).
+    pub fn bt_load(&mut self, saved: &str) {
+        self.bt_saved = Some(String::from(saved));
+        for a in &mut self.bt {
+            a.stack.load(saved);
+        }
+    }
+
+    /// Bluetooth: events and data from each adapter, and what Settings asks for.
+    fn poll_bt(&mut self) {
+        let requests = if self.bt.is_empty() { Vec::new() } else { core::mem::take(&mut *crate::bt::REQUESTS.lock()) };
+        let Usb { hcs, bt, bt_save, .. } = self;
+        for a in bt.iter_mut() {
+            let hc = &mut hcs[a.ctrl];
+            let mut acts = Vec::new();
+            for r in &requests {
+                acts.extend(match *r {
+                    crate::bt::Request::Search => a.stack.search(),
+                    crate::bt::Request::Pair(addr) => a.stack.pair(addr),
+                    crate::bt::Request::Forget(addr) => a.stack.forget(addr),
+                });
+            }
+            // Events, a packet at a time, put back together by their length.
+            while let Some(c) = hc.take_completion(a.slot, a.ev_dci) {
+                if c.code == CC_SUCCESS || c.code == CC_SHORT {
+                    let got = a.ev_mps.saturating_sub(c.residual as usize);
+                    a.event.extend_from_slice(&a.ev_buf.bytes()[..got]);
+                    while a.event.len() >= 2 && a.event.len() >= 2 + a.event[1] as usize {
+                        let n = 2 + a.event[1] as usize;
+                        let e: Vec<u8> = a.event.drain(..n).collect();
+                        acts.extend(a.stack.on_event(&e));
+                    }
+                } else {
+                    a.event.clear();
+                    let _ = hc.recover_endpoint(a.slot, a.ev_dci);
+                }
+                let _ = hc.queue(a.slot, a.ev_dci, a.ev_buf.phys(), a.ev_mps);
+            }
+            while let Some(c) = hc.take_completion(a.slot, a.in_dci) {
+                if c.code == CC_SUCCESS || c.code == CC_SHORT {
+                    let got = 1024usize.saturating_sub(c.residual as usize);
+                    let d = a.in_buf.bytes()[..got].to_vec();
+                    acts.extend(a.stack.on_acl(&d));
+                } else {
+                    let _ = hc.recover_endpoint(a.slot, a.in_dci);
+                }
+                let _ = hc.queue(a.slot, a.in_dci, a.in_buf.phys(), 1024);
+            }
+            Self::bt_do(hc, a, acts, bt_save);
+            *crate::bt::STATUS.lock() = Some(a.stack.status.clone());
+        }
+    }
+
+    fn bt_do(hc: &mut Hc, a: &mut BtAdapter, acts: Vec<crate::bt::Action>, save: &mut Option<String>) {
+        use crate::bt::Action;
+        for act in acts {
+            match act {
+                Action::Command(c) => {
+                    let n = c.len().min(260);
+                    a.cmd_buf.bytes_mut()[..n].copy_from_slice(&c[..n]);
+                    if let Err(e) = hc.control(a.slot, 0x20, 0, 0, a.iface as u16, Some((&a.cmd_buf, n))) {
+                        kprintln!("bt: command {:02x}{:02x} not sent: {:?}", c[1], c[0], e);
+                    }
+                }
+                Action::Acl(d) => {
+                    let n = d.len().min(1024);
+                    a.out_buf.bytes_mut()[..n].copy_from_slice(&d[..n]);
+                    if let Err(e) = hc.bulk(a.slot, a.out_dci, a.out_buf.phys(), n, 1000) {
+                        kprintln!("bt: data not sent: {:?}", e);
+                    }
+                }
+                Action::Keys(k) => {
+                    // Boot keyboard report, as a USB keyboard's.
+                    keyboard_report(&BT_PREV.lock().clone(), &k);
+                    *BT_PREV.lock() = k;
+                }
+                Action::Mouse(b, dx, dy, w) => ps2::inject_mouse(dx, dy, b, w),
+                Action::Save(t) => *save = Some(t),
+            }
+        }
+    }
+
     /// Look for discs going in and coming out (each drive about once a second). True if
     /// that changed the drives.
     fn poll_discs(&mut self, now_too: bool) -> bool {
@@ -1088,6 +1238,9 @@ fn string_descriptor(hc: &mut Hc, slot: u8, index: u8) -> String {
 }
 
 /// Something on USB the apps can browse: a drive's volume or a phone's storage.
+/// The last Bluetooth keyboard report (for presses and releases).
+static BT_PREV: spin::Mutex<[u8; 8]> = spin::Mutex::new([0; 8]);
+
 pub struct UsbSource {
     pub drive: u32,
     pub vol: usize,

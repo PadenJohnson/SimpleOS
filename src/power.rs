@@ -172,6 +172,19 @@ pub fn init(rsdp_phys: u64) -> Option<Acpi> {
         reset,
         s5,
     };
+    // Let the power and sleep buttons report presses (their status bits), as an operating
+    // system does; Solon looks at them from its main loop.
+    let half = a.pm1_evt_len as u16 / 2;
+    for evt in [a.pm1a_evt, a.pm1b_evt] {
+        if evt != 0 && half >= 2 {
+            unsafe {
+                let mut en = Port::<u16>::new(evt + half);
+                let v = en.read();
+                en.write(v | 3 << 8);
+                Port::<u16>::new(evt).write(3 << 8); // clear presses from before
+            }
+        }
+    }
     kprintln!(
         "power: ACPI PM1a {:#x}, S5 {:?}, reset register {}, hardware-reduced {}",
         a.pm1a_cnt,
@@ -283,4 +296,27 @@ unsafe fn quiet_wake_events(a: &Acpi) {
         Port::<u16>::new(evt).write(0x8731); // clear timer, bus master, global lock, buttons, RTC, wake
     }
     kprintln!("power: wake events cleared");
+}
+
+/// Was the power button (bit 0) or the sleep button (bit 1) pressed since last asked? The
+/// chipset sets their bits in the PM1 status register; writing a 1 clears one.
+pub fn buttons(acpi: Option<&Acpi>) -> u8 {
+    let Some(a) = acpi else { return 0 };
+    let mut got = 0;
+    for evt in [a.pm1a_evt, a.pm1b_evt] {
+        if evt == 0 {
+            continue;
+        }
+        let mut st = Port::<u16>::new(evt);
+        let v = unsafe { st.read() };
+        if v == 0xFFFF {
+            continue;
+        }
+        let pressed = v & (3 << 8);
+        if pressed != 0 {
+            unsafe { st.write(pressed) };
+            got |= (pressed >> 8) as u8;
+        }
+    }
+    got
 }

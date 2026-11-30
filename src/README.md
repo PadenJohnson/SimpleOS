@@ -54,6 +54,8 @@ summary of what it does.
 | `music.rs`, `soundedit.rs` | Music (songs, albums, artists and the player) and the Sound Editor |
 | `paint.rs`, `calendar.rs`, `calculator.rs` | Paint, Calendar, Calculator |
 | `books.rs`, `epub.rs`, `html.rs`, `reader.rs` | Books: the shelf and reader, EPUB files, reading HTML, and laying text out in pages |
+| `laptop.rs`, `backlight.rs` | A laptop's lid, buttons, brightness and I2C touch devices from its firmware; the screen's backlight |
+| `i2c.rs`, `i2chid.rs`, `bt.rs` | I2C controllers, touchpads and touch screens on them, and Bluetooth keyboards and mice |
 | `optical.rs`, `cdcopy.rs` | CD and DVD drives (ATAPI on SATA and IDE) and copying audio CDs into Music as FLAC |
 | `wiki.rs`, `zim.rs`, `xz.rs` | The Encyclopedia: offline Wikipedia from Kiwix's ZIM files, and xz decompression |
 | `printers.rs`, `printui.rs`, `print.rs`, `printlang.rs` | The Printers app, the Print dialog, page layout and printer languages |

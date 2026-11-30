@@ -34,6 +34,19 @@ impl InternalDisk {
     pub fn size_bytes(&self) -> u64 {
         self.blocks * self.block_size as u64
     }
+
+    /// Spin down (ATA STANDBY IMMEDIATE); the disk wakes by itself when next used. NVMe
+    /// drives look after their own power.
+    pub fn standby(&mut self) {
+        let r = match &mut self.driver {
+            Driver::Ahci(a) => a.standby(),
+            Driver::Ide(d) => d.standby(),
+            Driver::Nvme(_) => Ok(()),
+        };
+        if r.is_err() {
+            kprintln!("disk: {} didn't go to standby", self.name);
+        }
+    }
 }
 
 impl BlockDev for InternalDisk {

@@ -700,6 +700,22 @@ impl MusicApp {
         }
     }
 
+    pub fn is_playing(&self) -> bool {
+        self.playing.as_ref().is_some_and(|p| !p.paused)
+    }
+
+    /// Pause what's playing (the computer is going to sleep).
+    pub fn pause(&mut self) {
+        if let Some(p) = self.playing.as_mut() {
+            if !p.paused {
+                p.paused = true;
+                if p.sound {
+                    crate::hda::stop(crate::hda::MUSIC);
+                }
+            }
+        }
+    }
+
     fn toggle(&mut self, io: &mut LibIo) {
         let Some(p) = self.playing.as_mut() else {
             // Nothing playing: play the selected song (or the list from the top).

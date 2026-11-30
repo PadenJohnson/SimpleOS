@@ -21,6 +21,11 @@ mod cursor;
 mod ahci;
 mod aml;
 mod battery;
+mod bt;
+mod i2c;
+mod i2chid;
+mod backlight;
+mod laptop;
 mod desktop;
 mod disk;
 mod display;
@@ -395,6 +400,7 @@ extern "C" fn kernel_main() -> ! {
     // Sound card (Intel HD Audio).
     bootscreen::step(&screen, 72, 80, "Getting the sound ready...");
     hda::init(&pci::scan());
+    backlight::init(&pci::scan());
     if EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).is_some_and(|c| c.split_whitespace().any(|w| w == "soundtest")) {
         hda::self_test(&mut || {
             usb.poll();
@@ -543,7 +549,7 @@ extern "C" fn kernel_main() -> ! {
         // without losing a wakeup that arrives in between.
         // While photos are decoding, don't sleep: keep working between input events.
         cpu_irq::disable();
-        if ps2::pending() || desktop.busy() {
+        if ps2::pending() || (desktop.busy() && !desktop.asleep()) {
             cpu_irq::enable();
         } else {
             cpu_irq::enable_and_hlt();
@@ -568,6 +574,21 @@ extern "C" fn kernel_main() -> ! {
 
         redraw |= desktop.tick(now);
         aml::poll(now);
+        // Touchpads and touch screens on I2C: started once the firmware's tables are read,
+        // then asked for reports every tick.
+        if let Some((devs, ctrls)) = aml::take_i2c() {
+            i2chid::start(devs, ctrls);
+        }
+        i2chid::poll();
+        // The power button (on laptops: sleep and wake) and a sleep button.
+        let pressed = power::buttons(acpi.as_ref());
+        if pressed & 1 != 0 {
+            kprintln!("power: the power button was pressed");
+            redraw |= desktop.on_power_button();
+        }
+        if pressed & 2 != 0 {
+            redraw |= desktop.on_media(hid::Media::Sleep);
+        }
         if aml::version() != power_seen {
             power_seen = aml::version();
             redraw |= desktop.set_power(aml::latest(), now);

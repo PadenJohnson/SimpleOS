@@ -309,4 +309,10 @@ impl AhciPort {
     pub fn flush(&mut self) -> Result<(), u32> {
         self.command(ATA_FLUSH_EXT, 0, 0, 0, false)
     }
+
+    /// STANDBY IMMEDIATE (after a flush, so nothing is lost).
+    pub fn standby(&mut self) -> Result<(), u32> {
+        self.flush()?;
+        self.command(0xE0, 0, 0, 0, false)
+    }
 }

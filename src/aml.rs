@@ -1,4 +1,5 @@
-//! Running the firmware's ACPI code (AML), for laptop batteries and the charger.
+//! Running the firmware's ACPI code (AML), for laptop batteries and the charger, the lid,
+//! the screen's brightness and the buttons and keys the firmware reports (`laptop.rs`).
 //!
 //! Every PC's firmware describes its devices in ACPI tables, and for some of them it supplies
 //! small programs in a bytecode called AML: how to ask the battery for its charge, how to tell
@@ -16,6 +17,7 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::panic::PanicInfo;
 use core::ptr::{read_volatile, write_volatile, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
@@ -31,10 +33,13 @@ use spin::Mutex;
 use x86_64::instructions::port::Port;
 
 use crate::battery::{self, Devices, Power};
+use crate::laptop::{self, Laptop};
 use crate::interrupts::{HZ, TICKS};
 
-/// How often the batteries are read.
-const PERIOD: u64 = 5 * HZ;
+/// How often the lid and the firmware's events are looked at.
+const PERIOD: u64 = HZ;
+/// The batteries are read every this many periods.
+const BATTERY_EVERY: u32 = 5;
 /// Read what each battery is (`_BIF`) again every this many readings.
 const INFO_EVERY: u32 = 60;
 /// Give up after this many failed readings in a row.
@@ -199,6 +204,13 @@ impl Handler for Os {
         Ok(())
     }
     fn release(&self, _mutex: Handle) {}
+
+    fn handle_notify(&self, object: &acpi::aml::object::WrappedObject, value: u64) {
+        let mut n = NOTIFIES.lock();
+        if n.len() < 64 {
+            n.push((object.id(), value));
+        }
+    }
 }
 
 // ---- the embedded controller --------------------------------------------------------------
@@ -412,7 +424,45 @@ struct Machine {
     last: Option<Power>,
     reads: u32,
     errors: u32,
+    laptop: Laptop,
+    /// The brightness levels of the screen (`_BCL`), lowest first.
+    levels: Vec<u8>,
+    /// Which object is which device, to tell notifications apart.
+    ids: Vec<(usize, Dev)>,
+    lid_errors: u32,
 }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Dev {
+    Lid,
+    Backlight,
+    PowerButton,
+    SleepButton,
+}
+
+/// What the firmware reported, for the desktop.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Event {
+    BrightnessUp,
+    BrightnessDown,
+    PowerButton,
+    SleepButton,
+}
+
+/// Notifications from the firmware's code: (device object, value).
+static NOTIFIES: Mutex<alloc::vec::Vec<(usize, u64)>> = Mutex::new(alloc::vec::Vec::new());
+static EVENTS: Mutex<alloc::vec::Vec<Event>> = Mutex::new(alloc::vec::Vec::new());
+/// The lid: 0 unknown, 1 open, 2 closed.
+static LID: AtomicU32 = AtomicU32::new(0);
+/// The screen's brightness by the firmware (per cent; 255 unknown) and a wanted one (255 none).
+static BRIGHTNESS: AtomicU32 = AtomicU32::new(255);
+static WANT_BRIGHTNESS: AtomicU32 = AtomicU32::new(255);
+static HAS_BACKLIGHT: AtomicBool = AtomicBool::new(false);
+/// The embedded controller's ports, for noticing its events quickly (0: none).
+static EC_PORTS: AtomicU32 = AtomicU32::new(0);
+/// Touchpads and touch screens on I2C, and their controllers (from the firmware's tables).
+static I2C: Mutex<Option<(Vec<laptop::I2cHid>, Vec<laptop::I2cController>)>> = Mutex::new(None);
+static CYCLES: AtomicU32 = AtomicU32::new(0);
 
 static MACHINE: Mutex<Option<Machine>> = Mutex::new(None);
 /// The latest reading, and a number that changes with it.
@@ -492,6 +542,9 @@ fn first_reading() {
                 kprintln!("battery: {}", battery::describe(p));
                 publish(p.clone());
             }
+            if m.devices.batteries.is_empty() {
+                kprintln!("battery: none (the firmware describes no battery)");
+            }
             *MACHINE.lock() = Some(m);
             READY.store(true, SeqCst);
         }
@@ -518,7 +571,7 @@ fn aml_of(t: &acpi::AmlTable) -> &'static [u8] {
 fn init(rsdp: u64) -> Result<Option<Machine>, String> {
     let tables = unsafe { AcpiTables::from_rsdp(Os, rsdp as usize) }.map_err(|e| format!("tables: {:?}", e))?;
     let dsdt = tables.dsdt().map_err(|e| format!("no DSDT: {:?}", e))?;
-    if !core::iter::once(dsdt).chain(tables.ssdts()).any(|t| battery::mentions_battery(aml_of(&t))) {
+    if !core::iter::once(dsdt).chain(tables.ssdts()).any(|t| battery::mentions_battery(aml_of(&t)) || mentions_lid(aml_of(&t))) {
         return Ok(None);
     }
     let fadt = tables.find_table::<Fadt>().ok_or("no FADT")?;
@@ -534,7 +587,8 @@ fn init(rsdp: u64) -> Result<Option<Machine>, String> {
     // As Linux does without an ECDT: devices first, then the EC's address space, then `_REG`.
     interp.initialize_namespace();
     let devices = battery::find(&interp);
-    if devices.batteries.is_empty() {
+    let laptop = laptop::find(&interp);
+    if devices.batteries.is_empty() && laptop.lids.is_empty() {
         return Ok(None);
     }
     if let Some((_, data, cmd)) = devices.ec {
@@ -543,8 +597,37 @@ fn init(rsdp: u64) -> Result<Option<Machine>, String> {
             kprintln!("acpi: the EC's _REG failed: {:?}", e);
         }
     }
-    let last = battery::read(&interp, &devices, None, true).map_err(|e| format!("first reading: {:?}", e))?;
-    Ok(Some(Machine { interp, devices, last: Some(last), reads: 1, errors: 0 }))
+    let last = if devices.batteries.is_empty() { None } else { Some(battery::read(&interp, &devices, None, true).map_err(|e| format!("first reading: {:?}", e))?) };
+    kprintln!("laptop: {}", laptop::describe(&laptop));
+    let mut ids = alloc::vec::Vec::new();
+    let mut id_of = |p: &acpi::aml::namespace::AmlName, d: Dev| {
+        if let Ok(o) = interp.namespace.lock().get(p.clone()) {
+            ids.push((o.id(), d));
+        }
+    };
+    laptop.lids.iter().for_each(|p| id_of(p, Dev::Lid));
+    laptop.backlights.iter().for_each(|p| id_of(p, Dev::Backlight));
+    laptop.power_buttons.iter().for_each(|p| id_of(p, Dev::PowerButton));
+    laptop.sleep_buttons.iter().for_each(|p| id_of(p, Dev::SleepButton));
+    let mut levels = alloc::vec::Vec::new();
+    if let Some(b) = laptop.backlights.first() {
+        levels = laptop::levels(&interp, b).unwrap_or_default();
+        if levels.len() >= 2 {
+            laptop::take_brightness(&interp, b);
+            HAS_BACKLIGHT.store(true, SeqCst);
+            if let Ok(Some(v)) = laptop::current_level(&interp, b) {
+                BRIGHTNESS.store(v as u32, SeqCst);
+            }
+            kprintln!("laptop: brightness levels {:?}, now {:?}", levels, BRIGHTNESS.load(SeqCst));
+        }
+    }
+    if let Some((_, data, cmd)) = devices.ec {
+        EC_PORTS.store((data as u32) << 16 | cmd as u32, SeqCst);
+    }
+    *I2C.lock() = Some((laptop.i2c_hid.clone(), laptop.controllers.clone()));
+    let mut m = Machine { interp, devices, last, reads: 1, errors: 0, laptop, levels, ids, lid_errors: 0 };
+    read_lid(&mut m);
+    Ok(Some(m))
 }
 
 fn publish(p: Power) {
@@ -562,7 +645,14 @@ fn publish(p: Power) {
 
 /// Call often (the main loop): starts a reading every few seconds.
 pub fn poll(now: u64) {
-    if STOPPED.load(SeqCst) || RSDP.load(SeqCst) == 0 || BUSY.load(SeqCst) || now < NEXT.load(SeqCst) {
+    if STOPPED.load(SeqCst) || RSDP.load(SeqCst) == 0 || BUSY.load(SeqCst) {
+        return;
+    }
+    // The embedded controller has an event (a key, the lid), or a brightness was asked for:
+    // go now rather than at the next second.
+    let ec = EC_PORTS.load(SeqCst);
+    let urgent = READY.load(SeqCst) && (WANT_BRIGHTNESS.load(SeqCst) != 255 || (ec != 0 && unsafe { Port::<u8>::new(ec as u16).read() } & EC_SCI_EVT != 0));
+    if now < NEXT.load(SeqCst) && !urgent {
         return;
     }
     NEXT.store(now + PERIOD, SeqCst);
@@ -590,6 +680,10 @@ fn next_reading() {
     let r = guard::run(|| {
         let mut g = MACHINE.lock();
         let m = g.as_mut()?;
+        laptop_work(m);
+        if m.devices.batteries.is_empty() || CYCLES.fetch_add(1, SeqCst) % BATTERY_EVERY != 0 {
+            return Some(Err((AmlError::HostError(String::new()), u32::MAX)));
+        }
         m.reads += 1;
         let refresh = m.reads % INFO_EVERY == 0;
         Some(match battery::read(&m.interp, &m.devices, m.last.as_ref(), refresh) {
@@ -606,6 +700,7 @@ fn next_reading() {
     });
     match r {
         Some(Some(Ok(p))) => publish(p),
+        Some(Some(Err((_, u32::MAX)))) => {} // not the batteries' turn
         Some(Some(Err((e, n)))) => {
             kprintln!("battery: reading failed: {:?}", e);
             if n >= MAX_ERRORS {
@@ -627,4 +722,136 @@ pub fn version() -> u64 {
 /// The latest reading (None: no battery, or not read yet).
 pub fn latest() -> Option<Power> {
     LATEST.lock().clone()
+}
+
+// ---- the lid, brightness, buttons and keys ----------------------------------------------------
+
+const EC_SCI_EVT: u8 = 0x20;
+
+/// Whether ACPI tables have a lid (PNP0C0D, packed or as text).
+fn mentions_lid(aml: &[u8]) -> bool {
+    aml.windows(4).any(|w| w == [0x41, 0xD0, 0x0C, 0x0D]) || aml.windows(7).any(|w| w == b"PNP0C0D")
+}
+
+fn read_lid(m: &mut Machine) {
+    let Some(lid) = m.laptop.lids.first() else { return };
+    if m.lid_errors >= 5 {
+        return;
+    }
+    match laptop::lid_open(&m.interp, lid) {
+        Ok(Some(open)) => {
+            let v = if open { 1 } else { 2 };
+            if LID.swap(v, SeqCst) != v {
+                kprintln!("laptop: the lid is {}", if open { "open" } else { "closed" });
+            }
+        }
+        Ok(None) => {}
+        Err(e) => {
+            m.lid_errors += 1;
+            kprintln!("laptop: the lid can't be read: {:?}", e);
+        }
+    }
+}
+
+/// One round: the embedded controller's events, notifications, the lid, a wanted brightness.
+fn laptop_work(m: &mut Machine) {
+    // Events the embedded controller has queued (each runs the firmware's _Qxx for it).
+    if let Some((ec, data, cmd)) = m.devices.ec.clone() {
+        let port = Ec { data, cmd };
+        for _ in 0..8 {
+            if port.status() & EC_SCI_EVT == 0 {
+                break;
+            }
+            if port.status() & EC_OBF != 0 {
+                unsafe { Port::<u8>::new(data).read() };
+            }
+            let q = (|| -> Result<u8, AmlError> {
+                port.send(cmd, 0x84)?;
+                port.wait(|s| s & EC_OBF != 0)?;
+                Ok(unsafe { Port::<u8>::new(data).read() })
+            })();
+            match q {
+                Ok(0) | Err(_) => break,
+                Ok(q) => {
+                    let name = format!("_Q{:02X}", q);
+                    if let Err(e) = battery::eval(&m.interp, &ec, &name, alloc::vec![]) {
+                        kprintln!("laptop: {} failed: {:?}", name, e);
+                    }
+                }
+            }
+        }
+    }
+    // What the firmware's code announced.
+    let notes = core::mem::take(&mut *NOTIFIES.lock());
+    let mut lid_changed = false;
+    for (id, value) in notes {
+        let dev = m.ids.iter().find(|(i, _)| *i == id).map(|(_, d)| *d);
+        let ev = match (dev, value) {
+            (Some(Dev::Backlight), 0x86) => Some(Event::BrightnessUp),
+            (Some(Dev::Backlight), 0x87) => Some(Event::BrightnessDown),
+            (Some(Dev::PowerButton), 0x80) => Some(Event::PowerButton),
+            (Some(Dev::SleepButton), 0x80) => Some(Event::SleepButton),
+            (Some(Dev::Lid), _) => {
+                lid_changed = true;
+                None
+            }
+            _ => None,
+        };
+        if let Some(e) = ev {
+            kprintln!("laptop: {:?}", e);
+            EVENTS.lock().push(e);
+        }
+    }
+    let _ = lid_changed;
+    read_lid(m);
+    // A brightness the desktop asked for.
+    let want = WANT_BRIGHTNESS.swap(255, SeqCst);
+    if want != 255 {
+        if let (Some(b), Some(level)) = (m.laptop.backlights.first(), laptop::nearest(&m.levels, want as u8)) {
+            match laptop::set_level(&m.interp, b, level) {
+                Ok(()) => BRIGHTNESS.store(level as u32, SeqCst),
+                Err(e) => kprintln!("laptop: brightness {}% failed: {:?}", level, e),
+            }
+        }
+    }
+}
+
+/// Is the lid open? None if there's no lid (or it can't be read).
+pub fn lid_open() -> Option<bool> {
+    match LID.load(SeqCst) {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}
+
+/// The firmware can change the screen's brightness.
+pub fn has_backlight() -> bool {
+    HAS_BACKLIGHT.load(SeqCst)
+}
+
+/// The brightness the firmware last reported or was given (per cent).
+pub fn brightness() -> Option<u8> {
+    let v = BRIGHTNESS.load(SeqCst);
+    (v <= 100).then_some(v as u8)
+}
+
+/// Ask the firmware for a brightness (per cent; it picks its nearest level, soon).
+pub fn set_brightness(percent: u8) {
+    WANT_BRIGHTNESS.store(percent.min(100) as u32, SeqCst);
+}
+
+/// The lowest level the firmware has (for sleeping).
+pub fn lowest_level() -> Option<u8> {
+    MACHINE.try_lock().and_then(|g| g.as_ref().and_then(|m| m.levels.first().copied()))
+}
+
+/// Keys and buttons the firmware reported since last asked.
+pub fn take_events() -> alloc::vec::Vec<Event> {
+    core::mem::take(&mut *EVENTS.lock())
+}
+
+/// The I2C touch devices the firmware describes, once (None until the tables are read).
+pub fn take_i2c() -> Option<(Vec<laptop::I2cHid>, Vec<laptop::I2cController>)> {
+    I2C.lock().take()
 }

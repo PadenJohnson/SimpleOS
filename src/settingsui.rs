@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::gfx::{mix, rgb, text_width, Canvas, Rect, Size};
-use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES};
+use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS};
 use crate::wallpaper::{CUSTOM, FIRST_PHOTO, PHOTOS};
 
 const INK: u32 = rgb(32, 36, 44);
@@ -36,6 +36,8 @@ pub enum SettingsAction {
     Screensaver,
     /// Play the test sound through this output.
     TestSound(u32),
+    /// The screen's brightness was set (per cent).
+    Brightness(u8),
 }
 
 /// The sections in the sidebar.
@@ -46,13 +48,14 @@ pub enum Page {
     Display,
     Sound,
     Mouse,
+    Bluetooth,
     Spelling,
     ThisPc,
     About,
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [Page::Appearance, Page::DateTime, Page::Display, Page::Sound, Page::Mouse, Page::Spelling, Page::ThisPc, Page::About];
+    pub const ALL: [Page; 9] = [Page::Appearance, Page::DateTime, Page::Display, Page::Sound, Page::Mouse, Page::Bluetooth, Page::Spelling, Page::ThisPc, Page::About];
     pub fn name(self) -> &'static str {
         match self {
             Page::Appearance => "Appearance",
@@ -60,6 +63,7 @@ impl Page {
             Page::Display => "Display",
             Page::Sound => "Sound",
             Page::Mouse => "Mouse",
+            Page::Bluetooth => "Bluetooth",
             Page::Spelling => "Spelling",
             Page::ThisPc => "This PC",
             Page::About => "About",
@@ -72,6 +76,7 @@ impl Page {
             Page::Display => "Screens, resolution",
             Page::Sound => "Speakers, headphones",
             Page::Mouse => "Pointer speed",
+            Page::Bluetooth => "Keyboards, mice",
             Page::Spelling => "Language, your words",
             Page::ThisPc if crate::aml::latest().is_some_and(|p| p.has_battery()) => "Battery, CPU, memory",
             Page::ThisPc => "CPU, memory, sensors",
@@ -89,6 +94,7 @@ enum Drop {
     Saver,
     SaverWait,
     SlideTime,
+    SleepWait,
 }
 
 /// What a click on an item does.
@@ -124,6 +130,12 @@ enum Act {
     Volume(u8),
     /// Show the outputs with nothing connected too (or not).
     AllOutputs,
+    Brightness(u8),
+    LidSleep(bool),
+    /// Bluetooth: look for devices, pair with one, forget one.
+    BtSearch,
+    BtPair([u8; 6]),
+    BtForget([u8; 6]),
 }
 
 /// One thing on a page.
@@ -353,6 +365,7 @@ impl SettingsApp {
                 ui.end_card();
             }
             Page::Spelling => self.spelling(&mut ui, s),
+            Page::Bluetooth => self.bluetooth(&mut ui),
             Page::ThisPc => self.this_pc(&mut ui),
             Page::About => {
                 ui.card("Solon");
@@ -460,6 +473,48 @@ impl SettingsApp {
         let row = ui.row("How loud", "For everything Solon plays", ROW + 8);
         let opts: Vec<(&str, bool, bool, Act)> = VOLUMES.iter().map(|&(l, v)| (l, s.volume == v, true, Act::Volume(v))).collect();
         ui.seg(row, &opts);
+        ui.end_card();
+    }
+
+    fn bluetooth(&self, ui: &mut Ui) {
+        let st = crate::bt::STATUS.lock().clone();
+        ui.card("Bluetooth");
+        let Some(st) = st else {
+            ui.row("No Bluetooth adapter found", "Most laptops have one inside; a USB Bluetooth dongle works too", ROW + 8);
+            ui.end_card();
+            return;
+        };
+        let adapter = if st.adapter.is_empty() { String::from("Bluetooth adapter") } else { format!("{} Bluetooth adapter", st.adapter) };
+        match &st.problem {
+            Some(p) => ui.stacked(&adapter, "Not working", p),
+            None if st.ready => ui.info(&adapter, "On: your devices can connect"),
+            None => ui.info(&adapter, "Starting..."),
+        }
+        if let Some(m) = &st.message {
+            ui.row(m, "", ROW);
+        }
+        ui.end_card();
+        if !st.known.is_empty() {
+            ui.card("Your devices");
+            for (addr, name, connected) in &st.known {
+                let help = if *connected { "Connected" } else { "Not connected: switch it on, or press a key, to reconnect" };
+                let row = ui.row(name, help, ROW + 8);
+                ui.button(Rect::new(row.x + row.w - 120, row.y + (row.h - 38) / 2, 120, 38), "Remove", false, Act::BtForget(*addr));
+            }
+            ui.end_card();
+        }
+        ui.card("Add a keyboard or mouse");
+        let row = ui.row("Put it in pairing mode, then search", "Usually by holding its Bluetooth or Connect button until a light blinks", ROW + 8);
+        let label = if st.searching { "Searching..." } else { "Search" };
+        ui.button(Rect::new(row.x + row.w - 150, row.y + (row.h - 38) / 2, 150, 38), label, !st.searching, if st.ready && !st.searching { Act::BtSearch } else { Act::None });
+        for f in st.found.iter().filter(|f| !st.known.iter().any(|k| k.0 == f.addr)) {
+            let row = ui.row(&f.name, crate::bt::kind(f.class), ROW + 8);
+            let busy = st.pairing.is_some_and(|p| p.0 == f.addr);
+            ui.button(Rect::new(row.x + row.w - 120, row.y + (row.h - 38) / 2, 120, 38), if busy { "Pairing..." } else { "Pair" }, !busy, if busy { Act::None } else { Act::BtPair(f.addr) });
+        }
+        ui.end_card();
+        ui.card("Not yet");
+        ui.row("Bluetooth Low Energy devices", "Many newer mice and keyboards use only this kind; sound devices aren't supported yet either", ROW + 8);
         ui.end_card();
     }
 
@@ -672,6 +727,14 @@ impl SettingsApp {
             label += " (best)";
         }
         ui.drop_right(row, 210, &label, if modes.len() > 1 { Act::Open(Drop::Resolution) } else { Act::None });
+        // A laptop's screen: how bright (the brightness keys change it too).
+        if crate::backlight::available() {
+            let now = crate::backlight::get().unwrap_or(100);
+            let row = ui.row("Brightness", "The brightness keys change it too", ROW + 8);
+            let near = BRIGHTNESS.iter().min_by_key(|(_, v)| (*v as i32 - now as i32).abs()).map(|(_, v)| *v).unwrap_or(100);
+            let opts: Vec<(&str, bool, bool, Act)> = BRIGHTNESS.iter().map(|&(l, v)| (l, v == near, true, Act::Brightness(v))).collect();
+            ui.seg(row, &opts);
+        }
         // Graphics and monitors: the value has a line of its own (it can be long).
         let mut graphics = crate::gpu::main_name().unwrap_or_else(|| String::from("Unknown"));
         if let Some(r) = crate::nvidia::REPORT.lock().as_ref() {
@@ -730,6 +793,12 @@ impl SettingsApp {
         ui.drop_right(row, 210, SAVERS[s.saver.min(SAVERS.len() - 1)], Act::Open(Drop::Saver));
         let row = ui.row("Start after", "", ROW);
         ui.drop_right(row, 210, SAVER_WAIT[s.saver_wait.min(SAVER_WAIT.len() - 1)].0, Act::Open(Drop::SaverWait));
+        let row = ui.row("Sleep after", "Screen and disks off; a key, a click or opening the lid wakes it", ROW + 8);
+        ui.drop_right(row, 210, SLEEP_WAIT[s.sleep_wait.min(SLEEP_WAIT.len() - 1)].0, Act::Open(Drop::SleepWait));
+        if crate::aml::lid_open().is_some() {
+            let row = ui.row("Closing the lid", "", ROW + 8);
+            ui.seg(row, &[("Sleeps", s.lid_sleep, true, Act::LidSleep(true)), ("Does nothing", !s.lid_sleep, true, Act::LidSleep(false))]);
+        }
         let row = ui.row("Each photo for", "In the photo screensaver and Photo Frame", ROW + 8);
         ui.drop_right(row, 210, SLIDE_TIME[s.slide_time.min(SLIDE_TIME.len() - 1)].0, Act::Open(Drop::SlideTime));
         let row = ui.row("More", "Which photos, in what order", ROW + 8);
@@ -836,6 +905,7 @@ impl SettingsApp {
             }
             Drop::Saver => (SAVERS.iter().map(|x| String::from(*x)).collect(), 1, Some(s.saver)),
             Drop::SaverWait => (SAVER_WAIT.iter().map(|x| String::from(x.0)).collect(), 1, Some(s.saver_wait)),
+            Drop::SleepWait => (SLEEP_WAIT.iter().map(|x| String::from(x.0)).collect(), 1, Some(s.sleep_wait)),
             Drop::SlideTime => (SLIDE_TIME.iter().map(|x| String::from(x.0)).collect(), 1, Some(s.slide_time)),
         }
     }
@@ -890,6 +960,7 @@ impl SettingsApp {
             }
             Drop::Saver => n.saver = i,
             Drop::SaverWait => n.saver_wait = i,
+            Drop::SleepWait => n.sleep_wait = i,
             Drop::SlideTime => n.slide_time = i,
         }
         if n != *s {
@@ -1183,6 +1254,23 @@ impl SettingsApp {
             }
             Act::TestSound(k) => return SettingsAction::TestSound(k),
             Act::Volume(v) => n.volume = v,
+            Act::LidSleep(v) => n.lid_sleep = v,
+            Act::BtSearch => {
+                crate::bt::request(crate::bt::Request::Search);
+                return SettingsAction::Redraw;
+            }
+            Act::BtPair(a) => {
+                crate::bt::request(crate::bt::Request::Pair(a));
+                return SettingsAction::Redraw;
+            }
+            Act::BtForget(a) => {
+                crate::bt::request(crate::bt::Request::Forget(a));
+                return SettingsAction::Redraw;
+            }
+            Act::Brightness(p) => {
+                crate::backlight::set(p);
+                return SettingsAction::Brightness(p);
+            }
             Act::Screens(i) => n.screens = i,
             Act::MainScreen(i) => n.main_screen = i,
             Act::Where(i) => n.side = i,

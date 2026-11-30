@@ -829,6 +829,13 @@ impl Storage {
     }
 
     /// Raw access to internal disk `i` (only the installer, after the user confirmed erasing it).
+    /// Going to sleep: hard disks stop spinning (they start again when next read).
+    pub fn standby(&mut self) {
+        for d in &mut self.disks {
+            d.standby();
+        }
+    }
+
     pub fn with_disk<R>(&mut self, i: usize, f: impl FnOnce(&mut dyn BlockDev) -> R) -> Option<R> {
         self.disks.get_mut(i).map(|d| f(d))
     }

@@ -26,6 +26,10 @@ pub const SAVERS: [&str; 3] = ["Show photos", "Show the clock", "Do nothing"];
 pub const VOLUMES: [(&str, u8); 4] = [("Quiet", 25), ("Medium", 50), ("Loud", 75), ("Full", 100)];
 /// Minutes without use before it starts.
 pub const SAVER_WAIT: [(&str, u64); 6] = [("1 minute", 1), ("5 minutes", 5), ("10 minutes", 10), ("15 minutes", 15), ("30 minutes", 30), ("1 hour", 60)];
+/// Minutes without use before the computer sleeps (0: never).
+pub const SLEEP_WAIT: [(&str, u64); 6] = [("Never", 0), ("10 minutes", 10), ("15 minutes", 15), ("30 minutes", 30), ("1 hour", 60), ("2 hours", 120)];
+/// Brightness steps in Settings > Display (per cent).
+pub const BRIGHTNESS: [(&str, u8); 5] = [("20%", 20), ("40%", 40), ("60%", 60), ("80%", 80), ("100%", 100)];
 /// Seconds each photo stays on screen.
 pub const SLIDE_TIME: [(&str, u64); 5] = [("5 seconds", 5), ("10 seconds", 10), ("20 seconds", 20), ("30 seconds", 30), ("1 minute", 60)];
 
@@ -78,6 +82,9 @@ pub struct Settings {
     /// saving time now (None: not known yet, worked out from the date at the next check).
     pub dst_auto: bool,
     pub dst_on: Option<bool>,
+    /// Sleep after this long unused (index into SLEEP_WAIT), and when a laptop's lid closes.
+    pub sleep_wait: usize,
+    pub lid_sleep: bool,
 }
 
 impl Settings {
@@ -105,6 +112,8 @@ impl Settings {
             volume: 100,
             dst_auto: true,
             dst_on: None,
+            sleep_wait: 3,
+            lid_sleep: true,
         };
         for i in (0..SIZES.len()).rev() {
             if screen_w >= 2400 && s.size_fits(i, screen_w, screen_h) {
@@ -148,11 +157,13 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "background={}\nsize={}\nclock24={}\nshow_date={}\nmouse={}\ninstall_notice={}\nsaver={}\nsaver_wait={}\nslide_time={}\nshuffle={}\nspelling={}\nresolution={}x{}\nscreens={}\nmain_screen={}\nside={}\nalign={}\ndock_all={}\nsound_out={}\nvolume={}\ndst={}\ndst_on={}\n",
+            "background={}\nsize={}\nclock24={}\nshow_date={}\nmouse={}\ninstall_notice={}\nsaver={}\nsaver_wait={}\nslide_time={}\nshuffle={}\nspelling={}\nresolution={}x{}\nscreens={}\nmain_screen={}\nside={}\nalign={}\ndock_all={}\nsound_out={}\nvolume={}\ndst={}\ndst_on={}\nsleep_wait={}\nlid_sleep={}\n",
             self.background, self.size, self.clock24 as u8, self.show_date as u8, self.mouse, self.install_notice as u8, self.saver, self.saver_wait, self.slide_time, self.shuffle as u8, self.spelling, self.resolution.0, self.resolution.1,
             self.screens, self.main_screen, self.side, self.align, self.dock_all as u8, self.sound_out, self.volume,
             self.dst_auto as u8,
-            match self.dst_on { Some(true) => 1, Some(false) => 0, None => 2 }
+            match self.dst_on { Some(true) => 1, Some(false) => 0, None => 2 },
+            self.sleep_wait,
+            self.lid_sleep as u8
         )
     }
 
@@ -189,6 +200,8 @@ impl Settings {
                 "volume" if n <= 100 => s.volume = n as u8,
                 "dst" if n <= 1 => s.dst_auto = n == 1,
                 "dst_on" if n <= 1 => s.dst_on = Some(n == 1),
+                "sleep_wait" if n < SLEEP_WAIT.len() => s.sleep_wait = n,
+                "lid_sleep" if n <= 1 => s.lid_sleep = n == 1,
                 _ => {}
             }
         }
