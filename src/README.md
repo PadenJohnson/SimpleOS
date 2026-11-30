@@ -53,6 +53,7 @@ summary of what it does.
 | `videos.rs`, `movie.rs`, `movieui.rs` | Videos and the Video Editor |
 | `music.rs`, `soundedit.rs` | Music (songs, albums, artists and the player) and the Sound Editor |
 | `paint.rs`, `calendar.rs`, `calculator.rs` | Paint, Calendar, Calculator |
+| `books.rs`, `epub.rs`, `html.rs`, `reader.rs` | Books: the shelf and reader, EPUB files, reading HTML, and laying text out in pages |
 | `printers.rs`, `printui.rs`, `print.rs`, `printlang.rs` | The Printers app, the Print dialog, page layout and printer languages |
 | `games/` | Neon Grill Pinball, Starbase Breach, Solitaire, FreeCell, Mines and Sudoku |
 

@@ -23,6 +23,7 @@ use crate::documents::{DocSrc, DocsAction, DocsApp};
 use crate::movieui::{MovieAction, MovieApp};
 use crate::videos::{VideosAction, VideosApp};
 use crate::music::{MusicAction, MusicApp};
+use crate::books::{BooksAction, BooksApp};
 use crate::soundedit::{EditAction, SoundEditor};
 use crate::usb::Usb;
 
@@ -53,6 +54,7 @@ pub enum App {
     Calculator,
     Calendar,
     Paint,
+    Books,
 }
 
 impl App {
@@ -71,6 +73,7 @@ impl App {
             App::Calculator => "Calculator",
             App::Calendar => "Calendar",
             App::Paint => "Paint",
+            App::Books => "Books",
             App::Printers => "Printers",
             App::Backup => "Backup",
             App::Import => "Import",
@@ -114,6 +117,7 @@ impl App {
             App::Photos | App::Paint => (760, 500),
             App::Videos => (560, 380),
             App::Calendar => (640, 540),
+            App::Books => (640, 480),
             App::PhotoFrame | App::Backup | App::Printers | App::Import | App::Disks | App::Files => (640, 440),
             _ => (600, 400),
         }
@@ -156,7 +160,7 @@ const INK_DIM: u32 = rgb(96, 104, 116);
 const WIN_BG: u32 = rgb(251, 251, 253);
 
 /// The Applications menu, in order (folders open in place).
-const APPS: [MenuEntry; 17] = [
+const APPS: [MenuEntry; 18] = [
     MenuEntry::App(App::Photos),
     MenuEntry::App(App::PhotoFrame),
     MenuEntry::Folder(Folder::Documents),
@@ -174,6 +178,7 @@ const APPS: [MenuEntry; 17] = [
     MenuEntry::App(App::Backup),
     MenuEntry::App(App::Disks),
     MenuEntry::App(App::Settings),
+    MenuEntry::App(App::Books),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -451,6 +456,7 @@ pub struct Desktop {
     calendar: crate::calendar::CalendarApp,
     videos: VideosApp,
     music: MusicApp,
+    books: BooksApp,
     sound_edit: SoundEditor,
     /// Spreadsheet pages waiting to be printed (on the next tick, after the notice shows).
     pending_sheet_print: Option<(Vec<Canvas>, Layout, PrinterInfo)>,
@@ -624,6 +630,7 @@ impl Desktop {
             calendar: crate::calendar::CalendarApp::new(),
             videos: VideosApp::new(),
             music: MusicApp::new(),
+            books: BooksApp::new(),
             sound_edit: SoundEditor::new(),
             pending_sheet_print: None,
             pending_phone_import: None,
@@ -1286,6 +1293,10 @@ impl Desktop {
             let visible = !win.minimized;
             let a = self.music.tick(now, &mut self.storage, &mut self.usb, visible);
             redraw |= self.music_action(a, now) && visible;
+        }
+        // Books: read the shelf's titles and covers, one book at a time.
+        if self.is_open(App::Books) && self.books.busy() {
+            redraw |= self.books.tick(&mut self.storage, &mut self.usb);
         }
         if let Some(win) = self.windows.iter().find(|w| w.app == App::SoundEditor) {
             let visible = !win.minimized;
@@ -2600,7 +2611,7 @@ impl Desktop {
         self.windows.push(Window { app, x, y, w, h, minimized: false, restore: None });
         self.order.push(app);
         // The editors want all the room they can get.
-        if matches!(app, App::Photos | App::Documents | App::Movie | App::Videos | App::Music | App::SoundEditor | App::Pinball | App::Shooter | App::Writer | App::Pdf | App::TextEdit | App::Calendar | App::Paint) {
+        if matches!(app, App::Photos | App::Documents | App::Movie | App::Videos | App::Music | App::SoundEditor | App::Pinball | App::Shooter | App::Writer | App::Pdf | App::TextEdit | App::Calendar | App::Paint | App::Books) {
             self.set_maximized(app, true);
         }
         kprintln!("solon: open {}", app.name());
@@ -2646,6 +2657,13 @@ impl Desktop {
         if app == App::Music {
             self.music.opened(&mut self.storage, &mut self.usb);
         }
+        if app == App::Books {
+            if !self.books.places_loaded() {
+                let t = self.storage.read_root_file(&mut self.usb, "Books.txt");
+                self.books.load_places(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
+            }
+            self.books.opened(&mut self.storage, &mut self.usb);
+        }
         if app == App::SoundEditor {
             let a = self.sound_edit.opened();
             self.edit_action(a);
@@ -2669,6 +2687,11 @@ impl Desktop {
         }
         if app == App::Music {
             self.music.closed();
+        }
+        if app == App::Books {
+            if let Some(t) = self.books.closed() {
+                self.save_book_places(&t);
+            }
         }
         if app == App::SoundEditor {
             self.sound_edit.closed();
@@ -3073,6 +3096,7 @@ impl Desktop {
                 App::Movie => self.movie.draw(c, body),
                 App::Videos => self.videos.draw(c, body),
                 App::Music => self.music.draw(c, body),
+                App::Books => self.books.draw(c, body),
                 App::SoundEditor => self.sound_edit.draw(c, body),
                 App::Calculator => self.calculator.draw(c, body),
                 App::Printers => {
@@ -3134,6 +3158,10 @@ impl Desktop {
             App::Movie => self.movie.on_wheel(wheel, x, y, body),
             App::Videos => self.videos.on_wheel(wheel, body),
             App::Music => self.music.on_wheel(wheel, body),
+            App::Books => {
+                let a = self.books.on_wheel(wheel, body);
+                self.books_action(a)
+            }
             App::SoundEditor => self.sound_edit.on_wheel(wheel, x, body),
             App::Calendar => self.calendar.on_wheel(wheel),
             App::Settings => self.settings_app.on_wheel(wheel, body, &self.settings, self.screen),
@@ -3178,6 +3206,26 @@ impl Desktop {
     }
 
     /// What the Music app asked for. True = redraw.
+    fn books_action(&mut self, a: BooksAction) -> bool {
+        match a {
+            BooksAction::None => false,
+            BooksAction::Redraw => true,
+            BooksAction::SavePlaces(t) => {
+                self.save_book_places(&t);
+                true
+            }
+        }
+    }
+
+    fn save_book_places(&mut self, text: &str) {
+        if self.storage.library.is_none() {
+            return;
+        }
+        if let Err(e) = self.storage.write_root_file(&mut self.usb, "Books.txt", text.as_bytes()) {
+            kprintln!("books: couldn't save Books.txt: {:?}", e);
+        }
+    }
+
     fn music_action(&mut self, a: MusicAction, now: u64) -> bool {
         match a {
             MusicAction::None => false,
@@ -3261,6 +3309,10 @@ impl Desktop {
                 let a = self.music.on_press(x, y, body, now, &mut self.storage, &mut self.usb);
                 self.capture = true;
                 redraw |= self.music_action(a, now);
+            }
+            App::Books => {
+                let a = self.books.on_press(x, y, body, &mut self.storage, &mut self.usb);
+                redraw |= self.books_action(a);
             }
             App::SoundEditor => {
                 let a = self.sound_edit.on_press(x, y, body, now, &mut self.storage, &mut self.usb);
@@ -3388,6 +3440,7 @@ impl Desktop {
             App::Movie => self.movie.on_key(sc).map(|a| self.movie_action(a, Self::now())),
             App::Videos => self.videos.on_key(sc).map(|a| matches!(a, VideosAction::Redraw)),
             App::Music => Some(self.music.on_key(sc, &mut self.storage, &mut self.usb)),
+            App::Books => self.books.on_key(sc).map(|a| self.books_action(a)),
             App::SoundEditor => {
                 let a = self.sound_edit.on_key(sc, &mut self.storage, &mut self.usb);
                 Some(self.edit_action(a))
