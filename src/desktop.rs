@@ -176,19 +176,6 @@ const APPS: [MenuEntry; 17] = [
     MenuEntry::App(App::Settings),
 ];
 
-/// Always in the dock (after the Applications button).
-const PINNED: [MenuEntry; 9] = [
-    MenuEntry::App(App::Photos),
-    MenuEntry::App(App::Videos),
-    MenuEntry::App(App::Music),
-    MenuEntry::Folder(Folder::Documents),
-    MenuEntry::App(App::Files),
-    MenuEntry::Folder(Folder::Games),
-    MenuEntry::App(App::Calendar),
-    MenuEntry::App(App::Calculator),
-    MenuEntry::App(App::Settings),
-];
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Folder {
     Games,
@@ -391,6 +378,8 @@ pub struct Desktop {
     power_warned: u8,
     /// The volume before the mute key, to go back to.
     volume_before_mute: u8,
+    /// The taskbar item under the pointer.
+    dock_hover: Option<DockItem>,
     /// The pretend scanner (boot option "testscanner"), and a scan under way (on which
     /// device, and its name for the notices).
     test_scanner: Option<crate::scan::TestScanner>,
@@ -577,6 +566,7 @@ impl Desktop {
             power: None,
             power_warned: 100,
             volume_before_mute: 50,
+            dock_hover: None,
             test_scanner: None,
             scan_job: None,
             storage,
@@ -2683,17 +2673,37 @@ impl Desktop {
 
     // ---- dock and Applications menu -------------------------------------------------------
 
-    /// What the dock shows: the Applications button, the pinned apps and folders, then any
-    /// other open apps.
+    /// What the dock shows: the Applications button, then the apps that are open, in the
+    /// order they were opened (everything else is in the Applications menu).
     fn dock_items(&self) -> Vec<DockItem> {
         let mut v = alloc::vec![DockItem::Apps];
-        v.extend(PINNED.iter().map(|&e| DockItem::Entry(e)));
         for &a in &self.order {
-            if !PINNED.contains(&MenuEntry::App(a)) {
-                v.push(DockItem::Entry(MenuEntry::App(a)));
+            let e = DockItem::Entry(MenuEntry::App(a));
+            if !v.contains(&e) {
+                v.push(e);
             }
         }
         v
+    }
+
+    /// The gap (with a divider in it) between the Applications button and open apps.
+    const DOCK_DIVIDER: i32 = 14;
+
+    /// What the pointer is over in the taskbar, for the highlight and the name above it.
+    fn dock_item_at(&self, x: i32, y: i32) -> Option<(DockItem, Rect)> {
+        let k = self.dock_strip_at(x, y)?;
+        let (_, items) = self.dock_layout_on(self.screens[k]);
+        items.into_iter().find(|(_, r)| r.contains(x, y))
+    }
+
+    /// The name shown above a taskbar item while the pointer is on it.
+    fn dock_label(&self, item: DockItem) -> Option<String> {
+        match item {
+            DockItem::Apps => Some(String::from("All apps")),
+            DockItem::Entry(e) => Some(String::from(e.name())),
+            DockItem::Battery => self.power.as_ref().map(crate::battery::status_text),
+            DockItem::Power => Some(String::from("Turn off or restart")),
+        }
     }
 
     fn clock_strings(&self) -> (String, String) {
@@ -2723,12 +2733,17 @@ impl Desktop {
         let n = items.len() as i32;
         let clock_w = self.dock_clock_w();
         let battery_w = self.dock_battery_w();
-        let fixed = 12 + 17 + clock_w + 10 + 40 + 10 + if battery_w > 0 { battery_w + 6 } else { 0 };
+        let divider = if n > 1 { Self::DOCK_DIVIDER } else { 0 };
+        let fixed = 12 + 17 + clock_w + 10 + 40 + 10 + divider + if battery_w > 0 { battery_w + 6 } else { 0 };
         let step = (DOCK_ICON + DOCK_GAP).min((m.w - 24 - fixed) / n.max(1)).max(24);
         let width = 12 + n * step - DOCK_GAP + fixed;
         let dock = Rect::new(m.x + (m.w - width) / 2, m.y + m.h - DOCK_H - (BAR_H - DOCK_H) / 2, width, DOCK_H);
         let iy = dock.y + (DOCK_H - DOCK_ICON) / 2 - 1;
-        let mut v: Vec<(DockItem, Rect)> = items.iter().enumerate().map(|(i, &it)| (it, Rect::new(dock.x + 12 + i as i32 * step, iy, DOCK_ICON, DOCK_ICON))).collect();
+        let mut v: Vec<(DockItem, Rect)> = items
+            .iter()
+            .enumerate()
+            .map(|(i, &it)| (it, Rect::new(dock.x + 12 + i as i32 * step + if i > 0 { divider } else { 0 }, iy, DOCK_ICON, DOCK_ICON)))
+            .collect();
         let px = dock.x + dock.w - 10 - 40;
         if battery_w > 0 {
             v.push((DockItem::Battery, Rect::new(px - 10 - clock_w - 6 - battery_w, dock.y + 4, battery_w, DOCK_H - 8)));
@@ -2827,7 +2842,16 @@ impl Desktop {
         c.shadow(dock.x, dock.y + 4, dock.w, dock.h, 20, 16, 70);
         c.round_rect(dock.x, dock.y, dock.w, dock.h, 20, rgb(249, 250, 253));
         let focus = self.focused_app();
+        let hover = self.dock_hover.filter(|_| s.contains(self.pointer.0, self.pointer.1));
+        if items.len() > 1 && items[1].0 != DockItem::Battery && items[1].0 != DockItem::Power {
+            // A divider between the Applications button and the open apps.
+            let x = items[0].1.x + items[0].1.w + (DOCK_GAP + Self::DOCK_DIVIDER) / 2;
+            c.fill_rect_alpha(x, dock.y + 14, 1, dock.h - 28, 0, 40);
+        }
         for &(item, r) in &items {
+            if hover == Some(item) && matches!(item, DockItem::Entry(_) | DockItem::Battery) {
+                c.round_rect(r.x - 4, r.y - 4, r.w + 8, r.h + 8, 14, rgb(228, 233, 242));
+            }
             match item {
                 DockItem::Apps => {
                     let open = self.apps_menu.is_some() && in_use;
@@ -2864,6 +2888,17 @@ impl Desktop {
                     c.fill_rect(cx - 3, cy - 11, 6, 7, bg);
                     c.round_rect(cx - 1, cy - 12, 3, 10, 1, INK);
                 }
+            }
+        }
+        // The name of what the pointer is on, in a small label above it.
+        if let Some((item, r)) = hover.and_then(|h| items.iter().find(|(i, _)| *i == h)) {
+            if let Some(label) = self.dock_label(*item) {
+                let tw = text_width(&label, Size::Small, true) + 24;
+                let x = (r.x + r.w / 2 - tw / 2).clamp(s.x + 4, s.x + s.w - tw - 4);
+                let y = dock.y - 40;
+                c.shadow(x, y + 2, tw, 30, 10, 10, 60);
+                c.round_rect(x, y, tw, 30, 10, rgb(36, 40, 50));
+                c.text_centered(x + tw / 2, y + 7, &label, Size::Small, true, rgb(255, 255, 255));
             }
         }
         // Separator, then the battery and the clock.
@@ -3352,6 +3387,14 @@ impl Desktop {
 
         let moved = (x, y) != self.pointer;
         self.pointer = (x, y);
+        if moved && buttons == 0 {
+            // Which taskbar item the pointer is on: highlighted, with its name above it.
+            let hover = if self.apps_menu.is_none() { self.dock_item_at(x, y).map(|(i, _)| i) } else { None };
+            if hover != self.dock_hover {
+                self.dock_hover = hover;
+                redraw = true;
+            }
+        }
         if moved || buttons != prev || wheel != 0 {
             if self.slideshow.is_some() {
                 // Not straight after starting it (the click on Start).
