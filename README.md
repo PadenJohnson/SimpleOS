@@ -110,7 +110,7 @@ walk-through, with what to do if a PC won't start from the stick, is in
 | Processors | Every core is used; on AMD Ryzen, the live clock, temperature and power |
 | Graphics | Every Intel, AMD and NVIDIA card through the firmware's screen; on NVIDIA RTX 30 series cards, a second monitor through Solon's own driver |
 | Disks | NVMe and SATA drives, USB drives and SD card readers (FAT and exFAT) |
-| USB | USB 3, USB 2 and USB 1 controllers (every kind), hubs, keyboards and mice, Android phones, iPhones and cameras |
+| USB | USB 3, USB 2 and USB 1 controllers (every kind), hubs, keyboards and mice, tablets and touch screens, gamepads, Android phones, iPhones and cameras |
 | Printers | USB printers that speak IPP (AirPrint), PCL, PCL 6 or PostScript |
 | Sound | HD Audio: speakers, headphones and optical out, and monitor speakers on NVIDIA RTX cards; USB headsets, speakers and headphones (USB Audio Class 1 and 2) |
 | Sensors | Nuvoton NCT6798D and NCT6799D motherboard sensors: fans, temperatures and voltages |
