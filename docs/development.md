@@ -69,6 +69,10 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
   development boot folder isn't a GPT disk, so to see them in Music boot a USB image with
   `--boot-stick`, or put songs in Solon storage with `mkimg library`).
 - `--resolution WxH`, `--smp N`, `--cpu MODEL`.
+- `--acpi-table <file.aml>`: an extra ACPI table: `tools/acpitest/tests/qemu/battery.aml` (a
+  battery that runs down) or `laptop.aml` (a lid that closes at 70 s, firmware brightness);
+  they need `--smp 4` (the firmware's code runs on a second core).
+- `--events power`: press the power button.
 - `--cmdline "..."`: boot options, below.
 
 Boot options (`--cmdline`):

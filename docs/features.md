@@ -264,6 +264,16 @@ click.
   comes back as "Name (restored)"). The desktop reminds you when the last backup is over 30
   days old, and when a backup drive is plugged in.
 
+## Bluetooth
+
+- Bluetooth keyboards and mice (classic Bluetooth) through the laptop's adapter or a USB
+  dongle: Settings > Bluetooth searches, pairs (showing the number to type on a keyboard) and
+  remembers them (Bluetooth.txt in Solon storage); they reconnect by themselves when switched
+  on. Remove forgets one.
+- Not yet: Bluetooth Low Energy devices (many newer mice and keyboards are only that), sound
+  devices, and adapters that need firmware loaded first (Intel's since about 2017 and most
+  Realtek ones); Settings says when an adapter can't start.
+
 ## USB, phones and printers
 
 - **USB**: every kind of USB controller: USB 3 (xHCI), USB 2 (EHCI) and USB 1 (UHCI on Intel
@@ -351,12 +361,28 @@ click.
   which shows the charge with the time left (or until full), the battery's health (what it
   holds now against what it held new), its charge cycles and its model.
 - Notices when the charger is plugged in or pulled out, and when the battery runs low (10%)
-  and very low (5%).
+  and very low (5%). At 3% Solon turns the computer off safely a minute later, unless the
+  charger comes.
+- **Sleep**: closing the lid, the power button, Sleep in the power menu, a Sleep key, or no
+  use for a while (Settings > Display: 30 minutes unless changed; Never is a choice). The
+  screen goes dark with its backlight off, playing stops and hard disks spin down; opening
+  the lid, a key, a click or the power button wakes it as it was. It's a light sleep: the
+  computer stays on underneath, so a battery lasts hours asleep rather than days (a deep
+  sleep needs graphics drivers Solon doesn't have for most laptops yet). A desktop PC's power
+  button opens the power menu instead.
+- **Brightness**: the brightness keys (with a notice) and Settings > Display. On Intel
+  graphics Solon sets the backlight itself, as Linux's Intel driver does; elsewhere through
+  the firmware's methods.
+- **Touchpads and touch screens on I2C**, as nearly every laptop since about 2016 has them
+  (HID over I2C, on Intel's and AMD's I2C controllers): the firmware's tables say where they
+  are. Precision touchpads get tap to click, two-finger scrolling, a two-finger tap or click
+  for the right button, and clicking the pad; others work as a mouse. Older laptops' PS/2
+  touchpads work as a mouse.
 - The battery is read the way Windows and Linux read it, by running the laptop firmware's own
   ACPI code for it (an AML interpreter, on a core of its own), so it works on laptops of any
   make; checked against 90 laptops' firmware tables. See [hardware.md](hardware.md).
-- The touchpad works as a mouse (PS/2), and a laptop's second graphics chip ("Optimus"),
-  switched off while Solon draws with the built-in one, is left alone.
+- A laptop's second graphics chip ("Optimus"), switched off while Solon draws with the
+  built-in one, is left alone.
 
 ## Settings
 

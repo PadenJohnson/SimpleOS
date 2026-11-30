@@ -270,3 +270,55 @@ emulate an audio CD, so `tools/cdtest` checks the audio side with a pretend disc
 compared, the WAV files checked with ffprobe, CD-Text read) and boot option `testcd` gives a
 pretend drive answering the same commands: Music lists its tracks with their CD-Text names and
 copies them into FLAC files that it then plays. Not yet tried on a real drive.
+
+## Laptops: lid, sleep, brightness, touchpads, Bluetooth (2026-12-01)
+
+**Firmware devices** (`laptop.rs`, run by `aml.rs` like the battery): the lid (PNP0C0D,
+`_LID`), power and sleep buttons (PNP0C0C/PNP0C0E), the display output with `_BCL`/`_BCM`/
+`_BQC` (the built-in screen's first: LCD or on 00:02.0) and HID-over-I2C devices
+(PNP0C50/ACPI0C50: `_CRS` gives the I2C serial-bus connection, i.e. controller path, 7-bit
+address and speed, and the GpioInt or Interrupt; `_DSM` function 1 with the HID-over-I2C UUID
+gives the HID descriptor register; the controller's `_ADR`, `_CRS` and `FMCN`/`SSCN` its
+location and timing). The interpreter now passes `Notify` on (vendor/acpi), so brightness keys
+(0x86/0x87 on the output) and buttons arrive; the embedded controller's queued events are
+read with its query command (0x84) and their `_Qxx` methods run, as an OS's SCI handler
+would, polled each second or at once when the EC's status shows SCI_EVT. `tools/acpitest`
+runs this over the 90-laptop corpus: all describe a lid, 86 have firmware brightness, and
+22 gave a complete I2C touch device in the test's pretend environment (Intel LPSS on PCI or
+in ACPI mode, AMD AMDI0010).
+
+**Power button**: PWRBTN_EN/SLPBTN_EN set in PM1_EN (QEMU, like the spec, only reports
+presses that are enabled), PWRBTN_STS/SLPBTN_STS polled and cleared in the main loop.
+**Sleep** is a light one: screen black, backlight off, media paused, ATA STANDBY IMMEDIATE to
+SATA and IDE disks, the main core halting between interrupts. S3 isn't used: on resume the
+firmware doesn't re-initialise the graphics, and most laptops then need a native graphics
+driver to light the panel. **Backlight** (`backlight.rs`): Intel graphics at 00:02.0, the
+duty cycle in BLC_PWM_CPU_CTL with the scale in BLC_PWM_PCH_CTL2 (Sandy/Ivy Bridge), both in
+BLC_PWM_PCH_CTL2 (LPT/SPT), or the CNP frequency/duty pair (0xC8254/0xC8258); otherwise the
+firmware's `_BCM`, with `_DOS(4)` so it leaves brightness to the OS.
+
+Checked in QEMU with `--acpi-table tools/acpitest/tests/qemu/laptop.aml` (a lid that closes
+70 s after start and opens at 100, and a `_BCL`/`_BCM` screen): lid sleep and wake, the
+power button (`--events power`), key and click wake, and brightness set and read back.
+
+**I2C touchpads** (`i2c.rs`, `i2chid.rs`): the DesignWare controller (COMP_TYPE 0x44570140)
+woken to D0, LPSS resets released (0x204 = 7), master mode at 400 kHz with the firmware's
+counts, transfers through DATA_CMD with RESTART/STOP bits, reads paced to the receive FIFO.
+HID over I2C: the 30-byte HID descriptor, SET_POWER on, RESET (waiting for the empty report),
+the report descriptor, then for precision touchpads SET_REPORT of the Input Mode feature (3)
+so they report fingers. Input is polled ~100 times a second (the attention pin isn't
+followed; devices answer a read with nothing new with a zero length). `hid.rs` turns finger
+reports into pointer movement, two-finger scrolling and taps (tools/hidtest has a precision
+touchpad's descriptor and gestures). Not yet tried on a real laptop: QEMU has no I2C HID.
+
+**Bluetooth** (`bt.rs`, transport in `usb.rs`): the adapter's interface E0/01/01: commands by
+class control transfer, events from the interrupt endpoint (reassembled by length), ACL on
+the bulk pair. Reset, event mask, simple pairing on, extended inquiry, page scan; inquiry
+with names (EIR or Remote Name Request); Create Connection, Authentication Requested, link
+key reply/negative reply, IO capability DisplayYesNo, user confirmation accepted, passkey
+shown, link key kept; encryption; L2CAP signalling (connect, configure with MTU 672,
+disconnect, information) for the HID control (17) and interrupt (19) channels, either side
+opening them; SET_PROTOCOL boot, then boot keyboard and mouse reports. `tools/bttest` runs
+the whole exchange against a pretend adapter and keyboard (pairing with a passkey, a key
+press, reconnecting). Not yet tried on a real adapter: QEMU no longer emulates one.
+
