@@ -33,10 +33,16 @@
 #   --legacy-bios       boot with SeaBIOS instead of UEFI
 #   --cmdline TEXT      kernel command line (development boot only), e.g. "testprinter=pcl"
 #   --resolution WxH    screen mode (development boot only), e.g. "1920x1080"
+#   --memory SIZE       the PC's memory, e.g. "6G" (default 1G; above 4G the heap lies past
+#                       4 GiB, where 32-bit USB controllers need buffers below)
 #   --smp N             N processor cores (threads) instead of one
 #   --cpu MODEL         QEMU processor model, e.g. "max" (has MONITOR/MWAIT, which the other cores
 #                       sleep in)
-#   --stick-on-usb2     with --boot-stick: put the stick on a USB 2 controller Solon can't use
+#   --usb-bus KIND      the controller the --usb devices hang on: "xhci" (USB 3, the default),
+#                       "ehci" (USB 2), "uhci" (USB 1, Intel), "ohci" (USB 1, others), or
+#                       "companion" (an Intel USB 2 controller with USB 1 companions, the
+#                       devices made USB 1 so they're handed over)
+#   --stick-on-usb2     with --boot-stick: put the stick on a USB 2 controller
 #   --no-esp            no development boot folder: boot from an internal disk (after installing)
 #   --sound             add an Intel HD Audio card; what it plays lands in test-out/sound.wav
 #   --acpi-table FILE   add an ACPI table (compiled AML, e.g. tools/acpitest/tests/qemu/battery.aml:
@@ -52,7 +58,7 @@ set -uo pipefail
 cd "$(dirname "$0")"
 root=$(pwd)
 
-seconds=8 wait_for="" qemu=qemu-system-x86_64 boot_stick="" cmdline="" resolution="" smp="" cpu="" music="" acpi_table=""
+seconds=8 wait_for="" qemu=qemu-system-x86_64 boot_stick="" cmdline="" resolution="" smp="" cpu="" music="" acpi_table="" usb_bus=xhci memory=1G
 no_boot_photos=0 legacy_bios=0 stick_on_usb2=0 no_esp=0 sound=0 expect_exit=0 secure_boot=0 reset_sb=0
 expect=() events=() photos=() usb=() internal=() expect_set=0
 
@@ -73,6 +79,8 @@ while [ $# -gt 0 ]; do
     cpu) cpu=${1:?}; shift ;;
     music) music=${1:?}; shift ;;
     acpitable) acpi_table=${1:?}; shift ;;
+    usbbus) usb_bus=${1:?}; shift ;;
+    memory) memory=${1:?}; shift ;;
     expect|events|event|photos|usb|internal)
       take "$@"; shift ${#list[@]}
       [ ${#list[@]} -gt 0 ] || die "--$opt needs a value"
@@ -125,7 +133,7 @@ rm -f "$log" test-out/*.png test-out/*.ppm test-out/printjob.bin test-out/qmp.so
 # 3. Firmware
 find_fw() { for c in "$@"; do [ -f "$c" ] && { echo "$c"; return; }; done; }
 qemu_share=$(dirname "$(command -v "$qemu")")/../share/qemu
-args=(-machine q35 -m 1G -display none
+args=(-machine q35 -m "$memory" -display none
       -serial "file:$log"
       -serial file:test-out/printjob.bin
       -qmp "unix:$out_dir/qmp.sock,server=on,wait=off")
@@ -199,17 +207,30 @@ for d in "${internal[@]}"; do
 done
 disk_checks=()   # pairs: original, copy
 if [ ${#usb[@]} -gt 0 ]; then
-  [ $xhci = 1 ] || args+=(-device qemu-xhci,id=xhci)
+  ver=""
+  case "$usb_bus" in
+    xhci) [ $xhci = 1 ] || args+=(-device qemu-xhci,id=xhci); bus=xhci.0 ;;
+    ehci) args+=(-device usb-ehci,id=usb2); bus=usb2.0 ;;
+    uhci) args+=(-device piix3-usb-uhci,id=usb1 -device usb-hub,bus=usb1.0); bus=usb1.0 ;;
+    ohci) args+=(-device pci-ohci,id=usb1); bus=usb1.0 ;;
+    companion)
+      args+=(-device ich9-usb-ehci1,id=usb2
+             -device ich9-usb-uhci1,masterbus=usb2.0,firstport=0
+             -device ich9-usb-uhci2,masterbus=usb2.0,firstport=2
+             -device ich9-usb-uhci3,masterbus=usb2.0,firstport=4)
+      bus=usb2.0 ver=",usb_version=1" ;;
+    *) die "unknown USB bus: $usb_bus" ;;
+  esac
   n=0
   for u in "${usb[@]}"; do
     kind=${u%%:*} rest=${u#*:}
     case "$kind" in
-      kbd) args+=(-device usb-kbd,bus=xhci.0) ;;
-      mouse) args+=(-device usb-mouse,bus=xhci.0) ;;
+      kbd) args+=(-device "usb-kbd,bus=$bus$ver") ;;
+      mouse) args+=(-device "usb-mouse,bus=$bus$ver") ;;
       audio)
         # A USB sound device (Audio Class 1); what it plays lands in test-out/usb-sound.wav.
         rm -f test-out/usb-sound.wav
-        args+=(-audiodev wav,id=usbsnd,path=test-out/usb-sound.wav -device usb-audio,bus=xhci.0,audiodev=usbsnd) ;;
+        args+=(-audiodev wav,id=usbsnd,path=test-out/usb-sound.wav -device "usb-audio,bus=$bus,audiodev=usbsnd") ;;
       disk)
         # Writable copy: the firmware (OVMF) crashes on read-only USB disks at boot.
         # Comparing the copy afterwards proves Solon never wrote to the drive.
@@ -217,12 +238,12 @@ if [ ${#usb[@]} -gt 0 ]; then
         cp "$rest" "$copy" || exit 1
         disk_checks+=("$rest" "$copy")
         args+=(-drive "if=none,id=disk$n,format=raw,file=$(q "$copy")"
-               -device "usb-storage,bus=xhci.0,drive=disk$n,id=dev-disk$n")
+               -device "usb-storage,bus=$bus,drive=disk$n,id=dev-disk$n")
         n=$((n + 1)) ;;
       rwdisk)
         # Used in place and writable (for tests where Solon writes to the drive).
         args+=(-drive "if=none,id=disk$n,format=raw,file=$(q "$rest")"
-               -device "usb-storage,bus=xhci.0,drive=disk$n,id=dev-disk$n")
+               -device "usb-storage,bus=$bus,drive=disk$n,id=dev-disk$n")
         n=$((n + 1)) ;;
       hot)
         id=${rest%%=*} file=${rest#*=}
@@ -237,7 +258,7 @@ fi
 qpid=$!
 trap 'kill -9 $qpid 2>/dev/null' EXIT
 
-python3 - "$out_dir" "$seconds" "$expect_exit" "$qpid" "$wait_for" "${events[@]}" <<'PY'
+USB_BUS=${bus:-xhci.0} python3 - "$out_dir" "$seconds" "$expect_exit" "$qpid" "$wait_for" "${events[@]}" <<'PY'
 import json, os, socket, sys, time
 out, seconds, expect_exit, qpid = sys.argv[1], float(sys.argv[2]), sys.argv[3] == "1", int(sys.argv[4])
 wait_for, events = sys.argv[5].encode(), sys.argv[6:]
@@ -336,7 +357,7 @@ try:
         elif kind == "dblclick": button(True); button(False); button(True); button(False); ms(300)
         elif kind == "wheel":                       # wheel:down or wheel:up (one notch)
             hmp(f"mouse_move 0 0 {1 if arg == 'up' else -1}"); ms(100)
-        elif kind == "plug": Q("device_add", driver="usb-storage", bus="xhci.0", drive=arg, id="dev-" + arg)
+        elif kind == "plug": Q("device_add", driver="usb-storage", bus=os.environ.get("USB_BUS", "xhci.0"), drive=arg, id="dev-" + arg)
         elif kind == "unplug": Q("device_del", id="dev-" + arg)
         elif kind == "down": button(True)
         elif kind == "up": button(False)
