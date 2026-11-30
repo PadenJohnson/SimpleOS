@@ -228,6 +228,12 @@ click.
   a closed format (HP host-based, Canon CAPT, Samsung GDI, older Epson and Canon inkjets).
   Checked with test printers and decoders (tools/printtest); *waiting for a try* on a real
   printer.
+- **Scanning**: printer-scanners that scan "driverless" (eSCL, also called AirScan or Mopria
+  Scan: nearly every one made since about 2017, from HP, Canon, Epson, Brother and others)
+  show a "Scan a photo" button in Printers. The photo on the glass is scanned in colour at 300
+  dpi and saved into Photos, in a dated "Scans" folder; the desktop keeps working meanwhile.
+  Checked with a built-in pretend scanner (boot option `testscanner`); *waiting for a try*
+  with a real one.
 
 ## Sound
 

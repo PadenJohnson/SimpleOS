@@ -226,3 +226,22 @@ Checked with `tools/hidtest` (descriptors of each kind, with the input each repo
 and in QEMU: its USB tablet on USB 3 and USB 1 controllers (`--usb tablet`; clicks arrive,
 reports parse; QEMU can't move an absolute pointer without a display), and the volume and mute
 keys through its PS/2 keyboard.
+
+## Scanners (2026-11-30)
+
+Printer-scanners that print over IPP over USB (USB printer class, protocol 4) nearly always
+scan over the same HTTP connection with eSCL (Apple's AirScan, Mopria Scan): `GET
+/eSCL/ScannerCapabilities` (an XML list: make and model, resolutions, colour modes, formats,
+the glass's size in 300ths of an inch), `POST /eSCL/ScanJobs` with ScanSettings (the whole
+glass, RGB24, 300 dpi, JPEG; the answer's Location names the job), `GET /eSCL/ScannerStatus`
+(the job's state and ImagesToTransfer) and `GET <job>/NextDocument` (the JPEG; 503 while not
+ready, 404 when there are no more). This is what Linux's sane-airscan and ipp-usb do.
+
+Solon asks each IPP-over-USB printer for its capabilities when it's plugged in; one that
+answers gets a "Scan a photo" button in Printers. The scan is a small state machine stepped
+from the desktop's loop: status once a second (quick answers), then the picture once the
+scanner says it's ready (scanners that don't list their jobs get asked after 3 seconds), so
+the pointer and screen keep moving while the glass is scanned. The JPEG goes into Photos,
+"<date> Scans/Scan hh.mm.ss.jpg". Boot option `testscanner` adds a pretend scanner that answers
+the same requests (busy for two status checks, then a picture); in QEMU the scan comes through
+and is saved. Not yet tried on a real scanner.
