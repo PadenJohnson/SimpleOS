@@ -203,3 +203,26 @@ only a PS/2 keyboard worked. Since 2026-11-30 every kind is driven, all polled:
 Checked in QEMU (`./test.sh --usb-bus ehci|uhci|ohci|companion --usb kbd mouse disk:...`):
 on each, the keyboard and mouse work and a USB drive is read. The log says which controller
 each keyboard and mouse came in on ("usb: mouse on USB 1 controller 8086:7020 working").
+
+## More kinds of input (2026-11-30)
+
+Solon read USB keyboards and mice only in the fixed "boot" format, so anything else (a tablet,
+a touch screen, a keyboard's media-key interface, a gamepad) was "no driver". `hid.rs` now
+reads a device's report descriptor (usage pages, report IDs, variable and array fields,
+logical ranges, the application collection each field is in) and turns reports into input:
+keys (keyboard page, modifiers included), relative movement and buttons (mice), absolute
+positions (tablets and touch screens: X/Y without the relative flag, the digitizer's tip
+switch as the button; the first contact only), media keys (consumer page: volume, mute,
+play/pause, next, previous, stop) and gamepads and joysticks (buttons, sticks past 60% of
+their travel, hat switches) as keys. Xbox 360-style controllers (vendor class FF/5D/01) send
+a fixed 20-byte report, read the same way. Xbox One controllers need a start-up message on an
+interrupt OUT endpoint, which Solon's controllers don't do yet.
+
+Laptops' own (PS/2) keyboards send media keys as E0 and a second byte that is also a letter's
+(E0 30 is Volume Up, 30 is B), and Solon ignored the E0: Volume Up typed "b". The PS/2 driver
+now turns those into media keys and drops the other extra keys.
+
+Checked with `tools/hidtest` (descriptors of each kind, with the input each report must give)
+and in QEMU: its USB tablet on USB 3 and USB 1 controllers (`--usb tablet`; clicks arrive,
+reports parse; QEMU can't move an absolute pointer without a display), and the volume and mute
+keys through its PS/2 keyboard.

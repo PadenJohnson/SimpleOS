@@ -205,7 +205,12 @@ click.
 - **USB**: every kind of USB controller: USB 3 (xHCI), USB 2 (EHCI) and USB 1 (UHCI on Intel
   and VIA chipsets, OHCI on AMD, NVIDIA and others, also as the companions that take a USB 2
   port's slow devices). USB drives, SD card readers (FAT12/16/32 and exFAT), hubs, printers,
-  phones, keyboards and mice on any port; USB sound devices on USB 3 ports. USB
+  phones, keyboards and mice on any port; USB sound devices on USB 3 ports.
+- **More input**: drawing tablets and USB touch screens (they point where you touch),
+  keyboards' volume, mute and play keys (USB keyboards and laptops' own keyboards alike: the
+  volume changes in steps with a notice, and play/pause, next and previous work in Music and
+  Videos), and gamepads, joysticks and Xbox 360-style controllers, which drive the games and
+  menus as the arrow keys, Space, Esc, Ctrl, Enter and the Shift keys (the pinball flippers). USB
   drives are only changed when you ask: Files can add copies to them (never changing or
   deleting what is already there), and Disks can erase one after two warnings.
 - **Phones**: Android phones (MTP, "File transfer"), iPhones and cameras (PTP) show up in Files
