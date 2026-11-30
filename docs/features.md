@@ -43,6 +43,12 @@ hardware, but haven't been confirmed on a real PC yet.
   upright. Edited photos save as JPEG, or PNG when they have see-through parts. Not yet: AVIF
   and JPEG XL.
 - Thumbnails are decoded on every processor core at once.
+- **Favorites and albums** (photos in Solon storage): a heart in the viewer marks a favorite
+  (a small heart shows on its thumbnail; the Favorites tab shows them all), and "Add to album"
+  puts a photo in one or more named albums (a new one from a name typed there). The Albums tab
+  shows each album with its first photo; Remove album takes away the album, not its photos.
+- **Search**: a box above the photos finds them by their name or their folder's as you type
+  (imports are in dated, named folders, so "2024" or "vacation" works).
 
 ## Photo Frame and screensaver
 
