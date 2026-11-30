@@ -52,11 +52,18 @@ if command -v ffmpeg >/dev/null && command -v curl >/dev/null; then
 else
   echo "   (demo songs left out: tools/make-demo-music.sh needs curl and FFmpeg)"
 fi
+# The demo books for the Books app (Standard Ebooks' public-domain editions, CC0).
+if command -v curl >/dev/null && quiet tools/get-demo-books.sh; then
+  mkdir -p "$stage/books"
+  cp "$HOME/.cache/solon-books/"*.epub "$HOME/.cache/solon-books/CREDITS.txt" "$stage/books/"
+else
+  echo "   (demo books left out: tools/get-demo-books.sh needs curl, once)"
+fi
 # CRLF line ends, like the Windows build, so Notepad shows it properly.
 sed 's/$/\r/' > "$stage/SOLON-README.txt" <<'EOF'
 Solon - bootable USB files
 ==========================
-Copy everything in this folder (EFI, boot and music) onto a USB stick formatted as FAT32,
+Copy everything in this folder (EFI, boot, music and books) onto a USB stick formatted as FAT32,
 keeping the folder structure. Then boot the PC from the stick.
 
 Secure Boot can stay on. The first time, a blue screen says "Verification failed":

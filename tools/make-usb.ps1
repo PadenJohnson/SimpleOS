@@ -54,10 +54,17 @@ if ((Get-Command bash -ErrorAction SilentlyContinue) -and (Get-Command ffmpeg -E
 } else {
     Write-Host "   (demo songs left out: tools/make-demo-music.sh needs bash, curl and FFmpeg)"
 }
+# The demo books for the Books app (Standard Ebooks' public-domain editions, CC0).
+if (Get-Command bash -ErrorAction SilentlyContinue) {
+    bash tools/get-demo-books.sh "$stage/books"
+    if ($LASTEXITCODE -ne 0) { throw "getting the demo books failed" }
+} else {
+    Write-Host "   (demo books left out: tools/get-demo-books.sh needs bash and curl)"
+}
 @"
 Solon - bootable USB files
 ==========================
-Copy everything in this folder (EFI, boot and music) onto a USB stick formatted as FAT32,
+Copy everything in this folder (EFI, boot, music and books) onto a USB stick formatted as FAT32,
 keeping the folder structure. Then boot the PC from the stick.
 
 Secure Boot can stay on. The first time, a blue screen says "Verification failed":
