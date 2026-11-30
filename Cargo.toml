@@ -24,6 +24,7 @@ libm = "0.2"
 ttf-parser = { version = "0.25", default-features = false, features = ["glyph-names", "no-std-float"] }
 acpi = { path = "vendor/acpi", default-features = false, features = ["aml"] }
 log = "0.4"
+ruzstd = { version = "0.9", default-features = false }
 
 [profile.dev]
 opt-level = 2  # unoptimized pixel loops are far too slow
