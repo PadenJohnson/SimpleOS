@@ -391,6 +391,10 @@ pub struct Desktop {
     power_warned: u8,
     /// The volume before the mute key, to go back to.
     volume_before_mute: u8,
+    /// The pretend scanner (boot option "testscanner"), and a scan under way (on which
+    /// device, and its name for the notices).
+    test_scanner: Option<crate::scan::TestScanner>,
+    scan_job: Option<(PrinterId, crate::scan::Job, String)>,
     drive_ids: Vec<u32>,
     storage: Storage,
     /// Cached storage status for the Import window (disk scans are slow-ish).
@@ -573,6 +577,8 @@ impl Desktop {
             power: None,
             power_warned: 100,
             volume_before_mute: 50,
+            test_scanner: None,
+            scan_job: None,
             storage,
             storage_view: StorageView { library: None, options: Vec::new(), job: None },
             job: None,
@@ -1197,7 +1203,7 @@ impl Desktop {
 
     /// Periodic work: USB plug/unplug and input, loading the next photo. Returns true to redraw.
     pub fn tick(&mut self, now: u64) -> bool {
-        let mut redraw = false;
+        let mut redraw = self.tick_scan(now);
         crate::hda::poll(now);
         if self.usb.poll() {
             let ids: Vec<u32> = self.usb.drives.iter().map(|d| d.id).chain(self.usb.phones.iter().map(|p| p.id)).collect();
@@ -1655,6 +1661,7 @@ impl Desktop {
                 }
             }
             PrinterId::Usb(id) => self.usb.printer_send(id, &bytes)?,
+            PrinterId::TestScanner => return Err("That's a scanner, not a printer"),
         }
         kprintln!("print: sent in {} ms", (Self::now() - t0) * 1000 / HZ);
         Ok(format!("Sent {} page{} to {}", pages, if pages == 1 { "" } else { "s" }, printer.name))
@@ -1977,12 +1984,97 @@ impl Desktop {
                 color: p.color(),
                 papers: p.papers(),
                 status: p.info.as_ref().filter(|_| p.ipp).map(|i| crate::printers::status_text(i.state, &i.state_reasons)),
+                scanner: p.scanner.as_ref().map(|s| s.describe()),
+                scanning: matches!(&self.scan_job, Some((PrinterId::Usb(id), _, _)) if *id == p.id),
             })
             .collect();
         if let Some(t) = &self.test_printer {
-            v.push(crate::printers::PrinterView { id: t.id, name: t.name.clone(), make: String::new(), lang: Some(t.lang), problem: None, color: t.color, papers: t.papers.clone(), status: None });
+            v.push(crate::printers::PrinterView { id: t.id, name: t.name.clone(), make: String::new(), lang: Some(t.lang), problem: None, color: t.color, papers: t.papers.clone(), status: None, scanner: None, scanning: false });
+        }
+        if self.test_scanner.is_some() {
+            let caps = crate::scan::parse_caps(crate::scan::TEST_CAPS).unwrap_or_default();
+            let scanning = matches!(&self.scan_job, Some((PrinterId::TestScanner, _, _)));
+            v.push(crate::printers::PrinterView { id: PrinterId::TestScanner, name: String::from("Test scanner"), make: String::new(), lang: None, problem: None, color: true, papers: Vec::new(), status: None, scanner: Some(caps.describe()), scanning });
         }
         v
+    }
+
+    /// Boot option "testscanner": a pretend scanner in Printers.
+    pub fn set_test_scanner(&mut self) {
+        self.test_scanner = Some(crate::scan::TestScanner::new(test_scan_picture));
+    }
+
+    /// Run `f` on a scanner's connection.
+    fn with_scanner<R>(&mut self, id: PrinterId, f: impl FnOnce(&mut dyn crate::scan::Http) -> R) -> Option<R> {
+        match id {
+            PrinterId::TestScanner => self.test_scanner.as_mut().map(|t| f(t)),
+            PrinterId::Usb(n) => self.usb.with_scanner(n, f),
+            PrinterId::Test => None,
+        }
+    }
+
+    /// "Scan a photo": start a scan of what's on the glass.
+    fn start_scan(&mut self, id: PrinterId, now: u64) -> bool {
+        let Some(view) = self.printer_views().into_iter().find(|p| p.id == id) else { return false };
+        let caps = match id {
+            PrinterId::TestScanner => crate::scan::parse_caps(crate::scan::TEST_CAPS),
+            PrinterId::Usb(n) => self.usb.printers.iter().find(|p| p.id == n).and_then(|p| p.scanner.clone()),
+            PrinterId::Test => None,
+        };
+        let Some(caps) = caps else { return false };
+        let ms = now * 1000 / HZ;
+        match self.with_scanner(id, |h| crate::scan::Job::start(h, &caps, ms)) {
+            Some(Ok(job)) => {
+                kprintln!("scan: started on {} at {} dpi", view.name, caps.photo_dpi());
+                self.toast = Some((format!("Scanning on {}...", view.name), now + 180 * HZ));
+                self.scan_job = Some((id, job, view.name));
+            }
+            Some(Err(e)) => {
+                kprintln!("scan: couldn't start: {}", e);
+                self.toast = Some((String::from(e), now + 6 * HZ));
+            }
+            None => self.toast = Some((String::from("The scanner was disconnected."), now + 6 * HZ)),
+        }
+        true
+    }
+
+    /// Move a scan along; save the picture into Photos when it comes.
+    fn tick_scan(&mut self, now: u64) -> bool {
+        let Some((id, mut job, name)) = self.scan_job.take() else { return false };
+        let ms = now * 1000 / HZ;
+        let step = self.with_scanner(id, |h| job.step(h, ms)).unwrap_or(crate::scan::Step::Failed("The scanner was disconnected."));
+        match step {
+            crate::scan::Step::Working => {
+                self.scan_job = Some((id, job, name));
+                false
+            }
+            crate::scan::Step::Failed(e) => {
+                kprintln!("scan: failed: {}", e);
+                self.toast = Some((String::from(e), now + 8 * HZ));
+                true
+            }
+            crate::scan::Step::Done(jpeg) => {
+                let (hh, mm, ss) = crate::rtc::time();
+                let file = format!("Scan {:02}.{:02}.{:02}.jpg", hh, mm, ss);
+                let saved = self.storage.import_folder(&mut self.usb, "Scans").and_then(|dir| {
+                    let folder = dir.name.clone();
+                    self.storage.create_in(&mut self.usb, &dir, &file, &jpeg).map(|_| folder)
+                });
+                match saved {
+                    Ok(folder) => {
+                        kprintln!("scan: {} bytes from {} saved as \"{}/{}\"", jpeg.len(), name, folder, file);
+                        self.toast = Some((format!("Scan saved in Photos, in \"{}\"", folder), now + 8 * HZ));
+                        self.show_library();
+                    }
+                    Err(e) => {
+                        kprintln!("scan: couldn't save: {:?}", e);
+                        let why = if self.storage.library.is_none() { "Set up Solon storage (in Disks) to keep scans." } else { "Couldn't save the scan." };
+                        self.toast = Some((String::from(why), now + 8 * HZ));
+                    }
+                }
+                true
+            }
+        }
     }
 
     fn print_test_page(&mut self, id: PrinterId, now: u64) -> bool {
@@ -3124,6 +3216,7 @@ impl Desktop {
                     crate::printers::PrintersAction::None => {}
                     crate::printers::PrintersAction::Redraw => redraw = true,
                     crate::printers::PrintersAction::TestPage(id) => redraw |= self.print_test_page(id, now),
+                    crate::printers::PrintersAction::Scan(id) => redraw |= self.start_scan(id, now),
                 }
             }
             App::Calculator => {
@@ -3879,6 +3972,22 @@ fn draw_battery(c: &mut Canvas, r: Rect, p: &crate::battery::Power) {
     let text = p.percent().map_or(String::from("?"), |v| format!("{}%", v));
     let ink = if p.on_battery() && pc <= 10 { rgb(217, 48, 37) } else { INK_DIM };
     c.text_centered(r.x + r.w / 2, r.y + 26, &text, Size::Small, false, ink);
+}
+
+/// The pretend scanner's "photo": a sunset over the sea with a caption, as a JPEG.
+fn test_scan_picture() -> Vec<u8> {
+    let (w, h) = (900usize, 600usize);
+    let mut c = Canvas::new(w, h);
+    for y in 0..h {
+        let t = y as u32 * 255 / h as u32;
+        let col = if y < h * 3 / 5 { rgb(250 - (t / 3) as u8, 170 - (t / 3) as u8, 90 + (t / 4) as u8) } else { rgb(30, 70 + (t / 8) as u8, 120 + (t / 6) as u8) };
+        c.fill_rect(0, y as i32, w as i32, 1, col);
+    }
+    c.circle(450, 330, 70, rgb(255, 220, 120));
+    c.fill_rect(0, (h * 3 / 5) as i32, w as i32, (h * 2 / 5) as i32, rgb(30, 80, 130));
+    c.text(40, 530, "Scanned by Solon's test scanner", Size::Medium, true, rgb(255, 255, 255));
+    let mut img = crate::image::Image { w, h, px: c.px, opaque: true };
+    crate::edit::encode_jpeg(&mut img, 90).unwrap_or_default()
 }
 
 fn draw_frame(c: &mut Canvas, win: &Window, title: &str, focused: bool, icon: Option<&crate::image::Image>) {

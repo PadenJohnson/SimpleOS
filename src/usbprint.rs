@@ -1,5 +1,6 @@
 //! USB printers (USB printer class 7). Two ways of talking to them:
 //! * IPP over USB (interface protocol 4): HTTP requests carrying IPP over bulk endpoints.
+//!   Printer-scanners scan over the same connection (eSCL, `scan.rs`).
 //! * Raw (protocols 1/2): the print job bytes go straight to the bulk OUT endpoint (PCL).
 
 use alloc::string::String;
@@ -30,6 +31,10 @@ pub struct UsbPrinter {
     /// The language Solon will use, or why it can't print.
     pub lang: Option<print::Lang>,
     pub problem: Option<&'static str>,
+    /// What its scanner can do (printer-scanners that speak eSCL).
+    pub scanner: Option<crate::scan::Caps>,
+    /// It has an IPP-over-USB connection (HTTP), whatever it prints with.
+    http_link: bool,
     buf: Dma,
 }
 
@@ -82,6 +87,8 @@ impl UsbPrinter {
             model: String::new(),
             lang: None,
             problem: None,
+            scanner: None,
+            http_link: proto == 4 && ep_in.is_some(),
             buf: Dma::new(64 * 1024, 64 * 1024),
         };
         if p.ipp {
@@ -182,8 +189,27 @@ impl UsbPrinter {
 
     /// One HTTP/IPP exchange over USB. Returns the IPP response body.
     pub fn ipp_request(&mut self, hc: &mut Hc, ipp: &[u8]) -> Result<Vec<u8>, &'static str> {
+        let r = self.http(hc, "POST", "/ipp/print", Some("application/ipp"), ipp)?;
+        if r.status != 200 {
+            kprintln!("usb: printer HTTP status {}", r.status);
+            return Err("the printer refused the request");
+        }
+        Ok(r.body)
+    }
+
+    /// One HTTP exchange over the IPP-over-USB connection (IPP, or eSCL for scanning).
+    pub fn http(&mut self, hc: &mut Hc, method: &str, path: &str, content_type: Option<&str>, body: &[u8]) -> Result<crate::scan::Response, &'static str> {
         let din = self.dci_in.ok_or("printer can't answer")?;
-        self.send(hc, &print::http_post(ipp)).map_err(|_| "couldn't send to the printer")?;
+        let mut req = alloc::format!("{} {} HTTP/1.1\r\nHost: localhost\r\n", method, path).into_bytes();
+        if let Some(ct) = content_type {
+            req.extend_from_slice(alloc::format!("Content-Type: {}\r\n", ct).as_bytes());
+        }
+        if method == "POST" || !body.is_empty() {
+            req.extend_from_slice(alloc::format!("Content-Length: {}\r\n", body.len()).as_bytes());
+        }
+        req.extend_from_slice(b"\r\n");
+        req.extend_from_slice(body);
+        self.send(hc, &req).map_err(|_| "couldn't send to the printer")?;
         let mut resp = Vec::new();
         let end = TICKS.load(Relaxed) + 60 * HZ;
         loop {
@@ -193,19 +219,45 @@ impl UsbPrinter {
                 Err(_) => return Err("lost contact with the printer"),
             }
             if let Some((status, body)) = print::http_response(&resp) {
-                if status != 200 {
-                    kprintln!("usb: printer HTTP status {}", status);
-                    return Err("the printer refused the request");
-                }
                 let head_end = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(0);
-                let chunked = core::str::from_utf8(&resp[..head_end])
-                    .map(|s| s.to_ascii_lowercase().contains("transfer-encoding: chunked"))
-                    .unwrap_or(false);
-                return Ok(if chunked { print::dechunk(body) } else { Vec::from(body) });
+                let head = core::str::from_utf8(&resp[..head_end]).unwrap_or("");
+                let chunked = head.to_ascii_lowercase().contains("transfer-encoding: chunked");
+                let location = head.split("\r\n").find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.trim().eq_ignore_ascii_case("location").then(|| String::from(v.trim()))
+                });
+                let body = if chunked { print::dechunk(body) } else { Vec::from(body) };
+                return Ok(crate::scan::Response { status, location, body });
             }
             if TICKS.load(Relaxed) > end {
                 return Err("the printer didn't answer");
             }
+        }
+    }
+}
+
+/// A printer's IPP-over-USB connection as a way to reach its scanner.
+pub struct ScannerLink<'a> {
+    pub hc: &'a mut Hc,
+    pub printer: &'a mut UsbPrinter,
+}
+
+impl crate::scan::Http for ScannerLink<'_> {
+    fn request(&mut self, method: &str, path: &str, content_type: Option<&str>, body: &[u8]) -> Result<crate::scan::Response, &'static str> {
+        self.printer.http(self.hc, method, path, content_type, body)
+    }
+}
+
+impl UsbPrinter {
+    /// Whether it also scans (eSCL over the same connection).
+    pub fn probe_scanner(&mut self, hc: &mut Hc) {
+        if !self.http_link {
+            return;
+        }
+        let mut link = ScannerLink { hc, printer: self };
+        if let Some(caps) = crate::scan::capabilities(&mut link) {
+            kprintln!("usb:   scanner \"{}\": {}", caps.model, caps.describe());
+            self.scanner = Some(caps);
         }
     }
 }

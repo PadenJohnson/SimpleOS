@@ -588,7 +588,8 @@ impl Usb {
             }
             let id = self.next_id;
             self.next_id += 1;
-            let p = UsbPrinter::new(hc, id, ci, slot, iface, alt, proto, eout, ein, &product);
+            let mut p = UsbPrinter::new(hc, id, ci, slot, iface, alt, proto, eout, ein, &product);
+            p.probe_scanner(hc);
             kprintln!(
                 "usb:   printer \"{}\": {}, languages {:?}{}",
                 p.name,
@@ -804,6 +805,15 @@ impl Usb {
         let Usb { hcs, printers, .. } = self;
         let p = printers.iter_mut().find(|p| p.id == id).ok_or("The printer was disconnected")?;
         p.send(&mut hcs[p.ctrl], data).map_err(|_| "Couldn't send the job to the printer")
+    }
+
+    /// Run `f` on a printer-scanner's connection (for scanning).
+    pub fn with_scanner<R>(&mut self, id: u32, f: impl FnOnce(&mut dyn crate::scan::Http) -> R) -> Option<R> {
+        let Usb { hcs, printers, .. } = self;
+        let p = printers.iter_mut().find(|p| p.id == id && p.scanner.is_some())?;
+        let ctrl = p.ctrl;
+        let mut link = crate::usbprint::ScannerLink { hc: &mut hcs[ctrl], printer: p };
+        Some(f(&mut link))
     }
 
     /// One IPP request/response with a printer (IPP over USB).

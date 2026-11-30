@@ -86,6 +86,7 @@ mod smbios;
 mod smp;
 mod spell;
 mod sheetui;
+mod scan;
 mod textedit;
 mod textfield;
 mod usb;
@@ -508,6 +509,10 @@ extern "C" fn kernel_main() -> ! {
     let cmdline = EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).unwrap_or("");
     if let Some(kind) = cmdline.split_whitespace().find_map(|w| w.strip_prefix("testprinter=")) {
         desktop.set_test_printer(print::test_printer(kind));
+    }
+    // Boot option "testscanner": a pretend scanner in Printers.
+    if cmdline.split_whitespace().any(|w| w == "testscanner") {
+        desktop.set_test_scanner();
     }
     // Boot option "selftest=originals": check edited-photo originals survive rename/move/bin.
     if cmdline.split_whitespace().any(|w| w == "selftest=originals") {

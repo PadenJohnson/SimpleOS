@@ -78,6 +78,8 @@ pub enum PrinterId {
     Usb(u32),
     /// Hidden test printer (boot option "testprinter=..."): jobs go out of COM2.
     Test,
+    /// Hidden test scanner (boot option "testscanner"): scans only.
+    TestScanner,
 }
 
 /// What the print dialog needs to know about a printer.

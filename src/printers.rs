@@ -1,6 +1,6 @@
 //! The Printers app: which printers are plugged in, how Solon talks to each one, whether it
 //! prints in colour and on what paper, its status, and a test page. Printers Solon can't use
-//! say why, in plain words.
+//! say why, in plain words. Printer-scanners also scan photos into Photos from here.
 
 use alloc::format;
 use alloc::string::String;
@@ -26,12 +26,17 @@ pub struct PrinterView {
     pub papers: Vec<Paper>,
     /// From the printer itself (driverless printers): "Ready", "Out of paper", ...
     pub status: Option<String>,
+    /// Its scanner, described ("Colour, up to 1200 dpi, glass"), if it has one.
+    pub scanner: Option<String>,
+    /// A scan is under way on it.
+    pub scanning: bool,
 }
 
 pub enum PrintersAction {
     None,
     Redraw,
     TestPage(PrinterId),
+    Scan(PrinterId),
 }
 
 pub struct PrintersApp {
@@ -87,6 +92,10 @@ impl PrintersApp {
     fn card(r: Rect, i: usize) -> Rect {
         Rect::new(r.x + 16, r.y + 76 + i as i32 * 74, Self::list_w(r) - 32, 66)
     }
+    fn scan_btn(r: Rect) -> Rect {
+        let t = Self::test_btn(r);
+        Rect::new(t.x, t.y - 56, t.w, t.h)
+    }
     fn test_btn(r: Rect) -> Rect {
         let x = r.x + Self::list_w(r) + 24;
         Rect::new(x, r.y + r.h - 64, 220, 44)
@@ -112,6 +121,8 @@ impl PrintersApp {
             let name = crate::photos::ellipsize(&p.name, b.w - 80, Size::Small, true);
             c.text(b.x + 68, b.y + 12, &name, Size::Small, true, INK);
             let (st, col) = match (p.lang, &p.status) {
+                _ if p.scanning => (String::from("Scanning..."), rgb(200, 120, 20)),
+                (None, _) if p.scanner.is_some() => (String::from("Ready to scan"), GOOD),
                 (None, _) => (String::from("Can't be used"), BAD),
                 (Some(_), Some(s)) => (s.clone(), if s == "Ready" { GOOD } else { rgb(200, 120, 20) }),
                 (Some(_), None) => (String::from("Ready"), GOOD),
@@ -135,8 +146,20 @@ impl PrintersApp {
         if !p.make.is_empty() {
             row(c, &mut y, "Made by", &p.make);
         }
-        row(c, &mut y, "Connected", if p.id == PrinterId::Test { "Test printer (jobs go to the serial port)" } else { "By USB cable" });
+        let connected = match p.id {
+            PrinterId::Test => "Test printer (jobs go to the serial port)",
+            PrinterId::TestScanner => "Test scanner (built in)",
+            PrinterId::Usb(_) => "By USB cable",
+        };
+        row(c, &mut y, "Connected", connected);
+        if let Some(s) = &p.scanner {
+            row(c, &mut y, "Scanner", s);
+            let b = Self::scan_btn(r);
+            crate::docshell::button(c, b, if p.scanning { "Scanning..." } else { "Scan a photo" }, !p.scanning, ACCENT);
+            c.text(b.x + 236, b.y + 13, "Put the photo face down on the glass first.", Size::Small, false, DIM);
+        }
         match p.lang {
+            None if p.scanner.is_some() => {}
             Some(l) => {
                 row(c, &mut y, "Solon prints with", l.describe());
                 row(c, &mut y, "Colour", if p.color { "Yes" } else { "Black and white" });
@@ -202,6 +225,9 @@ impl PrintersApp {
         if let Some(p) = printers.get(self.selected.min(printers.len().saturating_sub(1))) {
             if p.lang.is_some() && Self::test_btn(r).contains(x, y) {
                 return PrintersAction::TestPage(p.id);
+            }
+            if p.scanner.is_some() && !p.scanning && Self::scan_btn(r).contains(x, y) {
+                return PrintersAction::Scan(p.id);
             }
         }
         PrintersAction::None

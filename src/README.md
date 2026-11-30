@@ -37,6 +37,7 @@ summary of what it does.
 | `hc.rs`, `xhci.rs`, `ehci.rs`, `uhci.rs`, `ohci.rs`, `usb.rs` | USB 3, USB 2 and USB 1 controllers, devices, hubs, keyboards and mice |
 | `hid.rs` | Other USB input from HID report descriptors: tablets, touch screens, media keys, gamepads; Xbox 360-style controllers |
 | `msc.rs`, `phone.rs`, `usbprint.rs`, `usbaudio.rs` | USB drives, phones and cameras (MTP/PTP), printers, sound devices |
+| `scan.rs` | Scanning with driverless (eSCL) printer-scanners over the printer's USB connection, and a pretend scanner |
 | `ahci.rs`, `ide.rs`, `nvme.rs`, `disk.rs`, `fs/` | SATA (AHCI and RAID mode, or IDE mode) and NVMe disks, partition tables, FAT and exFAT |
 | `library.rs`, `install.rs`, `update.rs`, `backup.rs` | Solon storage, installing, updating from USB, backups |
 | `hda.rs` | Sound: HD Audio controllers, the computer's jacks and the monitors |
