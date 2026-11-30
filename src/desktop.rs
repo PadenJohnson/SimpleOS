@@ -537,6 +537,11 @@ impl Desktop {
             return false;
         }
         self.photos.set(String::from("Solon library"), items, None);
+        let fav = self.storage.read_root_file(&mut self.usb, "Favorites.txt");
+        let alb = self.storage.read_root_file(&mut self.usb, "Albums.txt");
+        let text = |b: &Option<Vec<u8>>| b.as_deref().and_then(|b| core::str::from_utf8(b).ok()).map(String::from);
+        let (fav, alb) = (text(&fav), text(&alb));
+        self.photos.set_collections(fav.as_deref(), alb.as_deref());
         true
     }
 
@@ -1532,6 +1537,14 @@ impl Desktop {
                 self.pending_save = Some((i, choice, edits));
             }
             PhotoAction::Wallpaper(i) => self.use_as_wallpaper(i),
+            PhotoAction::Collections(fav, alb) => {
+                for (name, text) in [("Favorites.txt", fav), ("Albums.txt", alb)] {
+                    if let Err(e) = self.storage.write_root_file(&mut self.usb, name, text.as_bytes()) {
+                        kprintln!("photos: couldn't save {}: {:?}", name, e);
+                    }
+                }
+                kprintln!("photos: favorites and albums saved");
+            }
             PhotoAction::Print(i) => {
                 let printers = self.printers();
                 kprintln!("print: dialog opened, {} printer(s)", printers.len());

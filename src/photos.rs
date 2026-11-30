@@ -1,4 +1,7 @@
-//! Photos app: a scrollable thumbnail grid and a full-size viewer.
+//! Photos app: a scrollable thumbnail grid and a full-size viewer. In Solon's library the
+//! grid also has Favorites (a heart in the viewer) and Albums (named groups of photos, kept
+//! in the library as Favorites.txt and Albums.txt), and a search box finds photos by their
+//! name or their folder's (imports are in dated, named folders: "2024", "vacation").
 
 use alloc::format;
 use alloc::string::String;
@@ -14,6 +17,8 @@ use crate::image::{self, Image};
 use crate::interrupts::{HZ, TICKS};
 
 const HEADER_H: i32 = 48;
+/// The row under the grid's header: Favorites and Albums tabs, the search box.
+const TOOL_H: i32 = 46;
 const PAD: i32 = 20;
 const THUMB_W: i32 = 168;
 const THUMB_H: i32 = 120;
@@ -44,6 +49,8 @@ pub enum Source {
 
 /// Something the Photos app needs the desktop to do (it owns storage).
 pub enum PhotoAction {
+    /// Favorites or albums changed: save these (Favorites.txt, Albums.txt).
+    Collections(String, String),
     /// Open the editor on this photo (the desktop checks what saving is possible).
     Edit(usize),
     Save(usize, SaveChoice, Edits),
@@ -82,6 +89,10 @@ enum State {
 
 pub struct Photo {
     pub name: String,
+    /// "folder/name" for library photos (what favorites and albums remember), else empty.
+    key: String,
+    /// Its place in the full list (filters hide photos and bring them back in this order).
+    order: usize,
     /// Original pixel size of the file.
     pub src_w: usize,
     pub src_h: usize,
@@ -93,6 +104,31 @@ pub struct Photo {
 enum Mode {
     Grid,
     View(usize),
+}
+
+/// What the grid shows (library photos only; elsewhere always All).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    All,
+    Favorites,
+    /// The list of albums.
+    Albums,
+    Album(usize),
+}
+
+fn key_of(source: &Source) -> String {
+    match source {
+        Source::Library { dir, entry } => format!("{}/{}", dir.name, entry.name),
+        _ => String::new(),
+    }
+}
+
+/// A heart, `size` across, centred at (cx, cy).
+pub fn heart(c: &mut Canvas, cx: i32, cy: i32, size: i32, color: u32) {
+    let r = size / 4 + 1;
+    c.circle(cx - r + 1, cy - r / 2, r, color);
+    c.circle(cx + r - 1, cy - r / 2, r, color);
+    c.triangle([(cx - 2 * r + 1, cy - r / 4), (cx + 2 * r - 1, cy - r / 4), (cx, cy + size / 2)], color);
 }
 
 pub struct Photos {
@@ -113,6 +149,17 @@ pub struct Photos {
     editor: Option<Editor>,
     print: Option<PrintDialog>,
     pending: Option<PhotoAction>,
+    /// Photos the filter hides (favorites, an album, the search).
+    hidden: Vec<Photo>,
+    shown: Shown,
+    search: crate::textfield::TextField,
+    search_focus: bool,
+    /// Favorites and albums work (Solon's library is showing).
+    collections: bool,
+    favorites: Vec<String>,
+    albums: Vec<(String, Vec<String>)>,
+    /// The "Add to album" list in the viewer, with the name for a new album.
+    album_popup: Option<crate::textfield::TextField>,
 }
 
 fn ticks() -> u64 {
@@ -177,7 +224,85 @@ impl Photos {
             editor: None,
             print: None,
             pending: None,
+            hidden: Vec::new(),
+            shown: Shown::All,
+            search: crate::textfield::TextField::any("", 60, false),
+            search_focus: false,
+            collections: false,
+            favorites: Vec::new(),
+            albums: Vec::new(),
+            album_popup: None,
         }
+    }
+
+    /// Favorites and albums from the library (Favorites.txt: a "folder/name" per line;
+    /// Albums.txt: "[Album name]" then its photos a line each).
+    pub fn set_collections(&mut self, favorites: Option<&str>, albums: Option<&str>) {
+        self.collections = true;
+        self.favorites = favorites.unwrap_or("").lines().map(|l| String::from(l.trim())).filter(|l| !l.is_empty()).collect();
+        self.albums.clear();
+        for line in albums.unwrap_or("").lines() {
+            let l = line.trim();
+            if let Some(name) = l.strip_prefix('[').and_then(|n| n.strip_suffix(']')) {
+                self.albums.push((String::from(name), Vec::new()));
+            } else if !l.is_empty() {
+                if let Some(a) = self.albums.last_mut() {
+                    a.1.push(String::from(l));
+                }
+            }
+        }
+    }
+
+    fn save_collections(&mut self) {
+        let fav: String = self.favorites.iter().map(|k| format!("{}\n", k)).collect();
+        let mut alb = String::new();
+        for (name, keys) in &self.albums {
+            alb += &format!("[{}]\n", name);
+            for k in keys {
+                alb += &format!("{}\n", k);
+            }
+        }
+        self.pending = Some(PhotoAction::Collections(fav, alb));
+    }
+
+    /// Show what the tabs and search ask for: every photo goes back in order, then those
+    /// that don't fit are set aside (with their thumbnails).
+    fn refilter(&mut self) {
+        let mut all = core::mem::take(&mut self.photos);
+        all.append(&mut self.hidden);
+        all.sort_by_key(|p| p.order);
+        let q = self.search.text.trim().to_lowercase();
+        let (favs, albums, shown) = (&self.favorites, &self.albums, self.shown);
+        let fits = |p: &Photo| {
+            let in_view = match shown {
+                Shown::All | Shown::Albums => true,
+                Shown::Favorites => favs.contains(&p.key),
+                Shown::Album(k) => albums.get(k).is_some_and(|a| a.1.contains(&p.key)),
+            };
+            in_view && (q.is_empty() || p.name.to_lowercase().contains(&q) || p.key.to_lowercase().contains(&q))
+        };
+        let (shown_photos, hidden): (Vec<Photo>, Vec<Photo>) = all.into_iter().partition(|p| fits(p));
+        self.photos = shown_photos;
+        self.hidden = hidden;
+        self.selected = None;
+        self.scroll = 0;
+        self.view_cache = None;
+        self.mode = Mode::Grid;
+    }
+
+    fn is_favorite(&self, i: usize) -> bool {
+        self.photos.get(i).is_some_and(|p| !p.key.is_empty() && self.favorites.contains(&p.key))
+    }
+
+    fn toggle_favorite(&mut self, i: usize) {
+        let Some(key) = self.photos.get(i).map(|p| p.key.clone()).filter(|k| !k.is_empty()) else { return };
+        match self.favorites.iter().position(|k| *k == key) {
+            Some(at) => {
+                self.favorites.remove(at);
+            }
+            None => self.favorites.push(key),
+        }
+        self.save_collections();
     }
 
     /// Replace the shown photos. They're decoded later, one per `load_next` call.
@@ -185,8 +310,15 @@ impl Photos {
         self.editor = None;
         self.photos = items
             .into_iter()
-            .map(|(name, source)| Photo { name, src_w: 0, src_h: 0, source, state: State::Pending })
+            .enumerate()
+            .map(|(order, (name, source))| Photo { key: key_of(&source), order, name, src_w: 0, src_h: 0, source, state: State::Pending })
             .collect();
+        self.hidden.clear();
+        self.shown = Shown::All;
+        self.search = crate::textfield::TextField::any("", 60, false);
+        self.search_focus = false;
+        self.collections = false;
+        self.album_popup = None;
         self.origin = origin;
         self.scroll = 0;
         self.view_cache = None;
@@ -236,7 +368,8 @@ impl Photos {
     /// A saved copy: add it right after the original and show it.
     pub fn insert_after(&mut self, i: usize, name: String, source: Source) {
         let at = (i + 1).min(self.photos.len());
-        self.photos.insert(at, Photo { name, src_w: 0, src_h: 0, source, state: State::Pending });
+        let order = self.photos.get(i).map(|p| p.order).unwrap_or(0);
+        self.photos.insert(at, Photo { key: key_of(&source), order, name, src_w: 0, src_h: 0, source, state: State::Pending });
         self.view_cache = None;
         self.mode = Mode::View(at);
         self.selected = Some(at);
@@ -245,7 +378,7 @@ impl Photos {
     /// The photo at `i` was replaced (or reverted): point it at the new file and reload it.
     pub fn replace_item(&mut self, i: usize, name: String, source: Source) {
         if let Some(p) = self.photos.get_mut(i) {
-            *p = Photo { name, src_w: 0, src_h: 0, source, state: State::Pending };
+            *p = Photo { key: key_of(&source), order: p.order, name, src_w: 0, src_h: 0, source, state: State::Pending };
             self.view_cache = None;
             self.mode = Mode::View(i);
         }
@@ -461,14 +594,60 @@ impl Photos {
     }
 
     fn grid_area(r: Rect) -> Rect {
-        Rect::new(r.x, r.y + HEADER_H, r.w, r.h - HEADER_H)
+        Rect::new(r.x, r.y + HEADER_H + TOOL_H, r.w, r.h - HEADER_H - TOOL_H)
     }
 
     fn cell_rect(&self, i: usize, r: Rect) -> Rect {
         let cols = Self::cols(r);
         let left = r.x + (r.w - cols * CELL_W) / 2;
         let (col, row) = (i as i32 % cols, i as i32 / cols);
-        Rect::new(left + col * CELL_W, r.y + HEADER_H + 8 + row * CELL_H - self.scroll, CELL_W, CELL_H)
+        Rect::new(left + col * CELL_W, Self::grid_area(r).y + 8 + row * CELL_H - self.scroll, CELL_W, CELL_H)
+    }
+
+    /// The toolbar: the three tabs (library only) and the search box.
+    fn tabs(r: Rect) -> [Rect; 3] {
+        let y = r.y + HEADER_H + 7;
+        [Rect::new(r.x + PAD, y, 112, 32), Rect::new(r.x + PAD + 118, y, 104, 32), Rect::new(r.x + PAD + 228, y, 92, 32)]
+    }
+    fn search_box(r: Rect) -> Rect {
+        let w = 280.min(r.w - 380).max(140);
+        Rect::new(r.x + r.w - PAD - w, r.y + HEADER_H + 6, w, 34)
+    }
+    fn remove_album_btn(r: Rect) -> Rect {
+        let s = Self::search_box(r);
+        Rect::new(s.x - 12 - 150, s.y, 150, 34)
+    }
+    /// The albums list: a tile per album.
+    fn album_tile(r: Rect, k: usize) -> Rect {
+        let a = Self::grid_area(r);
+        let cols = ((r.w - 2 * PAD) / 220).max(1);
+        Rect::new(r.x + PAD + (k as i32 % cols) * 220, a.y + 12 + (k as i32 / cols) * 210, 204, 196)
+    }
+    /// Viewer: the heart and "Add to album", left of the other buttons.
+    fn heart_button(r: Rect) -> Rect {
+        let w = Self::wallpaper_button(r);
+        Rect::new(w.x - 10 - 44, r.y + 8, 44, 32)
+    }
+    fn album_button(r: Rect) -> Rect {
+        let h = Self::heart_button(r);
+        Rect::new(h.x - 10 - 130, r.y + 8, 130, 32)
+    }
+    fn album_popup_box(&self, r: Rect) -> Rect {
+        let b = Self::album_button(r);
+        let n = self.albums.len() as i32;
+        Rect::new(b.x, b.y + b.h + 6, 300, 16 + n * 38 + 108)
+    }
+    fn album_row(&self, r: Rect, k: usize) -> Rect {
+        let p = self.album_popup_box(r);
+        Rect::new(p.x + 8, p.y + 8 + k as i32 * 38, p.w - 16, 34)
+    }
+    fn album_new_field(&self, r: Rect) -> Rect {
+        let p = self.album_popup_box(r);
+        Rect::new(p.x + 12, p.y + p.h - 92, p.w - 24, 34)
+    }
+    fn album_create_btn(&self, r: Rect) -> Rect {
+        let p = self.album_popup_box(r);
+        Rect::new(p.x + p.w - 12 - 120, p.y + p.h - 46, 120, 34)
     }
 
     /// For the desktop's scroll bar: (list area, how far it scrolls, where it is).
@@ -528,7 +707,10 @@ impl Photos {
         }
         match self.mode {
             Mode::Grid => self.draw_grid(c, r),
-            Mode::View(i) => self.draw_view(c, r, i),
+            Mode::View(i) => {
+                self.draw_view(c, r, i);
+                self.draw_album_popup(c, r, i);
+            }
         }
         if let Some(mut d) = self.print.take() {
             let photos = &self.photos;
@@ -573,8 +755,67 @@ impl Photos {
         }
     }
 
+    fn draw_toolbar(&self, c: &mut Canvas, r: Rect) {
+        let y = r.y + HEADER_H;
+        c.fill_rect(r.x, y, r.w, TOOL_H, rgb(248, 249, 251));
+        c.fill_rect(r.x, y + TOOL_H - 1, r.w, 1, rgb(228, 231, 236));
+        if self.collections {
+            let labels = ["All photos", "Favorites", "Albums"];
+            let on = match self.shown {
+                Shown::All => 0,
+                Shown::Favorites => 1,
+                Shown::Albums | Shown::Album(_) => 2,
+            };
+            for (k, t) in Self::tabs(r).iter().enumerate() {
+                c.round_rect(t.x, t.y, t.w, t.h, 16, if k == on { ACCENT } else { rgb(232, 235, 240) });
+                c.text_centered(t.x + t.w / 2, t.y + 7, labels[k], Size::Small, true, if k == on { rgb(255, 255, 255) } else { INK });
+            }
+            if let Shown::Album(k) = self.shown {
+                let t = Self::tabs(r)[2];
+                let name = self.albums.get(k).map(|a| a.0.as_str()).unwrap_or("");
+                let name = ellipsize(name, Self::remove_album_btn(r).x - t.x - t.w - 40, Size::Small, true);
+                c.text(t.x + t.w + 14, t.y + 7, &format!("> {}", name), Size::Small, true, INK);
+                let b = Self::remove_album_btn(r);
+                c.round_rect(b.x, b.y, b.w, b.h, 8, rgb(232, 235, 240));
+                c.text_centered(b.x + b.w / 2, b.y + 8, "Remove album", Size::Small, true, INK);
+            }
+        }
+        let sb = Self::search_box(r);
+        self.search.draw(c, sb);
+        if self.search.text.is_empty() && !self.search_focus {
+            c.text(sb.x + 12, sb.y + 8, "Search photos", Size::Small, false, rgb(160, 166, 176));
+        }
+        if self.search_focus {
+            c.round_rect_alpha(sb.x - 2, sb.y - 2, sb.w + 4, sb.h + 4, 9, ACCENT, 60);
+        }
+    }
+
+    fn draw_albums(&self, c: &mut Canvas, r: Rect) {
+        let a = Self::grid_area(r);
+        if self.albums.is_empty() {
+            c.text_centered(a.x + a.w / 2, a.y + 70, "No albums yet.", Size::Medium, true, INK);
+            c.text_centered(a.x + a.w / 2, a.y + 104, "Open a photo and click \"Add to album\" to start one.", Size::Small, false, INK_DIM);
+            return;
+        }
+        for (k, (name, keys)) in self.albums.iter().enumerate() {
+            let t = Self::album_tile(r, k);
+            c.round_rect(t.x, t.y, t.w, t.h, 12, rgb(255, 255, 255));
+            c.round_rect(t.x + 10, t.y + 10, t.w - 20, 130, 8, rgb(232, 235, 240));
+            // The cover: the album's first photo, if its thumbnail is loaded.
+            let cover = keys.first().and_then(|k0| self.photos.iter().chain(self.hidden.iter()).find(|p| &p.key == k0));
+            if let Some(Photo { state: State::Ready { thumb, .. }, .. }) = cover {
+                let (tx, ty) = (t.x + 10 + (t.w - 20 - thumb.w as i32) / 2, t.y + 10 + (130 - thumb.h as i32) / 2);
+                c.draw_image(thumb, tx, ty);
+            }
+            let label = ellipsize(name, t.w - 20, Size::Small, true);
+            c.text(t.x + 12, t.y + 150, &label, Size::Small, true, INK);
+            let n = keys.len();
+            c.text(t.x + 12, t.y + 172, &if n == 1 { String::from("1 photo") } else { format!("{} photos", n) }, Size::Small, false, INK_DIM);
+        }
+    }
+
     fn draw_grid(&self, c: &mut Canvas, r: Rect) {
-        if self.photos.is_empty() {
+        if self.photos.is_empty() && self.hidden.is_empty() {
             c.text_centered(r.x + r.w / 2, r.y + r.h / 2 - 30, "No photos yet.", Size::Medium, true, INK);
             c.text_centered(
                 r.x + r.w / 2,
@@ -604,6 +845,22 @@ impl Photos {
         let hint = "Double-click a photo to view it";
         c.text(pb.x - 16 - text_width(hint, Size::Small, false), r.y + 17, hint, Size::Small, false, INK_DIM);
         c.fill_rect(r.x, r.y + HEADER_H - 1, r.w, 1, rgb(228, 231, 236));
+        self.draw_toolbar(c, r);
+        if self.shown == Shown::Albums {
+            self.draw_albums(c, r);
+            return;
+        }
+        if self.photos.is_empty() {
+            let msg = match self.shown {
+                _ if !self.search.text.trim().is_empty() => "No photo's name or folder has those words.",
+                Shown::Favorites => "No favorites yet: open a photo and click the heart.",
+                Shown::Album(_) => "This album is empty.",
+                _ => "",
+            };
+            let a = Self::grid_area(r);
+            c.text_centered(a.x + a.w / 2, a.y + 80, msg, Size::Small, false, INK_DIM);
+            return;
+        }
 
         let area = Self::grid_area(r);
         c.set_clip(area);
@@ -624,6 +881,10 @@ impl Photos {
                         c.fill_rect(tx, ty, t.w as i32, t.h as i32, rgb(236, 238, 242));
                     }
                     c.draw_image(t, tx, ty);
+                    if !p.key.is_empty() && self.favorites.contains(&p.key) {
+                        c.circle(tx + t.w as i32 - 14, ty + 14, 11, rgb(255, 255, 255));
+                        heart(c, tx + t.w as i32 - 14, ty + 14, 14, rgb(226, 62, 84));
+                    }
                 }
                 State::Pending => {
                     c.round_rect(bx, by, THUMB_W, THUMB_H, 8, rgb(240, 242, 245));
@@ -661,8 +922,11 @@ impl Photos {
         } else {
             format!("{}   |   {} of {}", p.name, i + 1, self.photos.len())
         };
-        let info = ellipsize(&info, r.w - 2 * (370 + 24), Size::Small, false);
-        c.text_centered(r.x + r.w / 2, r.y + 15, &info, Size::Small, false, VIEW_TEXT);
+        // Left, between the back button and the buttons on the right.
+        let right = if self.collections { Self::album_button(r).x } else { Self::wallpaper_button(r).x };
+        let left = Self::back_button(r).x + Self::back_button(r).w + 16;
+        let info = ellipsize(&info, right - left - 16, Size::Small, false);
+        c.text(left, r.y + 15, &info, Size::Small, false, VIEW_TEXT);
         if self.has_full(i) {
             let eb = Self::edit_button(r);
             c.round_rect(eb.x, eb.y, eb.w, eb.h, 8, ACCENT);
@@ -673,6 +937,19 @@ impl Photos {
             let wb = Self::wallpaper_button(r);
             c.round_rect(wb.x, wb.y, wb.w, wb.h, 8, rgb(60, 64, 74));
             c.text_centered(wb.x + wb.w / 2, wb.y + 7, "Desktop picture", Size::Small, true, VIEW_TEXT);
+        }
+        if self.collections && !self.photos[i].key.is_empty() {
+            let hb = Self::heart_button(r);
+            c.round_rect(hb.x, hb.y, hb.w, hb.h, 8, rgb(60, 64, 74));
+            if self.is_favorite(i) {
+                heart(c, hb.x + hb.w / 2, hb.y + hb.h / 2, 18, rgb(240, 70, 96));
+            } else {
+                heart(c, hb.x + hb.w / 2, hb.y + hb.h / 2, 18, VIEW_TEXT);
+                heart(c, hb.x + hb.w / 2, hb.y + hb.h / 2 + 1, 12, rgb(60, 64, 74));
+            }
+            let ab = Self::album_button(r);
+            c.round_rect(ab.x, ab.y, ab.w, ab.h, 8, rgb(60, 64, 74));
+            c.text_centered(ab.x + ab.w / 2, ab.y + 7, "Add to album", Size::Small, true, VIEW_TEXT);
         }
 
         let ia = Self::image_area(r);
@@ -724,6 +1001,69 @@ impl Photos {
         }
     }
 
+    /// The "Add to album" list: each album with a tick if this photo is in it, then a box
+    /// for a new album's name.
+    fn draw_album_popup(&self, c: &mut Canvas, r: Rect, i: usize) {
+        let Some(field) = &self.album_popup else { return };
+        let key = &self.photos[i].key;
+        let p = self.album_popup_box(r);
+        c.shadow(p.x, p.y + 4, p.w, p.h, 12, 16, 90);
+        c.round_rect(p.x, p.y, p.w, p.h, 12, rgb(255, 255, 255));
+        for (k, (name, keys)) in self.albums.iter().enumerate() {
+            let row = self.album_row(r, k);
+            let on = keys.contains(key);
+            c.round_rect(row.x + 6, row.y + 7, 20, 20, 5, if on { ACCENT } else { rgb(214, 218, 226) });
+            if on {
+                c.line_thick(row.x + 10, row.y + 17, row.x + 15, row.y + 22, 2, rgb(255, 255, 255));
+                c.line_thick(row.x + 15, row.y + 22, row.x + 22, row.y + 12, 2, rgb(255, 255, 255));
+            }
+            let label = ellipsize(name, row.w - 50, Size::Small, false);
+            c.text(row.x + 38, row.y + 8, &label, Size::Small, false, INK);
+        }
+        let nf = self.album_new_field(r);
+        c.text(nf.x, nf.y - 22, "New album", Size::Small, true, INK);
+        field.draw(c, nf);
+        if field.text.is_empty() {
+            c.text(nf.x + 12, nf.y + 8, "A name, like \"Grandkids\"", Size::Small, false, rgb(160, 166, 176));
+        }
+        let cb = self.album_create_btn(r);
+        c.round_rect(cb.x, cb.y, cb.w, cb.h, 8, if field.text.trim().is_empty() { rgb(200, 206, 214) } else { ACCENT });
+        c.text_centered(cb.x + cb.w / 2, cb.y + 8, "Create", Size::Small, true, rgb(255, 255, 255));
+    }
+
+    /// The viewer's photo joins or leaves album `k`.
+    fn toggle_in_album(&mut self, i: usize, k: usize) {
+        let Some(key) = self.photos.get(i).map(|p| p.key.clone()) else { return };
+        if let Some((_, keys)) = self.albums.get_mut(k) {
+            match keys.iter().position(|x| *x == key) {
+                Some(at) => {
+                    keys.remove(at);
+                }
+                None => keys.push(key),
+            }
+            self.save_collections();
+        }
+    }
+
+    fn create_album(&mut self, i: usize) {
+        let Some(field) = &self.album_popup else { return };
+        let name: String = field.text.trim().chars().filter(|c| *c != '[' && *c != ']').collect();
+        if name.is_empty() {
+            return;
+        }
+        let Some(key) = self.photos.get(i).map(|p| p.key.clone()) else { return };
+        match self.albums.iter().position(|a| a.0.eq_ignore_ascii_case(&name)) {
+            Some(k) => {
+                if !self.albums[k].1.contains(&key) {
+                    self.albums[k].1.push(key);
+                }
+            }
+            None => self.albums.push((name, alloc::vec![key])),
+        }
+        self.album_popup = Some(crate::textfield::TextField::any("", 40, true));
+        self.save_collections();
+    }
+
     // ---- input ------------------------------------------------------------
 
     fn open_view(&mut self, i: usize) {
@@ -759,6 +1099,73 @@ impl Photos {
         if let Some(d) = &mut self.print {
             let a = d.on_press(x, y, r);
             return self.print_action(a);
+        }
+        // The "Add to album" list takes clicks first; outside it, it closes.
+        if let (Some(_), Mode::View(i)) = (&self.album_popup, self.mode) {
+            if let Some(k) = (0..self.albums.len()).find(|&k| self.album_row(r, k).contains(x, y)) {
+                self.toggle_in_album(i, k);
+                return true;
+            }
+            if self.album_create_btn(r).contains(x, y) {
+                self.create_album(i);
+                return true;
+            }
+            if self.album_popup_box(r).contains(x, y) {
+                return true;
+            }
+            self.album_popup = None;
+            if !Self::album_button(r).contains(x, y) {
+                return true;
+            }
+            return true;
+        }
+        if matches!(self.mode, Mode::Grid) {
+            // The toolbar: tabs, the search box, "Remove album", and album tiles.
+            let was_focus = self.search_focus;
+            self.search_focus = Self::search_box(r).contains(x, y);
+            if self.search_focus {
+                return true;
+            }
+            if self.collections {
+                let tabs = Self::tabs(r);
+                let pick = [Shown::All, Shown::Favorites, Shown::Albums];
+                if let Some(k) = (0..3).find(|&k| tabs[k].contains(x, y)) {
+                    self.shown = pick[k];
+                    self.refilter();
+                    return true;
+                }
+                if let Shown::Album(k) = self.shown {
+                    if Self::remove_album_btn(r).contains(x, y) && k < self.albums.len() {
+                        self.albums.remove(k);
+                        self.shown = Shown::Albums;
+                        self.save_collections();
+                        self.refilter();
+                        return true;
+                    }
+                }
+                if self.shown == Shown::Albums {
+                    if let Some(k) = (0..self.albums.len()).find(|&k| Self::album_tile(r, k).contains(x, y)) {
+                        self.shown = Shown::Album(k);
+                        self.refilter();
+                    }
+                    return true;
+                }
+            }
+            if was_focus {
+                return true;
+            }
+        }
+        if let Mode::View(i) = self.mode {
+            if self.collections && !self.photos[i].key.is_empty() {
+                if Self::heart_button(r).contains(x, y) {
+                    self.toggle_favorite(i);
+                    return true;
+                }
+                if Self::album_button(r).contains(x, y) {
+                    self.album_popup = Some(crate::textfield::TextField::any("", 40, true));
+                    return true;
+                }
+            }
         }
         if !self.photos.is_empty() && match self.mode {
             Mode::View(i) => Self::print_button(r).contains(x, y) && self.has_full(i),
@@ -846,6 +1253,30 @@ impl Photos {
             }
             let a = d.on_key(sc);
             return Some(self.print_action(a));
+        }
+        // Typing a new album's name, or in the search box.
+        if let Some(field) = &mut self.album_popup {
+            if let Mode::View(i) = self.mode {
+                match field.on_key(sc) {
+                    crate::textfield::TextEvent::Submit => self.create_album(i),
+                    crate::textfield::TextEvent::Cancel => self.album_popup = None,
+                    _ => {}
+                }
+                return Some(true);
+            }
+        }
+        if self.search_focus && matches!(self.mode, Mode::Grid) {
+            match self.search.on_key(sc) {
+                crate::textfield::TextEvent::Changed => self.refilter(),
+                crate::textfield::TextEvent::Cancel => {
+                    self.search = crate::textfield::TextField::any("", 60, false);
+                    self.search_focus = false;
+                    self.refilter();
+                }
+                crate::textfield::TextEvent::Submit => self.search_focus = false,
+                crate::textfield::TextEvent::None => {}
+            }
+            return Some(true);
         }
         if sc & 0x80 != 0 {
             return Some(false); // key release
