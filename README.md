@@ -69,6 +69,8 @@ extends the desktop), with the choices in Settings for anyone who wants them.
   and AIFF with albums, covers, shuffle and repeat, and a Sound Editor to trim, fade and
   even out songs. A new stick comes with public-domain recordings, from Joplin's The
   Entertainer to Gershwin himself playing Rhapsody in Blue in 1924.
+- **Books to read.** A shelf and a page-turning reader for EPUB e-books that remembers your
+  place, with ten classics on a new stick, from Pride and Prejudice to The Wind in the Willows.
 - **Plug things in.** USB drives and SD cards, Android phones and iPhones, USB printers, and a
   second monitor that simply extends the desktop.
 - **Careful with your files.** USB drives are only read unless you ask; deleting goes to a
@@ -168,6 +170,9 @@ SimpleOS is built on:
   Air Force Band, Musopen, James Brigham (CC0), and Victor recordings by Sergei Rachmaninoff
   (1923) and Paul Whiteman's orchestra with George Gershwin (1924); the list is in
   `tools/make-demo-music.sh` and in CREDITS.txt next to the songs.
+- Ten e-books from [Standard Ebooks](https://standardebooks.org), released by them into the
+  public domain (CC0); the list is in `tools/get-demo-books.sh` and in CREDITS.txt next to the
+  books.
 - Small Rust crates: limine, x86_64, spin, linked_list_allocator (for big blocks), zune-jpeg and zune-png,
   jpeg-encoder, miniz_oxide, ttf-parser, noto-sans-mono-bitmap and libm, and Isaac Woods'
   [acpi](https://github.com/rust-osdev/acpi) crate for running laptops' battery code.
