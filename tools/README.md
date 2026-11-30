@@ -8,6 +8,7 @@ computer. The Rust tools are separate crates, built for the computer you work on
 |---|---|
 | `make-usb.sh`, `make-usb.ps1` | Build the real-PC USB files (`dist/solon-usb/`) and disk image (`dist/solon.img`) |
 | `publish-usb.sh` | Upload `dist/` to the GitHub release `latest` (run by the pre-push hook) |
+| `update-stick.sh` | Put the new Solon on a plugged-in Solon stick: only its kernel, the user's files untouched, the stick's log kept, unmounted afterwards (run by the pre-push hook; Linux) |
 | `make-esp.sh`, `make-esp.ps1` | Assemble the boot folder for QEMU (`esp/`) with the kernel, test photos and (optionally) songs |
 | `make-samples.ps1` | Generate the synthetic test photos in `samples/` |
 | `secureboot.ps1` | Give Limine the ".sbat" section shim needs for Secure Boot, and test it (see `secureboot/`) |
