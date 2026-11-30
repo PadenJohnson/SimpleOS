@@ -153,6 +153,20 @@ A folder in the Applications menu.
   quotes, lists and pictures are shown as the book sets them.
 - Each book opens where you left it (Books.txt in Solon storage).
 
+## Encyclopedia
+
+- Wikipedia without the internet: the ZIM files Kiwix makes (library.kiwix.org), from the
+  50,000 best-known articles in 300 MB to all of English Wikipedia with pictures in about
+  100 GB, and Wiktionary, Project Gutenberg, WikiHow and the rest made the same way. Files
+  are found in an Encyclopedia (or Books) folder in Solon storage, on USB drives and on the
+  Solon stick; with none, the app says where to get one.
+- Type in the box (or just start typing) to find an article by its title; redirects show
+  where they lead. Links go to other articles, Back (or Backspace) returns to where you were
+  on the page before, and Home shows the file's first page. Pictures, section headings,
+  lists and the boxes of facts are shown; references and navigation boxes are left out.
+- Big files open as quickly as small ones: the file is read in pieces as needed, with
+  Solon's own xz decoder for files made before 2021 and zstd for newer ones.
+
 ## Sound Editor
 
 A song (any file Music plays) as its waveform: drag across it to choose a part, then Cut, Copy,
