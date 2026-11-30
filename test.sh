@@ -36,6 +36,8 @@
 #   --resolution WxH    screen mode (development boot only), e.g. "1920x1080"
 #   --memory SIZE       the PC's memory, e.g. "6G" (default 1G; above 4G the heap lies past
 #                       4 GiB, where 32-bit USB controllers need buffers below)
+#   --rtc WHEN          start the PC's clock at this local time, e.g. "2026-03-08T01:57:00"
+#                       (daylight saving time changes; the default is the time now)
 #   --smp N             N processor cores (threads) instead of one
 #   --cpu MODEL         QEMU processor model, e.g. "max" (has MONITOR/MWAIT, which the other cores
 #                       sleep in)
@@ -59,7 +61,7 @@ set -uo pipefail
 cd "$(dirname "$0")"
 root=$(pwd)
 
-seconds=8 wait_for="" qemu=qemu-system-x86_64 boot_stick="" cmdline="" resolution="" smp="" cpu="" music="" acpi_table="" usb_bus=xhci memory=1G
+seconds=8 wait_for="" qemu=qemu-system-x86_64 boot_stick="" cmdline="" resolution="" smp="" cpu="" music="" acpi_table="" usb_bus=xhci memory=1G rtc=""
 no_boot_photos=0 legacy_bios=0 stick_on_usb2=0 no_esp=0 sound=0 expect_exit=0 secure_boot=0 reset_sb=0
 expect=() events=() photos=() usb=() internal=() expect_set=0
 
@@ -82,6 +84,7 @@ while [ $# -gt 0 ]; do
     acpitable) acpi_table=${1:?}; shift ;;
     usbbus) usb_bus=${1:?}; shift ;;
     memory) memory=${1:?}; shift ;;
+    rtc) rtc=${1:?}; shift ;;
     expect|events|event|photos|usb|internal)
       take "$@"; shift ${#list[@]}
       [ ${#list[@]} -gt 0 ] || die "--$opt needs a value"
@@ -175,6 +178,7 @@ fi
 # 4. Disks and devices
 [ -z "$boot_stick" ] && [ $no_esp = 0 ] && args+=(-drive format=raw,file=fat:rw:esp)
 xhci=0
+[ -n "$rtc" ] && args+=(-rtc "base=$rtc")
 if [ -n "$acpi_table" ]; then
   [ -f "$acpi_table" ] || die "no ACPI table $acpi_table"
   args+=(-acpitable "file=$(q "$acpi_table")")
