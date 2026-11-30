@@ -172,6 +172,13 @@ click.
 - **Calendar**: month view with today marked, US holidays, and events (times, every
   week/month/year for birthdays) kept in Solon storage; today's appear under the desktop clock,
   and clicking the dock clock opens the Calendar.
+- **Reminders**: each event can remind you at its time (all-day events: that morning), 15
+  minutes or an hour before, or the day before. A reminder chimes and stays on screen until
+  you press OK (or "In 10 minutes" to be reminded again); one that came due while the computer
+  was off shows when it starts, up to an hour late.
+- **Daylight saving time**: the clock moves forward in March and back in November by itself
+  (US rules), also when the computer was off at the time; it can be turned off in Settings >
+  Date & time.
 - **Paint**: a drawing program like MS Paint with a clean Mac-style look: pencil, brush, spray,
   eraser, fill, colour picker, text, lines, rectangles, rounded rectangles and ellipses
   (outline, filled or both), select and move, copy/cut/paste, crop, rotate, flip, resize, zoom,
