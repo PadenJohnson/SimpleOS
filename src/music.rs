@@ -206,6 +206,11 @@ pub struct MusicApp {
     /// Folder pictures still to look at (for songs without a cover of their own).
     art_pending: bool,
     message: Option<(String, u64)>,
+    /// An audio CD in the drive (its drive and volume), and copying it into Music.
+    cd: Option<(u32, usize)>,
+    copy: Option<crate::cdcopy::CdCopy>,
+    /// The CD is already copied into Music (its songs are listed from there, once).
+    cd_copied: bool,
 }
 
 impl MusicApp {
@@ -238,6 +243,9 @@ impl MusicApp {
             tag_next: 0,
             art_pending: false,
             message: None,
+            cd: None,
+            copy: None,
+            cd_copied: false,
         }
     }
 
@@ -307,8 +315,25 @@ impl MusicApp {
                 }
             }
         }
+        // An audio CD: its tracks are songs, and it can be copied.
+        let cd = usb.sources().into_iter().find(|s| s.disc && usb.volume_kind(s.drive, s.vol) == Some(crate::fs::FsKind::AudioCd));
+        self.cd = cd.as_ref().map(|s| (s.drive, s.vol));
+        // Copied already (Music/<album> has as many songs as the CD)?
+        self.cd_copied = cd.as_ref().is_some_and(|s| {
+            let tracks = usb.source_root(s.drive, s.vol).and_then(|r| usb.list(s.drive, s.vol, &r).ok()).map(|l| l.len()).unwrap_or(0);
+            let folder = (|| {
+                let root = storage.root(usb).ok()?;
+                let music = storage.list(usb, &root).ok()?.into_iter().find(|e| e.is_dir && e.name.eq_ignore_ascii_case("Music"))?;
+                storage.list(usb, &music).ok()?.into_iter().find(|e| e.is_dir && e.name.eq_ignore_ascii_case(&s.label))
+            })();
+            let copies = folder.and_then(|f| storage.list(usb, &f).ok()).map(|l| l.iter().filter(|e| e.name.ends_with(".flac")).count()).unwrap_or(0);
+            tracks > 0 && copies >= tracks
+        });
         // USB drives and phones (a few folders deep, and not forever).
         for s in usb.sources() {
+            if self.cd_copied && self.cd == Some((s.drive, s.vol)) {
+                continue;
+            }
             let Some(root) = usb.source_root(s.drive, s.vol) else { continue };
             let mut stack = vec![(root, 0u32)];
             let mut seen = 0;
@@ -818,8 +843,27 @@ impl MusicApp {
     }
 
     pub fn tick(&mut self, now: u64, storage: &mut Storage, usb: &mut Usb, visible: bool) -> MusicAction {
-        let mut io = LibIo { storage, usb };
         let mut redraw = false;
+        // Copying a CD: a few seconds of it each time round.
+        if let Some(cp) = self.copy.as_mut() {
+            redraw |= cp.step(storage, usb);
+            if cp.done() {
+                let msg = match &cp.problem {
+                    Some(p) => format!("{} ({} of {} songs copied)", p, cp.copied, cp.total()),
+                    None => format!("Copied {} songs to {} in Solon storage", cp.copied, cp.folder),
+                };
+                kprintln!("music: CD copy finished: {}", msg);
+                self.copy = None;
+                // The copies are songs too now.
+                if self.playing.is_none() {
+                    self.scanned = false;
+                    self.opened(storage, usb);
+                }
+                self.message = Some((msg, now + 8 * HZ));
+                redraw = true;
+            }
+        }
+        let mut io = LibIo { storage, usb };
         if visible && self.scanned && (self.tag_next < self.songs.len() || self.art_pending) {
             redraw |= self.read_tags(&mut io);
         }
@@ -871,6 +915,16 @@ impl MusicApp {
 
     pub fn closed(&mut self) {
         self.stop();
+        self.copy = None;
+    }
+
+    /// Drives, discs or phones came or went: look again (unless a song is playing or a CD
+    /// is being copied).
+    pub fn drives_changed(&mut self, storage: &mut Storage, usb: &mut Usb) {
+        if self.playing.is_none() && self.copy.is_none() {
+            self.scanned = false;
+            self.opened(storage, usb);
+        }
     }
 
     // ---- layout ----------------------------------------------------------------------------
@@ -887,6 +941,10 @@ impl MusicApp {
     }
     fn edit_button(r: Rect) -> Rect {
         Rect::new(r.x + r.w - 16 - 230, r.y + 10, 230, 36)
+    }
+    fn cd_button(r: Rect) -> Rect {
+        let e = Self::edit_button(r);
+        Rect::new(e.x - 12 - 250, e.y, 250, 36)
     }
     fn list_area(r: Rect) -> Rect {
         Rect::new(r.x, r.y + TOP_H, r.w, r.h - TOP_H - BAR_H)
@@ -997,6 +1055,20 @@ impl MusicApp {
             let can = self.selected.is_some() || self.playing.is_some();
             c.round_rect(eb.x, eb.y, eb.w, eb.h, 8, if can { WHITE } else { PANEL });
             c.text_centered(eb.x + eb.w / 2, eb.y + 9, "Open in Sound Editor", Size::Small, true, if can { INK } else { DIM });
+        }
+        if self.cd.is_some() && r.w > 1000 {
+            let b = Self::cd_button(r);
+            let label = match &self.copy {
+                Some(cp) => {
+                    let (k, pc) = cp.progress();
+                    format!("Copying song {} of {} ({}%)", k.min(cp.total()), cp.total(), pc)
+                }
+                None if self.cd_copied => String::from("This CD is in your music"),
+                None => String::from("Copy CD to Music"),
+            };
+            let on = self.copy.is_none() && !self.cd_copied;
+            c.round_rect(b.x, b.y, b.w, b.h, 8, if on { ACCENT } else { PANEL });
+            c.text_centered(b.x + b.w / 2, b.y + 9, &label, Size::Small, true, if on { WHITE } else { INK });
         }
         let a = Self::list_area(r);
         c.set_clip(a);
@@ -1266,6 +1338,19 @@ impl MusicApp {
                 self.set_view([View::Songs, View::Albums, View::Artists][k]);
                 return MusicAction::Redraw;
             }
+        }
+        if self.cd.is_some() && r.w > 1000 && Self::cd_button(r).contains(x, y) {
+            if self.copy.is_some() || self.cd_copied {
+                return MusicAction::None;
+            }
+            if io.storage.library.is_none() {
+                self.message = Some((String::from("There's no Solon storage to copy the CD into"), now + 4 * HZ));
+                return MusicAction::Redraw;
+            }
+            let (drive, vol) = self.cd.unwrap();
+            self.copy = crate::cdcopy::CdCopy::new(drive, vol, io.usb);
+            kprintln!("music: copying the CD ({} tracks)", self.copy.as_ref().map(|c| c.total()).unwrap_or(0));
+            return MusicAction::Redraw;
         }
         if r.w > 700 && Self::edit_button(r).contains(x, y) {
             let s = self.playing.as_ref().map(|p| p.song).or(self.selected);

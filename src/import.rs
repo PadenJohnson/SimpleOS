@@ -96,7 +96,7 @@ fn drive_rows(usb: &Usb) -> Vec<DriveRow> {
                 drive: d.id,
                 vol: None,
                 title: d.name.clone(),
-                detail: format!("{}  |  Can't read this drive's format", human(d.ms.size_bytes())),
+                detail: format!("{}  |  Can't read this drive's format", human(d.size_bytes())),
                 phone: false,
             });
         }

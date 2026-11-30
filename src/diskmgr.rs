@@ -120,9 +120,9 @@ fn usb_views(storage: &Storage, usb: &mut Usb) -> Vec<DiskView> {
     for id in ids {
         let (name, boot, bs, blocks, vols): (String, bool, usize, u64, Vec<(u64, u64, String, String)>) = {
             let d = usb.drives.iter().find(|d| d.id == id).unwrap();
-            let bs = d.ms.block_size as usize;
+            let bs = d.block_size;
             let vols = d.volumes.iter().map(|v| (v.start(), v.size / bs as u64, String::from(v.kind.name()), v.label.clone())).collect();
-            (d.name.clone(), d.is_boot, bs, d.ms.blocks, vols)
+            (d.name.clone(), d.is_boot, bs, d.blocks, vols)
         };
         let mut parts = Vec::new();
         for (i, (start, len, format, label)) in vols.into_iter().enumerate() {

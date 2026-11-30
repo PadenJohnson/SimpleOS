@@ -1126,7 +1126,7 @@ impl BackupApp {
     pub fn refresh(&mut self, storage: &mut Storage, usb: &mut Usb) {
         let _ = storage;
         let mut out = Vec::new();
-        let vols: Vec<(u32, usize, String, u64, &'static str)> = usb
+        let vols: Vec<(u32, usize, String, u64, &'static str, bool)> = usb
             .drives
             .iter()
             .filter(|d| !d.is_boot)
@@ -1137,11 +1137,11 @@ impl BackupApp {
                     if many {
                         name = format!("{} (part {})", name, i + 1);
                     }
-                    (d.id, i, name, v.size, v.kind.name())
+                    (d.id, i, name, v.size, v.kind.name(), d.is_disc())
                 })
             })
             .collect();
-        for (drive, vol, name, size, kind) in vols {
+        for (drive, vol, name, size, kind, disc) in vols {
             let free = usb.volume_free(drive, vol);
             let mut backups = Vec::new();
             if let Some(root) = usb.source_root(drive, vol) {
@@ -1153,6 +1153,10 @@ impl BackupApp {
                         backups.reverse();
                     }
                 }
+            }
+            // A disc can't take a backup, but one burned to it can be restored.
+            if disc && backups.is_empty() {
+                continue;
             }
             out.push(DriveInfo { drive, vol, name, size, free, kind, backups });
         }

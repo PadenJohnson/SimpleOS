@@ -4,6 +4,8 @@
 pub mod exfat;
 pub mod fat;
 pub mod part;
+pub mod iso;
+pub mod audiocd;
 
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -23,6 +25,10 @@ pub trait BlockDev {
     /// Make sure everything written so far is on stable storage.
     fn flush(&mut self) -> Result<(), FsError> {
         Ok(())
+    }
+    /// CD audio: `count` raw 2352-byte sectors from `lba` (CD drives only).
+    fn read_audio(&mut self, _lba: u64, _count: usize, _buf: &mut [u8]) -> Result<(), FsError> {
+        Err(FsError::Io)
     }
 }
 
@@ -55,6 +61,10 @@ pub enum FsKind {
     Fat16,
     Fat32,
     ExFat,
+    /// CDs and DVDs (and .iso files).
+    Iso9660,
+    /// An audio CD's tracks.
+    AudioCd,
 }
 
 impl FsKind {
@@ -64,6 +74,8 @@ impl FsKind {
             FsKind::Fat16 => "FAT16",
             FsKind::Fat32 => "FAT32",
             FsKind::ExFat => "exFAT",
+            FsKind::Iso9660 => "ISO 9660",
+            FsKind::AudioCd => "Audio CD",
         }
     }
 }
@@ -181,6 +193,8 @@ impl VolumeIo {
 pub enum FsImpl {
     Fat(fat::Fat),
     ExFat(exfat::ExFat),
+    Iso(iso::Iso),
+    Audio(audiocd::AudioCd),
 }
 
 /// A mounted volume. Read-only unless `enable_writes` succeeded (Solon's exFAT library only).
@@ -199,6 +213,8 @@ impl Volume {
         let first_cluster = match &self.fs {
             FsImpl::Fat(f) => f.root_cluster(),
             FsImpl::ExFat(e) => e.root_cluster(),
+            FsImpl::Iso(i) => return i.root(),
+            FsImpl::Audio(_) => 0,
         };
         DirEntry::dir(String::new(), first_cluster)
     }
@@ -209,6 +225,7 @@ impl Volume {
         match &mut self.fs {
             FsImpl::ExFat(e) => e.enable_writes(&mut self.io, dev)?,
             FsImpl::Fat(_) => {}
+            FsImpl::Iso(_) | FsImpl::Audio(_) => return Err(FsError::ReadOnly),
         }
         self.writes_ready = true;
         Ok(())
@@ -217,7 +234,7 @@ impl Volume {
     pub fn free_bytes(&self) -> u64 {
         match &self.fs {
             FsImpl::ExFat(e) => e.free_bytes(),
-            FsImpl::Fat(_) => 0,
+            _ => 0,
         }
     }
 
@@ -231,6 +248,7 @@ impl Volume {
                 Ok(e.free_bytes())
             }
             FsImpl::Fat(f) => f.count_free(&mut self.io, dev),
+            _ => Ok(0),
         }
     }
 
@@ -243,7 +261,7 @@ impl Volume {
     pub fn relink(&mut self, dev: &mut dyn BlockDev, entry: &DirEntry, dest: &DirEntry, name: &str) -> Result<DirEntry, FsError> {
         match &mut self.fs {
             FsImpl::ExFat(e) => e.relink(&mut self.io, dev, entry, dest, name),
-            FsImpl::Fat(_) => Err(FsError::ReadOnly),
+            _ => Err(FsError::ReadOnly),
         }
     }
 
@@ -251,7 +269,7 @@ impl Volume {
     pub fn delete_tree(&mut self, dev: &mut dyn BlockDev, entry: &DirEntry) -> Result<(), FsError> {
         match &mut self.fs {
             FsImpl::ExFat(e) => e.delete_tree(&mut self.io, dev, entry),
-            FsImpl::Fat(_) => Err(FsError::ReadOnly),
+            _ => Err(FsError::ReadOnly),
         }
     }
 
@@ -259,7 +277,7 @@ impl Volume {
     pub fn check(&mut self, dev: &mut dyn BlockDev, repair: bool) -> Result<exfat::CheckReport, FsError> {
         match &mut self.fs {
             FsImpl::ExFat(e) => e.check(&mut self.io, dev, repair),
-            FsImpl::Fat(_) => Err(FsError::ReadOnly),
+            _ => Err(FsError::ReadOnly),
         }
     }
 
@@ -272,6 +290,7 @@ impl Volume {
         match &mut self.fs {
             FsImpl::ExFat(e) => e.create(&mut self.io, dev, dir, name, Some(data)),
             FsImpl::Fat(f) => f.create(&mut self.io, dev, dir, name, Some(data)),
+            _ => Err(FsError::ReadOnly),
         }
     }
 
@@ -279,13 +298,14 @@ impl Volume {
         match &mut self.fs {
             FsImpl::ExFat(e) => e.create(&mut self.io, dev, dir, name, None),
             FsImpl::Fat(f) => f.create(&mut self.io, dev, dir, name, None),
+            _ => Err(FsError::ReadOnly),
         }
     }
 
     pub fn delete(&mut self, dev: &mut dyn BlockDev, entry: &DirEntry) -> Result<(), FsError> {
         match &mut self.fs {
             FsImpl::ExFat(e) => e.delete(&mut self.io, dev, entry),
-            FsImpl::Fat(_) => Err(FsError::ReadOnly),
+            _ => Err(FsError::ReadOnly),
         }
     }
 
@@ -293,6 +313,9 @@ impl Volume {
         let mut v = match &mut self.fs {
             FsImpl::Fat(f) => f.list(&mut self.io, dev, dir)?,
             FsImpl::ExFat(e) => e.list(&mut self.io, dev, dir)?,
+            FsImpl::Iso(i) => i.list(&mut self.io, dev, dir)?,
+            // Tracks in their order on the disc.
+            FsImpl::Audio(a) => return Ok(a.list()),
         };
         // Folders first, then by name (case-insensitive, numbers in natural order).
         v.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| natural_cmp(&a.name, &b.name)));
@@ -306,6 +329,8 @@ impl Volume {
         match &mut self.fs {
             FsImpl::Fat(f) => f.read_file(&mut self.io, dev, file),
             FsImpl::ExFat(e) => e.read_file(&mut self.io, dev, file),
+            FsImpl::Iso(i) => i.read_file(&mut self.io, dev, file),
+            FsImpl::Audio(a) => a.read_part(dev, file, 0, file.size as usize),
         }
     }
 }
@@ -325,7 +350,18 @@ pub fn mount(dev: &mut dyn BlockDev, start: u64, size_hint: u64) -> Option<Volum
         let _ = size_hint;
         return Some(Volume { kind, label, size, writes_ready: false, io, fs: FsImpl::Fat(fs) });
     }
+    if iso::is_iso(dev, start) {
+        let (fs, io, label, size) = iso::Iso::mount(dev, start)?;
+        return Some(Volume { kind: FsKind::Iso9660, label, size, writes_ready: false, io, fs: FsImpl::Iso(fs) });
+    }
     None
+}
+
+/// An audio CD's tracks as a volume.
+pub fn audio_volume(cd: audiocd::AudioCd) -> Volume {
+    let label = if cd.album.is_empty() { String::from("Audio CD") } else { cd.album.clone() };
+    let size = cd.tracks.iter().map(|t| t.sectors as u64 * audiocd::RAW as u64).sum();
+    Volume { kind: FsKind::AudioCd, label, size, writes_ready: false, io: VolumeIo::new(0, 2048), fs: FsImpl::Audio(cd) }
 }
 
 /// Find and mount every readable volume on a device.
@@ -396,35 +432,44 @@ impl Volume {
     pub fn begin_file(&mut self, dev: &mut dyn BlockDev, dir: &DirEntry, name: &str, len: u64) -> Result<exfat::Pending, FsError> {
         match &mut self.fs {
             FsImpl::ExFat(e) => e.begin(&mut self.io, dev, dir, name, len),
-            FsImpl::Fat(_) => Err(FsError::ReadOnly),
+            _ => Err(FsError::ReadOnly),
         }
     }
     pub fn write_part(&mut self, dev: &mut dyn BlockDev, p: &exfat::Pending, offset: u64, data: &[u8]) -> Result<(), FsError> {
         match &mut self.fs {
             FsImpl::ExFat(e) => e.write_part(&mut self.io, dev, p, offset, data),
-            FsImpl::Fat(_) => Err(FsError::ReadOnly),
+            _ => Err(FsError::ReadOnly),
         }
     }
     pub fn finish_file(&mut self, dev: &mut dyn BlockDev, p: exfat::Pending) -> Result<DirEntry, FsError> {
         match &mut self.fs {
             FsImpl::ExFat(e) => e.finish(&mut self.io, dev, p),
-            FsImpl::Fat(_) => Err(FsError::ReadOnly),
+            _ => Err(FsError::ReadOnly),
         }
     }
     pub fn abort_file(&mut self, dev: &mut dyn BlockDev, p: exfat::Pending) -> Result<(), FsError> {
         match &mut self.fs {
             FsImpl::ExFat(e) => e.abort(&mut self.io, dev, p),
-            FsImpl::Fat(_) => Err(FsError::ReadOnly),
+            _ => Err(FsError::ReadOnly),
         }
     }
 }
 
 impl Volume {
+    /// A copy-protected DVD: don't offer its films as whole files (they'd only be noise).
+    pub fn hide_dvd_titles(&mut self) {
+        if let FsImpl::Iso(i) = &mut self.fs {
+            i.titles = false;
+        }
+    }
+
     /// Part of a file.
     pub fn read_part(&mut self, dev: &mut dyn BlockDev, file: &DirEntry, offset: u64, len: usize) -> Result<Vec<u8>, FsError> {
         match &mut self.fs {
             FsImpl::ExFat(e) => e.read_part(&mut self.io, dev, file, offset, len),
             FsImpl::Fat(f) => f.read_part(&mut self.io, dev, file, offset, len),
+            FsImpl::Iso(i) => i.read_part(&mut self.io, dev, file, offset, len),
+            FsImpl::Audio(a) => a.read_part(dev, file, offset, len),
         }
     }
 }
@@ -434,14 +479,14 @@ impl Volume {
     pub fn fat_delete(&mut self, dev: &mut dyn BlockDev, dir: &DirEntry, name: &str) -> Result<bool, FsError> {
         match &mut self.fs {
             FsImpl::Fat(f) => f.delete_file(&mut self.io, dev, dir, name),
-            FsImpl::ExFat(_) => Err(FsError::ReadOnly),
+            _ => Err(FsError::ReadOnly),
         }
     }
     /// FAT only: give `target` the contents of `source` and remove `source` (see `Fat::swap_in`).
     pub fn fat_swap_in(&mut self, dev: &mut dyn BlockDev, dir: &DirEntry, target: &str, source: &str) -> Result<(), FsError> {
         match &mut self.fs {
             FsImpl::Fat(f) => f.swap_in(&mut self.io, dev, dir, target, source),
-            FsImpl::ExFat(_) => Err(FsError::ReadOnly),
+            _ => Err(FsError::ReadOnly),
         }
     }
 }

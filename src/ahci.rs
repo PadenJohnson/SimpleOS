@@ -1,4 +1,5 @@
-//! AHCI (SATA) driver, polled: hard drives and SATA SSDs. CD/DVD drives are skipped.
+//! AHCI (SATA) driver, polled: hard drives and SATA SSDs, and CD/DVD drives (ATAPI: SCSI
+//! commands sent in a packet, see `optical.rs`).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -15,6 +16,8 @@ const ATA_IDENTIFY: u8 = 0xEC;
 const ATA_READ_DMA_EXT: u8 = 0x25;
 const ATA_WRITE_DMA_EXT: u8 = 0x35;
 const ATA_FLUSH_EXT: u8 = 0xEA;
+const ATA_PACKET: u8 = 0xA0;
+const ATA_IDENTIFY_PACKET: u8 = 0xA1;
 
 pub struct AhciPort {
     port: u64, // virtual address of this port's registers
@@ -109,12 +112,21 @@ pub fn init(dev: &pci::Device) -> Vec<AhciPort> {
         // The signature arrives with the disk's first message; give it a little time.
         wait(100, || r32(port + 0x24) != 0xFFFF_FFFF);
         let sig = r32(port + 0x24);
-        if sig != 0x0000_0101 && sig != 0xFFFF_FFFF {
-            let what = if sig == 0xEB14_0101 { "CD/DVD drive" } else { "not a disk" };
-            kprintln!("ahci:   port {}: {} (signature {:#x}), skipped", p, what, sig);
+        if sig == 0xEB14_0101 {
+            match AhciPort::new(port, true) {
+                Some(d) => {
+                    kprintln!("ahci:   port {}: CD/DVD drive {}", p, d.model);
+                    crate::optical::found(crate::optical::Link::Ahci(d));
+                }
+                None => kprintln!("ahci:   port {}: a CD/DVD drive that didn't identify itself", p),
+            }
             continue;
         }
-        match AhciPort::new(port) {
+        if sig != 0x0000_0101 && sig != 0xFFFF_FFFF {
+            kprintln!("ahci:   port {}: not a disk (signature {:#x}), skipped", p, sig);
+            continue;
+        }
+        match AhciPort::new(port, false) {
             Some(d) => {
                 kprintln!("ahci:   port {}: {} (link gen {})", p, d.model, (ssts >> 4) & 0xF);
                 out.push(d);
@@ -126,7 +138,7 @@ pub fn init(dev: &pci::Device) -> Vec<AhciPort> {
 }
 
 impl AhciPort {
-    fn new(port: u64) -> Option<AhciPort> {
+    fn new(port: u64, atapi: bool) -> Option<AhciPort> {
         // Stop the command engine before changing its memory.
         w32(port + 0x18, r32(port + 0x18) & !1);
         wait(500, || r32(port + 0x18) & (1 << 15) == 0);
@@ -159,6 +171,14 @@ impl AhciPort {
             block_size: 512,
             model: String::new(),
         };
+        if atapi {
+            d.command(ATA_IDENTIFY_PACKET, 0, 0, 512, false).ok()?;
+            let id = d.buf.bytes();
+            let model: String = (27..47).flat_map(|w| [id[w * 2 + 1], id[w * 2]]).map(|c| c as char).collect();
+            d.model = String::from(model.trim());
+            d.block_size = 2048;
+            return Some(d);
+        }
         if d.command(ATA_IDENTIFY, 0, 0, 512, false).is_err() {
             kprintln!("ahci: a port answered but isn't a disk (skipped)");
             return None;
@@ -184,6 +204,20 @@ impl AhciPort {
 
     /// One ATA command through slot 0. Data goes through our DMA buffer.
     fn command(&mut self, cmd: u8, lba: u64, count: u16, bytes: usize, write: bool) -> Result<(), u32> {
+        self.exec(cmd, lba, count, bytes, write, None, 5000)
+    }
+
+    /// A SCSI command to a CD/DVD drive (12 bytes), reading up to `bytes` into the buffer.
+    /// Returns the data. Errors carry the drive's status and error registers.
+    pub fn packet(&mut self, cdb: &[u8; 12], bytes: usize, ms: u64) -> Result<&[u8], u32> {
+        // Byte count limit in the LBA middle and high registers (used for PIO; harmless here).
+        let limit = (bytes.min(0xFFFE) as u64) << 8;
+        self.exec(ATA_PACKET, limit, 0, bytes, false, Some(cdb), ms)?;
+        Ok(&self.buf.bytes()[..bytes])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exec(&mut self, cmd: u8, lba: u64, count: u16, bytes: usize, write: bool, cdb: Option<&[u8; 12]>, ms: u64) -> Result<(), u32> {
         let port = self.port;
         if !wait(1000, || r32(port + 0x20) & 0x88 == 0) {
             return Err(r32(port + 0x20));
@@ -204,6 +238,14 @@ impl AhciPort {
             *t.add(10) = (lba >> 40) as u8;
             *t.add(12) = count as u8;
             *t.add(13) = (count >> 8) as u8;
+            if let Some(cdb) = cdb {
+                // ATAPI: data by DMA, the command itself at 0x40 in the table.
+                *t.add(3) = if bytes > 0 { 1 } else { 0 };
+                *t.add(7) = 0;
+                for (k, b) in cdb.iter().enumerate() {
+                    *t.add(0x40 + k) = *b;
+                }
+            }
             // One PRD entry
             let prd = t.add(0x80) as *mut u32;
             let b = self.buf.phys();
@@ -213,7 +255,7 @@ impl AhciPort {
             // Command header 0
             let h = self.cmd_list.ptr::<u32>();
             let prdtl = if bytes > 0 { 1u32 } else { 0 };
-            write_volatile(h, 5 | (write as u32) << 6 | prdtl << 16);
+            write_volatile(h, 5 | (cdb.is_some() as u32) << 5 | (write as u32) << 6 | prdtl << 16);
             write_volatile(h.add(1), 0);
             let tp = self.table.phys();
             write_volatile(h.add(2), tp as u32);
@@ -222,7 +264,7 @@ impl AhciPort {
         fence(Ordering::SeqCst);
         w32(port + 0x10, 0xFFFF_FFFF);
         w32(port + 0x38, 1);
-        let ok = wait(5000, || r32(port + 0x38) & 1 == 0 || r32(port + 0x10) & (1 << 30) != 0);
+        let ok = wait(ms, || r32(port + 0x38) & 1 == 0 || r32(port + 0x10) & (1 << 30) != 0);
         if !ok || r32(port + 0x10) & (1 << 30) != 0 || r32(port + 0x20) & 1 != 0 {
             let tfd = r32(port + 0x20);
             // Recover: restart the engine.

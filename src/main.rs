@@ -94,6 +94,8 @@ mod html;
 mod reader;
 mod epub;
 mod books;
+mod optical;
+mod cdcopy;
 mod xz;
 mod zim;
 mod wiki;
@@ -376,6 +378,10 @@ extern "C" fn kernel_main() -> ! {
             fs::part::disk_guid(d, total) == Some(id)
         })
     });
+    // Boot option "testcd": a pretend CD drive with an audio CD in it (QEMU can't emulate one).
+    if EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).is_some_and(|c| c.split_whitespace().any(|w| w == "testcd")) {
+        optical::found(optical::Link::Test);
+    }
     let mut usb = Usb::init(boot_disk, boot_disk.is_some() && !boot_internal);
     // Boot option "testphone": a pretend phone (QEMU can't emulate one here).
     if EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).is_some_and(|c| c.split_whitespace().any(|w| w == "testphone")) {

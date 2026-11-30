@@ -236,7 +236,12 @@ fn usb_videos(usb: &mut Usb, drive: u32, vol: usize, label: &str, phone: bool, o
     let mut seen = 0;
     while let Some((dir, depth)) = stack.pop() {
         let Ok(list) = usb.list(drive, vol, &dir) else { continue };
+        // A DVD shows its films whole ("Title 1.vob"): not their pieces in VIDEO_TS as well.
+        let dvd = list.iter().any(|e| !e.is_dir && e.name.starts_with("Title ") && e.name.ends_with(".vob"));
         for e in list {
+            if dvd && e.is_dir && e.name.eq_ignore_ascii_case("VIDEO_TS") {
+                continue;
+            }
             seen += 1;
             if seen > 20_000 {
                 return;

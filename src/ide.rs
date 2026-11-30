@@ -5,7 +5,8 @@
 //!
 //! Data moves by bus-master DMA when the controller has it (the disk copies straight into
 //! memory, as fast as the link goes), otherwise a word at a time through the data port (PIO).
-//! Everything is polled. CD/DVD drives (ATAPI) are skipped.
+//! Everything is polled. CD/DVD drives (ATAPI) get SCSI commands in packets (`IdeAtapi`, used
+//! by `optical.rs`), through the data port.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -197,7 +198,10 @@ impl IdeDisk {
         // After a reset each device leaves a signature in the LBA registers.
         let sig = (inb(ch.cmd + 4), inb(ch.cmd + 5));
         if matches!(sig, (0x14, 0xEB) | (0x69, 0x96)) {
-            kprintln!("ide:   channel {:#x} {}: CD/DVD drive (skipped)", ch.cmd, who);
+            let mut a = IdeAtapi { ch, slave, model: String::new() };
+            a.identify();
+            kprintln!("ide:   channel {:#x} {}: CD/DVD drive {}", ch.cmd, who, a.model);
+            crate::optical::found(crate::optical::Link::Ide(a));
             return None;
         }
         for r in 2..6 {
@@ -441,5 +445,87 @@ impl IdeDisk {
             return Err(0x800 | ch.alt() as u32);
         }
         Ok(())
+    }
+}
+
+/// A CD/DVD drive on an IDE channel: SCSI commands in 12-byte packets, data through the
+/// data port.
+pub struct IdeAtapi {
+    ch: Channel,
+    slave: bool,
+    pub model: String,
+}
+
+impl IdeAtapi {
+    fn select(&self) -> bool {
+        outb(self.ch.cmd + 6, 0xA0 | (self.slave as u8) << 4);
+        self.ch.settle();
+        self.ch.not_busy(3000)
+    }
+
+    fn identify(&mut self) {
+        if !self.select() {
+            return;
+        }
+        outb(self.ch.cmd + 7, 0xA1); // IDENTIFY PACKET DEVICE
+        self.ch.settle();
+        if !wait(2000, || self.ch.alt() & (BSY | DRQ) == DRQ || self.ch.alt() & ERR != 0) || self.ch.alt() & ERR != 0 {
+            return;
+        }
+        let mut id = [0u16; 256];
+        insw(self.ch.cmd, &mut id);
+        self.ch.status();
+        let model: String = id[27..47].iter().flat_map(|w| [(w >> 8) as u8, *w as u8]).map(|c| c as char).collect();
+        self.model = String::from(model.trim());
+    }
+
+    /// Send `cdb` and read up to `out.len()` bytes. Returns how many came. Errors carry the
+    /// status and error registers (the sense key is the error register's high nibble).
+    pub fn packet(&mut self, cdb: &[u8; 12], out: &mut [u8], ms: u64) -> Result<usize, u32> {
+        let ch = self.ch;
+        if !self.select() {
+            return Err(0x100 | ch.alt() as u32);
+        }
+        let limit = out.len().clamp(2, 0xFFFE) as u16 & !1;
+        outb(ch.cmd + 1, 0); // PIO
+        outb(ch.cmd + 4, limit as u8);
+        outb(ch.cmd + 5, (limit >> 8) as u8);
+        outb(ch.cmd + 7, 0xA0); // PACKET
+        ch.settle();
+        if !wait(1000, || ch.alt() & (BSY | DRQ) == DRQ || ch.alt() & ERR != 0) || ch.alt() & ERR != 0 {
+            return Err(0x200 | (inb(ch.cmd + 1) as u32) << 8 | ch.alt() as u32);
+        }
+        let words: Vec<u16> = cdb.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        outsw(ch.cmd, &words);
+        let mut got = 0;
+        loop {
+            ch.settle();
+            if !wait(ms, || ch.alt() & BSY == 0) {
+                return Err(0x300 | ch.alt() as u32);
+            }
+            let st = ch.alt();
+            if st & ERR != 0 {
+                let e = inb(ch.cmd + 1);
+                ch.status();
+                return Err(0x400 | (e as u32) << 8 | st as u32);
+            }
+            if st & DRQ == 0 {
+                break; // done
+            }
+            // The drive says how much it has this time.
+            let n = (inb(ch.cmd + 4) as usize | (inb(ch.cmd + 5) as usize) << 8).max(2);
+            let mut w = alloc::vec![0u16; n.div_ceil(2)];
+            insw(ch.cmd, &mut w);
+            for (k, x) in w.iter().enumerate() {
+                for (j, b) in x.to_le_bytes().iter().enumerate() {
+                    if got + k * 2 + j < out.len() && k * 2 + j < n {
+                        out[got + k * 2 + j] = *b;
+                    }
+                }
+            }
+            got = (got + n).min(out.len());
+        }
+        ch.status();
+        Ok(got)
     }
 }

@@ -38,7 +38,7 @@ summary of what it does.
 | `hid.rs` | Other USB input from HID report descriptors: tablets, touch screens, media keys, gamepads; Xbox 360-style controllers |
 | `msc.rs`, `phone.rs`, `usbprint.rs`, `usbaudio.rs` | USB drives, phones and cameras (MTP/PTP), printers, sound devices |
 | `scan.rs` | Scanning with driverless (eSCL) printer-scanners over the printer's USB connection, and a pretend scanner |
-| `ahci.rs`, `ide.rs`, `nvme.rs`, `disk.rs`, `fs/` | SATA (AHCI and RAID mode, or IDE mode) and NVMe disks, partition tables, FAT and exFAT |
+| `ahci.rs`, `ide.rs`, `nvme.rs`, `disk.rs`, `fs/` | SATA (AHCI and RAID mode, or IDE mode) and NVMe disks, partition tables, FAT and exFAT, and the CD/DVD file systems (ISO 9660 and Joliet; audio CD tracks as WAV files) |
 | `library.rs`, `install.rs`, `update.rs`, `backup.rs` | Solon storage, installing, updating from USB, backups |
 | `hda.rs` | Sound: HD Audio controllers, the computer's jacks and the monitors |
 
@@ -54,6 +54,7 @@ summary of what it does.
 | `music.rs`, `soundedit.rs` | Music (songs, albums, artists and the player) and the Sound Editor |
 | `paint.rs`, `calendar.rs`, `calculator.rs` | Paint, Calendar, Calculator |
 | `books.rs`, `epub.rs`, `html.rs`, `reader.rs` | Books: the shelf and reader, EPUB files, reading HTML, and laying text out in pages |
+| `optical.rs`, `cdcopy.rs` | CD and DVD drives (ATAPI on SATA and IDE) and copying audio CDs into Music as FLAC |
 | `wiki.rs`, `zim.rs`, `xz.rs` | The Encyclopedia: offline Wikipedia from Kiwix's ZIM files, and xz decompression |
 | `printers.rs`, `printui.rs`, `print.rs`, `printlang.rs` | The Printers app, the Print dialog, page layout and printer languages |
 | `games/` | Neon Grill Pinball, Starbase Breach, Solitaire, FreeCell, Mines and Sudoku |

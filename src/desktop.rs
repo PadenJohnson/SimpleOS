@@ -1230,6 +1230,21 @@ impl Desktop {
                     None => format!("{} connected - open Import to copy its photos", p.name),
                 };
                 self.toast = Some((msg, now + 10 * HZ));
+            } else if let Some(d) = self.usb.drives.iter().find(|d| !self.drive_ids.contains(&d.id) && d.is_disc()) {
+                // A disc went in: say what it can be used for.
+                let name = d.name.clone();
+                let audio = d.volumes.iter().any(|v| v.kind == crate::fs::FsKind::AudioCd);
+                let id = d.id;
+                let msg = if audio {
+                    String::from("An audio CD - open Music to play it or copy it to your music")
+                } else if self.usb.disc_protected(id) {
+                    String::from("This DVD is copy-protected (as most films sold on DVD are), so Solon can't play it")
+                } else if self.usb.source_root(id, 0).and_then(|r| self.usb.list(id, 0, &r).ok()).is_some_and(|l| l.iter().any(|e| e.name.ends_with(".vob") && e.name.starts_with("Title "))) {
+                    format!("{} - open Videos to watch it", name)
+                } else {
+                    format!("{} is in the CD/DVD drive - open Files to see it", name)
+                };
+                self.toast = Some((msg, now + 8 * HZ));
             } else if let Some(d) = self.usb.drives.iter().find(|d| !self.drive_ids.contains(&d.id)) {
                 let name = d.volumes.first().map(|v| v.label.clone()).filter(|l| !l.is_empty()).unwrap_or(d.name.clone());
                 self.toast = Some((format!("{} connected - open Import to see it", name), now + 6 * HZ));
@@ -1240,11 +1255,18 @@ impl Desktop {
                     }
                 }
             } else if ids.len() < self.drive_ids.len() {
-                self.toast = Some((String::from("Drive or phone removed"), now + 4 * HZ));
+                self.toast = Some((String::from("Drive, disc or phone removed"), now + 4 * HZ));
             }
             self.drive_ids = ids;
             self.import.drives_changed(&self.usb);
             self.files.drives_changed(&mut self.storage, &mut self.usb);
+            // A disc or drive with songs or videos: Music and Videos look again if open.
+            if self.is_open(App::Music) {
+                self.music.drives_changed(&mut self.storage, &mut self.usb);
+            }
+            if self.is_open(App::Videos) {
+                self.videos.opened(&mut self.storage, &mut self.usb);
+            }
             if self.is_open(App::Disks) {
                 self.disks.refresh(&mut self.storage, &mut self.usb);
             }

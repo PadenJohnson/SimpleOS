@@ -122,7 +122,7 @@ fn usb_places(usb: &Usb) -> Vec<(Place, String)> {
 
 /// Where copies can go: USB drives (phones are only read).
 fn copy_targets(usb: &Usb) -> Vec<(Place, String)> {
-    usb.sources().into_iter().filter(|s| !s.phone).map(|s| (Place::Usb { drive: s.drive, vol: s.vol }, s.label)).collect()
+    usb.sources().into_iter().filter(|s| !s.phone && !s.disc).map(|s| (Place::Usb { drive: s.drive, vol: s.vol }, s.label)).collect()
 }
 
 fn list_place(storage: &mut Storage, usb: &mut Usb, place: Place, dir: &DirEntry, top: bool) -> Result<Vec<DirEntry>, &'static str> {
@@ -256,6 +256,7 @@ impl Files {
                 ("Delete", sel),
             ]),
             Place::Bin => Vec::from([("Restore", sel), ("Delete forever", sel), ("Empty bin", !self.entries.is_empty())]),
+            Place::Usb { drive, .. } if usb.is_disc(drive) => Vec::from([("Copy to Solon", sel), ("Eject", true)]),
             Place::Usb { .. } => Vec::from([("Copy to Solon", sel)]),
         }
     }
@@ -292,6 +293,12 @@ impl Files {
                     c.round_rect(gx + 4, gy, 13, 21, 3, rgb(60, 64, 72));
                     c.fill_rect(gx + 6, gy + 3, 9, 13, rgb(150, 190, 240));
                 }
+                Place::Usb { drive, .. } if usb.is_disc(*drive) => {
+                    // A disc: silver, with its hole.
+                    c.circle(gx + 10, gy + 10, 10, rgb(150, 156, 166));
+                    c.circle(gx + 10, gy + 10, 9, rgb(214, 220, 228));
+                    c.circle(gx + 10, gy + 10, 3, SIDE_BG);
+                }
                 Place::Usb { .. } => {
                     c.round_rect(gx + 5, gy + 6, 10, 14, 2, icons::tile_color(App::Import));
                     c.fill_rect(gx + 7, gy + 1, 6, 5, icons::tile_color(App::Import));
@@ -300,7 +307,7 @@ impl Files {
             let label = crate::photos::ellipsize(name, b.w - 50, Size::Small, true);
             c.text(b.x + 40, b.y + 10, &label, Size::Small, true, if *enabled { INK } else { rgb(170, 174, 180) });
             if i == 1 {
-                c.text(r.x + 20, Self::side_item(r, 2).y - 24, "USB drives and phones", Size::Small, false, DIM);
+                c.text(r.x + 20, Self::side_item(r, 2).y - 24, "Drives, discs and phones", Size::Small, false, DIM);
             }
         }
         if items.len() == 2 {
@@ -559,6 +566,11 @@ impl Files {
                     self.dialog = Dialog::Message(String::from("Set up Solon storage first (in the Disks app)."));
                 } else {
                     self.open_picker(PickFor::Copy, Place::Library, storage, usb);
+                }
+            }
+            ("Eject", _) => {
+                if let Place::Usb { drive, .. } = self.place {
+                    usb.eject(drive);
                 }
             }
             ("Delete", Some(_)) => self.dialog = Dialog::Confirm(Confirm::Recycle),
