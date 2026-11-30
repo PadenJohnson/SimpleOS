@@ -17,8 +17,9 @@ hardware, but haven't been confirmed on a real PC yet.
   [assets/wallpapers/CREDITS.md](../assets/wallpapers/CREDITS.md)), a soft colour, or one of
   your own photos ("Desktop picture" in Photos) behind a big clock whose colour adapts to the
   picture, with today's date, holidays and calendar events under it.
-- A floating dock: the Applications button, pinned apps and folders, open apps, the clock and
-  the power button. With two monitors every screen has one; right-click it for its options:
+- A floating dock that holds only what's in use: the Applications button, the apps that are
+  open (each with a mark under it, a longer one for the app in front; point at one to see its
+  name), the battery on laptops, the clock and the power button. With two monitors every screen has one; right-click it for its options:
   the taskbar on every screen, the date, the 24-hour clock, and the way to the sound and
   screen settings.
 - A centred Applications launcher with folders (Documents, Games).

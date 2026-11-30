@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/desktop.jpg" width="900" alt="The SimpleOS desktop: a big clock over an autumn photo, a reminder to back up, and the Applications menu open above the dock">
+  <img src="docs/screenshots/desktop.jpg" width="900" alt="The SimpleOS desktop: a big clock over an autumn photo, and the Applications menu open above the slim dock">
 </p>
 
 SimpleOS began as an operating system for a family computer: somewhere for Grandma to keep
