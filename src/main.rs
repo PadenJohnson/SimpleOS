@@ -42,6 +42,7 @@ mod gfx;
 mod gpu;
 mod hda;
 mod hc;
+mod hid;
 mod ohci;
 mod uhci;
 mod icons;
@@ -543,6 +544,7 @@ extern "C" fn kernel_main() -> ! {
                     my = y;
                 }
                 Event::Key(sc) => redraw |= desktop.on_key(sc),
+                Event::Media(m) => redraw |= desktop.on_media(m),
             }
         }
 

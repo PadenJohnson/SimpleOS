@@ -389,6 +389,8 @@ pub struct Desktop {
     /// about since it was last plugged in.
     power: Option<crate::battery::Power>,
     power_warned: u8,
+    /// The volume before the mute key, to go back to.
+    volume_before_mute: u8,
     drive_ids: Vec<u32>,
     storage: Storage,
     /// Cached storage status for the Import window (disk scans are slow-ish).
@@ -570,6 +572,7 @@ impl Desktop {
             toast: None,
             power: None,
             power_warned: 100,
+            volume_before_mute: 50,
             storage,
             storage_view: StorageView { library: None, options: Vec::new(), job: None },
             job: None,
@@ -3796,6 +3799,40 @@ impl Desktop {
         let changed = self.power.as_ref() != Some(&p);
         self.power = Some(p);
         changed
+    }
+
+    /// A keyboard's volume and play keys: the volume in steps of 10 (with a notice), mute,
+    /// and play/pause, next and previous for whatever plays (a video, else Music).
+    pub fn on_media(&mut self, m: crate::hid::Media) -> bool {
+        use crate::hid::Media;
+        let now = Self::now();
+        self.last_input = now;
+        let mut s = self.settings;
+        match m {
+            Media::VolumeUp | Media::VolumeDown | Media::Mute => {
+                s.volume = match m {
+                    Media::VolumeUp => s.volume.saturating_add(10).min(100),
+                    Media::VolumeDown => s.volume.saturating_sub(10),
+                    _ if s.volume > 0 => {
+                        self.volume_before_mute = s.volume;
+                        0
+                    }
+                    _ => self.volume_before_mute.max(10),
+                };
+                let text = if s.volume == 0 { String::from("Sound off") } else { format!("Volume {}%", s.volume) };
+                self.toast = Some((text, now + 2 * HZ));
+                self.apply_settings(s);
+                true
+            }
+            Media::PlayPause if self.is_open(App::Videos) && self.videos.play_pause() => true,
+            _ if self.is_open(App::Music) || m == Media::PlayPause => {
+                if !self.is_open(App::Music) && m == Media::PlayPause {
+                    self.open(App::Music);
+                }
+                self.music.media_key(m, &mut self.storage, &mut self.usb)
+            }
+            _ => false,
+        }
     }
 
     pub fn set_clock(&mut self, h: u8, m: u8) -> bool {

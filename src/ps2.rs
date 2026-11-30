@@ -16,6 +16,8 @@ pub enum Event {
     /// Absolute position after this packet, button bits (bit0 left, bit1 right, bit2 middle),
     /// and wheel movement (positive = scroll down / toward the user).
     Mouse { x: i32, y: i32, buttons: u8, wheel: i8 },
+    /// A keyboard's volume or play key (USB keyboards).
+    Media(crate::hid::Media),
 }
 
 const QLEN: usize = 256;
@@ -41,6 +43,18 @@ fn push(e: Event) {
 /// Add an event from outside an interrupt handler (USB input).
 pub fn inject(e: Event) {
     without_interrupts(|| push(e));
+}
+
+/// An absolute position from a tablet or touch screen: 0..=65535 across the whole desktop.
+pub fn inject_point(fx: u32, fy: u32, buttons: u8) {
+    without_interrupts(|| {
+        let x = (fx.min(65535) as i64 * (BOUND_W.load(Relaxed) - 1).max(0) as i64 / 65535) as i32;
+        let y = (fy.min(65535) as i64 * (BOUND_H.load(Relaxed) - 1).max(0) as i64 / 65535) as i32;
+        let (x, y) = keep(x, y);
+        MOUSE_X.store(x, Relaxed);
+        MOUSE_Y.store(y, Relaxed);
+        push(Event::Mouse { x, y, buttons, wheel: 0 });
+    });
 }
 
 /// Relative mouse movement from a USB mouse (dy positive = down, wheel positive = scroll down).
@@ -257,9 +271,42 @@ pub fn init() -> bool {
     }
 }
 
+/// The keyboard sent 0xE0: the next byte is one of the "extended" keys.
+static EXTENDED: AtomicU8 = AtomicU8::new(0);
+
 pub fn on_key_byte(scancode: u8) {
     if scancode == 0xFA {
         return; // stray ACK, not a key
+    }
+    if scancode == 0xE0 {
+        EXTENDED.store(1, Relaxed);
+        push(Event::Key(scancode));
+        return;
+    }
+    if EXTENDED.swap(0, Relaxed) == 1 {
+        // Laptop and multimedia keyboards' extra keys share their second byte with letters
+        // (E0 30 is Volume Up, 30 alone is B): turn them into what they mean, or drop them.
+        use crate::hid::Media;
+        let media = match scancode {
+            0x30 => Some(Media::VolumeUp),
+            0x2E => Some(Media::VolumeDown),
+            0x20 => Some(Media::Mute),
+            0x22 => Some(Media::PlayPause),
+            0x24 => Some(Media::Stop),
+            0x19 => Some(Media::Next),
+            0x10 => Some(Media::Previous),
+            _ => None,
+        };
+        if let Some(m) = media {
+            push(Event::Media(m));
+            return;
+        }
+        // Arrows, Home/End and the like (also in the keypad's places), right Ctrl and Alt,
+        // keypad Enter and /, the Windows and Menu keys mean the same as without the prefix.
+        let same = matches!(scancode & 0x7F, 0x1C | 0x1D | 0x35 | 0x38 | 0x47..=0x53 | 0x5B..=0x5D);
+        if !same {
+            return; // other extra keys (web, mail, calculator, sleep...): nothing here
+        }
     }
     push(Event::Key(scancode));
 }

@@ -655,6 +655,20 @@ impl MusicApp {
         false
     }
 
+    /// A keyboard's play, next, previous or stop key. False if Music had nothing to do.
+    pub fn media_key(&mut self, m: crate::hid::Media, storage: &mut Storage, usb: &mut Usb) -> bool {
+        use crate::hid::Media;
+        let mut io = LibIo { storage, usb };
+        match m {
+            Media::PlayPause if self.playing.is_some() || !self.list.is_empty() => self.toggle(&mut io),
+            Media::Next if self.playing.is_some() => self.next(&mut io, true),
+            Media::Previous if self.playing.is_some() => self.previous(&mut io),
+            Media::Stop if self.playing.is_some() => self.stop(),
+            _ => return false,
+        }
+        true
+    }
+
     fn stop(&mut self) {
         if self.playing.take().is_some_and(|p| p.sound && !p.paused) {
             crate::hda::stop(crate::hda::MUSIC);

@@ -486,6 +486,15 @@ impl VideosApp {
         }
     }
 
+    /// A keyboard's play/pause key. False if no video is open.
+    pub fn play_pause(&mut self) -> bool {
+        if self.player.is_none() {
+            return false;
+        }
+        self.toggle();
+        true
+    }
+
     fn toggle(&mut self) {
         let Some(p) = self.player.as_mut() else { return };
         if let Some(pl) = p.play.take() {

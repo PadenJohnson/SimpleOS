@@ -1,6 +1,7 @@
 //! USB devices on top of xHCI: enumeration, hot-plug, hubs, HID boot keyboards/mice,
 //! and mass-storage drives with their mounted volumes (read; written only by Copy to USB and Erase).
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -31,10 +32,26 @@ pub struct Drive {
     pub volumes: Vec<Volume>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum HidKind {
+    /// Boot keyboards and mice: the simple fixed report every one of them can send.
     Keyboard,
     Mouse,
+    /// Anything else HID, read through its report descriptor (`hid.rs`): tablets, touch
+    /// screens, media keys, gamepads, keyboards and mice in their full report format.
+    Report(Box<crate::hid::Device>),
+    /// An Xbox 360-style controller.
+    XInput(Box<crate::hid::XInput>),
+}
+
+impl HidKind {
+    fn name(&self) -> &'static str {
+        match self {
+            HidKind::Keyboard => "keyboard",
+            HidKind::Mouse => "mouse",
+            HidKind::Report(d) => crate::hid::describe(&d.desc),
+            HidKind::XInput(_) => "Xbox controller",
+        }
+    }
 }
 
 struct Hid {
@@ -189,57 +206,7 @@ fn parse_config(d: &[u8]) -> Vec<Iface> {
     out
 }
 
-/// USB HID keyboard usage -> PS/2 set 1 scancode (what the rest of Solon speaks).
-fn usage_to_set1(u: u8) -> u8 {
-    const LETTERS: [u8; 26] = [
-        0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13,
-        0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C,
-    ];
-    match u {
-        0x04..=0x1D => LETTERS[(u - 0x04) as usize],
-        0x1E..=0x27 => u - 0x1E + 0x02, // 1..9, 0
-        0x28 => 0x1C,                   // Enter
-        0x29 => 0x01,                   // Esc
-        0x2A => 0x0E,                   // Backspace
-        0x2B => 0x0F,                   // Tab
-        0x2C => 0x39,                   // Space
-        0x2D => 0x0C,
-        0x2E => 0x0D,
-        0x2F => 0x1A, // [
-        0x30 => 0x1B, // ]
-        0x31 | 0x32 => 0x2B, // \ (and the non-US # key)
-        0x33 => 0x27, // ;
-        0x34 => 0x28, // '
-        0x35 => 0x29, // `
-        0x36 => 0x33, // ,
-        0x37 => 0x34, // .
-        0x38 => 0x35, // /
-        0x39 => 0x3A, // Caps Lock
-        0x49 => 0x52, // Insert
-        0x54 => 0x35, // keypad /
-        0x55 => 0x37, // keypad *
-        0x56 => 0x4A, // keypad -
-        0x57 => 0x4E, // keypad +
-        0x58 => 0x1C, // keypad Enter
-        0x59..=0x61 => u - 0x59 + 0x02, // keypad 1..9 (as digits)
-        0x62 => 0x0B, // keypad 0
-        0x63 => 0x34, // keypad .
-        0x64 => 0x56, // the extra \ key on some keyboards
-        0x3A..=0x43 => u - 0x3A + 0x3B, // F1..F10
-        0x44 => 0x57,
-        0x45 => 0x58,
-        0x4A => 0x47, // Home
-        0x4B => 0x49, // PageUp
-        0x4C => 0x53, // Delete
-        0x4D => 0x4F, // End
-        0x4E => 0x51, // PageDown
-        0x4F => 0x4D, // Right
-        0x50 => 0x4B, // Left
-        0x51 => 0x50, // Down
-        0x52 => 0x48, // Up
-        _ => 0,
-    }
-}
+use crate::hid::usage_to_set1;
 
 // Hub class requests
 const HUB_PORT_STATUS: u8 = 0xA3;
@@ -544,13 +511,33 @@ impl Usb {
             if phone_plan.is_some_and(|(n, _, _)| n == f.num) || audio_ifaces.contains(&f.num) {
                 continue;
             }
+            let int_in = f.eps.iter().find(|e| e.0 & 0x80 != 0 && e.1 & 3 == 3).copied();
             if f.class == 3 && f.sub == 1 && (f.proto == 1 || f.proto == 2) {
-                if let Some(&(addr, _, mps, interval, burst)) = f.eps.iter().find(|e| e.0 & 0x80 != 0 && e.1 & 3 == 3) {
+                if let Some((addr, _, mps, interval, burst)) = int_in {
                     let dci = (addr & 0xF) * 2 + 1;
                     eps.push(EpConfig { dci, kind: EpType::InterruptIn, max_packet: mps, interval, max_burst: burst });
                     let kind = if f.proto == 1 { HidKind::Keyboard } else { HidKind::Mouse };
                     hid_plans.push((f.num, dci, mps, kind));
                 }
+            } else if f.class == 3 && int_in.is_some() {
+                // Other HID: its report descriptor says what it is.
+                let (addr, _, mps, interval, burst) = int_in.unwrap();
+                let rd = dma_buf(1024);
+                let n = self.hcs[ci].control(slot, 0x81, 6, 0x2200, f.num as u16, Some((&rd, 1024))).unwrap_or(0);
+                let desc = crate::hid::parse(&rd.bytes()[..n.min(1024)]);
+                if crate::hid::useful(&desc) {
+                    let dci = (addr & 0xF) * 2 + 1;
+                    eps.push(EpConfig { dci, kind: EpType::InterruptIn, max_packet: mps, interval, max_burst: burst });
+                    hid_plans.push((f.num, dci, mps, HidKind::Report(Box::new(crate::hid::Device::new(desc)))));
+                } else {
+                    kprintln!("usb:   interface {} HID {:02x}/{:02x}: nothing Solon uses ({} fields)", f.num, f.sub, f.proto, desc.fields.len());
+                }
+            } else if f.class == 0xFF && f.sub == 0x5D && f.proto == 0x01 && int_in.is_some() {
+                // Xbox 360 controllers (and the many made like them).
+                let (addr, _, mps, interval, burst) = int_in.unwrap();
+                let dci = (addr & 0xF) * 2 + 1;
+                eps.push(EpConfig { dci, kind: EpType::InterruptIn, max_packet: mps, interval, max_burst: burst });
+                hid_plans.push((f.num, dci, mps, HidKind::XInput(Box::default())));
             } else if f.class == 7 {
                 // printer: handled above
             } else if f.class == 8 && f.sub == 6 && f.proto == 0x50 && msc_plan.is_none() {
@@ -578,12 +565,20 @@ impl Usb {
         }
 
         for (iface, dci, mps, kind) in hid_plans {
-            let _ = hc.control(slot, 0x21, 0x0B, 0, iface as u16, None); // SET_PROTOCOL(boot)
-            let _ = hc.control(slot, 0x21, 0x0A, 0, iface as u16, None); // SET_IDLE(0)
-            let len = (mps as usize).clamp(3, 8);
+            let len = match &kind {
+                HidKind::Keyboard | HidKind::Mouse => {
+                    let _ = hc.control(slot, 0x21, 0x0B, 0, iface as u16, None); // SET_PROTOCOL(boot)
+                    (mps as usize).clamp(3, 8)
+                }
+                HidKind::Report(d) => d.report_len().clamp(1, mps.clamp(1, 64) as usize),
+                HidKind::XInput(_) => (mps as usize).clamp(1, 64),
+            };
+            if !matches!(kind, HidKind::XInput(_)) {
+                let _ = hc.control(slot, 0x21, 0x0A, 0, iface as u16, None); // SET_IDLE(0)
+            }
             let hid = Hid { ctrl: ci, slot, dci, len, kind, buf: dma_buf(64), prev: [0; 8], seen: false };
             hc.queue(slot, dci, hid.buf.phys(), len)?;
-            kprintln!("usb:   {} ready", if kind == HidKind::Keyboard { "keyboard" } else { "mouse" });
+            kprintln!("usb:   {} ready", hid.kind.name());
             self.hids.push(hid);
         }
 
@@ -730,19 +725,33 @@ impl Usb {
             if c.code == CC_SUCCESS || c.code == CC_SHORT {
                 if !h.seen {
                     h.seen = true;
-                    let what = if h.kind == HidKind::Keyboard { "keyboard" } else { "mouse" };
-                    kprintln!("usb: {} on {} controller {} working", what, hc.kind(), hc.name());
+                    kprintln!("usb: {} on {} controller {} working", h.kind.name(), hc.kind(), hc.name());
                 }
-                let n = h.len.saturating_sub(c.residual as usize).min(8);
+                let got = h.len.saturating_sub(c.residual as usize).min(64);
+                let n = got.min(8);
                 let mut r = [0u8; 8];
                 r[..n].copy_from_slice(&h.buf.bytes()[..n]);
-                match h.kind {
-                    HidKind::Keyboard => keyboard_report(&h.prev, &r),
+                let outs = match &mut h.kind {
+                    HidKind::Keyboard => {
+                        keyboard_report(&h.prev, &r);
+                        Vec::new()
+                    }
                     HidKind::Mouse if n >= 3 => {
                         let wheel = if n >= 4 { -(r[3] as i8) } else { 0 };
                         ps2::inject_mouse(r[1] as i8 as i32, r[2] as i8 as i32, r[0] & 7, wheel);
+                        Vec::new()
                     }
-                    _ => {}
+                    HidKind::Mouse => Vec::new(),
+                    HidKind::Report(d) => d.report(&h.buf.bytes()[..got]),
+                    HidKind::XInput(x) => x.report(&h.buf.bytes()[..got]),
+                };
+                for o in outs {
+                    match o {
+                        crate::hid::Out::Key(sc) => ps2::inject(ps2::Event::Key(sc)),
+                        crate::hid::Out::Move { dx, dy, buttons, wheel } => ps2::inject_mouse(dx, dy, buttons, wheel),
+                        crate::hid::Out::Point { x, y, buttons } => ps2::inject_point(x, y, buttons),
+                        crate::hid::Out::Media(m) => ps2::inject(ps2::Event::Media(m)),
+                    }
                 }
                 h.prev = r;
             } else {
