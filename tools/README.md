@@ -23,8 +23,9 @@ computer. The Rust tools are separate crates, built for the computer you work on
 | `printtest/` | Each printer language, encoded and decoded again, checking every pixel survives |
 | `spell/` | Builds the spelling dictionary from SCOWL's word lists |
 | `hidtest/` | The USB input parser (`src/hid.rs`) against descriptors of tablets, mice, media keys, gamepads, keyboards and an Xbox 360 controller |
+| `bttest/` | The Bluetooth stack (`src/bt.rs`) against a pretend adapter and keyboard: search, pairing with a passkey, the HID channels, reconnecting |
 | `cdtest/` | The audio CD reader (`src/fs/audiocd.rs`) with a pretend disc: every sample compared, CD-Text read, WAV files for ffprobe |
 | `zimtest/` | Checks the Encyclopedia's ZIM reader and xz decoder against real Kiwix files on the host PC (`src/zim.rs`, `src/xz.rs`) |
-| `acpitest/` | Runs the battery code (`src/battery.rs` and the vendored ACPI interpreter) against laptops' ACPI tables with a pretend embedded controller; `fetch.sh` gets tables from the linuxhw/ACPI collection, `tests/basics` is a machine with known answers, `tests/qemu/battery.aml` gives QEMU a battery (`./run.sh <folders>`, needs nightly Rust) |
+| `acpitest/` | Runs the battery and laptop code (`src/battery.rs`, `src/laptop.rs`: lid, brightness, I2C touch devices; and the vendored ACPI interpreter) against laptops' ACPI tables with a pretend embedded controller; `fetch.sh` gets tables from the linuxhw/ACPI collection, `tests/basics` is a machine with known answers, `tests/qemu/battery.aml` gives QEMU a battery and `laptop.aml` a lid and screen brightness (`./run.sh <folders>`, needs nightly Rust) |
 
 See [docs/development.md](../docs/development.md) for how they fit together.

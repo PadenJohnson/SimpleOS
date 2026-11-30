@@ -101,6 +101,63 @@ fn main() {
     rep[8..10].copy_from_slice(&30000i16.to_le_bytes()); // stick up
     check("xbox: A up, stick up", x.report(&rep), &[Out::Key(0xB9), Out::Key(0x48)], &mut bad);
 
+    // A precision touchpad (Microsoft's layout, two fingers): report ID 1 with per finger
+    // confidence and tip bits, contact ID, X and Y (0..1000); scan time, contact count and the
+    // pad's button; feature report 3 is the input mode.
+    let finger: &[u8] = &[
+        0x09, 0x22, 0xa1, 0x02, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x09, 0x47, 0x81, 0x02, 0x09, 0x42, 0x81, 0x02,
+        0x95, 0x06, 0x81, 0x03, 0x75, 0x08, 0x25, 0x0f, 0x95, 0x01, 0x09, 0x51, 0x81, 0x02, 0x05, 0x01, 0x26, 0xe8, 0x03, 0x75,
+        0x10, 0x09, 0x30, 0x81, 0x02, 0x09, 0x31, 0x81, 0x02, 0x05, 0x0d, 0xc0,
+    ];
+    let mut ptp: Vec<u8> = vec![0x05, 0x0d, 0x09, 0x05, 0xa1, 0x01, 0x85, 0x01];
+    ptp.extend_from_slice(finger);
+    ptp.extend_from_slice(finger);
+    ptp.extend_from_slice(&[
+        0x27, 0xff, 0xff, 0x00, 0x00, 0x75, 0x10, 0x95, 0x01, 0x09, 0x56, 0x81, 0x02, 0x25, 0x05, 0x75, 0x08, 0x09, 0x54, 0x81,
+        0x02, 0x05, 0x09, 0x09, 0x01, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, 0x95, 0x07, 0x81, 0x03, 0xc0,
+        0x05, 0x0d, 0x09, 0x0e, 0xa1, 0x01, 0x85, 0x03, 0x09, 0x22, 0xa1, 0x02, 0x09, 0x52, 0x15, 0x00, 0x25, 0x0a, 0x75, 0x08,
+        0x95, 0x01, 0xb1, 0x02, 0xc0, 0xc0,
+    ]);
+    let desc = hid::parse(&ptp);
+    println!("      touchpad: {} ({} input fields, mode report {:?})", hid::describe(&desc), desc.fields.len(), desc.touchpad_mode_report());
+    if desc.touchpad_mode_report() != Some(vec![3, 3]) {
+        println!("FAIL  touchpad: input mode report {:?}", desc.touchpad_mode_report());
+        bad += 1;
+    }
+    let mut d = hid::Device::new(desc);
+    // fingers: (id, x, y) or None; scan time (100 us); the pad pressed.
+    let rep = |f1: Option<(u8, u16, u16)>, f2: Option<(u8, u16, u16)>, scan: u16, button: bool| -> Vec<u8> {
+        let mut r = vec![1u8];
+        for f in [f1, f2] {
+            match f {
+                Some((id, x, y)) => {
+                    r.push(0b11);
+                    r.push(id);
+                    r.extend_from_slice(&x.to_le_bytes());
+                    r.extend_from_slice(&y.to_le_bytes());
+                }
+                None => r.extend_from_slice(&[0; 6]),
+            }
+        }
+        r.extend_from_slice(&scan.to_le_bytes());
+        r.push(f1.is_some() as u8 + f2.is_some() as u8);
+        r.push(button as u8);
+        r
+    };
+    check("touchpad: a finger lands", d.report(&rep(Some((0, 100, 100)), None, 0, false)), &[], &mut bad);
+    check("touchpad: it moves right and down", d.report(&rep(Some((0, 200, 150)), None, 80, false)), &[Out::Move { dx: 165, dy: 82, buttons: 0, wheel: 0 }], &mut bad);
+    check("touchpad: lifted after moving (no tap)", d.report(&rep(None, None, 160, false)), &[], &mut bad);
+    d.report(&rep(Some((1, 500, 500)), None, 2000, false));
+    check("touchpad: a quick tap is a click", d.report(&rep(None, None, 3000, false)), &[Out::Move { dx: 0, dy: 0, buttons: 1, wheel: 0 }, Out::Move { dx: 0, dy: 0, buttons: 0, wheel: 0 }], &mut bad);
+    d.report(&rep(Some((2, 400, 600)), Some((3, 600, 600)), 5000, false));
+    check("touchpad: two fingers up scroll down", d.report(&rep(Some((2, 400, 400)), Some((3, 600, 400)), 5080, false)), &[Out::Move { dx: 0, dy: 0, buttons: 0, wheel: 3 }], &mut bad);
+    check("touchpad: no click after scrolling", d.report(&rep(None, None, 5160, false)), &[], &mut bad);
+    d.report(&rep(Some((4, 400, 600)), Some((5, 600, 600)), 7000, false));
+    check("touchpad: a two-finger tap is a right click", d.report(&rep(None, None, 8000, false)), &[Out::Move { dx: 0, dy: 0, buttons: 2, wheel: 0 }, Out::Move { dx: 0, dy: 0, buttons: 0, wheel: 0 }], &mut bad);
+    check("touchpad: pressing the pad clicks", d.report(&rep(Some((6, 300, 300)), None, 9000, true)), &[Out::Move { dx: 0, dy: 0, buttons: 1, wheel: 0 }], &mut bad);
+    check("touchpad: and letting go", d.report(&rep(Some((6, 300, 300)), None, 9080, false)), &[Out::Move { dx: 0, dy: 0, buttons: 0, wheel: 0 }], &mut bad);
+    check("touchpad: no tap after a press", d.report(&rep(None, None, 9500, false)), &[], &mut bad);
+
     println!("{}", if bad == 0 { String::from("all passed") } else { format!("{bad} failed") });
     std::process::exit(if bad == 0 { 0 } else { 1 });
 }

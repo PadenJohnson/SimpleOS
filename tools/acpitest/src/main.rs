@@ -20,6 +20,9 @@ extern crate alloc;
 #[path = "../../../src/battery.rs"]
 #[allow(dead_code)]
 mod battery;
+#[path = "../../../src/laptop.rs"]
+#[allow(dead_code)]
+mod laptop;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -351,6 +354,25 @@ fn run(dir: &Path) -> Result<String, String> {
         }
     };
     let p2 = battery::read(&interp, &devices, Some(&p), false).map_err(|e| format!("reading again: {e:?}"))?;
+    // The lid, buttons, brightness and I2C touch devices (src/laptop.rs).
+    let l = laptop::find(&interp);
+    println!("    {}", laptop::describe(&l));
+    for lid in &l.lids {
+        match laptop::lid_open(&interp, lid) {
+            Ok(v) => println!("    {}._LID: {:?}", lid.as_string(), v),
+            Err(e) => println!("    {}._LID FAILED: {:?}", lid.as_string(), e),
+        }
+    }
+    if let Some(b) = l.backlights.first() {
+        match laptop::levels(&interp, b) {
+            Ok(v) => {
+                let set = v.last().map(|&top| laptop::set_level(&interp, b, top));
+                let now = laptop::current_level(&interp, b);
+                println!("    {}: levels {:?}, _BCM {:?}, _BQC {:?}", b.as_string(), v, set, now);
+            }
+            Err(e) => println!("    {}._BCL FAILED: {:?}", b.as_string(), e),
+        }
+    }
     let all = t0.elapsed();
     // A machine made for the test knows its answers.
     if let Ok(want) = std::fs::read_to_string(dir.join("expected.txt")) {
