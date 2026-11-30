@@ -1,0 +1,7 @@
+[package]
+name = "cdtest"
+version = "0.1.0"
+edition = "2021"
+description = "Checks Solon's audio CD reader (src/fs/audiocd.rs) with a pretend disc, on the host PC"
+
+[dependencies]

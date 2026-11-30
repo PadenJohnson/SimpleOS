@@ -15,7 +15,7 @@ computer. The Rust tools are separate crates, built for the computer you work on
 | `get-demo-books.sh` | Download the ten public-domain e-books (EPUB, from Standard Ebooks) the USB image carries for Books, once, with their credits |
 | `get-steamboat-willie.sh` | Download Steamboat Willie (1928) and copy it onto a Solon stick, for testing Videos |
 | `make-demo-music.sh` | Make the seven public-domain demo songs the USB image carries for Music (downloaded once from Wikimedia Commons, checked, turned into MP3, M4A, Ogg, Opus and FLAC with tags and a cover) |
-| `mkimg/` | Disk images: the USB image, FAT/exFAT/GPT test disks, partition checks, print-job and file extraction, crash-address lookup |
+| `mkimg/` | Disk images: the USB image, FAT/exFAT/GPT test disks, CD/DVD images (ISO 9660 + Joliet), partition checks, print-job and file extraction, crash-address lookup |
 | `mediatest/` | The players' decoders against FFmpeg, frame by frame and sample by sample; song tags; decoding speed |
 | `videotest/` | The Video Editor's H.264 encoder and decoder, AAC, FLAC, MP4 and AVI code against Windows' own codecs |
 | `pdftest/` | Renders PDFs with Solon's PDF reader to PNG files |
@@ -23,6 +23,7 @@ computer. The Rust tools are separate crates, built for the computer you work on
 | `printtest/` | Each printer language, encoded and decoded again, checking every pixel survives |
 | `spell/` | Builds the spelling dictionary from SCOWL's word lists |
 | `hidtest/` | The USB input parser (`src/hid.rs`) against descriptors of tablets, mice, media keys, gamepads, keyboards and an Xbox 360 controller |
+| `cdtest/` | The audio CD reader (`src/fs/audiocd.rs`) with a pretend disc: every sample compared, CD-Text read, WAV files for ffprobe |
 | `zimtest/` | Checks the Encyclopedia's ZIM reader and xz decoder against real Kiwix files on the host PC (`src/zim.rs`, `src/xz.rs`) |
 | `acpitest/` | Runs the battery code (`src/battery.rs` and the vendored ACPI interpreter) against laptops' ACPI tables with a pretend embedded controller; `fetch.sh` gets tables from the linuxhw/ACPI collection, `tests/basics` is a machine with known answers, `tests/qemu/battery.aml` gives QEMU a battery (`./run.sh <folders>`, needs nightly Rust) |
 

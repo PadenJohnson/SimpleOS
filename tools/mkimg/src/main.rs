@@ -1185,6 +1185,11 @@ fn main() {
             fs::write(&args[2], gpt_image_multi(total, &[("5010A1B5-2026-4A4C-9C4E-534F4C4F4E4C", 2048, vol, "Solon Library")])).unwrap();
             return;
         }
+        Some("iso") if args.len() == 5 => {
+            // A CD/DVD image (ISO 9660 with Joliet names) of a folder: mkimg iso out.iso folder LABEL
+            fs::write(&args[2], iso_image(&tree_from(Path::new(&args[3])), &args[4])).unwrap();
+            return;
+        }
         Some("usbimg") if args.len() == 4 => {
             usb_image(Path::new(&args[2]), Path::new(&args[3]));
             println!("wrote {}", args[2]);
@@ -1680,4 +1685,186 @@ fn add_section(pe: &[u8], name: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
     out[opt + 56..opt + 60].copy_from_slice(&(up(va + data.len(), sect_align) as u32).to_le_bytes());
     out[opt + 64..opt + 68].copy_from_slice(&0u32.to_le_bytes()); // checksum (unused by UEFI)
     Ok(out)
+}
+
+
+// ---- ISO 9660 + Joliet (CD/DVD images, for testing Solon's disc support) ----------------
+
+const ISO_SECTOR: usize = 2048;
+
+fn both16(v: u16) -> [u8; 4] {
+    let (l, b) = (v.to_le_bytes(), v.to_be_bytes());
+    [l[0], l[1], b[0], b[1]]
+}
+fn both32(v: u32) -> [u8; 8] {
+    let (l, b) = (v.to_le_bytes(), v.to_be_bytes());
+    [l[0], l[1], l[2], l[3], b[0], b[1], b[2], b[3]]
+}
+
+/// One directory record.
+fn iso_record(name: &[u8], extent: u32, size: u32, dir: bool) -> Vec<u8> {
+    let mut r = vec![0u8; 33];
+    r[2..10].copy_from_slice(&both32(extent));
+    r[10..18].copy_from_slice(&both32(size));
+    r[18..25].copy_from_slice(&[126, 11, 30, 12, 0, 0, 0]); // 2026-11-30 12:00
+    r[25] = if dir { 2 } else { 0 };
+    r[28..32].copy_from_slice(&both16(1));
+    r[32] = name.len() as u8;
+    r.extend_from_slice(name);
+    if r.len() % 2 == 1 {
+        r.push(0);
+    }
+    r[0] = r.len() as u8;
+    r
+}
+
+fn iso_name(n: &str, dir: bool, joliet: bool) -> Vec<u8> {
+    if joliet {
+        let n: String = n.chars().take(64).collect();
+        let mut v: Vec<u8> = n.encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
+        if !dir {
+            v.extend_from_slice(&[0, b';', 0, b'1']);
+        }
+        v
+    } else {
+        let up: String = n.to_uppercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' { c } else { '_' }).collect();
+        let (stem, ext) = match up.rfind('.') {
+            Some(k) if !dir => (&up[..k], &up[k + 1..]),
+            _ => (up.as_str(), ""),
+        };
+        let stem: String = stem.replace('.', "_").chars().take(8).collect();
+        let ext: String = ext.chars().take(3).collect();
+        if dir {
+            stem.into_bytes()
+        } else {
+            format!("{}.{};1", stem, ext).into_bytes()
+        }
+    }
+}
+
+/// Lay out the directories of one tree; returns each directory's (records, extent) after the
+/// files' extents are known. Directories are given sectors from `next`.
+fn iso_dirs(nodes: &[Node], joliet: bool, parent: (u32, u32), next: &mut u32, files: &mut Vec<(Vec<u8>, u32)>, out: &mut Vec<(u32, Vec<u8>)>, file_at: &mut dyn FnMut(&[u8]) -> u32) -> (u32, u32) {
+    // Children first need sizes: a directory's own sectors come from its record count.
+    let mut sizes = 68usize; // "." and ".."
+    for n in nodes {
+        sizes += iso_record(&iso_name(n.name(), matches!(n, Node::Dir { .. }), joliet), 0, 0, false).len();
+    }
+    let sectors = sizes.div_ceil(ISO_SECTOR).max(1) as u32 + 1;
+    let me = *next;
+    *next += sectors;
+    let size = sectors * ISO_SECTOR as u32;
+    let parent = if parent.0 == 0 { (me, size) } else { parent };
+    let mut recs = Vec::new();
+    recs.extend(iso_record(&[0], me, size, true));
+    recs.extend(iso_record(&[1], parent.0, parent.1, true));
+    let mut entries: Vec<Vec<u8>> = Vec::new();
+    for n in nodes {
+        match n {
+            Node::Dir { name, children } => {
+                let (e, sz) = iso_dirs(children, joliet, (me, size), next, files, out, file_at);
+                entries.push(iso_record(&iso_name(name, true, joliet), e, sz, true));
+            }
+            Node::File { name, data, .. } => {
+                let e = file_at(data);
+                entries.push(iso_record(&iso_name(name, false, joliet), e, data.len() as u32, false));
+            }
+        }
+    }
+    // Records may not cross a sector boundary.
+    for e in entries {
+        let used = recs.len() % ISO_SECTOR;
+        if used + e.len() > ISO_SECTOR {
+            recs.resize(recs.len() + ISO_SECTOR - used, 0);
+        }
+        recs.extend(e);
+    }
+    recs.resize(size as usize, 0);
+    let _ = files;
+    out.push((me, recs));
+    (me, size)
+}
+
+fn iso_image(tree: &[Node], label: &str) -> Vec<u8> {
+    // Files first (sector 20 on), in the order met; then both directory trees.
+    let mut data: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut next = 20u32;
+    fn place(nodes: &[Node], next: &mut u32, data: &mut Vec<(u32, Vec<u8>)>) {
+        for n in nodes {
+            match n {
+                Node::File { data: d, .. } => {
+                    data.push((*next, d.clone()));
+                    *next += d.len().div_ceil(ISO_SECTOR).max(1) as u32;
+                }
+                Node::Dir { children, .. } => place(children, next, data),
+            }
+        }
+    }
+    place(tree, &mut next, &mut data);
+    let mut queue: Vec<u32> = data.iter().map(|d| d.0).collect();
+    let mut k = 0;
+    let mut dirs: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut files = Vec::new();
+    let mut take = |_: &[u8]| -> u32 {
+        let e = queue[k % queue.len().max(1)];
+        k += 1;
+        e
+    };
+    let (proot, psize) = iso_dirs(tree, false, (0, 0), &mut next, &mut files, &mut dirs, &mut take);
+    let mut queue2: Vec<u32> = data.iter().map(|d| d.0).collect();
+    let mut k2 = 0;
+    let mut take2 = |_: &[u8]| -> u32 {
+        let e = queue2[k2 % queue2.len().max(1)];
+        k2 += 1;
+        e
+    };
+    let (jroot, jsize) = iso_dirs(tree, true, (0, 0), &mut next, &mut files, &mut dirs, &mut take2);
+    let _ = (&mut queue, &mut queue2);
+    let total = next;
+    let mut img = vec![0u8; total as usize * ISO_SECTOR];
+    for (at, d) in data.iter().chain(dirs.iter()) {
+        let o = *at as usize * ISO_SECTOR;
+        img[o..o + d.len()].copy_from_slice(d);
+    }
+    let vd = |kind: u8, joliet: bool, root: u32, rsize: u32| -> Vec<u8> {
+        let mut v = vec![0u8; ISO_SECTOR];
+        v[0] = kind;
+        v[1..6].copy_from_slice(b"CD001");
+        v[6] = 1;
+        let pad = |s: &str, n: usize| -> Vec<u8> {
+            if joliet {
+                let mut b: Vec<u8> = s.encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
+                while b.len() < n {
+                    b.extend_from_slice(&[0, b' ']);
+                }
+                b.truncate(n);
+                b
+            } else {
+                let mut b = s.to_uppercase().into_bytes();
+                b.resize(n, b' ');
+                b
+            }
+        };
+        v[8..40].copy_from_slice(&pad("SOLON", 32));
+        v[40..72].copy_from_slice(&pad(label, 32));
+        v[80..88].copy_from_slice(&both32(total));
+        if joliet {
+            v[88..91].copy_from_slice(b"%/E");
+        }
+        v[120..124].copy_from_slice(&both16(1));
+        v[124..128].copy_from_slice(&both16(1));
+        v[128..132].copy_from_slice(&both16(ISO_SECTOR as u16));
+        let r = iso_record(&[0], root, rsize, true);
+        v[156..156 + 34].copy_from_slice(&r[..34]);
+        v[881] = 1;
+        v
+    };
+    img[16 * ISO_SECTOR..17 * ISO_SECTOR].copy_from_slice(&vd(1, false, proot, psize));
+    img[17 * ISO_SECTOR..18 * ISO_SECTOR].copy_from_slice(&vd(2, true, jroot, jsize));
+    let mut term = vec![0u8; ISO_SECTOR];
+    term[0] = 255;
+    term[1..6].copy_from_slice(b"CD001");
+    term[6] = 1;
+    img[18 * ISO_SECTOR..19 * ISO_SECTOR].copy_from_slice(&term);
+    img
 }
