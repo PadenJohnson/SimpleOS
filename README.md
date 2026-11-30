@@ -64,11 +64,14 @@ extends the desktop), with the choices in Settings for anyone who wants them.
 - **Everyday documents.** Writer opens and saves Word files, Spreadsheets opens and saves Excel
   files, PDFs can be filled in, signed and combined, and spelling works everywhere you type.
 - **Videos from phones, cameras and DVDs.** H.264, HEVC, VP9, MPEG-2 and more, with sound, all
-  decoded by Solon itself and checked against FFmpeg; and a simple video editor that makes MP4s.
+  decoded by Solon itself and checked against FFmpeg; home-made DVDs play straight from the
+  drive; and a simple video editor that makes MP4s.
 - **Music, with seven classics to start.** A music player for MP3, M4A, FLAC, Ogg, Opus, WAV
   and AIFF with albums, covers, shuffle and repeat, and a Sound Editor to trim, fade and
   even out songs. A new stick comes with public-domain recordings, from Joplin's The
   Entertainer to Gershwin himself playing Rhapsody in Blue in 1924.
+- **CDs, too.** Audio CDs play in Music and copy into it as FLAC with their titles; photo and
+  data discs open in Files.
 - **Books to read.** A shelf and a page-turning reader for EPUB e-books that remembers your
   place, with ten classics on a new stick, from Pride and Prejudice to The Wind in the Willows.
 - **Wikipedia, offline.** The Encyclopedia reads Kiwix's ZIM files, from the 50,000 best-known
