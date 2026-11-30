@@ -135,6 +135,24 @@ A folder in the Applications menu.
 - Starting a video or the Sound Editor pauses the music, and the other way round; game sounds
   stay quiet while music plays.
 
+## Books
+
+- E-books in the EPUB format (versions 2 and 3, as Standard Ebooks, Project Gutenberg and most
+  shops without copy protection sell them) from a Books folder in Solon storage, USB drives,
+  and the Solon stick, which comes with ten public-domain classics from Standard Ebooks:
+  Pride and Prejudice, The Secret Garden, The Adventures of Sherlock Holmes, Little Women, A
+  Christmas Carol, Anne of Green Gables, The Wonderful Wizard of Oz, Treasure Island, The Wind
+  in the Willows and The Adventures of Tom Sawyer (see `tools/get-demo-books.sh`).
+- A shelf of covers with titles and authors, and a bar under each book showing how far
+  through it you are.
+- Reading a page at a time in Noto Serif, in a column about 70 letters wide: click the right
+  of the page, or press the right arrow, Page Down or Space, for the next page; the left side
+  or the left arrow goes back. One chapter runs into the next. Contents jumps to a chapter,
+  A- and A+ change the size of the text (kept for next time; the page keeps your place), and
+  links in the book (notes, the table of contents) work. Headings, italics, centred lines,
+  quotes, lists and pictures are shown as the book sets them.
+- Each book opens where you left it (Books.txt in Solon storage).
+
 ## Sound Editor
 
 A song (any file Music plays) as its waveform: drag across it to choose a part, then Cut, Copy,
