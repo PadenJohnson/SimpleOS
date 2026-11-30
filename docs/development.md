@@ -34,6 +34,7 @@ they use. The standard library's `core` is built for it from source (`build-std`
 | `./test.sh` / `.\test.ps1` | Build and boot headless; drives the mouse and keyboard, takes screenshots, checks the log |
 | `tools/make-usb.sh` / `.\tools\make-usb.ps1` | Build the real-PC USB files and disk image into `dist/` |
 | `tools/publish-usb.sh` | Upload `dist/` to the GitHub release `latest` (run by the pre-push hook) |
+| `tools/update-stick.sh` | Put the new Solon on a plugged-in Solon stick (run by the pre-push hook) |
 | `tools/get-steamboat-willie.sh` | Download a public-domain test video and copy it onto a Solon stick |
 | `tools/make-demo-music.sh` | Make the seven public-domain demo songs (one in each format Music plays) that `make-usb` puts on the stick; needs curl and FFmpeg |
 | `.\tools\make-samples.ps1` | Regenerate the sample photos |
@@ -88,7 +89,12 @@ Pushing `main` runs `.githooks/pre-push` (turn it on once per clone with
 `git config core.hooksPath .githooks`; needs Linux, QEMU and a logged-in `gh`): it rebuilds the
 USB image, boot-tests it with UEFI and with an old BIOS, and publishes it as the GitHub release
 [`latest`](https://github.com/PadenJohnson/SimpleOS/releases/tag/latest), so the download always
-matches the code.
+matches the code. Then, if a Solon USB stick is plugged in, `tools/update-stick.sh` puts the same
+Solon on it: only `boot/kernel` on its SOLONBOOT partition is replaced (copied in, checked, then
+renamed over the old one), the user's SOLON partition isn't touched, the log the stick carries
+(SOLONLOG.TXT and the diagnostics saved with F12 then S) is copied to
+`~/.cache/solon-stick-logs` first, and both partitions are unmounted at the end so the stick can
+be pulled straight out. No stick: nothing happens. The script also works on its own.
 
 ## Trying it on a real PC
 
