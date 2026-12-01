@@ -132,7 +132,7 @@ walk-through, with what to do if a PC won't start from the stick, is in
 | Graphics | Every Intel, AMD and NVIDIA card through the firmware's screen; on NVIDIA RTX 30 series cards, a second monitor through Solon's own driver |
 | Disks | NVMe and SATA drives, USB drives and SD card readers (FAT and exFAT) |
 | USB | USB 3, USB 2 and USB 1 controllers (every kind), hubs, keyboards and mice, tablets and touch screens, gamepads, Android phones, iPhones and cameras |
-| Printers | USB printers that speak IPP (AirPrint), PCL, PCL 6 or PostScript; scanning photos with driverless (eSCL) printer-scanners |
+| Printers | USB printers that speak IPP (AirPrint), PCL, PCL 6 or PostScript, with their ink levels; scanning photos and documents (glass or document feeder, one or both sides, to Photos or as a PDF) with driverless (eSCL) printer-scanners |
 | Sound | HD Audio: speakers, headphones and optical out, and monitor speakers on NVIDIA RTX cards; USB headsets, speakers and headphones (USB Audio Class 1 and 2) |
 | Sensors | Nuvoton NCT6798D and NCT6799D motherboard sensors: fans, temperatures and voltages |
 | Network | None, on purpose |
