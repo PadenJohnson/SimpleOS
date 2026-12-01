@@ -641,17 +641,26 @@ impl SettingsApp {
         let n = |k: u32, one: &str, many: &str| format!("{} {}", k, if k == 1 { one } else { many });
         let used = crate::smp::threads() as u32;
         let use_note = if used >= cpu.threads { String::from("Solon uses them all") } else if used > 1 { format!("Solon uses {}", used) } else { String::from("Solon uses one") };
-        ui.info("Cores", &format!("{}, {} ({})", n(cpu.cores, "core", "cores"), n(cpu.threads, "thread", "threads"), use_note));
-        let base = cpu.pstates.first().copied().unwrap_or(cpu.tsc_mhz);
+        // Hybrid processors: performance and efficiency cores.
+        let cores = match crate::cpu::core_kinds() {
+            Some((p, e)) => format!("{} performance + {} efficiency cores", p, e),
+            None => n(cpu.cores, "core", "cores"),
+        };
+        ui.info("Cores", &format!("{}, {} ({})", cores, n(cpu.threads, "thread", "threads"), use_note));
+        let base = cpu.base_mhz.unwrap_or(cpu.tsc_mhz);
+        let boost = cpu.boost_mhz.filter(|&b| b > base).map(|b| format!(", boost up to {}", ghz(b))).unwrap_or_default();
         let speed = match now.mhz {
-            Some(m) => format!("{} while busy (base {})", ghz(m), ghz(base)),
-            None => format!("Base {}", ghz(base)),
+            Some(m) => format!("{} while busy (base {}{})", ghz(m), ghz(base), boost),
+            None => format!("Base {}{}", ghz(base), boost),
         };
         ui.info("Speed", &speed);
         if let Some(t) = now.temp {
             let mut v = crate::cpu::celsius(t);
             for &(c, t) in &now.ccd {
                 v.push_str(&format!(", chiplet {}: {}", c + 1, crate::cpu::celsius(t)));
+            }
+            if cpu.intel {
+                v.push_str(" (the hottest core)");
             }
             ui.info("Temperature", &v);
         }
@@ -713,7 +722,7 @@ impl SettingsApp {
             }
             None => {
                 ui.card("Sensors");
-                ui.row("No sensor chip Solon can read", "Fans, board temperatures and voltages show for Nuvoton NCT6798D and NCT6799D chips", ROW + 8);
+                ui.row("No sensor chip Solon can read", "Fans, board temperatures and voltages show for Nuvoton NCT67xx, ITE IT86xx/IT87xx and Fintek F718xx chips", ROW + 8);
                 ui.end_card();
             }
         }

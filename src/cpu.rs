@@ -7,6 +7,17 @@
 //! - power from the package energy counter (MSR 0xC001029B, units in MSR 0xC0010299);
 //! - the clock from APERF/MPERF (MSRs 0xE8/0xE7: busy cycles at the real clock, and at the
 //!   base clock) and the P-state table (MSRs 0xC0010064 and up).
+//! On Intel processors, as Linux's coretemp and intel_rapl read them:
+//! - the package temperature (the hottest core's) from IA32_PACKAGE_THERM_STATUS (MSR 0x1B1),
+//!   or this core's from IA32_THERM_STATUS (0x19C): degrees below TjMax, which is in
+//!   MSR_TEMPERATURE_TARGET (0x1A2);
+//! - power from the package energy counter (MSR 0x611, units in MSR_RAPL_POWER_UNIT 0x606);
+//! - the base and top boost clocks from MSR_PLATFORM_INFO (0xCE) and MSR_TURBO_RATIO_LIMIT
+//!   (0x1AD), or CPUID leaf 0x16;
+//! - on hybrid processors (12th generation and newer), which cores are performance (P) and
+//!   which efficiency (E) cores: CPUID leaf 0x1A, read by each core as it starts.
+//! Cores and threads are counted from the cores' APIC IDs (Limine lists them), which is right
+//! on hybrid processors too (their efficiency cores have one thread each).
 //! Every model-specific register is read with `rdmsr_safe`, so a processor (or emulator)
 //! without one shows nothing instead of crashing.
 
@@ -35,6 +46,17 @@ pub struct Info {
     pub pstates: Vec<u32>,
     /// AMD family 17h or newer (Zen): SMN temperatures.
     pub zen: bool,
+    pub intel: bool,
+    /// Intel: the package temperature (MSR 0x1B1), or else this core's (0x19C), and TjMax
+    /// (degrees) they count down from.
+    intel_temp: Option<(u32, u32)>,
+    /// The package energy counter (AMD's or Intel's MSR).
+    energy_msr: u32,
+    /// The base clock and the top boost (MHz), where the processor says (Intel).
+    pub base_mhz: Option<u32>,
+    pub boost_mhz: Option<u32>,
+    /// Intel's hybrid processors: performance and efficiency cores.
+    pub hybrid: bool,
     /// Where each chiplet's temperature is (SMN), and which chiplets report one.
     ccd_offset: u32,
     pub ccds: Vec<u32>,
@@ -216,6 +238,56 @@ fn smn(addr: u32) -> u32 {
     crate::pci::read32(0, 0, 0, 0x64)
 }
 
+/// The cores' APIC IDs (from Limine), for counting cores and threads.
+static APIC_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// Tell the processor description which cores there are (before it's first asked for).
+pub fn set_apic_ids(ids: Vec<u32>) {
+    *APIC_IDS.lock() = ids;
+}
+
+/// Each core's (x2)APIC ID and kind as it noted it when it started (hybrid processors:
+/// CPUID 0x1A's core type: 0x40 performance, 0x20 efficiency).
+static CORE_KINDS: Mutex<Vec<(u32, u8)>> = Mutex::new(Vec::new());
+
+/// Called by each core as it starts: note what kind of core it is. Returns true for an
+/// efficiency core (hybrid Intel processors).
+pub fn note_core() -> bool {
+    let id = if cpuid(0).0 >= 0xb { cpuid_sub(0xb, 0).3 } else { cpuid(1).1 >> 24 };
+    let hybrid = cpuid(0).0 >= 0x1a && cpuid_sub(7, 0).3 & (1 << 15) != 0;
+    let kind = if hybrid { (cpuid(0x1a).0 >> 24) as u8 } else { 0 };
+    let mut k = CORE_KINDS.lock();
+    if !k.iter().any(|&(i, _)| i == id) {
+        k.push((id, kind));
+    }
+    kind == 0x20
+}
+
+/// How many bits of an APIC ID number the threads within a core (CPUID leaf 0xB).
+fn smt_shift() -> u32 {
+    if cpuid(0).0 >= 0xb && cpuid_sub(0xb, 0).1 & 0xffff != 0 {
+        cpuid_sub(0xb, 0).0 & 0x1f
+    } else {
+        0
+    }
+}
+
+/// Hybrid processors: (performance cores, efficiency cores), once every core has noted itself.
+pub fn core_kinds() -> Option<(u32, u32)> {
+    let k = CORE_KINDS.lock();
+    if !k.iter().any(|&(_, t)| t == 0x20) {
+        return None;
+    }
+    let shift = smt_shift();
+    let count = |want: u8| {
+        let mut cores: Vec<u32> = k.iter().filter(|&&(_, t)| t == want).map(|&(id, _)| id >> shift).collect();
+        cores.sort_unstable();
+        cores.dedup();
+        cores.len() as u32
+    };
+    Some((count(0x40), count(0x20)))
+}
+
 fn probe() -> Info {
     let (max, b, c, d) = cpuid(0);
     let mut vendor = String::new();
@@ -262,8 +334,49 @@ fn probe() -> Info {
             per_core = smt;
         }
     }
-    let cores = (threads / per_core.max(1)).max(1);
+    let mut cores = (threads / per_core.max(1)).max(1);
+    // From the cores' APIC IDs, where Limine listed them: threads, and cores (the IDs that
+    // differ only in their thread bits are one core). Right for hybrid processors too.
+    {
+        let ids = APIC_IDS.lock();
+        if ids.len() > 1 {
+            let shift = smt_shift();
+            let mut c: Vec<u32> = ids.iter().map(|&id| id >> shift).collect();
+            c.sort_unstable();
+            c.dedup();
+            threads = ids.len() as u32;
+            cores = c.len() as u32;
+        }
+    }
     let tsc_mhz = (tsc_per_us() as u32).max(1);
+    let intel = vendor == "GenuineIntel";
+    let hybrid = intel && max >= 0x1a && cpuid_sub(7, 0).3 & (1 << 15) != 0;
+    // Intel: TjMax, then the package temperature (if the processor has the package thermal
+    // registers, CPUID 6 EAX bit 6) or this core's (bit 0).
+    let intel_temp = if intel && max >= 6 {
+        let eax6 = cpuid(6).0;
+        let tjmax = rdmsr_safe(0x1a2).map(|v| ((v >> 16) & 0xff) as u32).filter(|&t| (60..=130).contains(&t)).unwrap_or(100);
+        if eax6 & (1 << 6) != 0 && rdmsr_safe(0x1b1).is_some() {
+            Some((0x1b1, tjmax))
+        } else if eax6 & 1 != 0 && rdmsr_safe(0x19c).is_some() {
+            Some((0x19c, tjmax))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    // The base and top boost clocks: Intel's ratios (100 MHz each), or CPUID leaf 0x16.
+    let (mut base_mhz, mut boost_mhz) = (None, None);
+    if intel {
+        base_mhz = rdmsr_safe(0xce).map(|v| ((v >> 8) & 0xff) as u32 * 100).filter(|&m| m >= 400);
+        boost_mhz = rdmsr_safe(0x1ad).map(|v| (v & 0xff) as u32 * 100).filter(|&m| m >= 400);
+        if max >= 0x16 {
+            let (a, b, _, _) = cpuid(0x16);
+            base_mhz = base_mhz.or(Some(a & 0xffff).filter(|&m| m >= 400));
+            boost_mhz = boost_mhz.or(Some(b & 0xffff).filter(|&m| m >= 400));
+        }
+    }
     // P-states (AMD family 17h+: clock = FID / DID x 200 MHz).
     let zen = amd && family >= 0x17;
     let mut pstates = Vec::new();
@@ -282,7 +395,9 @@ fn probe() -> Info {
         pstates.sort_unstable_by(|a, b| b.cmp(a));
     }
     let aperf = max >= 6 && cpuid(6).2 & 1 != 0 && rdmsr_safe(0xe8).is_some() && rdmsr_safe(0xe7).is_some();
-    let esu = if zen { rdmsr_safe(0xc001_0299).filter(|_| rdmsr_safe(0xc001_029b).is_some()).map(|v| ((v >> 8) & 0x1f) as u32) } else { None };
+    // The package energy counter: AMD's (Zen) or Intel's RAPL; the same unit layout.
+    let (unit_msr, energy_msr) = if zen { (0xc001_0299, 0xc001_029b) } else if intel { (0x606, 0x611) } else { (0, 0) };
+    let esu = if unit_msr != 0 { rdmsr_safe(unit_msr).filter(|_| rdmsr_safe(energy_msr).is_some()).map(|v| ((v >> 8) & 0x1f) as u32) } else { None };
     // Temperatures: the root complex must be AMD's.
     let rc_amd = crate::pci::read32(0, 0, 0, 0) & 0xffff == 0x1022;
     // Where the chiplet temperatures are, and how many chiplets there can be (k10temp:
@@ -316,7 +431,10 @@ fn probe() -> Info {
         .find(|(n, _)| family == 0x17 && brand.contains(n))
         .map(|&(_, o)| o)
         .unwrap_or(0);
-    Info { vendor, brand, family, model, stepping, cores, threads, tsc_mhz, pstates, zen: zen_temps, ccd_offset, ccds, aperf, esu, tctl_offset }
+    if zen && !pstates.is_empty() {
+        base_mhz = pstates.first().copied();
+    }
+    Info { vendor, brand, family, model, stepping, cores, threads, tsc_mhz, pstates, zen: zen_temps, intel, intel_temp, energy_msr, base_mhz, boost_mhz, hybrid, ccd_offset, ccds, aperf, esu, tctl_offset }
 }
 
 /// Readings at one moment.
@@ -358,9 +476,17 @@ pub fn sample() -> Sample {
             s.ccd.push((c, (v & 0x7ff) as i32 * 125 - 49000));
         }
     }
+    // Intel: degrees below TjMax (bits 22:16; the core register has a "valid" bit 31).
+    if let Some((msr, tjmax)) = i.intel_temp {
+        if let Some(v) = rdmsr_safe(msr) {
+            if msr == 0x1b1 || v & (1 << 31) != 0 {
+                s.temp = Some((tjmax as i32 - ((v >> 16) & 0x7f) as i32) * 1000);
+            }
+        }
+    }
     let tsc = unsafe { _rdtsc() };
     let (aperf, mperf) = if i.aperf { (rdmsr_safe(0xe8).unwrap_or(0), rdmsr_safe(0xe7).unwrap_or(0)) } else { (0, 0) };
-    let energy = if i.esu.is_some() { rdmsr_safe(0xc001_029b).unwrap_or(0) & 0xffff_ffff } else { 0 };
+    let energy = if i.esu.is_some() { rdmsr_safe(i.energy_msr).unwrap_or(0) & 0xffff_ffff } else { 0 };
     let mut last = LAST.lock();
     if let Some(l) = last.as_ref() {
         let (da, dm) = (aperf.wrapping_sub(l.aperf), mperf.wrapping_sub(l.mperf));
@@ -372,7 +498,8 @@ pub fn sample() -> Sample {
             let de = energy.wrapping_sub(l.energy) & 0xffff_ffff;
             // joules = de / 2^esu; seconds = dt / (tsc_mhz * 1e6); milliwatts = joules / s * 1000
             let us = dt / (i.tsc_mhz as u64).max(1);
-            if us > 0 {
+            // (A counter that doesn't move isn't counting: some emulators answer with zeros.)
+            if us > 0 && de > 0 {
                 s.mw = Some(((de as u128 * 1_000_000_000 / us as u128) >> esu) as u32);
             }
         }
@@ -404,7 +531,7 @@ pub fn describe_sample(s: &Sample) -> String {
         parts.push(format!("{} MHz", m));
     }
     if let Some(t) = s.temp {
-        parts.push(format!("Tctl {}", celsius(t)));
+        parts.push(format!("{} {}", if info().intel { "package" } else { "Tctl" }, celsius(t)));
     }
     for &(c, t) in &s.ccd {
         parts.push(format!("chiplet {} {}", c + 1, celsius(t)));
@@ -429,9 +556,20 @@ pub fn celsius(mc: i32) -> String {
 pub fn describe() -> String {
     let i = info();
     format!(
-        "{} ({}, family {:#x} model {:#x} stepping {}), {} cores, {} threads, time-stamp counter {} MHz{}",
+        "{} ({}, family {:#x} model {:#x} stepping {}), {} cores, {} threads, time-stamp counter {} MHz{}{}{}{}",
         if i.brand.is_empty() { "unnamed processor" } else { &i.brand },
         i.vendor, i.family, i.model, i.stepping, i.cores, i.threads, i.tsc_mhz,
-        if i.pstates.is_empty() { String::new() } else { format!(", P-states {:?} MHz", i.pstates) }
+        if i.pstates.is_empty() { String::new() } else { format!(", P-states {:?} MHz", i.pstates) },
+        match (i.base_mhz, i.boost_mhz) {
+            (Some(b), Some(t)) => format!(", base {} MHz, boost to {} MHz", b, t),
+            (Some(b), None) => format!(", base {} MHz", b),
+            _ => String::new(),
+        },
+        match i.intel_temp {
+            Some((0x1b1, tj)) => format!(", package temperature (TjMax {} \u{b0}C)", tj),
+            Some((_, tj)) => format!(", core temperature (TjMax {} \u{b0}C)", tj),
+            None => String::new(),
+        },
+        if i.hybrid { ", hybrid (performance and efficiency cores)" } else { "" }
     )
 }

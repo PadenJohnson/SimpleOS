@@ -86,8 +86,13 @@ pub fn threads() -> usize {
     WORKERS.load(SeqCst) + 1
 }
 
+/// Worker cores of the faster kind (hybrid processors' performance cores, or every core on
+/// others) waiting for work: background tasks go to them first.
+static IDLE_FAST: AtomicUsize = AtomicUsize::new(0);
+
 /// Take over the cores Limine started. Returns how many will take work.
 pub fn init(mp: &MpResponse) -> usize {
+    crate::cpu::note_core();
     let mwait = __cpuid(1).ecx & (1 << 3) != 0;
     MWAIT.store(mwait, SeqCst);
     let bsp = mp.bsp_lapic_id();
@@ -155,11 +160,14 @@ unsafe extern "C" fn ap_entry(_cpu: &Cpu) -> ! {
 extern "C" fn ap_main(_cpu: &Cpu) -> ! {
     crate::cpu::enable_simd();
     crate::interrupts::init_ap();
+    let efficiency = crate::cpu::note_core();
     STARTED.fetch_add(1, SeqCst);
-    worker_loop()
+    worker_loop(efficiency)
 }
 
-fn worker_loop() -> ! {
+/// `efficiency`: this is a hybrid processor's efficiency core: it leaves a background task (a
+/// video being decoded) to a performance core that's waiting, if there is one.
+fn worker_loop(efficiency: bool) -> ! {
     loop {
         if PARK.load(SeqCst) {
             // Deep sleep: stop here; the core is started afresh afterwards.
@@ -177,7 +185,7 @@ fn worker_loop() -> ! {
                 worked |= help(s) > 0;
             }
         }
-        let task = TASKS.lock().pop_front();
+        let task = if efficiency && IDLE_FAST.load(SeqCst) > 0 { None } else { TASKS.lock().pop_front() };
         if let Some(task) = task {
             IN_TASKS.fetch_add(1, SeqCst);
             task();
@@ -185,7 +193,13 @@ fn worker_loop() -> ! {
             worked = true;
         }
         if !worked {
+            if !efficiency {
+                IDLE_FAST.fetch_add(1, SeqCst);
+            }
             sleep_on(&BELL, seen);
+            if !efficiency {
+                IDLE_FAST.fetch_sub(1, SeqCst);
+            }
         }
     }
 }
@@ -404,6 +418,7 @@ extern "C" fn ap_resumed() -> ! {
     crate::interrupts::init_ap();
     crate::sleep::restore_msrs();
     crate::cpu::enable_simd();
+    let efficiency = crate::cpu::note_core();
     STARTED.fetch_add(1, SeqCst);
-    worker_loop()
+    worker_loop(efficiency)
 }

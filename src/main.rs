@@ -469,6 +469,11 @@ extern "C" fn kernel_main() -> ! {
 
     // The processor, the motherboard and its sensors (Settings, This PC, and the log).
     bootscreen::step(&screen, 26, 32, "Waking up the processor's cores...");
+    // The cores' APIC IDs, for counting cores and threads (hybrid processors too).
+    #[cfg(target_arch = "x86_64")]
+    if let Some(mp) = MP_REQUEST.get_response() {
+        cpu::set_apic_ids(mp.cpus().iter().map(|c| c.lapic_id).collect());
+    }
     kprintln!("cpu: {}", cpu::describe());
     // Boot option "msrtest": a register no processor has must read as "not there", not crash.
     #[cfg(target_arch = "x86_64")]
@@ -482,6 +487,11 @@ extern "C" fn kernel_main() -> ! {
     if let Some(e) = SMBIOS_REQUEST.get_response().and_then(|r| r.entry_64().or(r.entry_32())) {
         let a = e.get() as u64;
         smbios::init(if a >= hhdm { a - hhdm } else { a });
+    }
+    // Boot option "testsensors=nuvoton|ite|fintek": a pretend sensor chip.
+    #[cfg(target_arch = "x86_64")]
+    if let Some(kind) = EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).and_then(|c| c.split_whitespace().find_map(|w| w.strip_prefix("testsensors="))) {
+        hwmon::set_test(kind);
     }
     #[cfg(target_arch = "x86_64")]
     kprintln!("hwmon: {}", hwmon::init());

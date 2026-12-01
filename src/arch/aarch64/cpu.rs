@@ -24,6 +24,15 @@ pub struct Info {
     pub pstates: Vec<u32>,
     pub zen: bool,
     pub ccds: Vec<u32>,
+    pub intel: bool,
+    pub base_mhz: Option<u32>,
+    pub boost_mhz: Option<u32>,
+    pub hybrid: bool,
+}
+
+/// Performance and efficiency cores (none told apart on ARM yet).
+pub fn core_kinds() -> Option<(u32, u32)> {
+    None
 }
 
 static INFO: Once<Info> = Once::new();
@@ -148,6 +157,10 @@ fn probe() -> Info {
         pstates: Vec::new(),
         zen: false,
         ccds: Vec::new(),
+        intel: false,
+        base_mhz: None,
+        boost_mhz: None,
+        hybrid: false,
     }
 }
 

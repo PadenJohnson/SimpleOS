@@ -16,7 +16,7 @@ summary of what it does.
 | `memory.rs` | The kernel heap (all of the largest memory region, with quick lists for small blocks), DMA buffers, and mapping device registers |
 | `interrupts.rs` | GDT, IDT, the interrupt controllers (I/O APIC, or the old 8259) and the 100 Hz timer (local APIC, or the old PIT) |
 | `smp.rs` | The other processor cores: shared jobs (decoding, drawing) and background tasks (a video's pictures) |
-| `cpu.rs`, `smbios.rs`, `hwmon.rs` | The processor, the motherboard's description, and its sensor chip (Settings > This PC) |
+| `cpu.rs`, `smbios.rs`, `hwmon.rs` | The processor (AMD and Intel: clocks, temperature, power, core types), the motherboard's description, and its sensor chip (Nuvoton, ITE, Fintek) (Settings > This PC) |
 | `pci.rs`, `power.rs`, `rtc.rs` | The PCI bus, ACPI power off and restart, the real-time clock |
 | `aml.rs`, `battery.rs` | A laptop's battery and charger: the firmware's ACPI code run on a worker core (the embedded controller, a guard against panics), and what the batteries say |
 | `serial.rs`, `crash.rs` | The log (serial port and on screen with F12) and the crash screen |
