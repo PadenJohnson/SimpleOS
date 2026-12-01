@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Pre-push hook: before main is pushed, rebuild the USB image, boot-test it (UEFI and old BIOS)
-# and publish it as the GitHub release "latest", so the download always matches the code; then
+# Pre-push hook: before main is pushed, rebuild the USB images (the PC's and the Raspberry Pi
+# 4's), boot-test them (UEFI and old BIOS; the Pi's in QEMU's ARM machine when
+# qemu-system-aarch64 is there, on PATH or as $QEMU_AARCH64) and publish them as the GitHub
+# release "latest", so the downloads always match the code; then
 # update a Solon USB stick if one is plugged in (tools/update-stick.sh: only its kernel, the
 # user's files untouched, unmounted afterwards). Turned on per clone with:  git config core.hooksPath .githooks
 # Skip once with:  SKIP_USB_IMAGE=1 git push
@@ -21,6 +23,8 @@ git diff --quiet HEAD -- || fail "uncommitted changes would end up in the image;
 
 echo "pre-push: building the USB image for ${sha:0:7}..."
 tools/make-usb.sh || fail "tools/make-usb.sh failed"
+echo "pre-push: building the Raspberry Pi image..."
+tools/make-usb.sh --pi || fail "tools/make-usb.sh --pi failed"
 for mode in uefi bios; do
   cp dist/solon.img test-out/stick.img 2>/dev/null || { mkdir -p test-out && cp dist/solon.img test-out/stick.img; }
   extra=(); [ $mode = bios ] && extra=(--legacy-bios)
@@ -28,6 +32,15 @@ for mode in uefi bios; do
   ./test.sh --seconds 180 --wait-for "solon: desktop ready" --boot-stick test-out/stick.img "${extra[@]}" > test-out/usb-$mode.log 2>&1 ||
     fail "the image didn't boot ($mode); see test-out/usb-$mode.log"
 done
+qa=${QEMU_AARCH64:-qemu-system-aarch64}
+if command -v "$qa" >/dev/null; then
+  cp dist/solon-pi.img test-out/stick.img
+  echo "pre-push: boot test of the Raspberry Pi image (QEMU's ARM machine)..."
+  ./test.sh --arm --qemu "$qa" --seconds 180 --wait-for "solon: desktop ready" --boot-stick test-out/stick.img > test-out/usb-pi.log 2>&1 ||
+    fail "the Raspberry Pi image didn't boot; see test-out/usb-pi.log"
+else
+  echo "pre-push: no qemu-system-aarch64 (install qemu-system-arm, or set QEMU_AARCH64): the Raspberry Pi image wasn't boot-tested" >&2
+fi
 rm -f test-out/stick.img
 tools/publish-usb.sh upload "$sha" || fail "publishing the image failed"
 # The release's tag can only point at the commit once the push has landed: do that afterwards.
