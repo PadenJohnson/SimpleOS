@@ -75,6 +75,14 @@ extends the desktop), with the choices in Settings for anyone who wants them.
 - **Laptops looked after.** Battery, brightness keys, deep sleep when the lid closes, touchpads with
   tap and two-finger scrolling, Bluetooth keyboards and mice, and a safe shutdown before the
   battery runs out.
+- **Easy at any age.** A bigger pointer that grows when you shake the mouse, one click to open
+  things and slower double-clicks, bold text, stronger or dark colours and a magnifier, a
+  Bring all windows back button, Undo after deleting, and Show me how: short guides with
+  pictures that point at the real buttons.
+- **Read to you.** Books, encyclopedia articles and documents read aloud in Solon's own voice,
+  made the way 1980s talking computers made theirs, with the sentence shown big as it goes.
+- **Kids mode.** A grown-up PIN, only the apps you choose, family files that can't be deleted
+  or changed, breaks and a bedtime, Paint stamps, and children's books and encyclopedias.
 - **Books to read.** A shelf and a page-turning reader for EPUB e-books that remembers your
   place, with ten classics on a new stick, from Pride and Prejudice to The Wind in the Willows.
 - **Wikipedia, offline.** The Encyclopedia reads Kiwix's ZIM files, from the 50,000 best-known
