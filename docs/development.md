@@ -85,6 +85,8 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 - `--events power`: press the power button; `wake`: wake from deep sleep (QEMU offers S3
   with OVMF); `status`: print QEMU's run state ("suspended" while in deep sleep).
 - `--cmdline "..."`: boot options, below.
+- `QEMU_EXTRA="-machine pit=off"` (or `hpet=off`, `pic=off,pit=off`): a PC without the old
+  timer, the HPET or the 8259 interrupt controllers, as "legacy-free" PCs are.
 - `--arm`: the 64-bit ARM build in QEMU's `virt` machine (USB keyboard and mouse, a plain
   framebuffer, the boot folder on a virtio disk; `--boot-stick dist/solon-pi.img` boots the Pi
   image); `--tcg` emulates the processor even where KVM is there, which `--cmdline
@@ -102,6 +104,8 @@ Boot options (`--cmdline`):
 | `novbe` | Leave QEMU's graphics alone, so resolution changes are scaled as on a real PC |
 | `soundtest` | Play a tone at start |
 | `onecore` | Use only the first processor core |
+| `legacytimer` | The timer from the old PIT and the keyboard and mouse through the 8259 PIC, instead of the local APIC timer and the I/O APIC |
+| `testvmd` | QEMU's NVMe drives as if behind an Intel VMD controller (Rapid Storage) |
 | `uncacheddma` | 64-bit ARM: use DMA buffers and the screen uncached, as on a Raspberry Pi 4 (only with `--tcg`) |
 | `nonvidia`, `nolight` | Don't start the NVIDIA driver; don't light a second monitor |
 | `crashtest`, `straytest`, `msrtest` | Check the crash screen, stray interrupts and missing registers |

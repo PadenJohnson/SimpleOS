@@ -104,6 +104,36 @@ board's Ethernet and Wi-Fi stay unused.
    never finish link training (front-panel cabling, probably); Solon gives up on them after a
    warm reset each, which costs boot time. The board's RGB lights (an ASUS Aura USB device).
 
+## Timer and interrupts on legacy-free PCs (2026-12-01)
+
+Solon's 100 Hz timer came from the PIT (8254) through the 8259 PIC, with the keyboard and
+mouse on the PIC too, and the local APIC passing the PIC's interrupts on (LINT0 as ExtINT).
+Newer PCs can lack those or switch them off (the PIT stopped in low-power states, no 8259s,
+"hardware-reduced" ACPI), and Solon then stopped at "The system timer isn't sending
+interrupts". Now, where the firmware's MADT lists an I/O APIC (`firmware.rs`, shared with ARM;
+`interrupts.rs`):
+
+- **The timer** is the first core's local APIC timer, periodic at 100 Hz (divide by 16). Its
+  speed is measured at start: counted down from the top for 20 ms of a reference clock, the
+  HPET's main counter (started if the firmware left it stopped), else the ACPI PM timer
+  (3.579545 MHz, 24 or 32 bits, from the FADT), else the time-stamp counter's speed from CPUID
+  leaf 0x15 (crystal and ratio) or 0x16 (base clock). The same 20 ms gives the time-stamp
+  counter's speed, which `cpu::tsc_per_us` then uses. CPUID 6's "always running APIC timer" is
+  logged; the first core idles with HLT, which keeps the timer running either way.
+- **The keyboard and mouse** (ISA IRQ 1 and 12) go through the I/O APIC to the first core,
+  where the MADT's interrupt source overrides say (GSI, polarity, trigger); every other input
+  is masked, as the PIC's were. The 8259s are still set to vectors 32-47 (so a stray one is
+  caught) and then masked.
+- **If the timer doesn't tick** within half a second of interrupts being switched on, Solon
+  goes back to the PIT and the 8259 by itself. Boot option `legacytimer` uses them from the
+  start; PCs without an I/O APIC or a reference clock always do.
+- **Deep sleep**: on waking, the routes and the timer are set again (the I/O APIC forgets).
+
+Checked in QEMU (q35) with `QEMU_EXTRA="-machine pit=off"` (the old way never reaches the
+desktop there), `hpet=off` (measured against the ACPI timer), `pic=off,pit=off`, and the boot
+option `legacytimer`: the desktop, the PS/2 mouse and stray interrupts (`straytest`) in each;
+deep sleep with the PIT off: asleep, awake, the mouse working after.
+
 # Laptops
 
 The first laptop tried (2026-11-26) was a Dell Latitude E6530: Intel Core i7-3740QM (Ivy
@@ -134,6 +164,24 @@ AHCI looked like a disk to Solon:
 
 Every storage controller found is logged (`disk: controller 8086:282a ... (RAID)`), so a disk
 that doesn't appear can be explained from the log.
+
+- **Intel VMD** (2026-12-01, `vmd.rs`). Rapid Storage's "VMD" setting, on by default on most
+  laptops with an 11th-generation Core or newer (and Intel servers), takes the NVMe drives off
+  the PCI bus: they sit in a PCI domain of their own behind the VMD controller (8086:9A0B Tiger
+  Lake, 467F Alder Lake, A77F Raptor Lake, 7D0B Meteor Lake, AD0B Arrow Lake, B60B, B06F,
+  4C3D, and the servers' 201D and 28C0, as in Linux's `vmd.c`). The VMD's BAR 0 is that
+  domain's configuration space (ECAM layout), BARs 2 and 4 the memory its devices' registers
+  go in (BAR 4's first 8 KiB are the VMD's own). The domain's buses start at 0, 128 or 224 on
+  chips with bus restrictions (VMCAP bit 0, VMCONFIG bits 8-9). `pci::Device` has a `domain`
+  (0: the computer's bus) and reads and writes through the VMD for the others; `pci::scan`
+  lists the drives behind each VMD after the rest, so the NVMe driver finds them as any
+  other. The firmware normally leaves them set up (it started from them); a drive without an
+  address in the VMD's windows gets one below 4 GiB, a bridge without bus numbers gets the
+  next one, and the bridge in front of a moved drive has its window opened to it. Deep sleep
+  saves and restores every domain's devices (the VMD's own first). Boot option `testvmd`
+  moves QEMU's NVMe drives into a pretend VMD domain (reached through the main bus): the drive
+  is found "behind the VMD", Solon storage on it is read and written, and it comes back after
+  deep sleep. The VMD's own registers haven't been tried on a real laptop yet.
 
 ## The battery
 

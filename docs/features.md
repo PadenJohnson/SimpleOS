@@ -323,7 +323,9 @@ click.
 - **Internal disks** in every mode a SATA controller can be set to in the firmware: AHCI,
   "RAID On" (Intel Rapid Storage and AMD RAID, which many laptops ship with; a disk that is
   part of a RAID volume is left alone) and the older "ATA"/"IDE" mode (with DMA where the
-  controller has it), as well as NVMe. CD/DVD drives are skipped.
+  controller has it), as well as NVMe, including NVMe drives hidden behind Intel VMD (Rapid
+  Storage's "VMD" setting, on by default on most laptops with an 11th-generation Core or newer;
+  *waiting for a try*). CD/DVD drives are skipped.
 - **Files**: browse Solon storage and USB drives; new folder, rename, move; Delete goes to a
   Recycle bin (restore, delete forever, empty), and the notice that says so has a big Undo
   button for ten seconds that puts it straight back; copy folders and files from USB drives
@@ -431,6 +433,12 @@ click.
   [graphics.md](graphics.md).
 
 ## Processor and motherboard
+
+- Starts on "legacy-free" PCs too, which have no old PC timer (PIT) or 8259 interrupt
+  controllers, or switch them off: the timer is the processor's own (each core's local APIC),
+  its speed measured at start against the HPET or the ACPI timer, and the keyboard and mouse
+  come through the I/O APIC. Older PCs without those keep the old way, and so does any PC
+  whose new timer doesn't tick (it's checked at start).
 
 - Every processor core is used: photo thumbnails are decoded together, the screen is scaled
   on all cores, and a playing video's pictures are decoded on a core of their own.
