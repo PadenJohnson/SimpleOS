@@ -322,3 +322,59 @@ opening them; SET_PROTOCOL boot, then boot keyboard and mouse reports. `tools/bt
 the whole exchange against a pretend adapter and keyboard (pairing with a passkey, a key
 press, reconnecting). Not yet tried on a real adapter: QEMU no longer emulates one.
 
+## Deep sleep (S3) and the Intel driver (2026-12-01)
+
+**Deep sleep** (`sleep.rs`, `power.rs`, `smp.rs`): the firmware's `\_S3_` gives the sleep types;
+the FACS waking vector points at four pages below 1 MB (free in the boot memory map; Solon's
+heap doesn't use them). Going to sleep: media stopped, USB controllers and HD Audio stopped
+(they'd write into memory), the panel's Intel registers kept, `\_PTS(3)`, the worker cores
+parked (they finish what they're doing; deep sleep is skipped if one doesn't within 3 s),
+every PCI device's configuration header saved, CR0/CR3/CR4/EFER/XCR0, GDT, IDT, segment and
+task registers, PAT and MTRRs saved, `wbinvd`, SLP_TYP|SLP_EN. Waking: the firmware jumps to
+the trampoline in real mode; it loads a small GDT, enters protected mode, then long mode with a
+page table that is Solon's top level plus the first 2 MiB mapped where they are, and jumps to
+`resume_entry`, which restores the control registers first (SSE/AVX before any compiled code),
+Solon's stack, GDT, IDT, CS, the task register (its descriptor's busy bit cleared), PAT and
+MTRRs, and the time-stamp counter's offset (it restarts from 0), then returns from `suspend`.
+After that: the local APIC (LINT0 ExtINT, LINT1 NMI), PIC and PIT; PCI headers written back
+(each device woken to D0 first, the command register last); ACPI mode and the button enables;
+the worker cores started with INIT and two STARTUPs at the same trampoline, each with a fresh
+stack, GDT and TSS; `\_WAK(3)`; then the devices as at start: internal disks (AHCI, IDE, NVMe)
+re-probed and swapped in, a new USB stack (Solon's stick found again and the library pointed
+at its new id), HD Audio, the PS/2 controller (with interrupts off, so the handler doesn't take
+the mouse's replies; 8 counts/mm and 1:1 scaling set explicitly, as the mouse comes back at
+its defaults), and the screen: QEMU's Bochs graphics get their mode back (and are unblanked:
+the VGA attribute controller's palette-source bit, as Linux's bochs driver sets it), Intel's
+panel is lit by the driver, and the whole picture is sent again.
+
+Checked in QEMU (q35, OVMF, `--events wake` and `status`, which prints QEMU's run state:
+"suspended" while asleep): two sleeps in a row; the screen, pointer and keyboard back;
+the library read from SATA and from NVMe afterwards; HD Audio set up again; the firmware's
+`_PTS`/`_WAK` (with the battery test table) and battery readings on the restarted cores.
+Not yet tried on a real PC.
+
+**Intel driver** (`intel.rs`): generation from the device ID (Sandy Bridge ... Raptor Lake; the
+Atom display engines are left alone). State: on DDI chips each transcoder's TRANS_DDI_FUNC_CTL
+(enable, DDI port, mode HDMI/DVI/DP/FDI; the eDP transcoder's input pipe), its timings and
+the port width from DDI_BUF_CTL; on Sandy/Ivy Bridge each CPU pipe and the chipset ports
+(PCH_LVDS, CPU DP_A for eDP, PCH DP B-D, HDMI B-D, ADPA). EDID through GMBUS (PCH 0xC5100:
+pin 2 VGA, 3 LVDS, 4/5/6 ports C/B/D; by port on Ice Lake and later): an offset write and a
+128-byte read with SW_RDY/WAIT/STOP. **Panel after deep sleep**: before sleeping the registers
+that make up the panel's picture are kept; afterwards:
+- Skylake to Comet Lake (eDP on port A, eDP transcoder): the chipset reset handshake, power
+  well 1 and misc I/O, then every well the firmware's or a driver's request register had on
+  plus port A's I/O well, requested by the driver; DPLL_CTRL1, CDCLK_CTL, DPLL0 (LCPLL1) locked,
+  DPLL_CTRL2, DBUF; panel power with its delays; port A's buffer translation tables, then link
+  training: the panel told D0, the link rate (from DPLL0's setting) and lanes over AUX, the
+  port enabled with its old swing, TPS1 and TPS2 on both sides, idle, normal; the transcoder's
+  timings, M/N, MSA, pipe source and scaler, TRANS_DDI_FUNC_CTL and PIPECONF; the plane's DDB
+  allocation and watermarks, layout and surface; the backlight.
+- Sandy/Ivy Bridge (LVDS or CPU eDP): the PCH DPLL and dividers, FDI PLLs, the CPU pipe running,
+  FDI trained by hand (pattern 1 until bit lock trying i915's four swing/emphasis levels, then
+  pattern 2 until symbol lock; the transmitter's pattern field is bits 9:8 on Ivy Bridge and
+  29:28 on Sandy Bridge), the PCH transcoder, the port, panel power, watermarks, the plane and
+  the backlight.
+Then the pipe's frame counter must move; if it doesn't, the log goes to the stick and Solon
+restarts. None of this has run on real hardware yet (QEMU has no Intel graphics); on Intel,
+deep sleep is used only once chosen in Settings.
+

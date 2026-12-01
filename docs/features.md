@@ -364,12 +364,18 @@ click.
   and very low (5%). At 3% Solon turns the computer off safely a minute later, unless the
   charger comes.
 - **Sleep**: closing the lid, the power button, Sleep in the power menu, a Sleep key, or no
-  use for a while (Settings > Display: 30 minutes unless changed; Never is a choice). The
-  screen goes dark with its backlight off, playing stops and hard disks spin down; opening
-  the lid, a key, a click or the power button wakes it as it was. It's a light sleep: the
-  computer stays on underneath, so a battery lasts hours asleep rather than days (a deep
-  sleep needs graphics drivers Solon doesn't have for most laptops yet). A desktop PC's power
-  button opens the power menu instead.
+  use for a while (Settings > Display: 30 minutes unless changed; Never is a choice). Opening
+  the lid, the power button, a key or a click wakes it as it was. A desktop PC's power button
+  opens the power menu instead.
+- **Deep sleep** (ACPI S3): everything but the memory switches off, so a battery lasts days
+  asleep; waking takes a couple of seconds, with USB, disks, sound and the keyboard and mouse
+  set up again. It needs Solon to light the screen again afterwards: on Intel graphics from
+  2011 to 2020 (Sandy Bridge to Comet Lake laptops with an LVDS or eDP panel) Solon's own
+  driver does, and it's chosen in Settings > Display while it's new (if the screen doesn't
+  come back, Solon restarts and saves its log to the stick). Elsewhere sleep is light: the
+  screen and its backlight off, disks spun down, the computer still on.
+- **Intel graphics**: Solon's own driver knows the chip (2011 onward), what each output shows
+  and the monitors' names (EDID over the chip's I2C), shown in Settings > Display.
 - **Brightness**: the brightness keys (with a notice) and Settings > Display. On Intel
   graphics Solon sets the backlight itself, as Linux's Intel driver does; elsewhere through
   the firmware's methods.

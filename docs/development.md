@@ -72,7 +72,8 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 - `--acpi-table <file.aml>`: an extra ACPI table: `tools/acpitest/tests/qemu/battery.aml` (a
   battery that runs down) or `laptop.aml` (a lid that closes at 70 s, firmware brightness);
   they need `--smp 4` (the firmware's code runs on a second core).
-- `--events power`: press the power button.
+- `--events power`: press the power button; `wake`: wake from deep sleep (QEMU offers S3
+  with OVMF); `status`: print QEMU's run state ("suspended" while in deep sleep).
 - `--cmdline "..."`: boot options, below.
 
 Boot options (`--cmdline`):
