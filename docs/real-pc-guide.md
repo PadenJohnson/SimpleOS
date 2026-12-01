@@ -7,9 +7,10 @@ explicitly choose **Set up Solon storage** in Import.
 ## 1. Get the files
 
 The quickest way: download them from the
-[latest release](https://github.com/PadenJohnson/SimpleOS/releases/tag/latest) (`solon.img`,
-or `solon-usb.zip` for option B below). It's rebuilt and boot-tested every time new work is
-pushed.
+[latest release](https://github.com/PadenJohnson/SimpleOS/releases/tag/latest)
+(`solon.img.xz`, compressed to about 37 MB; Rufus and Etcher write it as it is, no unpacking
+needed; or `solon-usb.zip` for option B below). It's rebuilt and boot-tested every time new
+work is pushed.
 
 Or build them yourself in the project folder, on Windows:
 
@@ -40,7 +41,7 @@ leaves plenty of room for photos.
 1. Download [Rufus](https://rufus.ie) (Windows) or [balenaEtcher](https://etcher.balena.io).
 2. Rufus: pick the stick under *Device*, click *SELECT* and choose `dist\solon.img`, click
    *START*. If it asks, choose **DD Image mode**. Etcher: *Flash from file* → `solon.img`
-   → select the stick → *Flash*.
+   (or the downloaded `solon.img.xz`) → select the stick → *Flash*.
 3. Windows may say the stick needs formatting afterwards. **Click Cancel.** That's normal,
    because Windows can't read Solon's library partition.
 
@@ -105,8 +106,9 @@ release notes will say. With Secure Boot off, none of this appears.
 
 ## 5. Known limits on real hardware
 
-- **Laptop touchpads** often don't work yet (many use an I2C connection Solon doesn't
-  support). Plug in a USB mouse. Laptop keyboards usually work.
+- **Laptop touchpads** on I2C (most laptops since about 2016) are new and not yet tried on a
+  real laptop; if yours doesn't move the pointer, plug in a USB mouse. Laptop keyboards
+  usually work.
 - **Very high-resolution screens** (4K): choose Large or Extra large text in Settings.
 - **USB keyboards and mice on USB 2-only ports** (PCs from before about 2012) don't work yet;
   drives, phones and printers do.
@@ -130,6 +132,13 @@ release notes will say. With Secure Boot off, none of this appears.
   photo of that too.
 - If nothing appears after choosing the stick, note the last thing on screen (a black
   screen, a Limine message, or the PC returning to its boot menu) and the PC's make and model.
+- If the laptop doesn't wake from **deep sleep** and has to be switched off with the power
+  button, note which keyboard lights (Caps Lock, Num Lock, Scroll Lock) were on, and whether
+  the power light was pulsing (asleep) or steady: Solon lights them as it goes (Scroll Lock
+  alone: it got stuck getting ready, before sleeping; none: it slept, but the processor
+  never came back to Solon; Caps: Solon's code runs again; Caps + Num: the firmware's wake-up
+  method finished; all three: the devices are set up again, only the screen is left). Solon saved its log as `SLEEPLOG.TXT` on the stick just
+  before sleeping, and the next time it starts it switches to light sleep by itself.
 
 To check the crash screen itself, add the line `    cmdline: crashtest` to the end of
 `boot\limine.conf` on the stick: Solon will show the red screen two seconds after starting.

@@ -165,7 +165,10 @@ A folder in the Applications menu.
   on the page before, and Home shows the file's first page. Pictures, section headings,
   lists and the boxes of facts are shown; references and navigation boxes are left out.
 - Big files open as quickly as small ones: the file is read in pieces as needed, with
-  Solon's own xz decoder for files made before 2021 and zstd for newer ones.
+  Solon's own xz decoder for files made before 2021 and zstd for newer ones. Checked with
+  all of English Wikipedia's 6.9 million articles in 14 GB (the "all mini" file: each
+  article's introduction) and the 50,000 best-known articles with pictures in 7 GB; on an
+  exFAT drive Solon reads only the part of the file it needs, however far in.
 
 ## CDs and DVDs
 
@@ -373,7 +376,12 @@ click.
   2011 to 2020 (Sandy Bridge to Comet Lake laptops with an LVDS or eDP panel) Solon's own
   driver does, and it's chosen in Settings > Display while it's new (if the screen doesn't
   come back, Solon restarts and saves its log to the stick). Elsewhere sleep is light: the
-  screen and its backlight off, disks spun down, the computer still on.
+  screen and its backlight off, disks spun down, the computer still on. Opening the lid wakes
+  it from deep sleep too: Solon asks the firmware to make the lid a wake-up source before
+  sleeping. If a deep sleep never comes back (the computer had to be switched off), Solon
+  notices the next time it starts, says so, and sleeps lightly from then on; its log from
+  just before sleeping is in SLEEPLOG.TXT on the stick, and the keyboard lights tell how far
+  waking got (see the real PC guide).
 - **Intel graphics**: Solon's own driver knows the chip (2011 onward), what each output shows
   and the monitors' names (EDID over the chip's I2C), shown in Settings > Display.
 - **Brightness**: the brightness keys (with a notice) and Settings > Display. On Intel

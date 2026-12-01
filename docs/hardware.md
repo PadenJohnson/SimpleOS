@@ -311,7 +311,9 @@ followed; devices answer a read with nothing new with a zero length). `hid.rs` t
 reports into pointer movement, two-finger scrolling and taps (tools/hidtest has a precision
 touchpad's descriptor and gestures). Not yet tried on a real laptop: QEMU has no I2C HID.
 
-**Bluetooth** (`bt.rs`, transport in `usb.rs`): the adapter's interface E0/01/01: commands by
+**Bluetooth** (`bt.rs`, transport in `usb.rs`): the adapter's interface E0/01/01 (or FF/01/01,
+the vendor class Broadcom's adapters inside Dell, HP, Lenovo and other laptops report, e.g.
+the BCM20702 in a Latitude E6530, 413c:8197): commands by
 class control transfer, events from the interrupt endpoint (reassembled by length), ACL on
 the bulk pair. Reset, event mask, simple pairing on, extended inquiry, page scan; inquiry
 with names (EIR or Remote Name Request); Create Connection, Authentication Requested, link
@@ -347,11 +349,28 @@ its defaults), and the screen: QEMU's Bochs graphics get their mode back (and ar
 the VGA attribute controller's palette-source bit, as Linux's bochs driver sets it), Intel's
 panel is lit by the driver, and the whole picture is sent again.
 
+**Lid wake**: before `\_PTS` the lid device's `_DSW(1, 3, 3)` (or the older `_PSW(1)`) arms it,
+and the GPE its `_PRW` names gets its enable bit set in the GPE0 block just before SLP_EN
+(other GPEs are cleared, so nothing else wakes it); `_WAK` time disarms it again.
+**When waking fails**: the settings get `deep_pending` and the log is saved as SLEEPLOG.TXT
+before sleeping; it's cleared once the screen is back. If Solon starts with it still set, the
+last deep sleep never returned: deep sleep is switched off (light sleep from then on) with a
+notice. The PS/2 keyboard's lights mark how far it got, for a screen that stays dark:
+Scroll Lock alone while getting ready (sleep itself switches the keyboard off), Caps Lock
+when `suspend` returns, Num Lock after `\_WAK`, Scroll Lock once the devices are
+back, all off with the screen.
+
 Checked in QEMU (q35, OVMF, `--events wake` and `status`, which prints QEMU's run state:
 "suspended" while asleep): two sleeps in a row; the screen, pointer and keyboard back;
 the library read from SATA and from NVMe afterwards; HD Audio set up again; the firmware's
-`_PTS`/`_WAK` (with the battery test table) and battery readings on the restarted cores.
-Not yet tried on a real PC.
+`_PTS`/`_WAK` (with the battery test table) and battery readings on the restarted cores;
+the lid closing and arming its wake GPE (`laptop.aml` has a `_PRW` and `_PSW`); a sleep
+that never returned (QEMU stopped while suspended, then booted again from the same stick):
+the notice and light sleep; both firmwares (OVMF and SeaBIOS) with four cores and Solon's
+memory above 4 GiB. The trampoline starts with a far jump that sets its own segment, so
+firmware entering at 0:vector instead of the spec's vector>>4:vector&15 works too. A Dell
+Latitude E6530 (Ivy Bridge, BIOS A22) needed switching off after a deep sleep, while light
+sleep woke fine; no log from that sleep, hence SLEEPLOG.TXT and the lights.
 
 **Intel driver** (`intel.rs`): generation from the device ID (Sandy Bridge ... Raptor Lake; the
 Atom display engines are left alone). State: on DDI chips each transcoder's TRANS_DDI_FUNC_CTL
