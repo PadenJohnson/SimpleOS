@@ -8,6 +8,13 @@
 # List options take several values in a row (until the next option) and can be repeated:
 #   ./test.sh --events key:esc move:-560,-300 click shot:after --expect "solon: desktop ready"
 #
+#   --arm               the 64-bit ARM build (as on a Raspberry Pi) in QEMU's "virt" machine:
+#                       qemu-system-aarch64 with AAVMF (Debian: sudo apt install qemu-system-arm
+#                       qemu-efi-aarch64), KVM on an ARM computer that has it (a Pi 4 or 5 running
+#                       Linux); USB keyboard and mouse unless --usb says otherwise; internal disks
+#                       only "nvme:"
+#   --tcg               with --arm: emulate the processor even where KVM is there (KVM can't
+#                       show uncached memory to QEMU's devices: boot option "uncacheddma")
 #   --seconds N         wait this long after starting QEMU before sending input (default 8;
 #                       QEMU emulates x86 in software on ARM, so a Pi may need more)
 #   --wait-for TEXT     instead of always waiting --seconds, go on as soon as this line is in the
@@ -58,13 +65,14 @@
 #                       OVMF_VARS_4M.ms.fd. Enrolled keys are kept in test-out/sb/vars.fd between runs.
 #   --reset-secure-boot start the Secure Boot firmware settings over
 #
-# Environment: OVMF_CODE / OVMF_VARS override the UEFI firmware files.
+# Environment: OVMF_CODE / OVMF_VARS override the UEFI firmware files (AAVMF_CODE / AAVMF_VARS
+# with --arm).
 set -uo pipefail
 cd "$(dirname "$0")"
 root=$(pwd)
 
 seconds=8 wait_for="" qemu=qemu-system-x86_64 boot_stick="" cmdline="" resolution="" smp="" cpu="" music="" acpi_table="" usb_bus=xhci memory=1G rtc=""
-no_boot_photos=0 legacy_bios=0 stick_on_usb2=0 no_esp=0 sound=0 expect_exit=0 secure_boot=0 reset_sb=0
+arm=0 tcg=0 qemu_set=0 no_boot_photos=0 legacy_bios=0 stick_on_usb2=0 no_esp=0 sound=0 expect_exit=0 secure_boot=0 reset_sb=0
 expect=() events=() photos=() usb=() internal=() expect_set=0
 
 die() { echo "test.sh: $*" >&2; exit 2; }
@@ -75,7 +83,9 @@ while [ $# -gt 0 ]; do
   opt=$(printf '%s' "$1" | sed 's/^--\{0,1\}//; s/-//g' | tr 'A-Z' 'a-z'); shift
   case "$opt" in
     seconds) seconds=${1:?}; shift ;;
-    qemu) qemu=${1:?}; shift ;;
+    qemu) qemu=${1:?}; qemu_set=1; shift ;;
+    arm) arm=1 ;;
+    tcg) tcg=1 ;;
     waitfor) wait_for=${1:?}; shift ;;
     bootstick) boot_stick=${1:?}; shift ;;
     cmdline) cmdline=${1?}; shift ;;
@@ -110,6 +120,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ $expect_set = 1 ] || expect=("solon: kernel entered" "solon: desktop ready")
+if [ $arm = 1 ]; then
+  [ $qemu_set = 1 ] || qemu=qemu-system-aarch64
+  command -v "$qemu" >/dev/null || die "QEMU not found ($qemu). Debian: sudo apt install qemu-system-arm"
+  [ $legacy_bios = 0 ] && [ $secure_boot = 0 ] || die "--arm boots with UEFI only (no --legacy-bios or --secure-boot)"
+  [ ${#usb[@]} -gt 0 ] || usb=(kbd mouse)   # no PS/2 on ARM
+fi
 command -v "$qemu" >/dev/null || die "QEMU not found ($qemu). Debian: sudo apt install qemu-system-x86"
 command -v python3 >/dev/null || die "python3 not found"
 
@@ -117,13 +133,15 @@ command -v python3 >/dev/null || die "python3 not found"
 q() { printf '%s' "${1//,/,,}"; }
 
 # 1. Build
-out=$(cargo build 2>&1); code=$?
+target_args=(); [ $arm = 1 ] && target_args=(--target aarch64-unknown-none)
+out=$(cargo build "${target_args[@]}" 2>&1); code=$?
 if [ $code -ne 0 ]; then printf '%s\n' "$out"; echo "cargo build failed" >&2; exit 1; fi
 printf '%s\n' "$out" | grep -E '^(warning|error)' || true
 
 # 2. Boot folder
 if [ -z "$boot_stick" ]; then
   esp_args=(--cmdline "$cmdline" --resolution "$resolution")
+  [ $arm = 1 ] && esp_args+=(--arm)
   [ -n "$music" ] && esp_args+=(--music "$music")
   if [ $no_boot_photos = 1 ]; then esp_args+=(--photos nonexistent-folder)
   else for p in "${photos[@]}"; do esp_args+=(--photos "$p"); done; fi
@@ -141,8 +159,20 @@ find_fw() { for c in "$@"; do [ -f "$c" ] && { echo "$c"; return; }; done; }
 qemu_share=$(dirname "$(command -v "$qemu")")/../share/qemu
 args=(-machine q35 -m "$memory" -display none
       -serial "file:$log"
-      -serial file:test-out/printjob.bin
       -qmp "unix:$out_dir/qmp.sock,server=on,wait=off")
+if [ $arm = 1 ]; then
+  # ARM: QEMU's "virt" machine (one serial port), a plain framebuffer that stays after UEFI
+  # (ramfb), and KVM when this is an ARM computer that offers it.
+  args[1]=virt
+  args+=(-device ramfb)
+  if [ $tcg = 0 ] && [ "$(uname -m)" = aarch64 ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+    args+=(-accel kvm); [ -n "$cpu" ] || cpu=host
+  else
+    args+=(-accel tcg,thread=multi); [ -n "$cpu" ] || cpu=cortex-a72
+  fi
+else
+  args+=(-serial file:test-out/printjob.bin)
+fi
 [ -n "$smp" ] && args+=(-smp "$smp")
 [ -n "$cpu" ] && args+=(-cpu "$cpu")
 # Environment: QEMU_EXTRA adds QEMU options (e.g. "-accel tcg,thread=multi").
@@ -161,6 +191,19 @@ if [ $secure_boot = 1 ]; then
   args+=(-global driver=cfi.pflash01,property=secure,value=on
          -drive "if=pflash,format=raw,unit=0,readonly=on,file=$(q "$sb_code")"
          -drive if=pflash,format=raw,unit=1,file=test-out/sb/vars.fd)
+elif [ $arm = 1 ]; then
+  code_fd=${AAVMF_CODE:-$(find_fw "$(dirname "$(command -v "$qemu")")/../share/AAVMF/AAVMF_CODE.fd" /usr/share/AAVMF/AAVMF_CODE.fd \
+                           "$qemu_share/edk2-aarch64-code.fd" /usr/share/edk2/aarch64/QEMU_EFI-pflash.raw)}
+  case "$code_fd" in
+    */edk2-aarch64-code.fd) vars_def=$(dirname "$code_fd")/edk2-arm-vars.fd ;;
+    *) vars_def=${code_fd/CODE/VARS} ;;
+  esac
+  vars_fd=${AAVMF_VARS:-$vars_def}
+  [ -n "$code_fd" ] && [ -f "$code_fd" ] && [ -f "$vars_fd" ] ||
+    die "ARM UEFI firmware not found (Debian: sudo apt install qemu-efi-aarch64), or set AAVMF_CODE and AAVMF_VARS"
+  cp "$vars_fd" test-out/vars.fd
+  args+=(-drive "if=pflash,format=raw,unit=0,readonly=on,file=$(q "$code_fd")"
+         -drive if=pflash,format=raw,unit=1,file=test-out/vars.fd)
 elif [ $legacy_bios = 0 ]; then
   code_fd=${OVMF_CODE:-$(find_fw "$qemu_share/edk2-x86_64-code.fd" /usr/share/OVMF/OVMF_CODE_4M.fd \
                           /usr/share/edk2/ovmf/OVMF_CODE.fd /usr/share/edk2-ovmf/x64/OVMF_CODE.fd \
@@ -178,7 +221,12 @@ elif [ $legacy_bios = 0 ]; then
 fi
 
 # 4. Disks and devices
-[ -z "$boot_stick" ] && [ $no_esp = 0 ] && args+=(-drive format=raw,file=fat:rw:esp)
+if [ -z "$boot_stick" ] && [ $no_esp = 0 ]; then
+  # ARM: "virt" has no IDE; the boot folder goes on a virtio disk (Limine on QEMU's ARM UEFI
+  # crashes starting from a USB drive).
+  if [ $arm = 1 ]; then args+=(-drive if=none,id=esp,format=raw,file=fat:rw:esp -device virtio-blk-pci,drive=esp)
+  else args+=(-drive format=raw,file=fat:rw:esp); fi
+fi
 xhci=0
 [ -n "$rtc" ] && args+=(-rtc "base=$rtc")
 if [ -n "$acpi_table" ]; then
@@ -203,6 +251,7 @@ fi
 i=0 pata=0 pata_n=0
 for d in "${internal[@]}"; do
   kind=${d%%:*} file=${d#*:}
+  [ $arm = 1 ] && [ "$kind" != nvme ] && die "--arm: internal disks can only be nvme: (QEMU's ARM machine has no IDE or SATA)"
   case "$kind" in
     cd|ide-cd) args+=(-drive "if=none,id=int$i,format=raw,media=cdrom,readonly=on,file=$(q "$file")") ;;
     *) args+=(-drive "if=none,id=int$i,format=raw,file=$(q "$file")") ;;
