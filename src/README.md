@@ -54,6 +54,7 @@ summary of what it does.
 | `music.rs`, `soundedit.rs` | Music (songs, albums, artists and the player) and the Sound Editor |
 | `paint.rs`, `calendar.rs`, `calculator.rs` | Paint, Calendar, Calculator |
 | `books.rs`, `epub.rs`, `html.rs`, `reader.rs` | Books: the shelf and reader, EPUB files, reading HTML, and laying text out in pages |
+| `sleep.rs`, `intel.rs` | Deep sleep (S3): the wake-up code and the processor's state; Intel graphics: the chip, its outputs, monitors and the panel after sleep |
 | `laptop.rs`, `backlight.rs` | A laptop's lid, buttons, brightness and I2C touch devices from its firmware; the screen's backlight |
 | `i2c.rs`, `i2chid.rs`, `bt.rs` | I2C controllers, touchpads and touch screens on them, and Bluetooth keyboards and mice |
 | `optical.rs`, `cdcopy.rs` | CD and DVD drives (ATAPI on SATA and IDE) and copying audio CDs into Music as FLAC |

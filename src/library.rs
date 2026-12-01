@@ -829,6 +829,26 @@ impl Storage {
     }
 
     /// Raw access to internal disk `i` (only the installer, after the user confirmed erasing it).
+    /// After deep sleep: the internal disks' controllers set up again (the disks stay the
+    /// same, in the same order), and Solon's stick found again under its new USB id.
+    pub fn after_sleep(&mut self, usb: &Usb) {
+        let fresh = crate::disk::scan();
+        if fresh.len() == self.disks.len() && fresh.iter().zip(&self.disks).all(|(a, b)| a.name == b.name && a.blocks == b.blocks) {
+            self.disks = fresh;
+        } else {
+            kprintln!("storage: the disks look different after sleep ({} before, {} now); kept as they were", self.disks.len(), fresh.len());
+        }
+        if let Some(l) = self.library.as_mut() {
+            if let Backend::BootStick(_) = l.backend {
+                if let Some(id) = usb.boot_drive() {
+                    l.backend = Backend::BootStick(id);
+                } else {
+                    kprintln!("storage: Solon's stick isn't back after sleep");
+                }
+            }
+        }
+    }
+
     /// Going to sleep: hard disks stop spinning (they start again when next read).
     pub fn standby(&mut self) {
         for d in &mut self.disks {

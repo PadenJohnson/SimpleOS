@@ -230,6 +230,7 @@ unsafe fn mouse_write(b: u8) -> bool {
 /// Enable the PS/2 mouse and its IRQ. Returns false if the mouse didn't respond.
 /// Call before interrupts are enabled, so the ACK bytes aren't eaten by the IRQ handlers.
 pub fn init() -> bool {
+    PKT_IDX.store(0, Relaxed);
     unsafe {
         // Drain anything stale in the output buffer.
         for _ in 0..16 {
@@ -258,6 +259,10 @@ pub fn init() -> bool {
             PKT_LEN.store(4, Relaxed);
         }
 
+        // 8 counts per millimetre and 1:1 scaling, as Linux sets (the firmware may have left
+        // other values at start, and after deep sleep the mouse is back at its defaults).
+        ok &= mouse_write(0xE8) && mouse_write(3);
+        ok &= mouse_write(0xE6);
         ok &= mouse_write(0xF4); // start streaming packets
 
         // Drop any late replies so the first IRQ starts on a packet boundary.

@@ -85,6 +85,10 @@ pub struct Settings {
     /// Sleep after this long unused (index into SLEEP_WAIT), and when a laptop's lid closes.
     pub sleep_wait: usize,
     pub lid_sleep: bool,
+    /// Deep sleep (memory only kept, almost no battery) where it works, else light sleep.
+    pub deep_sleep: bool,
+    /// Deep sleep was chosen in Settings (needed where it's new: Intel graphics).
+    pub deep_chosen: bool,
 }
 
 impl Settings {
@@ -114,6 +118,8 @@ impl Settings {
             dst_on: None,
             sleep_wait: 3,
             lid_sleep: true,
+            deep_sleep: true,
+            deep_chosen: false,
         };
         for i in (0..SIZES.len()).rev() {
             if screen_w >= 2400 && s.size_fits(i, screen_w, screen_h) {
@@ -157,13 +163,15 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "background={}\nsize={}\nclock24={}\nshow_date={}\nmouse={}\ninstall_notice={}\nsaver={}\nsaver_wait={}\nslide_time={}\nshuffle={}\nspelling={}\nresolution={}x{}\nscreens={}\nmain_screen={}\nside={}\nalign={}\ndock_all={}\nsound_out={}\nvolume={}\ndst={}\ndst_on={}\nsleep_wait={}\nlid_sleep={}\n",
+            "background={}\nsize={}\nclock24={}\nshow_date={}\nmouse={}\ninstall_notice={}\nsaver={}\nsaver_wait={}\nslide_time={}\nshuffle={}\nspelling={}\nresolution={}x{}\nscreens={}\nmain_screen={}\nside={}\nalign={}\ndock_all={}\nsound_out={}\nvolume={}\ndst={}\ndst_on={}\nsleep_wait={}\nlid_sleep={}\ndeep_sleep={}\ndeep_chosen={}\n",
             self.background, self.size, self.clock24 as u8, self.show_date as u8, self.mouse, self.install_notice as u8, self.saver, self.saver_wait, self.slide_time, self.shuffle as u8, self.spelling, self.resolution.0, self.resolution.1,
             self.screens, self.main_screen, self.side, self.align, self.dock_all as u8, self.sound_out, self.volume,
             self.dst_auto as u8,
             match self.dst_on { Some(true) => 1, Some(false) => 0, None => 2 },
             self.sleep_wait,
-            self.lid_sleep as u8
+            self.lid_sleep as u8,
+            self.deep_sleep as u8,
+            self.deep_chosen as u8
         )
     }
 
@@ -202,6 +210,8 @@ impl Settings {
                 "dst_on" if n <= 1 => s.dst_on = Some(n == 1),
                 "sleep_wait" if n < SLEEP_WAIT.len() => s.sleep_wait = n,
                 "lid_sleep" if n <= 1 => s.lid_sleep = n == 1,
+                "deep_sleep" if n <= 1 => s.deep_sleep = n == 1,
+                "deep_chosen" if n <= 1 => s.deep_chosen = n == 1,
                 _ => {}
             }
         }

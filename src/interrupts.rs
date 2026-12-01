@@ -409,3 +409,61 @@ fatal!(alignment_check, "ALIGNMENT CHECK", code);
 extern "x86-interrupt" fn machine_check(frame: InterruptStackFrame) -> ! {
     panic!("MACHINE CHECK (the processor reported a hardware error)\n{:#?}", frame);
 }
+
+// ---- deep sleep ------------------------------------------------------------------------------
+
+/// After deep sleep, on the first core: the local APIC passes the PIC's interrupts on again
+/// (LINT0 as ExtINT, LINT1 as NMI, the APIC enabled), and the PIC and PIT as at start.
+pub fn resume() {
+    let base = unsafe { Msr::new(0x1B).read() };
+    if base & (1 << 11) != 0 && base & (1 << 10) == 0 {
+        let virt = LAPIC.load(Ordering::Relaxed);
+        if virt != 0 {
+            let reg = |off: u64| (virt + off) as *mut u32;
+            unsafe {
+                let svr = core::ptr::read_volatile(reg(0xF0));
+                core::ptr::write_volatile(reg(0xF0), svr | 1 << 8);
+                core::ptr::write_volatile(reg(0x350), 0x700);
+                core::ptr::write_volatile(reg(0x360), 0x400);
+            }
+        }
+    } else if base & (1 << 10) != 0 {
+        unsafe {
+            let mut svr = Msr::new(0x80F);
+            let v = svr.read();
+            svr.write(v | 1 << 8);
+            Msr::new(0x835).write(0x700);
+            Msr::new(0x836).write(0x400);
+        }
+    }
+    quiet_lapic();
+    unsafe {
+        pic_init();
+        pit_init();
+    }
+}
+
+/// An inter-processor interrupt to the core with local APIC ID `id` (`low`: the ICR's low
+/// word: delivery mode, level, vector).
+pub fn send_ipi(id: u32, low: u32) {
+    let base = unsafe { Msr::new(0x1B).read() };
+    if base & (1 << 10) != 0 {
+        unsafe { Msr::new(0x830).write((id as u64) << 32 | low as u64) };
+        return;
+    }
+    let virt = LAPIC.load(Ordering::Relaxed);
+    if virt == 0 {
+        return;
+    }
+    unsafe {
+        core::ptr::write_volatile((virt + 0x310) as *mut u32, id << 24);
+        core::ptr::write_volatile((virt + 0x300) as *mut u32, low);
+        // Wait until it's sent.
+        for _ in 0..1_000_000 {
+            if core::ptr::read_volatile((virt + 0x300) as *const u32) & (1 << 12) == 0 {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+    }
+}

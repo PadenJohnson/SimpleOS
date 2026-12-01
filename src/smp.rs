@@ -27,6 +27,11 @@ use spin::Mutex;
 
 /// Cores taking work (not counting the first).
 static WORKERS: AtomicUsize = AtomicUsize::new(0);
+/// The worker cores' local APIC IDs (to start them again after deep sleep).
+static AP_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// Deep sleep coming: workers stop (`PARKED` counts them).
+static PARK: AtomicBool = AtomicBool::new(false);
+static PARKED: AtomicUsize = AtomicUsize::new(0);
 static STARTED: AtomicUsize = AtomicUsize::new(0);
 static MWAIT: AtomicBool = AtomicBool::new(false);
 
@@ -106,6 +111,7 @@ pub fn init(mp: &MpResponse) -> usize {
     }
     let n = STARTED.load(SeqCst);
     WORKERS.store(n, SeqCst);
+    *AP_IDS.lock() = others.iter().map(|c| c.lapic_id).collect();
     kprintln!("smp: {} of {} more cores ready for work", n, others.len());
     n
 }
@@ -150,7 +156,18 @@ extern "C" fn ap_main(_cpu: &Cpu) -> ! {
     crate::cpu::enable_simd();
     crate::interrupts::init_ap();
     STARTED.fetch_add(1, SeqCst);
+    worker_loop()
+}
+
+fn worker_loop() -> ! {
     loop {
+        if PARK.load(SeqCst) {
+            // Deep sleep: stop here; the core is started afresh afterwards.
+            PARKED.fetch_add(1, SeqCst);
+            loop {
+                unsafe { core::arch::asm!("cli; wbinvd; hlt", options(nomem, nostack)) };
+            }
+        }
         // Note the bell before looking for work: anything added after the look rings it,
         // so the sleep below can't miss it.
         let seen = BELL.load(SeqCst);
@@ -295,4 +312,98 @@ pub fn run(n: usize, f: &(dyn Fn(usize) + Sync)) {
     }
     *s.job.lock() = None;
     s.claimed.store(false, SeqCst);
+}
+
+// ---- deep sleep ------------------------------------------------------------------------------
+
+/// Stop every worker core (each finishes what it's doing first). False if one is still busy
+/// after `ms` (a long task: then deep sleep isn't safe).
+pub fn park_all(ms: u64) -> bool {
+    let n = WORKERS.load(SeqCst);
+    PARKED.store(0, SeqCst);
+    PARK.store(true, SeqCst);
+    BELL.fetch_add(1, SeqCst);
+    let end = crate::cpu::now_us() + ms * 1000;
+    while PARKED.load(SeqCst) < n {
+        if crate::cpu::now_us() > end {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+    true
+}
+
+/// Start the worker cores again (after deep sleep, or after parking them for one that didn't
+/// happen): INIT, then STARTUP at the wake-up code, one core at a time.
+pub fn restart_all() {
+    let ids = AP_IDS.lock().clone();
+    PARK.store(false, SeqCst);
+    STARTED.store(0, SeqCst);
+    let mut up = 0;
+    for id in ids {
+        let stack: &'static mut [u8] = alloc::vec![0u8; 64 * 1024].leak();
+        let top = (stack.as_ptr() as u64 + stack.len() as u64) & !15;
+        let Some(low) = crate::sleep::prepare_trampoline(ap_resume_entry as *const () as usize as u64, top) else { break };
+        let before = STARTED.load(SeqCst);
+        crate::interrupts::send_ipi(id, 0x4500); // INIT, assert
+        wait_us(10_000);
+        for _ in 0..2 {
+            crate::interrupts::send_ipi(id, 0x4600 | (low >> 12) as u32); // STARTUP
+            wait_us(300);
+        }
+        let end = crate::cpu::now_us() + 200_000;
+        while STARTED.load(SeqCst) == before && crate::cpu::now_us() < end {
+            core::hint::spin_loop();
+        }
+        if STARTED.load(SeqCst) > before {
+            up += 1;
+        }
+    }
+    WORKERS.store(up, SeqCst);
+    kprintln!("smp: {} worker cores started again", up);
+}
+
+fn wait_us(us: u64) {
+    let end = crate::cpu::now_us() + us;
+    while crate::cpu::now_us() < end {
+        core::hint::spin_loop();
+    }
+}
+
+/// A worker core arriving from the wake-up code in 64-bit mode: control registers from the
+/// first core's saved state (SSE before any compiled code), then `ap_resumed`.
+#[unsafe(naked)]
+unsafe extern "C" fn ap_resume_entry() -> ! {
+    core::arch::naked_asm!(
+        "lea rdi, [rip + SOLON_SLEEP_CTX]",
+        "mov ecx, 0xC0000080",
+        "mov eax, [rdi + 88]",
+        "mov edx, [rdi + 92]",
+        "wrmsr",
+        "mov rax, [rdi + 80]",
+        "mov cr4, rax",
+        "mov rax, [rdi + 64]",
+        "mov cr0, rax",
+        "mov rax, [rdi + 72]",
+        "mov cr3, rax",
+        "mov rax, [rdi + 96]",
+        "test rax, rax",
+        "jz 2f",
+        "xor ecx, ecx",
+        "mov edx, [rdi + 100]",
+        "xsetbv",
+        "2:",
+        "and rsp, -16",
+        "call {main}",
+        "ud2",
+        main = sym ap_resumed,
+    )
+}
+
+extern "C" fn ap_resumed() -> ! {
+    crate::interrupts::init_ap();
+    crate::sleep::restore_msrs();
+    crate::cpu::enable_simd();
+    STARTED.fetch_add(1, SeqCst);
+    worker_loop()
 }

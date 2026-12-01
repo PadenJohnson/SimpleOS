@@ -449,6 +449,10 @@ pub struct Desktop {
     low_off_at: Option<u64>,
     /// The Bluetooth state Settings last showed.
     bt_shown: Option<crate::bt::Status>,
+    /// Deep sleep works on this computer (the firmware can, and Solon can light the screen
+    /// again afterwards).
+    deep_ok: bool,
+    deep_choose: bool,
     files: Files,
     disks: DiskMgr,
     copy: Option<CopyJob>,
@@ -489,6 +493,8 @@ pub enum PowerRequest {
     Rescale,
     Restart,
     ShutDown,
+    /// Deep sleep (S3): main.rs stops the devices, sleeps, and sets them up again.
+    DeepSleep,
 }
 
 /// Copying photos from a USB drive into the library, one file per tick.
@@ -632,6 +638,8 @@ impl Desktop {
             lid_seen: None,
             low_off_at: None,
             bt_shown: None,
+            deep_ok: false,
+            deep_choose: false,
             files: Files::new(),
             disks: DiskMgr::new(),
             copy: None,
@@ -1510,7 +1518,7 @@ impl Desktop {
     /// F12 diagnostics: the kernel log, for reporting problems on real PCs.
     /// F12, then S: the log (and what the NVIDIA driver read: VBIOS, registers) to the Solon
     /// stick's boot partition, to read on another computer.
-    fn save_diagnostics(&mut self) {
+    pub fn save_diagnostics(&mut self) {
         let mut text = String::new();
         for line in crate::serial::LOG.lock().lines() {
             text.push_str(&String::from_utf8_lossy(&line));
@@ -4124,6 +4132,49 @@ impl Desktop {
         self.screen_off = true;
         crate::backlight::sleep();
         self.storage.standby();
+        // Deep sleep where it works (and nothing long is under way).
+        let chosen = !self.deep_choose || self.settings.deep_chosen;
+        if self.deep_ok && self.settings.deep_sleep && chosen && !self.backup.busy() && !self.movie.exporting() {
+            self.request = Some(PowerRequest::DeepSleep);
+        }
+    }
+
+    /// `ok`: deep sleep works here; `choose`: only once chosen in Settings (new on this kind
+    /// of computer: Intel graphics).
+    pub fn set_deep_sleep(&mut self, ok: bool, choose: bool) {
+        self.deep_ok = ok;
+        self.deep_choose = choose;
+    }
+
+    /// Before deep sleep: USB controllers and sound stopped (they'd write into memory).
+    pub fn prepare_deep_sleep(&mut self) {
+        self.videos.closed();
+        self.music.closed();
+        self.usb.shutdown();
+        crate::hda::shutdown();
+    }
+
+    /// After deep sleep: USB, disks, sound and the keyboard and mouse set up again, as at
+    /// start (the devices lost everything).
+    pub fn after_deep_sleep(&mut self) {
+        let boot = self.usb.boot_disk_id();
+        let on_stick = boot.is_some_and(|id| self.storage.boot_internal(id).is_none());
+        let saved = self.usb.bt_saved.clone();
+        self.usb = crate::usb::Usb::init(boot, on_stick);
+        self.storage.after_sleep(&self.usb);
+        self.usb.optical = crate::optical::take();
+        if let Some(t) = saved {
+            self.usb.bt_load(&t);
+        }
+        crate::hda::init(&crate::pci::scan());
+        crate::hda::set_volume(self.settings.volume);
+        crate::hda::choose(self.settings.sound_out);
+        // With interrupts off, as at start: the interrupt handler would take the mouse's
+        // answers to the set-up commands.
+        x86_64::instructions::interrupts::without_interrupts(crate::ps2::init);
+        self.drive_ids = self.usb.drives.iter().map(|d| d.id).chain(self.usb.phones.iter().map(|p| p.id)).collect();
+        self.import.drives_changed(&self.usb);
+        self.files.drives_changed(&mut self.storage, &mut self.usb);
     }
 
     pub fn wake(&mut self, why: &str) {

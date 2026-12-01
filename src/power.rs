@@ -47,6 +47,9 @@ pub struct Acpi {
     reset: Option<(Gas, u8)>,
     /// S5 sleep types (a, b), if the DSDT had them.
     s5: Option<(u8, u8)>,
+    /// S3 (sleep, memory kept) the same way, and the FACS (where the waking vector goes).
+    s3: Option<(u8, u8)>,
+    facs: u64,
 }
 
 /// Read `len` bytes of physical memory (ACPI tables may live anywhere).
@@ -70,9 +73,14 @@ fn table(addr: u64) -> Option<Vec<u8>> {
 
 /// Find `_S5_` in AML and read the first two values of its package.
 fn find_s5(aml: &[u8]) -> Option<(u8, u8)> {
+    find_sleep(aml, b"_S5_")
+}
+
+/// A sleep state's package (`_S3_`, `_S5_`): the sleep types for PM1a and PM1b.
+fn find_sleep(aml: &[u8], name: &[u8; 4]) -> Option<(u8, u8)> {
     let mut i = 0;
     while i + 4 < aml.len() {
-        if &aml[i..i + 4] == b"_S5_" && i + 5 < aml.len() && aml[i + 4] == 0x12 {
+        if &aml[i..i + 4] == name && i + 5 < aml.len() && aml[i + 4] == 0x12 {
             let mut p = i + 5;
             // PkgLength: the top two bits of the first byte say how many bytes follow.
             p += 1 + (aml[p] >> 6) as usize;
@@ -153,6 +161,8 @@ pub fn init(rsdp_phys: u64) -> Option<Acpi> {
     if s5.is_none() {
         s5 = ssdts.iter().find_map(|&a| table(a).and_then(|t| find_s5(&t)));
     }
+    let s3 = table(dsdt).and_then(|t| find_sleep(&t, b"_S3_")).or_else(|| ssdts.iter().find_map(|&a| table(a).and_then(|t| find_sleep(&t, b"_S3_"))));
+    let facs = if f.len() >= 140 && get64(132) != 0 { get64(132) } else { get32(36) as u64 };
     let mut pm1a = get32(64) as u16;
     if pm1a == 0 && f.len() >= 184 {
         pm1a = Gas::parse(&f[172..184]).map(|g| g.addr as u16).unwrap_or(0);
@@ -171,6 +181,8 @@ pub fn init(rsdp_phys: u64) -> Option<Acpi> {
         sleep_control,
         reset,
         s5,
+        s3,
+        facs,
     };
     // Let the power and sleep buttons report presses (their status bits), as an operating
     // system does; Solon looks at them from its main loop.
@@ -186,9 +198,10 @@ pub fn init(rsdp_phys: u64) -> Option<Acpi> {
         }
     }
     kprintln!(
-        "power: ACPI PM1a {:#x}, S5 {:?}, reset register {}, hardware-reduced {}",
+        "power: ACPI PM1a {:#x}, S5 {:?}, S3 {:?}, reset register {}, hardware-reduced {}",
         a.pm1a_cnt,
         a.s5,
+        a.s3,
         a.reset.is_some(),
         a.sleep_control.is_some()
     );
@@ -319,4 +332,82 @@ pub fn buttons(acpi: Option<&Acpi>) -> u8 {
         }
     }
     got
+}
+
+/// The firmware can sleep with the memory kept (S3).
+pub fn s3_possible(acpi: Option<&Acpi>) -> bool {
+    acpi.is_some_and(|a| a.s3.is_some() && a.facs != 0 && (a.pm1a_cnt != 0 || a.sleep_control.is_some()))
+}
+
+/// Enter S3: the waking vector into the FACS, pending events cleared (the lid's and the power
+/// button's stay able to wake), then the sleep type and SLP_EN. Returns only if the computer
+/// stayed awake.
+pub fn enter_s3(a: &Acpi, waking_vector: u32) -> Result<(), &'static str> {
+    let (typ_a, typ_b) = a.s3.ok_or("no S3")?;
+    if a.facs == 0 {
+        return Err("no FACS");
+    }
+    let facs = map_mmio(a.facs, 64);
+    unsafe {
+        if core::ptr::read_volatile(facs as *const [u8; 4]) != *b"FACS" {
+            return Err("the FACS isn't there");
+        }
+        core::ptr::write_volatile((facs + 12) as *mut u32, waking_vector);
+        core::ptr::write_volatile((facs + 24) as *mut u64, 0);
+        // Pending general-purpose events would wake it at once.
+        for &(blk, len) in &a.gpe {
+            if blk != 0 && len >= 2 {
+                for i in 0..len as u16 / 2 {
+                    Port::<u8>::new(blk + i).write(0xFF);
+                }
+            }
+        }
+        if let Some(sc) = a.sleep_control {
+            sc.write8((typ_a & 7) << 2 | 1 << 5);
+        } else {
+            let half = a.pm1_evt_len as u16 / 2;
+            for evt in [a.pm1a_evt, a.pm1b_evt] {
+                if evt != 0 && half >= 2 {
+                    Port::<u16>::new(evt).write(0x8F31); // clear wake, buttons, RTC, timer...
+                }
+            }
+            let mut cnt = Port::<u16>::new(a.pm1a_cnt);
+            let mut cnt_b = Port::<u16>::new(a.pm1b_cnt);
+            let keep = |v: u16| v & !(7 << 10 | 1 << 13);
+            let a_val = keep(cnt.read()) | (typ_a as u16 & 7) << 10;
+            let b_val = if a.pm1b_cnt != 0 { keep(cnt_b.read()) | (typ_b as u16 & 7) << 10 } else { 0 };
+            core::arch::asm!("wbinvd", options(nostack));
+            cnt.write(a_val);
+            if a.pm1b_cnt != 0 {
+                cnt_b.write(b_val);
+            }
+            cnt.write(a_val | 1 << 13);
+            if a.pm1b_cnt != 0 {
+                cnt_b.write(b_val | 1 << 13);
+            }
+        }
+    }
+    // Asleep within microseconds, or not at all.
+    for _ in 0..10_000_000 {
+        core::hint::spin_loop();
+    }
+    Err("still awake")
+}
+
+/// After waking: back in ACPI mode if the firmware left it, the buttons able to report again.
+pub fn after_wake(a: &Acpi) {
+    unsafe {
+        if a.pm1a_cnt != 0 && Port::<u16>::new(a.pm1a_cnt).read() & 1 == 0 && a.smi_cmd != 0 && a.acpi_enable != 0 {
+            Port::<u8>::new(a.smi_cmd).write(a.acpi_enable);
+        }
+        let half = a.pm1_evt_len as u16 / 2;
+        for evt in [a.pm1a_evt, a.pm1b_evt] {
+            if evt != 0 && half >= 2 {
+                let mut en = Port::<u16>::new(evt + half);
+                let v = en.read();
+                en.write(v | 3 << 8);
+                Port::<u16>::new(evt).write(3 << 8 | 1 << 15);
+            }
+        }
+    }
 }

@@ -136,6 +136,7 @@ enum Act {
     BtSearch,
     BtPair([u8; 6]),
     BtForget([u8; 6]),
+    DeepSleep(bool),
 }
 
 /// One thing on a page.
@@ -740,6 +741,9 @@ impl SettingsApp {
         if let Some(r) = crate::nvidia::REPORT.lock().as_ref() {
             graphics = format!("{}: {}", graphics, r.summary);
         }
+        if let Some(sum) = crate::intel::summary() {
+            graphics = sum;
+        }
         ui.stacked("Graphics", &graphics, crate::gpu::support());
         let n = crate::display::screens();
         let monitors: Option<String> = crate::nvidia::REPORT.lock().as_ref().filter(|r| !r.connectors.is_empty()).map(|r| {
@@ -793,8 +797,22 @@ impl SettingsApp {
         ui.drop_right(row, 210, SAVERS[s.saver.min(SAVERS.len() - 1)], Act::Open(Drop::Saver));
         let row = ui.row("Start after", "", ROW);
         ui.drop_right(row, 210, SAVER_WAIT[s.saver_wait.min(SAVER_WAIT.len() - 1)].0, Act::Open(Drop::SaverWait));
-        let row = ui.row("Sleep after", "Screen and disks off; a key, a click or opening the lid wakes it", ROW + 8);
+        let row = ui.row("Sleep after", "A key, a click, the power button or opening the lid wakes it", ROW + 8);
         ui.drop_right(row, 210, SLEEP_WAIT[s.sleep_wait.min(SLEEP_WAIT.len() - 1)].0, Act::Open(Drop::SleepWait));
+        if crate::sleep::available() {
+            // On Intel graphics deep sleep is new: chosen here first.
+            let new_here = crate::intel::can_restore() && !crate::display::vbe_present();
+            let deep = s.deep_sleep && (!new_here || s.deep_chosen);
+            let help = if deep {
+                "Deep: everything off but the memory; it uses almost no battery"
+            } else if new_here {
+                "Light. Deep sleep is new on this computer's graphics: try it (if the screen doesn't come back, Solon restarts and saves a log to the stick)"
+            } else {
+                "Light: screen and disks off, the computer stays on"
+            };
+            let row = ui.row("Sleep", help, ROW + 8);
+            ui.seg(row, &[("Deep", deep, true, Act::DeepSleep(true)), ("Light", !deep, true, Act::DeepSleep(false))]);
+        }
         if crate::aml::lid_open().is_some() {
             let row = ui.row("Closing the lid", "", ROW + 8);
             ui.seg(row, &[("Sleeps", s.lid_sleep, true, Act::LidSleep(true)), ("Does nothing", !s.lid_sleep, true, Act::LidSleep(false))]);
@@ -1255,6 +1273,10 @@ impl SettingsApp {
             Act::TestSound(k) => return SettingsAction::TestSound(k),
             Act::Volume(v) => n.volume = v,
             Act::LidSleep(v) => n.lid_sleep = v,
+            Act::DeepSleep(v) => {
+                n.deep_sleep = v;
+                n.deep_chosen = v;
+            }
             Act::BtSearch => {
                 crate::bt::request(crate::bt::Request::Search);
                 return SettingsAction::Redraw;

@@ -855,3 +855,43 @@ pub fn take_events() -> alloc::vec::Vec<Event> {
 pub fn take_i2c() -> Option<(Vec<laptop::I2cHid>, Vec<laptop::I2cController>)> {
     I2C.lock().take()
 }
+
+/// Run the firmware's `\_PTS` (before sleeping) or `\_WAK` (after) with the sleep state, on a
+/// worker core, waiting for it (up to two seconds). Firmware uses them to arm wake-up sources
+/// and to put the embedded controller and lid back as they were.
+pub fn sleep_method(name: &'static str, state: u64) {
+    if !READY.load(SeqCst) || STOPPED.load(SeqCst) {
+        return;
+    }
+    let end = crate::cpu::now_us() + 2_000_000;
+    while BUSY.swap(true, SeqCst) {
+        if crate::cpu::now_us() > end {
+            return;
+        }
+        core::hint::spin_loop();
+    }
+    static DONE: AtomicBool = AtomicBool::new(false);
+    DONE.store(false, SeqCst);
+    let task: crate::smp::Task = Box::new(move || {
+        let r = guard::run(|| {
+            let g = MACHINE.lock();
+            let m = g.as_ref()?;
+            let root = acpi::aml::namespace::AmlName::root();
+            Some(battery::eval(&m.interp, &root, name, alloc::vec![acpi::aml::object::Object::Integer(state).wrap()]))
+        });
+        match r {
+            Some(Some(Ok(_))) => kprintln!("acpi: {}({}) done", name, state),
+            Some(Some(Err(e))) => kprintln!("acpi: {}({}) failed: {:?}", name, state, e),
+            _ => {}
+        }
+        DONE.store(true, SeqCst);
+        BUSY.store(false, SeqCst);
+    });
+    if crate::smp::spawn(task).is_err() {
+        BUSY.store(false, SeqCst);
+        return;
+    }
+    while !DONE.load(SeqCst) && crate::cpu::now_us() < end {
+        core::hint::spin_loop();
+    }
+}

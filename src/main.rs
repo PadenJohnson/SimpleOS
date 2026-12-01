@@ -21,6 +21,8 @@ mod cursor;
 mod ahci;
 mod aml;
 mod battery;
+mod sleep;
+mod intel;
 mod bt;
 mod i2c;
 mod i2chid;
@@ -235,6 +237,9 @@ extern "C" fn kernel_main() -> ! {
     let hhdm = HHDM_REQUEST.get_response().expect("no HHDM").offset();
     let (heap, total) = memory::init(mmap.entries(), hhdm);
     kprintln!("solon: heap {} MiB (of {} MiB usable RAM)", heap >> 20, total >> 20);
+    // Free memory below 1 MB, for the code that wakes the computer from deep sleep.
+    let low: alloc::vec::Vec<(u64, u64)> = mmap.entries().iter().filter(|e| e.entry_type == limine::memory_map::EntryType::USABLE && e.base < 0x10_0000).map(|e| (e.base, e.length)).collect();
+    sleep::init(&low);
     kprintln!("cpu: floating-point and vector unit {}", cpu::simd_text());
 
     let screen = FRAMEBUFFER_REQUEST
@@ -401,6 +406,7 @@ extern "C" fn kernel_main() -> ! {
     bootscreen::step(&screen, 72, 80, "Getting the sound ready...");
     hda::init(&pci::scan());
     backlight::init(&pci::scan());
+    intel::init(&pci::scan());
     if EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).is_some_and(|c| c.split_whitespace().any(|w| w == "soundtest")) {
         hda::self_test(&mut || {
             usb.poll();
@@ -494,6 +500,16 @@ extern "C" fn kernel_main() -> ! {
     bootscreen::step(&screen, 96, 100, "Almost ready...");
     let mut canvas = Canvas::new(lw, lh);
     let mut desktop = Desktop::new(lw, lh, photos, usb, storage, settings, view.res);
+    // Deep sleep: the firmware must be able to, and Solon must be able to light the screen
+    // again afterwards (its own driver for QEMU's graphics, or for Intel's).
+    let screen_back = display::vbe_present() || intel::can_restore();
+    let deep = power::s3_possible(acpi.as_ref()) && sleep::low_page().is_some() && screen_back && !boot_option("nodeepsleep");
+    sleep::AVAILABLE.store(deep, Relaxed);
+    desktop.set_deep_sleep(deep, !display::vbe_present());
+    kprintln!(
+        "sleep: deep sleep {}",
+        if deep { "available" } else if !power::s3_possible(acpi.as_ref()) { "not offered by the firmware" } else if !screen_back { "not used: Solon can't light this screen again afterwards yet" } else { "not available" }
+    );
     let mut lay = spread(&mut desktop, &mut canvas, (lw, lh), second.as_ref(), scale);
     bootscreen::finish(&screen);
     blank_unused(&lay, &screen, view.dst, second.as_ref());
@@ -644,6 +660,34 @@ extern "C" fn kernel_main() -> ! {
                 kprintln!("solon: display {}x{}, desktop {}x{} (scale {}%)", view.res.0, view.res.1, lay.w, lay.h, scale * 50);
                 redraw = true;
             }
+            Some(PowerRequest::DeepSleep) => {
+                cursor.hide(&screen);
+                screen.clear();
+                if let Some(a) = acpi.as_ref() {
+                    let slept = deep_sleep(&mut desktop, a);
+                    // The screen: QEMU's graphics forgot their mode; Intel's are lit again
+                    // by the driver.
+                    if display::vbe_present() {
+                        let r = display::vbe_switch(view.res.0 as u32, view.res.1 as u32);
+                        kprintln!("display: {}x{} again after sleep: {}", view.res.0, view.res.1, if r.is_some() { "ok" } else { "the card refused" });
+                    }
+                    if slept && !intel::after_sleep() {
+                        // The panel stayed dark: keep the log on the stick, then start again
+                        // (nothing on screen could be used anyway).
+                        kprintln!("sleep: the screen didn't come back; saving the log and restarting");
+                        desktop.save_diagnostics();
+                        power::restart(acpi.as_ref());
+                    }
+                    // The screen's memory was lost: send all of it, not just what changed.
+                    screen.clear();
+                    screen.invalidate();
+                    if let Some(s2) = &second {
+                        s2.invalidate();
+                    }
+                    desktop.wake(if slept { "deep sleep ended" } else { "deep sleep didn't happen" });
+                }
+                redraw = true;
+            }
             Some(req @ (PowerRequest::ShutDown | PowerRequest::Restart)) => {
                 cursor.hide(&screen);
                 let shutting = req == PowerRequest::ShutDown;
@@ -733,6 +777,39 @@ extern "C" fn kernel_main() -> ! {
             }
         }
     }
+}
+
+/// Deep sleep (S3): devices stopped, the other cores parked, the firmware's `_PTS`, then sleep;
+/// on waking, interrupts, PCI devices, the other cores, the firmware's `_WAK` and the devices
+/// again. True if the computer really slept.
+fn deep_sleep(desktop: &mut Desktop, acpi: &power::Acpi) -> bool {
+    let t0 = cpu::now_us();
+    desktop.prepare_deep_sleep();
+    intel::before_sleep();
+    aml::sleep_method("_PTS", 3);
+    let parked = smp::park_all(3000);
+    let mut slept = false;
+    if parked {
+        pci::save_all();
+        cpu_irq::disable();
+        kprintln!("sleep: going into deep sleep");
+        match sleep::suspend(acpi) {
+            Ok(()) => slept = true,
+            Err(e) => kprintln!("sleep: {}", e),
+        }
+        interrupts::resume();
+        pci::restore_all();
+        power::after_wake(acpi);
+        cpu_irq::enable();
+        kprintln!("sleep: {} (the first core is back)", if slept { "awake from deep sleep" } else { "deep sleep didn't happen" });
+    } else {
+        kprintln!("sleep: a core is still busy; no deep sleep");
+    }
+    smp::restart_all();
+    aml::sleep_method("_WAK", 3);
+    desktop.after_deep_sleep();
+    kprintln!("sleep: devices ready again ({} ms)", (cpu::now_us() - t0) / 1000);
+    slept
 }
 
 /// A word on the kernel command line (boot options, mostly for testing).

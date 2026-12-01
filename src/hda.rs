@@ -1222,3 +1222,15 @@ pub fn self_test(pump: &mut dyn FnMut()) {
     stop(0);
     kprintln!("hda: sound test played {} frames", p);
 }
+
+/// Before deep sleep: every controller stopped (reset, so no stream or command ring reads
+/// memory any more). `init` sets them up again afterwards.
+pub fn shutdown() {
+    let mut g = SOUND.lock();
+    if let Some(s) = g.as_mut() {
+        for c in &s.ctls {
+            c.w32(0x08, 0);
+        }
+    }
+    *g = None;
+}

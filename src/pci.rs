@@ -163,3 +163,54 @@ pub fn scan() -> Vec<Device> {
     }
     found
 }
+
+/// Every device's configuration header (its addresses and switches), kept across deep sleep:
+/// firmware doesn't always put it back. (bus, dev, func, the 16 dwords).
+static SAVED: spin::Mutex<Vec<(u8, u8, u8, [u32; 16])>> = spin::Mutex::new(Vec::new());
+
+pub fn save_all() {
+    let mut v = Vec::new();
+    for d in scan() {
+        let mut regs = [0u32; 16];
+        for (k, r) in regs.iter_mut().enumerate() {
+            *r = read32(d.bus, d.dev, d.func, (k * 4) as u8);
+        }
+        v.push((d.bus, d.dev, d.func, regs));
+    }
+    *SAVED.lock() = v;
+}
+
+/// After deep sleep: bridges (bus numbers) and devices as they were, each woken to full power
+/// (D0) and its command register (memory, I/O, bus mastering) last.
+pub fn restore_all() {
+    let saved = SAVED.lock().clone();
+    for (bus, dev, func, regs) in saved {
+        if read32(bus, dev, func, 0) == 0xFFFF_FFFF {
+            continue;
+        }
+        // Full power first: a device in D3 forgets what's written to it.
+        let mut cap = (read32(bus, dev, func, 0x34) & 0xFC) as u8;
+        let mut guard = 0;
+        while cap != 0 && guard < 48 {
+            let v = read32(bus, dev, func, cap);
+            if v & 0xFF == 1 {
+                let pm = read32(bus, dev, func, cap + 4);
+                if pm & 3 != 0 {
+                    write32(bus, dev, func, cap + 4, pm & !3);
+                    for _ in 0..100_000 {
+                        core::hint::spin_loop();
+                    }
+                }
+                break;
+            }
+            cap = ((v >> 8) & 0xFC) as u8;
+            guard += 1;
+        }
+        for k in (3..16).rev() {
+            if read32(bus, dev, func, (k * 4) as u8) != regs[k] {
+                write32(bus, dev, func, (k * 4) as u8, regs[k]);
+            }
+        }
+        write32(bus, dev, func, 4, regs[1] & 0xFFFF);
+    }
+}

@@ -139,9 +139,29 @@ pub fn simd_text() -> String {
     v
 }
 
+/// Added to the time-stamp counter: it starts again from 0 after deep sleep, and time
+/// mustn't go backwards.
+static TSC_OFFSET: AtomicU64 = AtomicU64::new(0);
+static TSC_AT_SLEEP: AtomicU64 = AtomicU64::new(0);
+
+fn tsc() -> u64 {
+    (unsafe { _rdtsc() }).wrapping_add(TSC_OFFSET.load(Relaxed))
+}
+
+/// Just before deep sleep.
+pub fn before_sleep() {
+    TSC_AT_SLEEP.store(tsc(), Relaxed);
+}
+
+/// Just after (on the first core, before anything reads the time).
+pub fn after_sleep() {
+    let raw = unsafe { _rdtsc() };
+    TSC_OFFSET.store(TSC_AT_SLEEP.load(Relaxed).wrapping_sub(raw), Relaxed);
+}
+
 /// Microseconds since start (from the time-stamp counter), for timing work.
 pub fn now_us() -> u64 {
-    (unsafe { _rdtsc() }) / tsc_per_us()
+    tsc() / tsc_per_us()
 }
 
 fn cpuid(leaf: u32) -> (u32, u32, u32, u32) {

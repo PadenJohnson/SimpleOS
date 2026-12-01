@@ -135,6 +135,12 @@ pub fn vbe_switch(w: u32, h: u32) -> Option<(*mut u8, usize)> {
     vbe_set(8, 0);
     vbe_set(9, 0);
     vbe_set(4, 0x01 | 0x40); // enabled, linear framebuffer
+    // Unblank (the VGA attribute controller's "palette address source" bit, as Linux's bochs
+    // driver does): after a reset, as after deep sleep, the picture stays dark without it.
+    unsafe {
+        x86_64::instructions::port::Port::<u8>::new(0x3DA).read();
+        x86_64::instructions::port::Port::<u8>::new(0x3C0).write(0x20);
+    }
     if vbe_reg(1) != w as u16 || vbe_reg(2) != h as u16 {
         return None;
     }
