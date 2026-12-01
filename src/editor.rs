@@ -17,7 +17,6 @@ const PANEL_W: i32 = 330;
 const TAB_H: i32 = 38;
 const HIST_H: i32 = 86;
 const SLIDER_STEP: i32 = 58;
-const DOUBLE_CLICK: u64 = 45;
 
 const BG: u32 = rgb(24, 26, 30);
 const BAR: u32 = rgb(38, 41, 48);
@@ -753,7 +752,7 @@ impl Editor {
             let t = self.slider_track(r, k);
             if Rect::new(t.x - 12, t.y - 16, t.w + 24, t.h + 30).contains(x, y) {
                 let now = TICKS.load(Relaxed);
-                let double = matches!(self.last_slider, Some((g, at)) if g == *f && now - at <= DOUBLE_CLICK);
+                let double = matches!(self.last_slider, Some((g, at)) if g == *f && crate::clicks::double(at, now));
                 self.last_slider = Some((*f, now));
                 if double {
                     let f = *f;

@@ -157,7 +157,6 @@ const EDGE_B: u8 = 8;
 const GRAB_OUT: i32 = 8;
 const GRAB_IN: i32 = 4;
 const GRAB_CORNER: i32 = 22;
-const DOUBLE_CLICK_TICKS: u64 = 50; // 0.5 s at 100 Hz
 
 const INK: u32 = rgb(28, 32, 40);
 const INK_DIM: u32 = rgb(96, 104, 116);
@@ -356,6 +355,9 @@ pub struct Desktop {
     clock: (u8, u8),
     /// Last click on a title bar (double-click maximizes).
     last_title: Option<(App, u64)>,
+    /// Where the left button went down, while it's held and the pointer hasn't yet moved
+    /// further than a wobble (Settings > Mouse > Steady clicks): until then it's a click.
+    press_at: Option<(i32, i32)>,
     /// The Applications menu is open (and which item the keyboard is on).
     apps_menu: Option<usize>,
     /// The right-click menu on the desktop: where it opened, and the item under the pointer.
@@ -583,6 +585,7 @@ impl Desktop {
             resize: None,
             clock: (0, 0),
             last_title: None,
+            press_at: None,
             apps_menu: None,
             desk_menu: None,
             handoff: None,
@@ -803,6 +806,7 @@ impl Desktop {
         let old = self.settings;
         self.settings = n;
         crate::ps2::set_speed(settings::MOUSE[n.mouse].1);
+        crate::clicks::set(settings::DOUBLE_CLICK[n.dbl_speed].1, n.one_click, n.steady);
         crate::spell::set_mode(n.spelling);
         if n.sound_out != old.sound_out {
             crate::hda::choose(n.sound_out);
@@ -3556,6 +3560,27 @@ impl Desktop {
     pub fn on_mouse(&mut self, x: i32, y: i32, buttons: u8, prev: u8, wheel: i8, now: u64) -> bool {
         let pressed = buttons & 1 != 0 && prev & 1 == 0;
         let released = buttons & 1 == 0 && prev & 1 != 0;
+        // A wobble while the button is down isn't a drag: the click stays where it began
+        // until the pointer has moved further than that.
+        let (x, y) = if pressed {
+            self.press_at = Some((x, y));
+            (x, y)
+        } else if buttons & 1 != 0 || released {
+            match self.press_at {
+                Some((px, py)) if (x - px).abs().max((y - py).abs()) <= crate::clicks::slop() => {
+                    if released {
+                        self.press_at = None;
+                    }
+                    (px, py)
+                }
+                _ => {
+                    self.press_at = None;
+                    (x, y)
+                }
+            }
+        } else {
+            (x, y)
+        };
         let mut redraw = false;
         if self.asleep {
             // A click wakes it (a mouse that's nudged doesn't).
@@ -3949,7 +3974,7 @@ impl Desktop {
             return true;
         }
         if win.title_bar().contains(x, y) {
-            let double = matches!(self.last_title, Some((a, t)) if a == app && now - t <= DOUBLE_CLICK_TICKS);
+            let double = matches!(self.last_title, Some((a, t)) if a == app && crate::clicks::double(t, now));
             self.last_title = Some((app, now));
             if double {
                 let max = win.restore.is_none();

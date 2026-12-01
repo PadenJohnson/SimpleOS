@@ -22,7 +22,6 @@ const ACCENT: u32 = rgb(43, 87, 184);
 const TOOL_H: i32 = 100;
 const STATUS_H: i32 = 28;
 const GAP: i32 = 24;
-const DOUBLE: u64 = 45;
 
 fn icon(c: &mut Canvas, x: i32, y: i32) {
     c.round_rect(x, y, 26, 28, 4, ACCENT);
@@ -1271,7 +1270,7 @@ impl DocEditor for WriterEd {
         let a = Self::area(r);
         if a.contains(x, y) {
             let p = self.pos_at(r, x, y);
-            let double = matches!(self.last_click, Some((q, t)) if q == p && now - t <= DOUBLE);
+            let double = matches!(self.last_click, Some((q, t)) if q == p && crate::clicks::double(t, now));
             self.last_click = Some((p, now));
             self.want_x = None;
             self.pending = None;

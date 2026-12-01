@@ -22,7 +22,6 @@ const DIM: u32 = rgb(110, 116, 126);
 const GREEN: u32 = rgb(33, 115, 70);
 const BTN: u32 = rgb(230, 233, 238);
 const ROW_H: i32 = 44;
-const DOUBLE: u64 = 50;
 
 #[derive(Clone)]
 pub enum DocSrc {
@@ -637,10 +636,10 @@ impl DocsApp {
         }
         if y > Self::list_top(r) {
             if let Some(i) = (0..self.items.len()).find(|&i| self.row(r, i).contains(x, y)) {
-                let double = matches!(self.last_click, Some((j, t)) if j == i && now - t <= DOUBLE);
+                let double = matches!(self.last_click, Some((j, t)) if j == i && crate::clicks::double(t, now));
                 self.selected = Some(i);
                 self.last_click = Some((i, now));
-                if double {
+                if crate::clicks::opens(double) {
                     self.last_click = None;
                     let src = self.items[i].src.clone();
                     return self.open_src(src, storage, usb);

@@ -716,7 +716,7 @@ impl CalendarApp {
         for i in 0..42 {
             if Self::cell(r, i).contains(x, y) {
                 let date = self.date_at(i);
-                let double = matches!(self.last_click, Some((dd, t)) if dd == date && now - t <= 45);
+                let double = matches!(self.last_click, Some((dd, t)) if dd == date && crate::clicks::double(t, now));
                 self.last_click = Some((date, now));
                 self.select(date);
                 if double {

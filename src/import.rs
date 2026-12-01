@@ -17,7 +17,6 @@ const HEADER_H: i32 = 52;
 const ROW_H: i32 = 48;
 const PAD: i32 = 20;
 const WHEEL_STEP: i32 = 3 * ROW_H;
-const DOUBLE_CLICK_TICKS: u64 = 50;
 
 const INK: u32 = rgb(40, 44, 52);
 const INK_DIM: u32 = rgb(110, 116, 126);
@@ -627,10 +626,10 @@ impl Import {
         });
         match hit {
             Some(i) => {
-                let double = matches!(self.last_click, Some((j, t)) if j == i && now - t <= DOUBLE_CLICK_TICKS);
+                let double = matches!(self.last_click, Some((j, t)) if j == i && crate::clicks::double(t, now));
                 self.selected = Some(i);
                 self.last_click = Some((i, now));
-                if double {
+                if crate::clicks::opens(double) {
                     self.last_click = None;
                     return match self.activate(usb, sv, i) {
                         Action::None => Action::Redraw,

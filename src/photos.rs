@@ -25,7 +25,6 @@ const THUMB_H: i32 = 120;
 const CELL_W: i32 = 184;
 const CELL_H: i32 = 164;
 const WHEEL_STEP: i32 = 60;
-const DOUBLE_CLICK_TICKS: u64 = 50;
 
 const INK: u32 = rgb(40, 44, 52);
 const INK_DIM: u32 = rgb(110, 116, 126);
@@ -842,7 +841,7 @@ impl Photos {
         let pb = Self::grid_print_button(r);
         c.round_rect(pb.x, pb.y, pb.w, pb.h, 8, rgb(226, 230, 236));
         c.text_centered(pb.x + pb.w / 2, pb.y + 7, "Print", Size::Small, true, INK);
-        let hint = "Double-click a photo to view it";
+        let hint = if crate::clicks::one_click() { "Click a photo to view it" } else { "Double-click a photo to view it" };
         c.text(pb.x - 16 - text_width(hint, Size::Small, false), r.y + 17, hint, Size::Small, false, INK_DIM);
         c.fill_rect(r.x, r.y + HEADER_H - 1, r.w, 1, rgb(228, 231, 236));
         self.draw_toolbar(c, r);
@@ -1207,10 +1206,10 @@ impl Photos {
                 let hit = (0..self.photos.len()).find(|&i| self.cell_rect(i, r).contains(x, y));
                 match hit {
                     Some(i) => {
-                        let double = matches!(self.last_click, Some((j, t)) if j == i && now - t <= DOUBLE_CLICK_TICKS);
+                        let double = matches!(self.last_click, Some((j, t)) if j == i && crate::clicks::double(t, now));
                         self.selected = Some(i);
                         self.last_click = Some((i, now));
-                        if double {
+                        if crate::clicks::opens(double) {
                             self.last_click = None;
                             self.open_view(i);
                         }

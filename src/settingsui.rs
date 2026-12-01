@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::gfx::{mix, rgb, text_width, Canvas, Rect, Size};
-use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, POINTER_SIZES, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS};
+use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, POINTER_SIZES, DOUBLE_CLICK, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS};
 use crate::wallpaper::{CUSTOM, FIRST_PHOTO, PHOTOS};
 
 const INK: u32 = rgb(32, 36, 44);
@@ -75,7 +75,7 @@ impl Page {
             Page::DateTime => "Clock, date, time",
             Page::Display => "Screens, resolution",
             Page::Sound => "Speakers, headphones",
-            Page::Mouse => "Pointer size, speed",
+            Page::Mouse => "Pointer, clicks",
             Page::Bluetooth => "Keyboards, mice",
             Page::Spelling => "Language, your words",
             Page::ThisPc if crate::aml::latest().is_some_and(|p| p.has_battery()) => "Battery, CPU, memory",
@@ -120,6 +120,9 @@ enum Act {
     PointerSize(usize),
     PointerDark(bool),
     ShakeFind,
+    DblSpeed(usize),
+    OneClick,
+    Steady,
     Spell(usize),
     Remove(usize),
     /// Two screens: how they're used, the main one, where the second is, how they line up.
@@ -366,6 +369,15 @@ impl SettingsApp {
                 ui.seg(row, &[("White", !s.pointer_dark, true, Act::PointerDark(false)), ("Black", s.pointer_dark, true, Act::PointerDark(true))]);
                 let row = ui.row("Shake to find it", "Move the mouse quickly from side to side and the pointer grows", ROW + 8);
                 ui.items.push((Rect::new(row.x + row.w - 52, row.y + (row.h - 28) / 2, 52, 28), It::Toggle { on: s.shake_find, act: Act::ShakeFind }));
+                ui.end_card();
+                ui.card("Clicking");
+                let row = ui.row("Open with one click", "Photos, songs, files and folders open with a single click", ROW + 8);
+                ui.items.push((Rect::new(row.x + row.w - 52, row.y + (row.h - 28) / 2, 52, 28), It::Toggle { on: s.one_click, act: Act::OneClick }));
+                let row = ui.row("Double-click speed", "How much time the second click may take", ROW + 8);
+                let opts: Vec<(&str, bool, bool, Act)> = DOUBLE_CLICK.iter().enumerate().map(|(i, d)| (d.0, s.dbl_speed == i, true, Act::DblSpeed(i))).collect();
+                ui.seg(row, &opts);
+                let row = ui.row("Steady clicks", "A small wobble while clicking doesn't move or drag anything", ROW + 8);
+                ui.items.push((Rect::new(row.x + row.w - 52, row.y + (row.h - 28) / 2, 52, 28), It::Toggle { on: s.steady, act: Act::Steady }));
                 ui.end_card();
                 ui.card("Mouse");
                 let row = ui.row("Pointer speed", "How far the pointer moves for a move of the mouse", ROW + 8);
@@ -1273,6 +1285,9 @@ impl SettingsApp {
             Act::PointerSize(i) => n.pointer = i,
             Act::PointerDark(v) => n.pointer_dark = v,
             Act::ShakeFind => n.shake_find = !n.shake_find,
+            Act::DblSpeed(i) => n.dbl_speed = i,
+            Act::OneClick => n.one_click = !n.one_click,
+            Act::Steady => n.steady = !n.steady,
             Act::Spell(i) => n.spelling = i,
             Act::Remove(i) => {
                 if let Some(w) = crate::spell::user_words().get(i) {

@@ -23,7 +23,6 @@ const RW: i32 = 56; // row number width
 const TOOL_H: i32 = 40;
 const BAR_H: i32 = 38;
 const TABS_H: i32 = 34;
-const DOUBLE: u64 = 50;
 const UNDO_MAX: usize = 30;
 
 /// Colours offered for text and fill.
@@ -859,7 +858,7 @@ impl SheetEditor {
         }
         if let Some(i) = tabs.iter().position(|t| t.contains(x, y)) {
             self.commit();
-            let double = matches!(self.last_tab, Some((j, t)) if j == i && now - t <= DOUBLE);
+            let double = matches!(self.last_tab, Some((j, t)) if j == i && crate::clicks::double(t, now));
             self.last_tab = Some((i, now));
             self.switch_sheet(i);
             if double {
@@ -887,7 +886,7 @@ impl SheetEditor {
                 return SheetAction::Redraw;
             }
             if let Some(cell) = self.cell_at(g, x, y) {
-                let double = matches!(self.last_click, Some((c, t)) if c == cell && now - t <= DOUBLE);
+                let double = matches!(self.last_click, Some((c, t)) if c == cell && crate::clicks::double(t, now));
                 self.last_click = Some((cell, now));
                 self.cur = cell;
                 if !self.shift {

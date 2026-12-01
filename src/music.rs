@@ -1468,10 +1468,10 @@ impl MusicApp {
                     return MusicAction::None;
                 }
                 let i = self.list[k as usize];
-                let double = self.last_click.is_some_and(|(j, t)| j == i && now.saturating_sub(t) < 50);
+                let double = self.last_click.is_some_and(|(j, t)| j == i && crate::clicks::double(t, now));
                 self.last_click = Some((i, now));
                 self.selected = Some(i);
-                if double {
+                if crate::clicks::opens(double) {
                     if let Some(p) = &self.songs[i].problem {
                         self.message = Some((p.clone(), now + 4 * HZ));
                     } else {

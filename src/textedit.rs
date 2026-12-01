@@ -15,7 +15,6 @@ const ACCENT: u32 = rgb(80, 92, 112);
 const BAR_H: i32 = 52;
 const STATUS_H: i32 = 30;
 const FIND_H: i32 = 50;
-const DOUBLE: u64 = 45;
 
 fn icon(c: &mut Canvas, x: i32, y: i32) {
     c.round_rect(x, y, 26, 28, 4, ACCENT);
@@ -823,7 +822,7 @@ impl DocEditor for TextEd {
         let a = self.area(r);
         if a.contains(x, y) {
             let p = self.pos_at(x, y, r);
-            let double = matches!(self.last_click, Some((q, t)) if q == p && now - t <= DOUBLE);
+            let double = matches!(self.last_click, Some((q, t)) if q == p && crate::clicks::double(t, now));
             self.last_click = Some((p, now));
             self.cur = p;
             self.want_col = None;

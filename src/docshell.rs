@@ -21,7 +21,6 @@ pub const INK: u32 = rgb(32, 36, 44);
 pub const DIM: u32 = rgb(106, 112, 124);
 pub const BTN: u32 = rgb(234, 237, 242);
 const ROW_H: i32 = 46;
-const DOUBLE: u64 = 50;
 
 /// What an editor wants from the shell.
 pub enum EdAction {
@@ -814,10 +813,10 @@ impl<E: DocEditor> DocApp for DocShell<E> {
         }
         if y > Self::list_top(r) {
             if let Some(i) = (0..self.items.len()).find(|&i| self.row(r, i).contains(x, y)) {
-                let double = matches!(self.last_click, Some((j, t)) if j == i && now - t <= DOUBLE);
+                let double = matches!(self.last_click, Some((j, t)) if j == i && crate::clicks::double(t, now));
                 self.selected = Some(i);
                 self.last_click = Some((i, now));
-                if double {
+                if crate::clicks::opens(double) {
                     self.last_click = None;
                     return self.open_item(i, storage, usb);
                 }

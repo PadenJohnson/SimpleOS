@@ -746,7 +746,7 @@ impl VideosApp {
     pub fn on_press(&mut self, x: i32, y: i32, r: Rect, now: u64, storage: &mut Storage, usb: &mut Usb) -> VideosAction {
         self.body = r;
         if self.player.is_some() {
-            let double = now.saturating_sub(self.last_press) < 40;
+            let double = crate::clicks::double(self.last_press, now);
             self.last_press = now;
             let show_bar = self.show_bar();
             self.controls_until = now + 3 * HZ;

@@ -1228,7 +1228,7 @@ impl MovieApp {
             let shown = self.shown();
             for (k, &i) in shown.iter().enumerate() {
                 if self.tile(r, k).contains(x, y) {
-                    let double = matches!(self.last_click, Some((j, t)) if j == i && now - t < 50);
+                    let double = matches!(self.last_click, Some((j, t)) if j == i && crate::clicks::double(t, now));
                     self.bin_sel = Some(i);
                     self.last_click = Some((i, now));
                     if double {

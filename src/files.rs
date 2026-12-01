@@ -21,7 +21,8 @@ const SIDE_W: i32 = 210;
 const HEADER_H: i32 = 48;
 const TOOL_H: i32 = 48;
 const ROW_H: i32 = 44;
-const DOUBLE_CLICK_TICKS: u64 = 50;
+/// The width of the round tick at a row's left (when one click opens things).
+const TICK_W: i32 = 40;
 
 const INK: u32 = rgb(40, 44, 52);
 const DIM: u32 = rgb(110, 116, 126);
@@ -228,6 +229,12 @@ impl Files {
         let m = Self::main(r);
         Rect::new(m.x, m.y + HEADER_H + TOOL_H, m.w, m.h - HEADER_H - TOOL_H)
     }
+    /// Rows show a round tick to pick them (one click opens; not in the Recycle bin, where a
+    /// click only picks).
+    fn ticks(&self) -> bool {
+        crate::clicks::one_click() && self.place != Place::Bin
+    }
+
     fn row(&self, r: Rect, i: usize) -> Rect {
         let a = Self::list_area(r);
         Rect::new(a.x + 10, a.y + 6 + i as i32 * ROW_H - self.scroll, a.w - 20, ROW_H - 4)
@@ -358,6 +365,22 @@ impl Files {
             if self.selected == Some(i) {
                 c.round_rect_alpha(rr.x, rr.y, rr.w, rr.h, 8, ACCENT, 40);
             }
+            // One click opens: a round tick to pick the row instead.
+            let shift = if self.ticks() {
+                let (cx, cy) = (rr.x + 20, rr.y + rr.h / 2);
+                if self.selected == Some(i) {
+                    c.circle(cx, cy, 11, ACCENT);
+                    c.line_thick(cx - 5, cy, cx - 1, cy + 4, 2, rgb(255, 255, 255));
+                    c.line_thick(cx - 1, cy + 4, cx + 6, cy - 4, 2, rgb(255, 255, 255));
+                } else {
+                    c.circle(cx, cy, 11, rgb(150, 156, 168));
+                    c.circle(cx, cy, 9, rgb(255, 255, 255));
+                }
+                TICK_W - 4
+            } else {
+                0
+            };
+            let rr = Rect::new(rr.x + shift, rr.y, rr.w - shift, rr.h);
             let (gx, gy) = (rr.x + 12, rr.y + 8);
             if e.is_dir {
                 c.round_rect(gx, gy + 2, 13, 8, 2, rgb(240, 180, 40));
@@ -734,10 +757,17 @@ impl Files {
         }
         if Self::list_area(r).contains(x, y) {
             if let Some(i) = (0..self.entries.len()).find(|&i| self.row(r, i).contains(x, y)) {
-                let double = matches!(self.last_click, Some((j, t)) if j == i && now - t <= DOUBLE_CLICK_TICKS);
+                // With one click opening things, the round tick at the row's left picks it
+                // (for Rename, Move, Delete) without opening it.
+                if self.ticks() && x < self.row(r, i).x + TICK_W {
+                    self.selected = if self.selected == Some(i) { None } else { Some(i) };
+                    self.last_click = None;
+                    return FilesAction::Redraw;
+                }
+                let double = matches!(self.last_click, Some((j, t)) if j == i && crate::clicks::double(t, now));
                 self.selected = Some(i);
                 self.last_click = Some((i, now));
-                if double {
+                if crate::clicks::opens(double) {
                     self.last_click = None;
                     return match self.activate(i, storage, usb) {
                         FilesAction::None => FilesAction::Redraw,

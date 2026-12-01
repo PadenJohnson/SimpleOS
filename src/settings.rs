@@ -19,6 +19,8 @@ pub const SIZES: [(&str, u32); 3] = [("Normal", 2), ("Large", 3), ("Extra large"
 
 /// Mouse speeds (percent of normal).
 pub const MOUSE: [(&str, i32); 3] = [("Slow", 50), ("Normal", 100), ("Fast", 180)];
+/// How long a double-click may take (ticks, 100 a second).
+pub const DOUBLE_CLICK: [(&str, u64); 3] = [("Normal", 50), ("Slow", 80), ("Very slow", 120)];
 /// Pointer sizes (times normal).
 pub const POINTER_SIZES: [(&str, usize); 3] = [("Normal", 1), ("Large", 2), ("Extra large", 3)];
 
@@ -98,6 +100,11 @@ pub struct Settings {
     pub pointer: usize,
     pub pointer_dark: bool,
     pub shake_find: bool,
+    /// Clicks: how long a double-click may take (DOUBLE_CLICK), one click opens things, and a
+    /// wobble during a click isn't a drag.
+    pub dbl_speed: usize,
+    pub one_click: bool,
+    pub steady: bool,
 }
 
 impl Settings {
@@ -133,6 +140,9 @@ impl Settings {
             pointer: 0,
             pointer_dark: false,
             shake_find: true,
+            dbl_speed: 0,
+            one_click: false,
+            steady: true,
         };
         for i in (0..SIZES.len()).rev() {
             if screen_w >= 2400 && s.size_fits(i, screen_w, screen_h) {
@@ -177,6 +187,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let mut t = self.to_text_old();
         t += &format!("pointer={}\npointer_dark={}\nshake_find={}\n", self.pointer, self.pointer_dark as u8, self.shake_find as u8);
+        t += &format!("dbl_speed={}\none_click={}\nsteady={}\n", self.dbl_speed, self.one_click as u8, self.steady as u8);
         t
     }
 
@@ -236,6 +247,9 @@ impl Settings {
                 "pointer" if n < POINTER_SIZES.len() => s.pointer = n,
                 "pointer_dark" if n <= 1 => s.pointer_dark = n == 1,
                 "shake_find" if n <= 1 => s.shake_find = n == 1,
+                "dbl_speed" if n < DOUBLE_CLICK.len() => s.dbl_speed = n,
+                "one_click" if n <= 1 => s.one_click = n == 1,
+                "steady" if n <= 1 => s.steady = n == 1,
                 _ => {}
             }
         }
