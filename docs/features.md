@@ -196,7 +196,12 @@ A folder in the Applications menu.
   and the Solon stick, which comes with ten public-domain classics from Standard Ebooks:
   Pride and Prejudice, The Secret Garden, The Adventures of Sherlock Holmes, Little Women, A
   Christmas Carol, Anne of Green Gables, The Wonderful Wizard of Oz, Treasure Island, The Wind
-  in the Willows and The Adventures of Tom Sawyer (see `tools/get-demo-books.sh`).
+  in the Willows and The Adventures of Tom Sawyer (see `tools/get-demo-books.sh`). Books in
+  folders inside Books are found too: `tools/get-demo-books.sh --kids` fetches fifteen
+  children's classics for a "Children's books" folder (Alice in Wonderland and Through the
+  Looking-Glass with Tenniel's pictures, Peter and Wendy, Winnie-the-Pooh, Beatrix Potter's
+  tales, The Jungle Book, Just So Stories, Black Beauty, The Railway Children, Five Children
+  and It, A Little Princess, Doctor Dolittle, Pinocchio, Heidi, Ozma of Oz).
 - A shelf of covers with titles and authors, and a bar under each book showing how far
   through it you are.
 - Reading a page at a time in Noto Serif, in a column about 70 letters wide: click the right
@@ -225,7 +230,9 @@ A folder in the Applications menu.
   the article from what's on screen, scrolling along. Checked with
   all of English Wikipedia's 6.9 million articles in 14 GB (the "all mini" file: each
   article's introduction) and the 50,000 best-known articles with pictures in 7 GB; on an
-  exFAT drive Solon reads only the part of the file it needs, however far in.
+  exFAT drive Solon reads only the part of the file it needs, however far in. For children:
+  Vikidia (an encyclopedia written for 8 to 13 year olds, 74 MB) and the Simple English
+  Wikipedia (short sentences, everyday words, with pictures: 2.9 GB) open the same way.
 
 ## CDs and DVDs
 
@@ -297,7 +304,8 @@ click.
   Date & time.
 - **Paint**: a drawing program like MS Paint with a clean Mac-style look: pencil, brush, spray,
   eraser, fill, colour picker, text, lines, rectangles, rounded rectangles and ellipses
-  (outline, filled or both), select and move, copy/cut/paste, crop, rotate, flip, resize, zoom,
+  (outline, filled or both), stamps (a star, a heart, a flower, a sun, a smiley and a paw
+  print, in any colour and six sizes; drag for a trail of them), select and move, copy/cut/paste, crop, rotate, flip, resize, zoom,
   undo/redo; opens every photo type above, saves PNG and JPEG, and prints.
 - **Calculator**: big buttons, x and / before + and -, percent, square root, squares, 1/x, a
   history of sums, and the keyboard.
