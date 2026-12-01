@@ -125,7 +125,8 @@ impl App {
             App::Books => (640, 480),
             App::Encyclopedia => (720, 480),
             App::Guide => (720, 560),
-            App::PhotoFrame | App::Backup | App::Printers | App::Import | App::Disks | App::Files => (640, 440),
+            App::Printers => (860, 600),
+            App::PhotoFrame | App::Backup | App::Import | App::Disks | App::Files => (640, 440),
             _ => (600, 400),
         }
     }
@@ -461,10 +462,10 @@ pub struct Desktop {
     reminders: Vec<crate::calendar::Due>,
     reminded: Vec<String>,
     snoozed: Vec<(i64, crate::calendar::Due)>,
-    /// The pretend scanner (boot option "testscanner"), and a scan under way (on which
-    /// device, and its name for the notices).
+    /// The pretend scanner (boot option "testscanner"), and the scan under way or the last
+    /// one (its pages, preview and where it went).
     test_scanner: Option<crate::scan::TestScanner>,
-    scan_job: Option<(PrinterId, crate::scan::Job, String)>,
+    scan: Option<ScanSession>,
     drive_ids: Vec<u32>,
     storage: Storage,
     /// Cached storage status for the Import window (disk scans are slow-ish).
@@ -687,7 +688,7 @@ impl Desktop {
             reminded: Vec::new(),
             snoozed: Vec::new(),
             test_scanner: None,
-            scan_job: None,
+            scan: None,
             storage,
             storage_view: StorageView { library: None, options: Vec::new(), job: None },
             job: None,
@@ -2684,20 +2685,48 @@ impl Desktop {
                 color: p.color(),
                 papers: p.papers(),
                 status: p.info.as_ref().filter(|_| p.ipp).map(|i| crate::printers::status_text(i.state, &i.state_reasons)),
-                scanner: p.scanner.as_ref().map(|s| s.describe()),
-                scanning: matches!(&self.scan_job, Some((PrinterId::Usb(id), _, _)) if *id == p.id),
+                scanner: p.scanner.clone(),
+                markers: p.info.as_ref().filter(|_| p.ipp).map(|i| i.markers()).unwrap_or_default(),
             })
             .collect();
         if let Some(t) = &self.test_printer {
-            v.push(crate::printers::PrinterView { id: t.id, name: t.name.clone(), make: String::new(), lang: Some(t.lang), problem: None, color: t.color, papers: t.papers.clone(), status: None, scanner: None, scanning: false });
+            // The pretend printer pretends to have ink too (driverless kinds), to show it.
+            let markers = if matches!(t.lang, print::Lang::Pwg | print::Lang::Urf) {
+                Vec::from([(String::from("Black"), Some(70), 0x000000), (String::from("Cyan"), Some(45), 0x00B4E6), (String::from("Magenta"), Some(30), 0xE0008C), (String::from("Yellow"), Some(8), 0xF5DC00)])
+            } else {
+                Vec::new()
+            };
+            // With "testscanner" too, it's one printer-scanner (the Print and Scan tabs).
+            let scanner = self.test_scanner.as_ref().and_then(|_| crate::scan::parse_caps(crate::scan::TEST_CAPS));
+            v.push(crate::printers::PrinterView { id: t.id, name: t.name.clone(), make: String::new(), lang: Some(t.lang), problem: None, color: t.color, papers: t.papers.clone(), status: None, scanner, markers });
         }
-        if self.test_scanner.is_some() {
-            let caps = crate::scan::parse_caps(crate::scan::TEST_CAPS).unwrap_or_default();
-            let scanning = matches!(&self.scan_job, Some((PrinterId::TestScanner, _, _)));
-            v.push(crate::printers::PrinterView { id: PrinterId::TestScanner, name: String::from("Test scanner"), make: String::new(), lang: None, problem: None, color: true, papers: Vec::new(), status: None, scanner: Some(caps.describe()), scanning });
+        if self.test_scanner.is_some() && self.test_printer.is_none() {
+            let caps = crate::scan::parse_caps(crate::scan::TEST_CAPS);
+            v.push(crate::printers::PrinterView { id: PrinterId::TestScanner, name: String::from("Test scanner"), make: String::new(), lang: None, problem: None, color: true, papers: Vec::new(), status: None, scanner: caps, markers: Vec::new() });
         }
         v
     }
+
+    /// The scan under way (or the last one), for the Printers app.
+    fn scan_view(&self) -> Option<crate::printers::ScanView<'_>> {
+        scan_view_of(&self.scan)
+    }
+}
+
+fn scan_view_of(scan: &Option<ScanSession>) -> Option<crate::printers::ScanView<'_>> {
+    {
+        scan.as_ref().map(|s| crate::printers::ScanView {
+            id: s.id,
+            busy: s.job.is_some(),
+            pages: if s.job.is_none() { s.pages.len() } else { 0 },
+            scanned: s.job.as_ref().map_or(0, |j| j.pages()),
+            preview: s.preview.as_ref(),
+            saved: s.saved.as_deref(),
+        })
+    }
+}
+
+impl Desktop {
 
     /// Boot option "testscanner": a pretend scanner in Printers.
     pub fn set_test_scanner(&mut self) {
@@ -2707,27 +2736,73 @@ impl Desktop {
     /// Run `f` on a scanner's connection.
     fn with_scanner<R>(&mut self, id: PrinterId, f: impl FnOnce(&mut dyn crate::scan::Http) -> R) -> Option<R> {
         match id {
-            PrinterId::TestScanner => self.test_scanner.as_mut().map(|t| f(t)),
+            PrinterId::TestScanner | PrinterId::Test => self.test_scanner.as_mut().map(|t| f(t)),
             PrinterId::Usb(n) => self.usb.with_scanner(n, f),
-            PrinterId::Test => None,
         }
     }
 
-    /// "Scan a photo": start a scan of what's on the glass.
-    fn start_scan(&mut self, id: PrinterId, now: u64) -> bool {
-        let Some(view) = self.printer_views().into_iter().find(|p| p.id == id) else { return false };
-        let caps = match id {
+    fn scanner_caps(&self, id: PrinterId) -> Option<crate::scan::Caps> {
+        match id {
             PrinterId::TestScanner => crate::scan::parse_caps(crate::scan::TEST_CAPS),
             PrinterId::Usb(n) => self.usb.printers.iter().find(|p| p.id == n).and_then(|p| p.scanner.clone()),
-            PrinterId::Test => None,
+            PrinterId::Test => self.test_scanner.as_ref().and_then(|_| crate::scan::parse_caps(crate::scan::TEST_CAPS)),
+        }
+    }
+
+    /// The Scan tab's buttons.
+    fn scan_action(&mut self, a: crate::printers::PrintersAction, now: u64) -> bool {
+        use crate::printers::PrintersAction as A;
+        match a {
+            A::Scan(id, settings, to_pdf) => {
+                let Some(name) = self.printer_views().into_iter().find(|p| p.id == id).map(|p| p.name) else { return false };
+                let (w, h) = self.scanner_caps(id).map_or((2550, 3300), |c| crate::scan::region(&c, &settings));
+                let page = (w as f32 * 72.0 / 300.0, h as f32 * 72.0 / 300.0);
+                self.scan = Some(ScanSession { id, name, job: None, settings, to_pdf, page, pages: Vec::new(), preview: None, saved: None });
+                self.start_scan(now)
+            }
+            A::ScanMore => self.start_scan(now),
+            A::SaveDocument => {
+                self.save_scanned_document(now);
+                true
+            }
+            A::Discard => {
+                if let Some(s) = self.scan.as_mut() {
+                    kprintln!("scan: {} page(s) discarded", s.pages.len());
+                    s.pages.clear();
+                    s.preview = None;
+                    s.saved = None;
+                }
+                true
+            }
+            A::Cancel => {
+                let Some(mut s) = self.scan.take() else { return false };
+                if let Some(job) = s.job.take() {
+                    self.with_scanner(s.id, |h| job.cancel(h));
+                    kprintln!("scan: cancelled");
+                    self.toast = Some((String::from("Scan cancelled"), now + 4 * HZ));
+                }
+                // Pages already scanned for a document from the feeder can still be saved.
+                self.scan = Some(s);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Start (or continue, for the next page on the glass) the scan in `self.scan`.
+    fn start_scan(&mut self, now: u64) -> bool {
+        let Some(mut s) = self.scan.take() else { return false };
+        let Some(caps) = self.scanner_caps(s.id) else {
+            self.toast = Some((String::from("The scanner was disconnected."), now + 6 * HZ));
+            return true;
         };
-        let Some(caps) = caps else { return false };
         let ms = now * 1000 / HZ;
-        match self.with_scanner(id, |h| crate::scan::Job::start(h, &caps, ms)) {
+        let settings = s.settings;
+        match self.with_scanner(s.id, |h| crate::scan::Job::start(h, &caps, &settings, ms)) {
             Some(Ok(job)) => {
-                kprintln!("scan: started on {} at {} dpi", view.name, caps.photo_dpi());
-                self.toast = Some((format!("Scanning on {}...", view.name), now + 180 * HZ));
-                self.scan_job = Some((id, job, view.name));
+                kprintln!("scan: started on {}: {:?}, {}", s.name, settings, if s.to_pdf { "into a PDF in Documents" } else { "into Photos" });
+                s.job = Some(job);
+                s.saved = None;
             }
             Some(Err(e)) => {
                 kprintln!("scan: couldn't start: {}", e);
@@ -2735,46 +2810,119 @@ impl Desktop {
             }
             None => self.toast = Some((String::from("The scanner was disconnected."), now + 6 * HZ)),
         }
+        self.scan = Some(s);
         true
     }
 
-    /// Move a scan along; save the picture into Photos when it comes.
+    /// Move a scan along; keep each page as it comes.
     fn tick_scan(&mut self, now: u64) -> bool {
-        let Some((id, mut job, name)) = self.scan_job.take() else { return false };
+        let Some(mut s) = self.scan.take() else { return false };
+        let Some(mut job) = s.job.take() else {
+            self.scan = Some(s);
+            return false;
+        };
         let ms = now * 1000 / HZ;
-        let step = self.with_scanner(id, |h| job.step(h, ms)).unwrap_or(crate::scan::Step::Failed("The scanner was disconnected."));
-        match step {
+        let step = self.with_scanner(s.id, |h| job.step(h, ms)).unwrap_or(crate::scan::Step::Failed("The scanner was disconnected."));
+        let redraw = match step {
             crate::scan::Step::Working => {
-                self.scan_job = Some((id, job, name));
+                s.job = Some(job);
                 false
+            }
+            crate::scan::Step::Page(data) => {
+                kprintln!("scan: page {} from {}, {} bytes", job.pages(), s.name, data.len());
+                if !s.settings.pdf {
+                    s.preview = crate::image::decode(&data).ok().map(|img| img.shrink_to_fit(360, 480));
+                }
+                if s.to_pdf && !s.settings.pdf {
+                    s.pages.push(data);
+                } else {
+                    // A picture for Photos, or a PDF the scanner made itself: kept straight away.
+                    let ext = if s.settings.pdf { "pdf" } else { "jpg" };
+                    s.saved = self.save_scan(&data, ext, s.settings.pdf, now);
+                }
+                s.job = Some(job);
+                true
+            }
+            crate::scan::Step::Done => {
+                let pages = job.pages();
+                kprintln!("scan: finished, {} page(s)", pages);
+                if s.to_pdf && !s.settings.pdf && s.settings.source != crate::scan::Source::Glass {
+                    // The whole stack from the feeder: one document.
+                    self.scan = Some(s);
+                    self.save_scanned_document(now);
+                    return true;
+                }
+                if s.to_pdf && !s.settings.pdf {
+                    let n = s.pages.len();
+                    self.toast = Some((format!("Page {} scanned. Scan the next page, or save the document.", n), now + 6 * HZ));
+                } else if pages > 1 {
+                    self.toast = Some((format!("{} pages scanned", pages), now + 6 * HZ));
+                }
+                true
             }
             crate::scan::Step::Failed(e) => {
                 kprintln!("scan: failed: {}", e);
                 self.toast = Some((String::from(e), now + 8 * HZ));
                 true
             }
-            crate::scan::Step::Done(jpeg) => {
-                let (hh, mm, ss) = crate::rtc::time();
-                let file = format!("Scan {:02}.{:02}.{:02}.jpg", hh, mm, ss);
-                let saved = self.storage.import_folder(&mut self.usb, "Scans").and_then(|dir| {
-                    let folder = dir.name.clone();
-                    self.storage.create_in(&mut self.usb, &dir, &file, &jpeg).map(|_| folder)
-                });
-                match saved {
-                    Ok(folder) => {
-                        kprintln!("scan: {} bytes from {} saved as \"{}/{}\"", jpeg.len(), name, folder, file);
-                        self.toast = Some((format!("Scan saved in Photos, in \"{}\"", folder), now + 8 * HZ));
-                        self.show_library();
-                    }
-                    Err(e) => {
-                        kprintln!("scan: couldn't save: {:?}", e);
-                        let why = if self.storage.library.is_none() { "Set up Solon storage (in Disks) to keep scans." } else { "Couldn't save the scan." };
-                        self.toast = Some((String::from(why), now + 8 * HZ));
-                    }
+        };
+        self.scan = Some(s);
+        redraw
+    }
+
+    /// Keep one scanned file: a picture in Photos ("<date> Scans"), or a PDF in Documents.
+    /// Returns where it went, for the Printers app.
+    fn save_scan(&mut self, data: &[u8], ext: &str, document: bool, now: u64) -> Option<String> {
+        let (y, mo, d) = crate::rtc::date();
+        let (hh, mm, ss) = crate::rtc::time();
+        let name = if document { format!("Scan {:04}-{:02}-{:02} {:02}.{:02}.{}", y, mo, d, hh, mm, ext) } else { format!("Scan {:02}.{:02}.{:02}.{}", hh, mm, ss, ext) };
+        let dir = if document { self.storage.documents_dir(&mut self.usb) } else { self.storage.import_folder(&mut self.usb, "Scans") };
+        let saved = dir.and_then(|dir| {
+            let folder = dir.name.clone();
+            self.storage.save_file(&mut self.usb, &dir, None, &name, data).map(|f| (folder, f.name))
+        });
+        match saved {
+            Ok((folder, file)) => {
+                kprintln!("scan: {} bytes saved as \"{}/{}\"", data.len(), folder, file);
+                let place = if document { format!("Saved in Documents as \u{201c}{}\u{201d}", file) } else { format!("Saved in Photos, in \u{201c}{}\u{201d}", folder) };
+                self.toast = Some((place.clone(), now + 8 * HZ));
+                if document {
+                    self.refresh_storage_view();
+                } else {
+                    self.show_library();
                 }
-                true
+                Some(place)
+            }
+            Err(e) => {
+                kprintln!("scan: couldn't save: {:?}", e);
+                let why = if self.storage.library.is_none() { "Set up Solon storage (in Disks) to keep scans." } else { "Couldn't save the scan." };
+                self.toast = Some((String::from(why), now + 8 * HZ));
+                None
             }
         }
+    }
+
+    /// The pages scanned for a document, as one PDF in Documents (each page its scanned size).
+    fn save_scanned_document(&mut self, now: u64) {
+        let Some(mut s) = self.scan.take() else { return };
+        if s.pages.is_empty() {
+            self.scan = Some(s);
+            return;
+        }
+        let (w, h) = s.page;
+        let mut pdf = crate::pdf::write::DocPdf::new((w + 0.5) as i32, (h + 0.5) as i32);
+        for page in &s.pages {
+            pdf.begin_page();
+            pdf.picture(page, 0.0, 0.0, w, h);
+            pdf.end_page();
+        }
+        let data = pdf.finish();
+        kprintln!("scan: document of {} page(s), {} bytes", s.pages.len(), data.len());
+        s.saved = self.save_scan(&data, "pdf", true, now);
+        if s.saved.is_some() {
+            s.pages.clear();
+        }
+        self.scan = Some(s);
     }
 
     fn print_test_page(&mut self, id: PrinterId, now: u64) -> bool {
@@ -3886,7 +4034,8 @@ impl Desktop {
                 App::Calculator => self.calculator.draw(c, body),
                 App::Printers => {
                     let v = self.printer_views();
-                    self.printers_app.draw(c, body, &v)
+                    let s = self.scan_view();
+                    self.printers_app.draw(c, body, &v, s.as_ref())
                 }
                 App::Calendar => {
                     self.calendar.set_today(self.date);
@@ -4126,11 +4275,13 @@ impl Desktop {
             }
             App::Printers => {
                 let v = self.printer_views();
-                match self.printers_app.on_press(x, y, body, &v) {
+                let s = scan_view_of(&self.scan);
+                let a = self.printers_app.on_press(x, y, body, &v, s.as_ref());
+                match a {
                     crate::printers::PrintersAction::None => {}
                     crate::printers::PrintersAction::Redraw => redraw = true,
                     crate::printers::PrintersAction::TestPage(id) => redraw |= self.print_test_page(id, now),
-                    crate::printers::PrintersAction::Scan(id) => redraw |= self.start_scan(id, now),
+                    a => redraw |= self.scan_action(a, now),
                 }
             }
             App::Calculator => {
@@ -5347,17 +5498,59 @@ fn draw_battery(c: &mut Canvas, r: Rect, p: &crate::battery::Power) {
 }
 
 /// The pretend scanner's "photo": a sunset over the sea with a caption, as a JPEG.
-fn test_scan_picture() -> Vec<u8> {
-    let (w, h) = (900usize, 600usize);
+/// A scan under way, or the last one: on which device, with what choices, the pages of a
+/// document still to be saved, the last page small, and where it went.
+struct ScanSession {
+    id: PrinterId,
+    name: String,
+    job: Option<crate::scan::Job>,
+    settings: crate::scan::Settings,
+    /// The pages become one PDF in Documents, pages of this size (in points).
+    to_pdf: bool,
+    page: (f32, f32),
+    pages: Vec<Vec<u8>>,
+    preview: Option<crate::image::Image>,
+    saved: Option<String>,
+}
+
+fn test_scan_picture(r: &crate::scan::TestRequest) -> Vec<u8> {
+    // At a tenth of the asked resolution: big enough to look at, quick to make.
+    let w = (r.w as usize * r.dpi.max(30) as usize / 300 / 10).clamp(200, 1200);
+    let h = (r.h as usize * r.dpi.max(30) as usize / 300 / 10).clamp(200, 1600);
     let mut c = Canvas::new(w, h);
-    for y in 0..h {
-        let t = y as u32 * 255 / h as u32;
-        let col = if y < h * 3 / 5 { rgb(250 - (t / 3) as u8, 170 - (t / 3) as u8, 90 + (t / 4) as u8) } else { rgb(30, 70 + (t / 8) as u8, 120 + (t / 6) as u8) };
-        c.fill_rect(0, y as i32, w as i32, 1, col);
+    let document = r.feeder || matches!((r.w, r.h), (2550, 3300) | (2480, 3508));
+    if document {
+        // A letter: a heading, lines of "text", the page number.
+        c.px.fill(rgb(252, 252, 250));
+        c.text(w as i32 / 12, h as i32 / 14, &format!("Test document, page {}", r.page), Size::Small, true, rgb(30, 30, 30));
+        let mut y = h as i32 / 6;
+        let mut k = 0;
+        while y < h as i32 * 9 / 10 {
+            let len = (w as i32 * 5 / 6) - ((k * 37) % 5) * w as i32 / 14;
+            c.fill_rect(w as i32 / 12, y, len, 3, rgb(90, 90, 90));
+            y += 14;
+            k += 1;
+        }
+        if r.color {
+            c.circle(w as i32 * 5 / 6, h as i32 / 12, 18, rgb(200, 40, 40));
+        }
+    } else {
+        for y in 0..h {
+            let t = y as u32 * 255 / h as u32;
+            let col = if y < h * 3 / 5 { rgb(250 - (t / 3) as u8, 170 - (t / 3) as u8, 90 + (t / 4) as u8) } else { rgb(30, 70 + (t / 8) as u8, 120 + (t / 6) as u8) };
+            c.fill_rect(0, y as i32, w as i32, 1, col);
+        }
+        c.circle(w as i32 / 2, h as i32 * 11 / 20, (w.min(h) / 8) as i32, rgb(255, 220, 120));
+        c.fill_rect(0, (h * 3 / 5) as i32, w as i32, (h * 2 / 5) as i32, rgb(30, 80, 130));
+        c.text(20, h as i32 - 40, "Scanned by Solon's test scanner", Size::Small, true, rgb(255, 255, 255));
     }
-    c.circle(450, 330, 70, rgb(255, 220, 120));
-    c.fill_rect(0, (h * 3 / 5) as i32, w as i32, (h * 2 / 5) as i32, rgb(30, 80, 130));
-    c.text(40, 530, "Scanned by Solon's test scanner", Size::Medium, true, rgb(255, 255, 255));
+    if !r.color {
+        for p in c.px.iter_mut() {
+            let (rr, gg, bb) = ((*p >> 16) & 255, (*p >> 8) & 255, *p & 255);
+            let v = (rr * 30 + gg * 59 + bb * 11) / 100;
+            *p = v << 16 | v << 8 | v;
+        }
+    }
     let mut img = crate::image::Image { w, h, px: c.px, opaque: true };
     crate::edit::encode_jpeg(&mut img, 90).unwrap_or_default()
 }

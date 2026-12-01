@@ -1,6 +1,12 @@
 //! The Printers app: which printers are plugged in, how Solon talks to each one, whether it
 //! prints in colour and on what paper, its status, and a test page. Printers Solon can't use
-//! say why, in plain words. Printer-scanners also scan photos into Photos from here.
+//! say why, in plain words.
+//!
+//! Printer-scanners have a Scan tab beside Print, with every choice in view as a row of
+//! buttons: a photo or a document, the glass or the document feeder (one side or both), colour
+//! or black and white, the quality, the size, and where it goes (Photos as pictures, or
+//! Documents as one PDF). Documents from the glass take a page at a time ("Scan next page",
+//! then "Save document"); the last page scanned shows under the list of printers.
 
 use alloc::format;
 use alloc::string::String;
@@ -8,12 +14,14 @@ use alloc::vec::Vec;
 
 use crate::gfx::{rgb, text_width, Canvas, Rect, Size};
 use crate::print::{Lang, Paper, PrinterId};
+use crate::scan::{Area, Caps, Settings, Source};
 
 const INK: u32 = rgb(28, 32, 40);
 const DIM: u32 = rgb(106, 112, 124);
 const ACCENT: u32 = rgb(142, 68, 173);
 const GOOD: u32 = rgb(30, 140, 70);
 const BAD: u32 = rgb(200, 60, 50);
+const CHIP: u32 = rgb(236, 238, 243);
 
 /// What the app shows about one printer.
 pub struct PrinterView {
@@ -26,21 +34,75 @@ pub struct PrinterView {
     pub papers: Vec<Paper>,
     /// From the printer itself (driverless printers): "Ready", "Out of paper", ...
     pub status: Option<String>,
-    /// Its scanner, described ("Colour, up to 1200 dpi, glass"), if it has one.
-    pub scanner: Option<String>,
-    /// A scan is under way on it.
-    pub scanning: bool,
+    /// Its scanner, if it has one.
+    pub scanner: Option<Caps>,
+    /// Ink or toner (driverless printers): name, percent full (None: it can't tell), colour.
+    pub markers: Vec<(String, Option<u8>, u32)>,
+}
+
+/// The scan under way or just finished, for the app to show.
+pub struct ScanView<'a> {
+    pub id: PrinterId,
+    /// The scanner is working.
+    pub busy: bool,
+    /// Pages of a document waiting to be saved (scanned from the glass, a page at a time).
+    pub pages: usize,
+    /// Pages scanned in the scan under way.
+    pub scanned: u32,
+    /// The last page scanned, small.
+    pub preview: Option<&'a crate::image::Image>,
+    /// Where the last scan went ("Photos, “2026-12-01 Scans”").
+    pub saved: Option<&'a str>,
 }
 
 pub enum PrintersAction {
     None,
     Redraw,
     TestPage(PrinterId),
-    Scan(PrinterId),
+    /// Start a scan; `to_pdf`: the pages become one PDF in Documents.
+    Scan(PrinterId, Settings, bool),
+    /// The next page of the document on the glass.
+    ScanMore,
+    SaveDocument,
+    Discard,
+    Cancel,
+}
+
+/// A photo or a document: picks sensible choices for the rest.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Photo,
+    Document,
+}
+
+/// The choices on the Scan tab.
+#[derive(Clone, Copy)]
+struct Choice {
+    kind: Kind,
+    source: Source,
+    color: bool,
+    /// Into `scan::qualities` for the source.
+    quality: usize,
+    area: Area,
+    pdf: bool,
+}
+
+/// Something that can be clicked on the Scan tab.
+#[derive(Clone, Copy, PartialEq)]
+enum Hit {
+    Kind(Kind),
+    Source(Source),
+    Color(bool),
+    Quality(usize),
+    Area(Area),
+    Pdf(bool),
 }
 
 pub struct PrintersApp {
     selected: usize,
+    /// The Scan tab is showing (printer-scanners).
+    scan_tab: bool,
+    choice: Option<Choice>,
 }
 
 /// Printer status words from IPP printer-state-reasons.
@@ -81,27 +143,182 @@ fn printer_icon(c: &mut Canvas, x: i32, y: i32, ok: bool) {
     c.fill_rect(x + 14, y + 29, 16, 9, rgb(255, 255, 255));
 }
 
+fn source_label(s: Source) -> &'static str {
+    match s {
+        Source::Glass => "Glass",
+        Source::Feeder => "Document feeder",
+        Source::BothSides => "Feeder, both sides",
+    }
+}
+
+/// The choices for a photo or a document on this scanner.
+fn preset(caps: &Caps, kind: Kind) -> Choice {
+    let sources = caps.sources();
+    let source = match kind {
+        Kind::Photo => sources.first().copied().unwrap_or(Source::Glass),
+        Kind::Document => if sources.contains(&Source::Feeder) { Source::Feeder } else { sources.first().copied().unwrap_or(Source::Glass) },
+    };
+    let src = caps.source(source);
+    let qualities = crate::scan::qualities(&src.resolutions);
+    let quality = qualities.iter().position(|&(n, _)| n == "Good").unwrap_or(0);
+    let areas = caps.areas(source);
+    let area = match kind {
+        Kind::Photo => areas[0],
+        Kind::Document => *areas.iter().find(|a| matches!(a, Area::Letter | Area::A4)).unwrap_or(&areas[0]),
+    };
+    Choice { kind, source, color: kind == Kind::Photo && src.color, quality, area, pdf: kind == Kind::Document || !caps.jpeg }
+}
+
+impl Choice {
+    /// Keep the choices to what the scanner can do (after the source changed).
+    fn fit(&mut self, caps: &Caps) {
+        let src = caps.source(self.source);
+        self.color &= src.color;
+        if !src.gray {
+            self.color = true;
+        }
+        self.quality = self.quality.min(crate::scan::qualities(&src.resolutions).len() - 1);
+        let areas = caps.areas(self.source);
+        if !areas.contains(&self.area) {
+            self.area = areas[0];
+        }
+        if !caps.jpeg {
+            self.pdf = true;
+        }
+    }
+
+    fn settings(&self, caps: &Caps) -> Settings {
+        let src = caps.source(self.source);
+        let qualities = crate::scan::qualities(&src.resolutions);
+        let dpi = qualities[self.quality.min(qualities.len() - 1)].1;
+        Settings { source: self.source, color: self.color, dpi, area: self.area, pdf: !caps.jpeg }
+    }
+}
+
 impl PrintersApp {
     pub fn new() -> PrintersApp {
-        PrintersApp { selected: 0 }
+        PrintersApp { selected: 0, scan_tab: false, choice: None }
     }
 
     fn list_w(r: Rect) -> i32 {
-        (r.w * 2 / 5).clamp(280, 380)
+        if r.w < 760 { (r.w * 3 / 10).clamp(190, 330) } else { (r.w * 2 / 5).clamp(250, 330) }
     }
     fn card(r: Rect, i: usize) -> Rect {
         Rect::new(r.x + 16, r.y + 76 + i as i32 * 74, Self::list_w(r) - 32, 66)
-    }
-    fn scan_btn(r: Rect) -> Rect {
-        let t = Self::test_btn(r);
-        Rect::new(t.x, t.y - 56, t.w, t.h)
     }
     fn test_btn(r: Rect) -> Rect {
         let x = r.x + Self::list_w(r) + 24;
         Rect::new(x, r.y + r.h - 64, 220, 44)
     }
+    /// The Print and Scan tabs, beside the printer's name.
+    fn tabs(r: Rect) -> (Rect, Rect) {
+        let right = r.x + r.w - 24;
+        (Rect::new(right - 214, r.y + 68, 100, 38), Rect::new(right - 106, r.y + 68, 106, 38))
+    }
+    /// Where the details (or the scan choices) start.
+    fn content_y(r: Rect, _tabs: bool) -> i32 {
+        r.y + 124
+    }
+    /// The buttons along the bottom of the Scan tab: (main, second, third).
+    fn scan_buttons(r: Rect) -> (Rect, Rect, Rect) {
+        let x = r.x + Self::list_w(r) + 24;
+        let room = r.x + r.w - 16 - x;
+        let (w1, w2, w3, gap, h) = if room >= 482 {
+            (170, 196, 96, 10, 44)
+        } else if room >= 430 {
+            (150, 176, 88, 8, 40)
+        } else {
+            (140, 166, 84, 8, 40)
+        };
+        let y = r.y + r.h - h - 16;
+        (Rect::new(x, y, w1, h), Rect::new(x + w1 + gap, y, w2, h), Rect::new(x + w1 + w2 + 2 * gap, y, w3, h))
+    }
 
-    pub fn draw(&self, c: &mut Canvas, r: Rect, printers: &[PrinterView]) {
+    fn selected<'a>(&self, printers: &'a [PrinterView]) -> Option<&'a PrinterView> {
+        printers.get(self.selected.min(printers.len().saturating_sub(1)))
+    }
+
+    /// Whether the Scan tab's choices are what's showing for this printer.
+    fn shows_scan(&self, p: &PrinterView) -> bool {
+        p.scanner.is_some() && (self.scan_tab || p.lang.is_none())
+    }
+
+    fn choice(&self, caps: &Caps) -> Choice {
+        let mut c = self.choice.unwrap_or_else(|| preset(caps, Kind::Photo));
+        c.fit(caps);
+        c
+    }
+
+    /// The rows of choices: each row's label and its buttons.
+    /// The rows of choices, roomy if they fit above the buttons, otherwise packed closer with
+    /// shorter words (small windows, small screens).
+    fn scan_rows(&self, r: Rect, caps: &Caps, tabs: bool) -> Vec<(&'static str, i32, Vec<(Rect, Hit, String, bool)>)> {
+        let roomy = self.scan_rows_with(r, caps, tabs, false);
+        let bottom = roomy.iter().flat_map(|(_, _, items)| items.iter().map(|(b, _, _, _)| b.y + b.h)).max().unwrap_or(0);
+        if bottom + 30 <= Self::scan_buttons(r).0.y { roomy } else { self.scan_rows_with(r, caps, tabs, true) }
+    }
+
+    fn scan_rows_with(&self, r: Rect, caps: &Caps, tabs: bool, compact: bool) -> Vec<(&'static str, i32, Vec<(Rect, Hit, String, bool)>)> {
+        let ch = self.choice(caps);
+        let (label_w, pad, gap, chip_h, pitch, wrap) = if compact { (84, 18, 6, 30, 35, 33) } else { (92, 26, 8, 34, 42, 38) };
+        let x0 = r.x + Self::list_w(r) + 24 + label_w;
+        let right = r.x + r.w - 16;
+        let mut y = Self::content_y(r, tabs) - if compact { 6 } else { 0 };
+        let src = caps.source(ch.source);
+        let mut rows = Vec::new();
+        let mut row = |label: &'static str, items: Vec<(Hit, String, bool)>| {
+            let mut x = x0;
+            let mut v = Vec::new();
+            let top = y;
+            for (hit, text, on) in items {
+                let w = text_width(&text, Size::Small, true) + pad;
+                if x + w > right && x > x0 {
+                    // Too narrow: carry on below.
+                    x = x0;
+                    y += wrap;
+                }
+                v.push((Rect::new(x, y, w, chip_h), hit, text, on));
+                x += w + gap;
+            }
+            rows.push((label, top, v));
+            y += pitch;
+        };
+        let source_label = |s: Source| match (s, compact) {
+            (Source::Feeder, true) => "Feeder",
+            (Source::BothSides, true) => "Both sides",
+            _ => source_label(s),
+        };
+        row("Scan", [(Kind::Photo, "A photo"), (Kind::Document, "A document")].iter().map(|&(k, t)| (Hit::Kind(k), String::from(t), ch.kind == k)).collect());
+        let sources = caps.sources();
+        if sources.len() > 1 {
+            row("From", sources.iter().map(|&s| (Hit::Source(s), String::from(source_label(s)), ch.source == s)).collect());
+        }
+        let mut colours = Vec::new();
+        if src.color {
+            colours.push((Hit::Color(true), String::from("Colour"), ch.color));
+        }
+        if src.gray {
+            colours.push((Hit::Color(false), String::from("Black and white"), !ch.color));
+        }
+        row("Colour", colours);
+        let q = crate::scan::qualities(&src.resolutions);
+        row("Quality", q.iter().enumerate().map(|(i, &(n, _))| (Hit::Quality(i), String::from(n), ch.quality == i)).collect());
+        let area_label = |a: Area| match (a, compact) {
+            (Area::Whole, true) => "Whole",
+            (Area::Photo, true) => "4 x 6",
+            _ => a.label(),
+        };
+        row("Size", caps.areas(ch.source).iter().map(|&a| (Hit::Area(a), String::from(area_label(a)), ch.area == a)).collect());
+        let mut saves = Vec::new();
+        if caps.jpeg {
+            saves.push((Hit::Pdf(false), String::from(if compact { "Photos" } else { "Photos (pictures)" }), !ch.pdf));
+        }
+        saves.push((Hit::Pdf(true), String::from(if compact { "Documents (PDF)" } else { "Documents (PDF)" }), ch.pdf));
+        row("Save to", saves);
+        rows
+    }
+
+    pub fn draw(&self, c: &mut Canvas, r: Rect, printers: &[PrinterView], scan: Option<&ScanView>) {
         c.fill_rect(r.x, r.y, r.w, r.h, rgb(250, 250, 252));
         c.text(r.x + 22, r.y + 20, "Printers", Size::Large, true, INK);
         if printers.is_empty() {
@@ -110,33 +327,61 @@ impl PrintersApp {
         }
         let lw = Self::list_w(r);
         c.fill_rect(r.x + lw, r.y + 64, 1, r.h - 64, rgb(224, 228, 234));
+        let mut list_end = r.y + 76;
         for (i, p) in printers.iter().enumerate() {
             let b = Self::card(r, i);
             if b.y + b.h > r.y + r.h {
                 break;
             }
+            list_end = b.y + b.h;
             let sel = i == self.selected.min(printers.len() - 1);
             c.round_rect(b.x, b.y, b.w, b.h, 12, if sel { rgb(236, 226, 244) } else { rgb(255, 255, 255) });
-            printer_icon(c, b.x + 12, b.y + 11, p.lang.is_some());
+            printer_icon(c, b.x + 12, b.y + 11, p.lang.is_some() || p.scanner.is_some());
             let name = crate::photos::ellipsize(&p.name, b.w - 80, Size::Small, true);
             c.text(b.x + 68, b.y + 12, &name, Size::Small, true, INK);
+            let busy = scan.is_some_and(|s| s.id == p.id && s.busy);
             let (st, col) = match (p.lang, &p.status) {
-                _ if p.scanning => (String::from("Scanning..."), rgb(200, 120, 20)),
+                _ if busy => (String::from("Scanning..."), rgb(200, 120, 20)),
                 (None, _) if p.scanner.is_some() => (String::from("Ready to scan"), GOOD),
                 (None, _) => (String::from("Can't be used"), BAD),
                 (Some(_), Some(s)) => (s.clone(), if s == "Ready" { GOOD } else { rgb(200, 120, 20) }),
+                (Some(_), None) if p.scanner.is_some() => (String::from("Ready to print and scan"), GOOD),
                 (Some(_), None) => (String::from("Ready"), GOOD),
             };
             c.circle(b.x + 74, b.y + 44, 4, col);
-            c.text(b.x + 84, b.y + 35, &st, Size::Small, false, DIM);
+            c.text(b.x + 84, b.y + 35, &crate::photos::ellipsize(&st, b.w - 96, Size::Small, false), Size::Small, false, DIM);
+        }
+        let Some(p) = self.selected(printers) else { return };
+        let scan = scan.filter(|s| s.id == p.id);
+        // The last page scanned, under the list.
+        if let Some(s) = scan {
+            self.draw_preview(c, r, list_end + 20, s);
         }
         // Details.
-        let p = &printers[self.selected.min(printers.len() - 1)];
         let x = r.x + lw + 24;
         let w = r.x + r.w - x - 24;
-        c.text(x, r.y + 80, &crate::photos::ellipsize(&p.name, w, Size::Medium, true), Size::Medium, true, INK);
-        let mut y = r.y + 124;
+        let tabs = p.lang.is_some() && p.scanner.is_some();
+        c.text(x, r.y + 76, &crate::photos::ellipsize(&p.name, if tabs { w - 226 } else { w }, Size::Medium, true), Size::Medium, true, INK);
+        if tabs {
+            let (tp, ts) = Self::tabs(r);
+            for (b, label, on) in [(tp, "Print", !self.scan_tab), (ts, "Scan", self.scan_tab)] {
+                c.round_rect(b.x, b.y, b.w, b.h, 10, if on { ACCENT } else { CHIP });
+                c.text_centered(b.x + b.w / 2, b.y + 9, label, Size::Small, true, if on { rgb(255, 255, 255) } else { INK });
+            }
+        }
+        if self.shows_scan(p) {
+            self.draw_scan(c, r, p, scan, tabs);
+            return;
+        }
+        let mut y = Self::content_y(r, tabs);
+        // Details stop above the test page button (small windows show fewer).
+        let limit = Self::test_btn(r).y - 8;
         let row = |c: &mut Canvas, y: &mut i32, label: &str, value: &str| {
+            let n = crate::docshell::wrap_lines(value, w - 150, 3).len().max(1) as i32;
+            if *y + 22 * n > limit {
+                *y = limit;
+                return;
+            }
             c.text(x, *y, label, Size::Small, true, DIM);
             for (k, l) in crate::docshell::wrap_lines(value, w - 150, 3).iter().enumerate() {
                 c.text(x + 150, *y + k as i32 * 22, l, Size::Small, false, INK);
@@ -153,13 +398,9 @@ impl PrintersApp {
         };
         row(c, &mut y, "Connected", connected);
         if let Some(s) = &p.scanner {
-            row(c, &mut y, "Scanner", s);
-            let b = Self::scan_btn(r);
-            crate::docshell::button(c, b, if p.scanning { "Scanning..." } else { "Scan a photo" }, !p.scanning, ACCENT);
-            c.text(b.x + 236, b.y + 13, "Put the photo face down on the glass first.", Size::Small, false, DIM);
+            row(c, &mut y, "Scanner", &format!("{} (see Scan)", s.describe()));
         }
         match p.lang {
-            None if p.scanner.is_some() => {}
             Some(l) => {
                 row(c, &mut y, "Solon prints with", l.describe());
                 row(c, &mut y, "Colour", if p.color { "Yes" } else { "Black and white" });
@@ -168,8 +409,13 @@ impl PrintersApp {
                 if let Some(s) = &p.status {
                     row(c, &mut y, "Status", s);
                 }
+                if !p.markers.is_empty() && y + 26 <= limit {
+                    self.draw_markers(c, x, y, w, &p.markers[..p.markers.len().min(((limit - y) / 26) as usize)]);
+                }
                 crate::docshell::button(c, Self::test_btn(r), "Print a test page", true, ACCENT);
-                c.text(x + 236, Self::test_btn(r).y + 13, "Prints a page of colours and words to check it works.", Size::Small, false, DIM);
+                for (k, l) in crate::docshell::wrap_lines("Prints a page of colours and words to check it works.", w - 236, 2).iter().enumerate() {
+                    c.text(x + 236, Self::test_btn(r).y + 2 + k as i32 * 20, l, Size::Small, false, DIM);
+                }
             }
             None => {
                 let msg = p.problem.unwrap_or("Solon can't use this printer.");
@@ -187,6 +433,129 @@ impl PrintersApp {
         }
     }
 
+    /// Ink and toner: a bar for each cartridge, in its colour.
+    fn draw_markers(&self, c: &mut Canvas, x: i32, mut y: i32, w: i32, markers: &[(String, Option<u8>, u32)]) {
+        c.text(x, y, "Ink and toner", Size::Small, true, DIM);
+        let bar_x = x + 150 + 110;
+        let bar_w = (w - 150 - 110 - 60).clamp(60, 200);
+        for (name, level, color) in markers.iter().take(8) {
+            c.text(x + 150, y, &crate::photos::ellipsize(name, 104, Size::Small, false), Size::Small, false, INK);
+            c.round_rect(bar_x, y + 4, bar_w, 14, 7, rgb(228, 231, 236));
+            match level {
+                Some(l) => {
+                    let fill = (bar_w * *l as i32 / 100).max(if *l > 0 { 14 } else { 0 });
+                    if fill > 0 {
+                        c.round_rect(bar_x, y + 4, fill, 14, 7, *color);
+                    }
+                    let low = *l <= 15;
+                    c.text(bar_x + bar_w + 10, y, &format!("{}%", l), Size::Small, low, if low { BAD } else { DIM });
+                }
+                None => {
+                    c.text(bar_x + bar_w + 10, y, "?", Size::Small, false, DIM);
+                }
+            }
+            y += 26;
+        }
+    }
+
+    /// The last page scanned (and where it went), in the left column.
+    fn draw_preview(&self, c: &mut Canvas, r: Rect, y: i32, s: &ScanView) {
+        let x = r.x + 16;
+        let w = Self::list_w(r) - 32;
+        let room = r.y + r.h - 16 - y;
+        if room < 120 {
+            return;
+        }
+        let Some(img) = s.preview else {
+            if let Some(saved) = s.saved {
+                for (k, l) in crate::docshell::wrap_lines(saved, w, 3).iter().enumerate() {
+                    c.text(x, y + k as i32 * 20, l, Size::Small, false, DIM);
+                }
+            }
+            return;
+        };
+        c.text(x, y, if s.pages > 0 { "Document so far" } else { "Last scan" }, Size::Small, true, DIM);
+        let note_h = if s.saved.is_some() || s.pages > 0 { 46 } else { 0 };
+        let box_h = room - 30 - note_h;
+        let (tw, th) = crate::image::fit(img.w, img.h, w as usize, box_h.max(20) as usize);
+        let small = img.shrink_to_fit(tw, th);
+        let ix = x + (w - small.w as i32) / 2;
+        let iy = y + 28;
+        c.round_rect(ix - 4, iy - 4, small.w as i32 + 8, small.h as i32 + 8, 6, rgb(226, 230, 236));
+        c.draw_image(&small, ix, iy);
+        let ny = iy + small.h as i32 + 12;
+        if s.pages > 0 {
+            let t = format!("{} page{} waiting to be saved", s.pages, if s.pages == 1 { "" } else { "s" });
+            c.text(x, ny, &t, Size::Small, false, INK);
+        } else if let Some(saved) = s.saved {
+            for (k, l) in crate::docshell::wrap_lines(saved, w, 2).iter().enumerate() {
+                c.text(x, ny + k as i32 * 20, l, Size::Small, false, DIM);
+            }
+        }
+    }
+
+    fn draw_scan(&self, c: &mut Canvas, r: Rect, p: &PrinterView, scan: Option<&ScanView>, tabs: bool) {
+        let Some(caps) = &p.scanner else { return };
+        let ch = self.choice(caps);
+        let x = r.x + Self::list_w(r) + 24;
+        let w = r.x + r.w - x - 24;
+        let rows = self.scan_rows(r, caps, tabs);
+        let mut end = Self::content_y(r, tabs);
+        for (label, y, items) in &rows {
+            c.text(x, y + items.first().map_or(8, |b| b.0.h / 2 - 9), label, Size::Small, true, DIM);
+            for (b, _, text, on) in items {
+                c.round_rect(b.x, b.y, b.w, b.h, 9, if *on { ACCENT } else { CHIP });
+                c.text_centered(b.x + b.w / 2, b.y + b.h / 2 - 9, text, Size::Small, true, if *on { rgb(255, 255, 255) } else { INK });
+            }
+            // The chosen quality's resolution, beside its buttons.
+            if *label == "Quality" {
+                if let Some((b, _, _, _)) = items.last() {
+                    let s = ch.settings(caps);
+                    c.text(b.x + b.w + 10, b.y + b.h / 2 - 9, &format!("{} dpi", s.dpi), Size::Small, false, DIM);
+                }
+            }
+            end = items.iter().map(|(b, _, _, _)| b.y + b.h + 8).max().unwrap_or(y + 42);
+        }
+        // What to do with the paper.
+        let busy = scan.is_some_and(|s| s.busy);
+        let pages = scan.map_or(0, |s| s.pages);
+        let hint = if busy {
+            match scan.map_or(0, |s| s.scanned) {
+                0 => String::from("Scanning..."),
+                n => format!("Scanning... {} page{} so far.", n, if n == 1 { "" } else { "s" }),
+            }
+        } else if pages > 0 {
+            format!("Put page {} on the glass and scan it, or save the document.", pages + 1)
+        } else {
+            String::from(match (ch.source, ch.kind) {
+                (Source::Glass, Kind::Photo) => "Put the photo face down on the glass.",
+                (Source::Glass, Kind::Document) => "Put the first page face down on the glass.",
+                _ => "Put the pages face up in the document feeder.",
+            })
+        };
+        let (b1, b2, b3) = Self::scan_buttons(r);
+        // As much of the hint as fits between the choices and the buttons.
+        let room = ((b1.y - 6 - end) / 20).clamp(0, 2) as usize;
+        for (k, l) in crate::docshell::wrap_lines(&hint, w, 2).iter().take(room).enumerate() {
+            c.text(x, end + k as i32 * 20, l, Size::Small, false, if busy { rgb(200, 120, 20) } else { DIM });
+        }
+        if busy {
+            crate::docshell::button(c, b1, "Scanning...", false, ACCENT);
+            crate::docshell::button(c, b2, "Cancel", false, ACCENT);
+        } else if pages > 0 {
+            crate::docshell::button(c, b1, "Scan next page", true, ACCENT);
+            crate::docshell::button(c, b2, &format!("Save document ({})", pages), true, GOOD);
+            crate::docshell::button(c, b3, "Discard", false, ACCENT);
+        } else {
+            let label = match (ch.kind, ch.source) {
+                (Kind::Photo, _) => "Scan the photo",
+                (Kind::Document, Source::Glass) => "Scan first page",
+                _ => "Scan the pages",
+            };
+            crate::docshell::button(c, b1, label, true, ACCENT);
+        }
+    }
+
     fn draw_none(&self, c: &mut Canvas, r: Rect) {
         let x = r.x + 40;
         let mut y = r.y + 90;
@@ -197,12 +566,13 @@ impl PrintersApp {
             c.text(x, y + k as i32 * 30, s, Size::Small, false, INK);
         }
         y += 120;
-        c.text(x, y, "Printers that work with Solon", Size::Small, true, INK);
+        c.text(x, y, "Printers and scanners that work with Solon", Size::Small, true, INK);
         y += 30;
         let kinds = [
             "Driverless printers: \"AirPrint\", \"Mopria\" or \"IPP Everywhere\" (most printers made since 2016, from HP, Canon, Epson, Brother and others).",
             "HP and other printers that speak PCL (most LaserJets and many DeskJets and OfficeJets).",
             "Laser printers with PCL 6 or PostScript: Brother, Kyocera, Lexmark, Ricoh, Xerox, Samsung, Konica Minolta, Canon imageCLASS.",
+            "Printer-scanners that scan driverless (\"AirScan\", \"Mopria Scan\" or eSCL): scanning shows up in the printer's Scan tab.",
         ];
         let w = r.w - 80;
         for k in kinds {
@@ -212,23 +582,71 @@ impl PrintersApp {
             }
             y += 8;
         }
-        let _ = text_width;
     }
 
-    pub fn on_press(&mut self, x: i32, y: i32, r: Rect, printers: &[PrinterView]) -> PrintersAction {
+    pub fn on_press(&mut self, x: i32, y: i32, r: Rect, printers: &[PrinterView], scan: Option<&ScanView>) -> PrintersAction {
         for i in 0..printers.len() {
             if Self::card(r, i).contains(x, y) {
+                if self.selected != i {
+                    self.choice = None;
+                }
                 self.selected = i;
                 return PrintersAction::Redraw;
             }
         }
-        if let Some(p) = printers.get(self.selected.min(printers.len().saturating_sub(1))) {
-            if p.lang.is_some() && Self::test_btn(r).contains(x, y) {
-                return PrintersAction::TestPage(p.id);
+        let Some(p) = self.selected(printers) else { return PrintersAction::None };
+        let tabs = p.lang.is_some() && p.scanner.is_some();
+        if tabs {
+            let (tp, ts) = Self::tabs(r);
+            if tp.contains(x, y) || ts.contains(x, y) {
+                self.scan_tab = ts.contains(x, y);
+                return PrintersAction::Redraw;
             }
-            if p.scanner.is_some() && !p.scanning && Self::scan_btn(r).contains(x, y) {
-                return PrintersAction::Scan(p.id);
+        }
+        if self.shows_scan(p) {
+            let Some(caps) = &p.scanner else { return PrintersAction::None };
+            let scan = scan.filter(|s| s.id == p.id);
+            let busy = scan.is_some_and(|s| s.busy);
+            let pages = scan.map_or(0, |s| s.pages);
+            let (b1, b2, b3) = Self::scan_buttons(r);
+            if busy {
+                return if b2.contains(x, y) { PrintersAction::Cancel } else { PrintersAction::None };
             }
+            if pages > 0 {
+                if b1.contains(x, y) {
+                    return PrintersAction::ScanMore;
+                }
+                if b2.contains(x, y) {
+                    return PrintersAction::SaveDocument;
+                }
+                if b3.contains(x, y) {
+                    return PrintersAction::Discard;
+                }
+            } else if b1.contains(x, y) {
+                let ch = self.choice(caps);
+                return PrintersAction::Scan(p.id, ch.settings(caps), ch.pdf);
+            }
+            // The choices stay put while a document is half scanned.
+            if pages > 0 {
+                return PrintersAction::None;
+            }
+            let hit = self.scan_rows(r, caps, tabs).into_iter().flat_map(|(_, _, items)| items).find(|(b, _, _, _)| b.contains(x, y)).map(|(_, h, _, _)| h);
+            let Some(hit) = hit else { return PrintersAction::None };
+            let mut ch = self.choice(caps);
+            match hit {
+                Hit::Kind(k) => ch = preset(caps, k),
+                Hit::Source(s) => ch.source = s,
+                Hit::Color(on) => ch.color = on,
+                Hit::Quality(i) => ch.quality = i,
+                Hit::Area(a) => ch.area = a,
+                Hit::Pdf(on) => ch.pdf = on,
+            }
+            ch.fit(caps);
+            self.choice = Some(ch);
+            return PrintersAction::Redraw;
+        }
+        if p.lang.is_some() && Self::test_btn(r).contains(x, y) {
+            return PrintersAction::TestPage(p.id);
         }
         PrintersAction::None
     }
@@ -237,14 +655,15 @@ impl PrintersApp {
         match sc {
             0x48 => {
                 self.selected = self.selected.saturating_sub(1);
+                self.choice = None;
                 Some(true)
             }
             0x50 => {
                 self.selected = (self.selected + 1).min(n.saturating_sub(1));
+                self.choice = None;
                 Some(true)
             }
             0x01 => None,
-            _ if sc & 0x80 != 0 => Some(false),
             _ => Some(false),
         }
     }

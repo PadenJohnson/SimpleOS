@@ -548,7 +548,19 @@ fn ipp_header(op: u16, id: u32) -> Vec<u8> {
 /// Get-Printer-Attributes request (asks for what we need to know).
 pub fn ipp_get_attributes() -> Vec<u8> {
     let mut v = ipp_header(0x000B, 1);
-    for (i, name) in ["printer-make-and-model", "document-format-supported", "media-supported", "print-color-mode-supported", "pwg-raster-document-resolution-supported", "printer-state", "printer-state-reasons", "urf-supported"]
+    for (i, name) in [
+        "printer-make-and-model",
+        "document-format-supported",
+        "media-supported",
+        "print-color-mode-supported",
+        "pwg-raster-document-resolution-supported",
+        "printer-state",
+        "printer-state-reasons",
+        "urf-supported",
+        "marker-names",
+        "marker-levels",
+        "marker-colors",
+    ]
         .iter()
         .enumerate()
     {
@@ -599,6 +611,27 @@ pub struct IppInfo {
     pub resolutions: Vec<u32>,
     pub state: u32,
     pub state_reasons: Vec<String>,
+    /// Ink or toner: each cartridge's name, how full it is (percent; negative: the printer
+    /// can't tell) and colour ("#00FFFF"), in the printer's order.
+    pub marker_names: Vec<String>,
+    pub marker_levels: Vec<i32>,
+    pub marker_colors: Vec<String>,
+}
+
+impl IppInfo {
+    /// Each cartridge: (name, percent full or None if unknown, colour as 0xRRGGBB).
+    pub fn markers(&self) -> Vec<(String, Option<u8>, u32)> {
+        self.marker_names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let level = self.marker_levels.get(i).copied().filter(|&l| l >= 0).map(|l| l.min(100) as u8);
+                // "#00FFFF", or "#000000#00FFFF" for a cartridge with two inks (the first).
+                let color = self.marker_colors.get(i).and_then(|c| u32::from_str_radix(c.trim_start_matches('#').get(..6)?, 16).ok()).unwrap_or(0x606060);
+                (n.clone(), level, color)
+            })
+            .collect()
+    }
 }
 
 /// Parse an IPP response: status code plus the attributes we care about.
@@ -644,6 +677,9 @@ pub fn ipp_parse(b: &[u8]) -> Option<IppInfo> {
             }
             "printer-state" if vl == 4 => info.state = u32::from_be_bytes([val[0], val[1], val[2], val[3]]),
             "printer-state-reasons" => info.state_reasons.push(text()),
+            "marker-names" => info.marker_names.push(text()),
+            "marker-colors" => info.marker_colors.push(text()),
+            "marker-levels" if vl == 4 => info.marker_levels.push(i32::from_be_bytes([val[0], val[1], val[2], val[3]])),
             _ => {}
         }
     }

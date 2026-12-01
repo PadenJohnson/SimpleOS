@@ -62,7 +62,7 @@ summary of what it does.
 | `i2c.rs`, `i2chid.rs`, `bt.rs` | I2C controllers, touchpads and touch screens on them, and Bluetooth keyboards and mice |
 | `optical.rs`, `cdcopy.rs` | CD and DVD drives (ATAPI on SATA and IDE) and copying audio CDs into Music as FLAC |
 | `wiki.rs`, `zim.rs`, `xz.rs` | The Encyclopedia: offline Wikipedia from Kiwix's ZIM files, and xz decompression |
-| `printers.rs`, `printui.rs`, `print.rs`, `printlang.rs` | The Printers app, the Print dialog, page layout and printer languages |
+| `printers.rs`, `printui.rs`, `print.rs`, `printlang.rs` | The Printers app (its Print and Scan tabs, ink levels), the Print dialog, page layout and printer languages |
 | `games/` | Neon Grill Pinball, Starbase Breach, Solitaire, FreeCell, Mines and Sudoku |
 
 ## Documents
