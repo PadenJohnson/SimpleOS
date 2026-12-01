@@ -58,6 +58,9 @@ pub enum App {
     Books,
     Encyclopedia,
     Guide,
+    Clock,
+    Notes,
+    Contacts,
 }
 
 impl App {
@@ -91,6 +94,9 @@ impl App {
             App::Pinball => "Neon Grill",
             App::Shooter => "Starbase Breach",
             App::Guide => "Show me how",
+            App::Clock => "Clock",
+            App::Notes => "Notes",
+            App::Contacts => "Contacts",
         }
     }
 
@@ -126,6 +132,9 @@ impl App {
             App::Encyclopedia => (720, 480),
             App::Guide => (720, 560),
             App::Printers => (860, 600),
+            App::Clock => (640, 520),
+            App::Notes => (640, 440),
+            App::Contacts => (680, 520),
             App::PhotoFrame | App::Backup | App::Import | App::Disks | App::Files => (640, 440),
             _ => (600, 400),
         }
@@ -167,7 +176,7 @@ const INK_DIM: u32 = rgb(96, 104, 116);
 const WIN_BG: u32 = rgb(251, 251, 253);
 
 /// The Applications menu, in order (folders open in place).
-const APPS: [MenuEntry; 20] = [
+const APPS: [MenuEntry; 23] = [
     MenuEntry::App(App::Photos),
     MenuEntry::App(App::PhotoFrame),
     MenuEntry::Folder(Folder::Documents),
@@ -180,6 +189,9 @@ const APPS: [MenuEntry; 20] = [
     MenuEntry::App(App::Paint),
     MenuEntry::Folder(Folder::Games),
     MenuEntry::App(App::Calendar),
+    MenuEntry::App(App::Clock),
+    MenuEntry::App(App::Contacts),
+    MenuEntry::App(App::Notes),
     MenuEntry::App(App::Calculator),
     MenuEntry::App(App::Printers),
     MenuEntry::App(App::Backup),
@@ -539,6 +551,13 @@ pub struct Desktop {
     last_input: u64,
     pointer: (i32, i32),
     calendar: crate::calendar::CalendarApp,
+    clock_app: crate::clock::ClockApp,
+    notes: crate::notes::NotesApp,
+    contacts: crate::contacts::ContactsApp,
+    /// An alarm or a timer is ringing: chime again every few seconds until this tick (or until
+    /// it's dismissed); when it last chimed.
+    ring_until: u64,
+    last_ring: u64,
     videos: VideosApp,
     music: MusicApp,
     books: BooksApp,
@@ -735,6 +754,11 @@ impl Desktop {
             last_input: 0,
             pointer: (-1, -1),
             calendar: crate::calendar::CalendarApp::new(),
+            clock_app: crate::clock::ClockApp::new(),
+            notes: crate::notes::NotesApp::new(),
+            contacts: crate::contacts::ContactsApp::new(),
+            ring_until: 0,
+            last_ring: 0,
             videos: VideosApp::new(),
             music: MusicApp::new(),
             books: BooksApp::new(),
@@ -1952,6 +1976,20 @@ impl Desktop {
             self.calendar.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
             redraw = true;
         }
+        // The alarms (they ring with the Clock closed) and the birthdays (for the Calendar and
+        // the desktop), likewise.
+        if !self.clock_app.loaded() && self.storage.library.is_some() {
+            let t = self.storage.read_root_file(&mut self.usb, "Clock.txt");
+            self.clock_app.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
+        }
+        if !self.contacts.loaded() && self.storage.library.is_some() {
+            let t = self.storage.read_root_file(&mut self.usb, "Contacts.vcf");
+            self.contacts.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
+            self.calendar.birthdays = self.contacts.birthdays();
+            redraw = true;
+        }
+        // The timer, the stopwatch's display, notes that want saving, an alarm still ringing.
+        redraw |= self.tick_everyday(now);
         // Bluetooth: the paired devices' keys, read once and saved when they change.
         if self.usb.bt_saved.is_none() && self.storage.library.is_some() {
             let t = self.storage.read_root_file(&mut self.usb, "Bluetooth.txt").and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
@@ -2601,7 +2639,7 @@ impl Desktop {
         let top = h / 5 + big;
         let dpx = (big / 4).max(18);
         let (y, m, d) = self.date;
-        let n = crate::calendar::today_lines(&self.calendar.events, y, m, d, &self.settings).len().min(4) as i32;
+        let n = self.today_lines(y, m, d).len().min(4) as i32;
         let lw = text_width(&msg, Size::Small, true) + 54;
         Some((msg, Rect::new(main.x + w / 2 - lw / 2, main.y + top + dpx * 2 + 24 + n * 40 + 8, lw, 34)))
     }
@@ -2668,6 +2706,84 @@ impl Desktop {
                 true
             }
         }
+    }
+
+    /// What the desktop shows under the clock for today: holidays, events and birthdays.
+    fn today_lines(&self, y: u16, m: u8, d: u8) -> Vec<String> {
+        let mut v = crate::calendar::today_lines(&self.calendar.events, y, m, d, &self.settings);
+        for name in crate::calendar::birthdays_on(&self.calendar.birthdays, y, m, d) {
+            v.push(format!("{}'s birthday", name));
+        }
+        v
+    }
+
+    /// Save one of the everyday apps' files (Clock.txt, Notes.txt, Contacts.vcf) in Solon storage.
+    fn save_everyday(&mut self, file: &str, text: &str, what: &str) {
+        if self.storage.library.is_some() {
+            if let Err(e) = self.storage.write_root_file(&mut self.usb, file, text.as_bytes()) {
+                kprintln!("{}: couldn't save: {:?}", what, e);
+                self.toast = Some((format!("Couldn't save your {}", what), Self::now() + 5 * HZ));
+            } else {
+                kprintln!("{}: saved ({} bytes)", what, text.len());
+            }
+        } else {
+            self.toast = Some((format!("Your {} are kept until the computer is turned off (no Solon storage)", what), Self::now() + 6 * HZ));
+        }
+    }
+
+    fn clock_action(&mut self, a: crate::clock::ClockAction) -> bool {
+        match a {
+            crate::clock::ClockAction::None => false,
+            crate::clock::ClockAction::Redraw => true,
+            crate::clock::ClockAction::Save(t) => {
+                self.save_everyday("Clock.txt", &t, "alarms");
+                true
+            }
+        }
+    }
+
+    fn contacts_action(&mut self, a: crate::contacts::ContactsAction) -> bool {
+        match a {
+            crate::contacts::ContactsAction::None => false,
+            crate::contacts::ContactsAction::Redraw => true,
+            crate::contacts::ContactsAction::Save(t) => {
+                self.save_everyday("Contacts.vcf", &t, "contacts");
+                self.calendar.birthdays = self.contacts.birthdays();
+                true
+            }
+        }
+    }
+
+    /// Ring: the reminder notice (OK, "In 10 minutes") with a chime, again every few seconds
+    /// for up to five minutes or until it's dismissed.
+    fn ring(&mut self, title: String) {
+        kprintln!("clock: ringing \"{}\"", title);
+        let (h, m) = self.clock;
+        let key = format!("ring {} {}", Self::now(), title);
+        self.reminders.push(crate::calendar::Due { key, title, date: self.date, time: Some((h, m)) });
+        crate::hda::test(self.settings.sound_out);
+        self.last_ring = Self::now();
+        self.ring_until = Self::now() + 300 * HZ;
+    }
+
+    /// The Clock's timer and display, notes waiting to be saved, and the ringing.
+    fn tick_everyday(&mut self, now: u64) -> bool {
+        let showing = self.windows.iter().any(|w| w.app == App::Clock && !w.minimized);
+        let (mut redraw, done) = self.clock_app.tick(now, showing);
+        if let Some(t) = done {
+            self.ring(t);
+            redraw = true;
+        }
+        if let Some(t) = self.notes.tick(Some(now)) {
+            self.save_everyday("Notes.txt", &t, "notes");
+        }
+        if self.reminders.is_empty() {
+            self.ring_until = 0;
+        } else if now < self.ring_until && now > self.last_ring + 5 * HZ {
+            crate::hda::test(self.settings.sound_out);
+            self.last_ring = now;
+        }
+        redraw
     }
 
     /// Every printer for the Printers app, usable or not.
@@ -3497,6 +3613,19 @@ impl Desktop {
         if app == App::Settings {
             self.settings_app.reload_time();
         }
+        if app == App::Notes && !self.notes.loaded() {
+            let t = self.storage.read_root_file(&mut self.usb, "Notes.txt");
+            self.notes.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
+        }
+        if app == App::Clock && !self.clock_app.loaded() {
+            let t = self.storage.read_root_file(&mut self.usb, "Clock.txt");
+            self.clock_app.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
+        }
+        if app == App::Contacts && !self.contacts.loaded() {
+            let t = self.storage.read_root_file(&mut self.usb, "Contacts.vcf");
+            self.contacts.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
+            self.calendar.birthdays = self.contacts.birthdays();
+        }
         if app == App::Files {
             self.files.refresh(&mut self.storage, &mut self.usb);
         }
@@ -3579,6 +3708,14 @@ impl Desktop {
         }
         if app == App::SoundEditor {
             self.sound_edit.closed();
+        }
+        if app == App::Notes {
+            if let Some(t) = self.notes.tick(None) {
+                self.save_everyday("Notes.txt", &t, "notes");
+            }
+            if crate::speak::reading_for(crate::speak::DOCUMENTS) {
+                crate::speak::stop();
+            }
         }
         if app == App::Backup && self.backup.busy() {
             self.toast = Some((String::from("Still working - press Stop first if you want to close Backup"), Self::now() + 4 * HZ));
@@ -3713,9 +3850,26 @@ impl Desktop {
         Rect::new((p.x + p.w - 220).min(m.x + m.w - 236), dock.y - 12 - n * 46 + i * 46, 220, 42)
     }
 
-    /// Columns in the Applications menu.
+    /// Columns in the Applications menu: 5, or 6 where 5 would make it too tall for the
+    /// screen (800 x 600), or 4 where 5 is too wide.
     fn menu_cols(&self) -> usize {
-        if self.dock_screen().w >= 5 * 124 + 48 { 5 } else { 4 }
+        let m = self.dock_screen();
+        let (dock, _) = self.dock_layout();
+        let room = dock.y - 14 - m.y - 4;
+        let n = self.menu_entries_count();
+        let fits = |cols: usize| (cols as i32) * 124 + 48 <= m.w;
+        let tall = |cols: usize| 66 + n.div_ceil(cols) as i32 * 112 + 12;
+        if !fits(5) {
+            4
+        } else if tall(5) > room && fits(6) {
+            6
+        } else {
+            5
+        }
+    }
+
+    fn menu_entries_count(&self) -> usize {
+        self.menu_entries().len()
     }
 
     /// What the Applications menu shows: the apps and folders, or a folder's apps.
@@ -3968,7 +4122,7 @@ impl Desktop {
             c.text_face((mx + mw / 2 - width(&date, Face::Sans, dpx) / 2) * 64, top + dpx as i32 * 2, &date, Face::Sans, dpx, ink);
             // Today's holiday and events, from the Calendar.
             let (y, m, d) = self.date;
-            let lines = crate::calendar::today_lines(&self.calendar.events, y, m, d, &self.settings);
+            let lines = self.today_lines(y, m, d);
             let mut ly = top + dpx as i32 * 2 + 24;
             for l in lines.iter().take(4) {
                 let l = crate::photos::ellipsize(l, mw - 80, Size::Medium, false);
@@ -4041,6 +4195,9 @@ impl Desktop {
                     self.calendar.set_today(self.date);
                     self.calendar.draw(c, body, &self.settings)
                 }
+                App::Clock => self.clock_app.draw(c, body, &self.settings, Self::now()),
+                App::Notes => self.notes.draw(c, body, &self.settings),
+                App::Contacts => self.contacts.draw(c, body),
                 App::Backup => self.backup.draw(c, body, &self.settings, self.date),
                 App::PhotoFrame => self.frame_app.draw(c, body, &self.settings),
                 app if app.game().is_some() => self.games.draw(app.game().unwrap(), c, body),
@@ -4108,6 +4265,8 @@ impl Desktop {
             App::Encyclopedia => self.wiki.on_wheel(wheel, body),
             App::SoundEditor => self.sound_edit.on_wheel(wheel, x, body),
             App::Calendar => self.calendar.on_wheel(wheel),
+            App::Notes => self.notes.on_wheel(wheel, x, body),
+            App::Contacts => self.contacts.on_wheel(wheel, x, body),
             App::Settings => self.settings_app.on_wheel(wheel, body, &self.settings, self.screen),
             _ => false,
         }
@@ -4292,6 +4451,22 @@ impl Desktop {
                 let a = self.calendar.on_press(x, y, body, now);
                 redraw |= self.cal_action(a);
             }
+            App::Clock => {
+                let a = self.clock_app.on_press(x, y, body, now);
+                redraw |= self.clock_action(a);
+            }
+            App::Notes => match self.notes.on_press(x, y, body, now) {
+                crate::notes::NotesAction::None => {}
+                crate::notes::NotesAction::Redraw => redraw = true,
+                crate::notes::NotesAction::Toast(m) => {
+                    self.toast = Some((m, now + 4 * HZ));
+                    redraw = true;
+                }
+            },
+            App::Contacts => {
+                let a = self.contacts.on_press(x, y, body);
+                redraw |= self.contacts_action(a);
+            }
             App::PhotoFrame => match self.frame_app.on_press(x, y, body, &self.settings) {
                 crate::frame::FrameAction::None => {}
                 crate::frame::FrameAction::Change(n) => {
@@ -4424,6 +4599,9 @@ impl Desktop {
                 self.printers_app.on_key(sc, n)
             }
             App::Calendar => self.calendar.on_key(sc).map(|a| self.cal_action(a)),
+            App::Clock => self.clock_app.on_key(sc, Self::now()).map(|a| self.clock_action(a)),
+            App::Notes => self.notes.on_key(sc, body, Self::now()),
+            App::Contacts => self.contacts.on_key(sc, body).map(|a| self.contacts_action(a)),
             App::Settings if self.settings_app.on_key(sc) => Some(true),
             App::Backup => self.backup.on_key(sc, &mut self.storage, &mut self.usb).map(|a| self.backup_action(a, Self::now())),
             app if app.game().is_some() => self.games.key(app.game().unwrap(), sc, Self::now()),
@@ -5351,6 +5529,15 @@ impl Desktop {
         if changed {
             self.check_dst();
             self.check_reminders();
+            if self.clock_app.loaded() {
+                let (rung, save) = self.clock_app.due(self.date, h, m);
+                for t in rung {
+                    self.ring(t);
+                }
+                if let Some(t) = save {
+                    self.save_everyday("Clock.txt", &t, "alarms");
+                }
+            }
         }
         changed
     }
@@ -5440,7 +5627,8 @@ impl Desktop {
         c.fill_rect(bx - 16, by, 33, 14, rgb(240, 170, 40));
         c.round_rect(bx - 20, by + 12, 41, 6, 3, rgb(240, 170, 40));
         c.circle(bx, by + 22, 5, rgb(200, 130, 20));
-        c.text(b.x + 84, b.y + 20, "Reminder", Size::Small, true, rgb(214, 64, 52));
+        // (Alarms and timers ring through the same notice.)
+        c.text(b.x + 84, b.y + 20, if r.key.starts_with("ring ") { "Clock" } else { "Reminder" }, Size::Small, true, rgb(214, 64, 52));
         let title = crate::photos::ellipsize(&r.title, b.w - 110, Size::Medium, true);
         c.text(b.x + 84, b.y + 44, &title, Size::Medium, true, INK);
         let day = if r.date == self.date { String::from("Today") } else { String::from("Tomorrow") };

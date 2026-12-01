@@ -1,6 +1,7 @@
 //! Calendar: a month at a time with today marked, holidays, and your own events —
 //! birthdays (every year), appointments with times, things that happen every week or month.
 //! Events are kept in Solon storage ("Calendar.txt"); the desktop shows today's under the clock.
+//! The birthdays in Contacts show too (not editable here: they belong to Contacts).
 
 use alloc::format;
 use alloc::string::String;
@@ -309,6 +310,12 @@ pub fn holiday(y: u16, m: u8, d: u8) -> Option<&'static str> {
     Some(name)
 }
 
+/// Whose birthday it is (February 29 birthdays on February 28 in other years).
+pub fn birthdays_on(list: &[(u8, u8, String)], y: u16, m: u8, d: u8) -> Vec<String> {
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    list.iter().filter(|(bm, bd, _)| (*bm, *bd) == (m, d) || (!leap && (*bm, *bd) == (2, 29) && (m, d) == (2, 28))).map(|(_, _, n)| n.clone()).collect()
+}
+
 /// What the desktop shows under the clock for today.
 pub fn today_lines(events: &[Event], y: u16, m: u8, d: u8, s: &Settings) -> Vec<String> {
     let mut v = Vec::new();
@@ -345,6 +352,8 @@ pub enum CalAction {
 
 pub struct CalendarApp {
     pub events: Vec<Event>,
+    /// From Contacts: (month, day, name).
+    pub birthdays: Vec<(u8, u8, String)>,
     year: u16,
     month: u8,
     sel: (u16, u8, u8),
@@ -356,7 +365,7 @@ pub struct CalendarApp {
 
 impl CalendarApp {
     pub fn new() -> CalendarApp {
-        CalendarApp { events: Vec::new(), year: 2026, month: 1, sel: (2026, 1, 1), today: (2026, 1, 1), dialog: None, last_click: None, loaded: false }
+        CalendarApp { events: Vec::new(), birthdays: Vec::new(), year: 2026, month: 1, sel: (2026, 1, 1), today: (2026, 1, 1), dialog: None, last_click: None, loaded: false }
     }
 
     pub fn loaded(&self) -> bool {
@@ -502,6 +511,9 @@ impl CalendarApp {
             if let Some(h) = holiday(date.0, date.1, date.2) {
                 chips.push((String::from(h), rgb(200, 60, 60)));
             }
+            for name in birthdays_on(&self.birthdays, date.0, date.1, date.2) {
+                chips.push((format!("{}'s birthday", name), rgb(220, 80, 150)));
+            }
             for ei in on_day(&self.events, date.0, date.1, date.2) {
                 let e = &self.events[ei];
                 chips.push((e.title.clone(), COLORS[e.color as usize % COLORS.len()]));
@@ -557,6 +569,18 @@ impl CalendarApp {
             };
             c.text(ar.x + 14, ar.y + 8, &format!("{}{}", when, extra), Size::Small, false, DIM);
             c.text(ar.x + 14, ar.y + 27, &crate::photos::ellipsize(&e.title, ar.w - 24, Size::Small, true), Size::Small, true, INK);
+            k += 1;
+        }
+        // Birthdays from Contacts (after the events, which can be clicked).
+        for name in birthdays_on(&self.birthdays, y, m, d) {
+            let ar = Self::agenda_row(r, k);
+            if ar.y + ar.h > Self::add_btn(r).y - 6 {
+                break;
+            }
+            c.round_rect(ar.x, ar.y, ar.w, ar.h, 8, rgb(255, 255, 255));
+            c.fill_rect(ar.x, ar.y + 8, 4, ar.h - 16, rgb(220, 80, 150));
+            c.text(ar.x + 14, ar.y + 8, "Birthday (from Contacts)", Size::Small, false, DIM);
+            c.text(ar.x + 14, ar.y + 27, &crate::photos::ellipsize(&name, ar.w - 24, Size::Small, true), Size::Small, true, INK);
             k += 1;
         }
         if k == 0 {

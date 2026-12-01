@@ -35,6 +35,9 @@ pub fn tile_color(app: App) -> u32 {
         App::Books => rgb(176, 98, 46),
         App::Encyclopedia => rgb(250, 250, 250),
         App::Guide => rgb(52, 152, 219),
+        App::Clock => rgb(40, 44, 56),
+        App::Notes => rgb(250, 200, 40),
+        App::Contacts => rgb(0, 140, 120),
     }
 }
 
@@ -67,6 +70,37 @@ pub fn draw(c: &mut Canvas, app: App, x: i32, y: i32) {
     c.round_rect_alpha(x + 2, y + 4, 64, 64, 14, 0, 70); // shadow
     c.round_rect(x, y, 64, 64, 14, bg);
     match app {
+        App::Clock => {
+            // A clock face at ten past ten.
+            c.circle(x + 32, y + 32, 22, WHITE);
+            c.circle(x + 32, y + 32, 19, rgb(245, 246, 250));
+            for k in 0..12 {
+                let a = core::f32::consts::PI * 2.0 * k as f32 / 12.0;
+                let (px, py) = (x + 32 + (libm::sinf(a) * 16.0) as i32, y + 32 - (libm::cosf(a) * 16.0) as i32);
+                c.circle(px, py, if k % 3 == 0 { 2 } else { 1 }, rgb(60, 64, 76));
+            }
+            c.line_thick(x + 32, y + 32, x + 23, y + 26, 3, rgb(40, 44, 56));
+            c.line_thick(x + 32, y + 32, x + 43, y + 22, 2, rgb(40, 44, 56));
+            c.circle(x + 32, y + 32, 3, rgb(230, 70, 60));
+        }
+        App::Notes => {
+            // A sticky note with lines on it, its corner turned up.
+            c.round_rect(x + 14, y + 12, 36, 40, 3, rgb(255, 248, 200));
+            for k in 0..4 {
+                c.fill_rect(x + 19, y + 20 + k * 7, if k == 3 { 16 } else { 26 }, 2, rgb(200, 160, 40));
+            }
+            c.triangle([(x + 40, y + 52), (x + 50, y + 52), (x + 50, y + 42)], bg);
+            c.triangle([(x + 40, y + 52), (x + 50, y + 42), (x + 40, y + 42)], rgb(240, 214, 120));
+        }
+        App::Contacts => {
+            // A card with a person on it.
+            c.round_rect(x + 12, y + 14, 40, 36, 5, WHITE);
+            c.circle(x + 26, y + 27, 6, bg);
+            c.round_rect(x + 17, y + 35, 18, 10, 5, bg);
+            c.fill_rect(x + 38, y + 24, 10, 3, rgb(150, 200, 190));
+            c.fill_rect(x + 38, y + 31, 10, 3, rgb(150, 200, 190));
+            c.fill_rect(x + 38, y + 38, 7, 3, rgb(150, 200, 190));
+        }
         App::Photos => {
             c.round_rect(x + 12, y + 16, 40, 32, 4, WHITE);
             c.fill_rect(x + 15, y + 19, 34, 26, bg);

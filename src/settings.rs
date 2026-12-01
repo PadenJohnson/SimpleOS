@@ -26,7 +26,7 @@ pub const VOICES: [&str; 2] = ["Lower", "Higher"];
 pub const SPEECH_SPEEDS: [(&str, u32); 3] = [("Slow", 130), ("Normal", 100), ("Fast", 82)];
 /// Apps a grown-up can let kids use in kids mode (the games go together), and the ones on
 /// at first.
-pub const KIDS_CHOICES: [(&str, &[crate::desktop::App]); 13] = {
+pub const KIDS_CHOICES: [(&str, &[crate::desktop::App]); 15] = {
     use crate::desktop::App::*;
     [
         ("Photos", &[Photos]),
@@ -42,6 +42,8 @@ pub const KIDS_CHOICES: [(&str, &[crate::desktop::App]); 13] = {
         ("Writer", &[Writer]),
         ("Text Editor", &[TextEdit]),
         ("Show me how", &[Guide]),
+        ("Clock", &[Clock]),
+        ("Notes", &[Notes]),
     ]
 };
 /// Which of KIDS_CHOICES are on at first (bits).

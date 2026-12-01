@@ -57,6 +57,7 @@ summary of what it does.
 | `videos.rs`, `movie.rs`, `movieui.rs` | Videos and the Video Editor |
 | `music.rs`, `soundedit.rs` | Music (songs, albums, artists and the player) and the Sound Editor |
 | `paint.rs`, `calendar.rs`, `calculator.rs` | Paint, Calendar, Calculator |
+| `clock.rs`, `contacts.rs`, `notes.rs`, `textarea.rs` | Clock (alarms, timer, stopwatch), Contacts (vCard), Notes, and the several-line text box Notes and Contacts type in |
 | `books.rs`, `epub.rs`, `html.rs`, `reader.rs` | Books: the shelf and reader, EPUB files, reading HTML, and laying text out in pages |
 | `sleep.rs`, `intel.rs` | Deep sleep (S3): the wake-up code and the processor's state; Intel graphics: the chip, its outputs, monitors and the panel after sleep |
 | `laptop.rs`, `backlight.rs` | A laptop's lid, buttons, brightness and I2C touch devices from its firmware; the screen's backlight |
