@@ -99,7 +99,7 @@ Everything, app by app: [docs/features.md](docs/features.md).
 
 ## Get started
 
-1. Download **`solon.img`** from the [latest release](https://github.com/PadenJohnson/SimpleOS/releases/tag/latest).
+1. Download **`solon.img.xz`** (about 37 MB) from the [latest release](https://github.com/PadenJohnson/SimpleOS/releases/tag/latest).
    It's rebuilt and boot-tested automatically every time the code changes.
 2. Write it to a USB stick with [Rufus](https://rufus.ie) (DD image mode) or
    [balenaEtcher](https://etcher.balena.io). This erases the stick; any size works, and 8 GB or
