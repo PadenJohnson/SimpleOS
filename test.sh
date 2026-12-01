@@ -16,7 +16,7 @@
 #   --qemu PATH         QEMU binary (default: qemu-system-x86_64 on PATH)
 #   --events E...       input to send after boot, in order: "key:esc", "key:ctrl+s", "type:Hello",
 #                       "move:-560,-300" (relative mouse move), "click", "rclick" (right button),
-#                       "dblclick", "down", "up",
+#                       "dblclick", "down", "up", "shake" (side to side, quickly),
 #                       "wheel:down", "hold:w,1500", "wait:500" (ms), "shot:name" (test-out/name.png),
 #                       "plug:<id>", "unplug:<id>", "power" (press the power button), "wake" (out of deep sleep), "status" (print
 #                       QEMU's run state: "suspended" in deep sleep)
@@ -364,6 +364,10 @@ try:
                 nx = round(dx * i / steps) - sx; ny = round(dy * i / steps) - sy
                 sx += nx; sy += ny
                 hmp(f"mouse_move {nx} {ny}")
+            ms(200)
+        elif kind == "shake":                       # the mouse shaken side to side, as a person does
+            for i in range(8):
+                hmp(f"mouse_move {40 if i % 2 == 0 else -40} 0"); hmp(f"mouse_move {40 if i % 2 == 0 else -40} 0"); ms(40)
             ms(200)
         elif kind == "click": button(True); button(False); ms(200)
         elif kind == "rclick": button(True, "right"); button(False, "right"); ms(300)
