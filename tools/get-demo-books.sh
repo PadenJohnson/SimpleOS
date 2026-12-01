@@ -11,7 +11,9 @@
 set -euo pipefail
 kids=0
 if [ "${1:-}" = "--kids" ]; then kids=1; shift; fi
-out=${1:-$HOME/.cache/solon-books$([ $kids = 1 ] && echo -kids)}
+suffix=""
+if [ $kids = 1 ]; then suffix=-kids; fi
+out=${1:-$HOME/.cache/solon-books$suffix}
 mkdir -p "$out"
 books=(
   jane-austen/pride-and-prejudice
