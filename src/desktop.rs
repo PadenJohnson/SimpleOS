@@ -406,6 +406,9 @@ pub struct Desktop {
     win_down: bool,
     /// The grown-up PIN's keypad, while it's showing.
     pin_pad: Option<PinPad>,
+    /// Something just went to the Recycle bin: its name there, and until when the notice
+    /// offers Undo.
+    undo: Option<(String, String, u64)>,
     /// The Applications menu is open (and which item the keyboard is on).
     apps_menu: Option<usize>,
     /// The right-click menu on the desktop: where it opened, and the item under the pointer.
@@ -640,6 +643,7 @@ impl Desktop {
             notice_read: None,
             win_down: false,
             pin_pad: None,
+            undo: None,
             apps_menu: None,
             desk_menu: None,
             handoff: None,
@@ -915,6 +919,39 @@ impl Desktop {
     fn confirm_cancel(&self) -> Rect {
         let b = self.confirm_box();
         Rect::new(b.x + b.w - 24 - 150 - 12 - 110, b.y + b.h - 60, 110, 40)
+    }
+
+    // ---- notices --------------------------------------------------------------------------
+
+    /// Where the notice is, and its Undo button (after something went to the Recycle bin).
+    fn toast_rects(&self) -> Option<(Rect, Option<Rect>)> {
+        let (msg, _) = self.toast.as_ref()?;
+        let m = self.main_screen();
+        let lift = if crate::speak::active() { Self::reading_bar(m).h + 12 } else { 0 };
+        let cx = m.x + m.w / 2;
+        let undoable = self.undo.as_ref().is_some_and(|(_, um, until)| um == msg && Self::now() < *until);
+        if undoable {
+            let tw = text_width(msg, Size::Small, true) + 44 + 130;
+            let y = m.y + m.h - BAR_H - 62 - lift;
+            let t = Rect::new(cx - tw / 2, y, tw, 50);
+            Some((t, Some(Rect::new(t.x + t.w - 8 - 112, t.y + 7, 112, 36))))
+        } else {
+            let tw = text_width(msg, Size::Small, true) + 40;
+            Some((Rect::new(cx - tw / 2, m.y + m.h - BAR_H - 46 - lift, tw, 34), None))
+        }
+    }
+
+    /// Undo: what just went to the Recycle bin goes back.
+    fn undo_recycle(&mut self) {
+        let Some((bin_name, _, _)) = self.undo.take() else { return };
+        let msg = match self.storage.unrecycle(&mut self.usb, &bin_name) {
+            Ok(_) => format!("\"{}\" is back", bin_name),
+            Err(e) => format!("Couldn't put it back: {}", e.message()),
+        };
+        kprintln!("files: undo: {}", msg);
+        self.toast = Some((msg, Self::now() + 4 * HZ));
+        self.files.refresh(&mut self.storage, &mut self.usb);
+        self.library_changed();
     }
 
     // ---- the grown-up PIN -------------------------------------------------------------------
@@ -2218,6 +2255,13 @@ impl Desktop {
             }
             FilesAction::Changed(msg) => {
                 self.toast = Some((msg, now + 5 * HZ));
+                self.library_changed();
+                true
+            }
+            FilesAction::Recycled { msg, bin_name } => {
+                // The notice stays a while, with a big Undo.
+                self.toast = Some((msg.clone(), now + 10 * HZ));
+                self.undo = Some((bin_name, msg, now + 10 * HZ));
                 self.library_changed();
                 true
             }
@@ -3673,14 +3717,18 @@ impl Desktop {
 
         self.draw_docks(c);
         self.draw_reading(c);
-        if let Some((msg, _)) = &self.toast {
-            let tw = text_width(msg, Size::Small, true) + 40;
-            let m = self.main_screen();
-            let lift = if crate::speak::active() { Self::reading_bar(m).h + 12 } else { 0 };
-            let (y, cx) = (m.y + m.h - BAR_H - 46 - lift, m.x + m.w / 2);
-            c.shadow(cx - tw / 2, y + 3, tw, 34, 17, 12, 70);
-            c.round_rect(cx - tw / 2, y, tw, 34, 17, rgb(36, 40, 50));
-            c.text_centered(cx, y + 9, msg, Size::Small, true, rgb(255, 255, 255));
+        if let Some((t, undo)) = self.toast_rects() {
+            let msg = self.toast.as_ref().map(|(m, _)| m.as_str()).unwrap_or("");
+            c.shadow(t.x, t.y + 3, t.w, t.h, t.h / 2, 12, 70);
+            c.round_rect(t.x, t.y, t.w, t.h, t.h / 2, rgb(36, 40, 50));
+            match undo {
+                Some(u) => {
+                    c.text(t.x + 22, t.y + (t.h - 16) / 2, msg, Size::Small, true, rgb(255, 255, 255));
+                    c.round_rect(u.x, u.y, u.w, u.h, u.h / 2, rgb(255, 255, 255));
+                    c.text_centered(u.x + u.w / 2, u.y + (u.h - 20) / 2, "Undo", Size::Medium, true, rgb(32, 36, 44));
+                }
+                None => c.text_centered(t.x + t.w / 2, t.y + 9, msg, Size::Small, true, rgb(255, 255, 255)),
+            }
         }
         self.draw_handoff(c);
         self.draw_reminder(c);
@@ -4127,6 +4175,11 @@ impl Desktop {
             return true;
         }
 
+        // The notice's Undo (after deleting something).
+        if pressed && matches!(self.toast_rects(), Some((_, Some(u))) if u.contains(x, y)) {
+            self.undo_recycle();
+            return true;
+        }
         // Any click puts away a guide's "Show me" ring.
         if pressed && self.hint.take().is_some() {
             redraw = true;

@@ -309,14 +309,23 @@ impl Storage {
 
     /// Move an item to the Recycle bin. `from` is the path of the folder it was in
     /// (e.g. "Photos/2026-11-20 VACATION"), used to put it back.
-    pub fn recycle(&mut self, usb: &mut Usb, e: &DirEntry, from: &str) -> Result<(), FsError> {
+    /// Returns its name in the bin (" (2)" added if one of that name is already there).
+    pub fn recycle(&mut self, usb: &mut Usb, e: &DirEntry, from: &str) -> Result<String, FsError> {
         self.guard(e)?;
         let bin = self.bin_dir(usb, true)?.ok_or(FsError::Io)?;
         let moved = self.move_to(usb, e, &bin)?;
         let mut idx = self.bin_index(usb);
         idx.retain(|(n, _)| !n.eq_ignore_ascii_case(&moved.name));
         idx.push((moved.name.clone(), String::from(from)));
-        self.save_bin_index(usb, &idx)
+        self.save_bin_index(usb, &idx)?;
+        Ok(moved.name)
+    }
+
+    /// Undo a `recycle`: the item called `bin_name` in the bin goes back where it came from.
+    /// Returns the folder it's back in.
+    pub fn unrecycle(&mut self, usb: &mut Usb, bin_name: &str) -> Result<String, FsError> {
+        let (e, from) = self.bin_items(usb).into_iter().find(|(e, _)| e.name == bin_name).ok_or(FsError::Io)?;
+        self.restore(usb, &e, &from)
     }
 
     /// What's in the Recycle bin: (item, folder it came from).

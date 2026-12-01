@@ -57,6 +57,9 @@ pub enum FilesAction {
     Copy(CopySpec),
     /// Solon storage changed (Photos should refresh).
     Changed(String),
+    /// Something went to the Recycle bin (the notice offers Undo): the message, and its name
+    /// in the bin.
+    Recycled { msg: String, bin_name: String },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -643,7 +646,16 @@ impl Files {
             Dialog::Confirm(Confirm::Recycle) => match sel {
                 Some(e) => {
                     let from = self.path_text();
-                    storage.recycle(usb, &e, &from).map(|_| format!("\"{}\" moved to the Recycle bin", e.name)).map_err(|e| e.message())
+                    match storage.recycle(usb, &e, &from) {
+                        Ok(bin_name) => {
+                            self.selected = None;
+                            self.refresh(storage, usb);
+                            let msg = format!("\"{}\" moved to the Recycle bin", e.name);
+                            kprintln!("files: {}", msg);
+                            return FilesAction::Recycled { msg, bin_name };
+                        }
+                        Err(err) => Err(err.message()),
+                    }
                 }
                 None => return FilesAction::Redraw,
             },
