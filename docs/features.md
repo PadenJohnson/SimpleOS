@@ -140,6 +140,18 @@ A folder in the Applications menu.
 - Starting a video or the Sound Editor pauses the music, and the other way round; game sounds
   stay quiet while music plays.
 
+## Show me how
+
+- An app of short guides, in the Applications menu (it never opens by itself): look at the
+  photos on your phone, play music, print a photo, have a book read to you, make things
+  bigger and easier to see, find a window that disappeared, and turn the computer off.
+- Each is a few steps in large type with a picture (the phone on its cable, the app's icon in
+  the Applications menu, the button to click, the reading bar, the taskbar...). Back and Next
+  (or the arrow keys), and dots showing how far along it is.
+- "Show me" puts a pulsing orange ring around the real button on the screen (opening the
+  Applications menu when the step is about an app in it); "Read this to me" reads the step
+  aloud.
+
 ## Reading aloud
 
 - Solon reads books, encyclopedia articles and documents aloud with a voice of its own,
