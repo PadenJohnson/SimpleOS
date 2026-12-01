@@ -7,8 +7,10 @@ use std::process::Command;
 
 fn main() {
     let dir = env::var("CARGO_MANIFEST_DIR").unwrap();
-    println!("cargo:rustc-link-arg=-T{dir}/linker.ld");
-    println!("cargo:rerun-if-changed=linker.ld");
+    // PCs (x86-64) and 64-bit ARM computers (the Raspberry Pi) have a linker script each.
+    let script = if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") { "linker-aarch64.ld" } else { "linker.ld" };
+    println!("cargo:rustc-link-arg=-T{dir}/{script}");
+    println!("cargo:rerun-if-changed={script}");
     // Which commit this kernel was built from (shown on the crash screen, so a photo of it
     // can be matched to the right kernel to look up addresses with `mkimg sym`).
     let commit = Command::new("git")
