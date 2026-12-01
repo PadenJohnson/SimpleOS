@@ -360,6 +360,8 @@ pub struct Desktop {
     press_at: Option<(i32, i32)>,
     /// The last notice read aloud (Settings > Sound > Read notices aloud).
     notice_read: Option<String>,
+    /// The Windows key is down (with + or - it changes the magnifier).
+    win_down: bool,
     /// The Applications menu is open (and which item the keyboard is on).
     apps_menu: Option<usize>,
     /// The right-click menu on the desktop: where it opened, and the item under the pointer.
@@ -589,6 +591,7 @@ impl Desktop {
             last_title: None,
             press_at: None,
             notice_read: None,
+            win_down: false,
             apps_menu: None,
             desk_menu: None,
             handoff: None,
@@ -811,6 +814,7 @@ impl Desktop {
         crate::ps2::set_speed(settings::MOUSE[n.mouse].1);
         crate::clicks::set(settings::DOUBLE_CLICK[n.dbl_speed].1, n.one_click, n.steady);
         crate::speak::set_voice(n.speech_voice());
+        crate::gfx::set_bold_all(n.bold_text);
         crate::spell::set_mode(n.spelling);
         if n.sound_out != old.sound_out {
             crate::hda::choose(n.sound_out);
@@ -4134,6 +4138,26 @@ impl Desktop {
                 self.wake("a key");
             }
             return true;
+        }
+        // The Windows key with + or - zooms the magnifier in or out (Esc turns it off).
+        match sc {
+            0x5B | 0x5C => self.win_down = true,
+            0xDB | 0xDC => self.win_down = false,
+            0x0D | 0x4E | 0x0C | 0x4A | 0x01 if self.win_down => {
+                let mut s = self.settings;
+                let last = settings::MAGNIFIER.len() - 1;
+                s.magnifier = match sc {
+                    0x0D | 0x4E => (s.magnifier + 1).min(last),
+                    0x01 => 0,
+                    _ => s.magnifier.saturating_sub(1),
+                };
+                if s != self.settings {
+                    kprintln!("magnifier: {}", settings::MAGNIFIER[s.magnifier].0);
+                    self.apply_settings(s);
+                }
+                return true;
+            }
+            _ => {}
         }
         // A reminder showing: Enter or Esc puts it away.
         if !self.reminders.is_empty() && matches!(sc, 0x1C | 0x01) {

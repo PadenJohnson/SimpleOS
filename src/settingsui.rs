@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::gfx::{mix, rgb, text_width, Canvas, Rect, Size};
-use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, POINTER_SIZES, DOUBLE_CLICK, VOICES, SPEECH_SPEEDS, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS};
+use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, POINTER_SIZES, DOUBLE_CLICK, VOICES, SPEECH_SPEEDS, COLOURS, MAGNIFIER, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS};
 use crate::wallpaper::{CUSTOM, FIRST_PHOTO, PHOTOS};
 
 const INK: u32 = rgb(32, 36, 44);
@@ -73,7 +73,7 @@ impl Page {
     }
     fn blurb(self) -> &'static str {
         match self {
-            Page::Appearance => "Background, text size",
+            Page::Appearance => "Background, text, colours",
             Page::DateTime => "Clock, date, time",
             Page::Display => "Screens, resolution",
             Page::Sound => "Speakers, reading aloud",
@@ -123,6 +123,9 @@ enum Act {
     PointerDark(bool),
     ShakeFind,
     DblSpeed(usize),
+    Colours(usize),
+    BoldText,
+    Magnifier(usize),
     Voice(usize),
     SpeechSpeed(usize),
     ReadNotices,
@@ -689,6 +692,16 @@ impl SettingsApp {
         ui.card("Text and icons");
         let row = ui.row("Size", "Bigger sizes need a bigger screen", ROW + 8);
         let opts: Vec<(&str, bool, bool, Act)> = SIZES.iter().enumerate().map(|(i, z)| (z.0, s.size == i, s.size_fits(i, screen.0, screen.1), Act::Size(i))).collect();
+        ui.seg(row, &opts);
+        let row = ui.row("Bold text", "Every word on the screen thicker and easier to read", ROW + 8);
+        ui.items.push((Rect::new(row.x + row.w - 52, row.y + (row.h - 28) / 2, 52, 28), It::Toggle { on: s.bold_text, act: Act::BoldText }));
+        ui.end_card();
+        ui.card("Seeing");
+        let row = ui.row("Colours", "Stronger: darker words, whiter pages. Dark: light words on dark", ROW + 8);
+        let opts: Vec<(&str, bool, bool, Act)> = COLOURS.iter().enumerate().map(|(i, &l)| (l, s.colours == i, true, Act::Colours(i))).collect();
+        ui.seg(row, &opts);
+        let row = ui.row("Magnifier", "A lens around the pointer. Windows key and + or - also change it", ROW + 8);
+        let opts: Vec<(&str, bool, bool, Act)> = MAGNIFIER.iter().enumerate().map(|(i, &(l, _))| (l, s.magnifier == i, true, Act::Magnifier(i))).collect();
         ui.seg(row, &opts);
         ui.end_card();
     }
@@ -1304,6 +1317,9 @@ impl SettingsApp {
             Act::PointerDark(v) => n.pointer_dark = v,
             Act::ShakeFind => n.shake_find = !n.shake_find,
             Act::DblSpeed(i) => n.dbl_speed = i,
+            Act::Colours(i) => n.colours = i,
+            Act::BoldText => n.bold_text = !n.bold_text,
+            Act::Magnifier(i) => n.magnifier = i,
             Act::Voice(i) => n.voice = i,
             Act::SpeechSpeed(i) => n.speech_speed = i,
             Act::ReadNotices => n.read_notices = !n.read_notices,

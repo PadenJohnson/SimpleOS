@@ -437,6 +437,7 @@ extern "C" fn kernel_main() -> ! {
     kprintln!("settings: {:?}", settings);
     ps2::set_speed(settings::MOUSE[settings.mouse].1);
     clicks::set(settings::DOUBLE_CLICK[settings.dbl_speed].1, settings.one_click, settings.steady);
+    gfx::set_bold_all(settings.bold_text);
     speak::set_voice(settings.speech_voice());
     spell::set_mode(settings.spelling);
     hda::set_volume(settings.volume);
@@ -525,6 +526,7 @@ extern "C" fn kernel_main() -> ! {
     let (hh, mm, _) = rtc::time();
     desktop.set_clock(hh, mm);
     desktop.draw(&mut canvas);
+    canvas.filter(desktop.settings().filter(), None);
     present_all(&canvas, &lay, scale, &screen, view.dst, second.as_ref(), None);
 
     // The mouse moves in desktop (logical) pixels; each screen draws the pointer when it's on
@@ -533,6 +535,10 @@ extern "C" fn kernel_main() -> ! {
     let mut cursor2 = Cursor::new();
     // Shaking the mouse makes the pointer big for a moment (to find it).
     let mut shake = cursor::Shake::new();
+    // The magnifier's lens, where it was drawn: (screen, the canvas area it covers), and the
+    // zoom it was drawn at.
+    let mut lens: Option<(usize, (usize, usize, usize, usize))> = None;
+    let mut lens_zoom = 1usize;
     cursor.set_zoom(lay.cursor_zoom(0, &screen, view.dst));
     let (mut mx, mut my) = ps2::mouse_pos();
     place_pointer(&mut cursor, &screen, &lay, 0, mx, my, view.dst);
@@ -757,6 +763,8 @@ extern "C" fn kernel_main() -> ! {
                 Some(_) => desktop.draw_fast(&mut canvas),
                 None => desktop.draw(&mut canvas),
             }
+            // Settings > Appearance > Colours: the whole picture (or the part redrawn).
+            canvas.filter(desktop.settings().filter(), area);
             let t1 = cpu::now_us();
             cursor.hide(&screen);
             if let Some(s2) = &second {
@@ -780,8 +788,32 @@ extern "C" fn kernel_main() -> ! {
                 draw_stats = (0, 0, 0, 0, t2);
             }
         }
-        // The pointer's size and colour (Settings > Mouse), bigger for a moment after a shake.
         let st = desktop.settings();
+        // The magnifier: a lens around the pointer, redrawn when anything under it changes or
+        // the pointer moves; where it was is put back first.
+        let zoom = settings::MAGNIFIER[st.magnifier].1;
+        if redraw || moved || zoom != lens_zoom {
+            if let Some((k, old)) = lens.take() {
+                cursor.hide(&screen);
+                if let Some(s2) = &second {
+                    cursor2.hide(s2);
+                }
+                let s: &Screen = if k == 0 { &screen } else { second.as_ref().unwrap_or(&screen) };
+                s.forget(old);
+                present_all(&canvas, &lay, scale, &screen, view.dst, second.as_ref(), Some(gfx::Rect::new(old.0 as i32, old.1 as i32, old.2 as i32, old.3 as i32)));
+                moved = true;
+            }
+            if zoom > 1 && !desktop.hide_pointer() {
+                cursor.hide(&screen);
+                if let Some(s2) = &second {
+                    cursor2.hide(s2);
+                }
+                lens = draw_lens(&canvas, &lay, &screen, view.dst, second.as_ref(), mx, my, zoom);
+                moved = true;
+            }
+            lens_zoom = zoom;
+        }
+        // The pointer's size and colour (Settings > Mouse), bigger for a moment after a shake.
         let boost = if st.shake_find { shake.boost(now) } else { 0 };
         let look = cursor::Look { size: settings::POINTER_SIZES[st.pointer].1 + boost, dark: st.pointer_dark };
         if look != cursor.look() {
@@ -1014,6 +1046,59 @@ fn present_all(canvas: &Canvas, lay: &Layout, scale: u32, screen: &Screen, first
     if let (Some(s2), Some(p)) = (second, lay.parts[1]) {
         s2.present_area(canvas, p, scale, lay.dst(1, s2, full_of(s2)), area);
     }
+}
+
+/// The magnifier's lens: the desktop around the pointer, enlarged `zoom` times, in a framed
+/// box centred on the pointer on the screen it's on. Returns that screen and the part of the
+/// canvas the box covers (to put back when it moves).
+#[allow(clippy::too_many_arguments)]
+fn draw_lens(canvas: &Canvas, lay: &Layout, screen: &Screen, first_full: (usize, usize, usize, usize), second: Option<&Screen>, mx: i32, my: i32, zoom: usize) -> Option<(usize, (usize, usize, usize, usize))> {
+    for k in 0..2 {
+        let s = if k == 0 { screen } else { second? };
+        let dst = lay.dst(k, s, if k == 0 { first_full } else { full_of(s) });
+        let Some((sx, sy)) = lay.pointer_on(k, mx, my, dst) else { continue };
+        let (px, py, pw, ph) = lay.parts[k]?;
+        // The box: two fifths of the screen wide, two sevenths high.
+        let (bw, bh) = ((s.width * 2 / 5).max(320).min(s.width), (s.height * 2 / 7).max(200).min(s.height));
+        let bx = sx.saturating_sub(bw / 2).min(s.width - bw);
+        let by = sy.saturating_sub(bh / 2).min(s.height - bh);
+        // Canvas pixels per screen pixel, in 1/256ths, divided by the zoom.
+        let step_x = (pw * 256 / dst.2.max(1)) / zoom;
+        let step_y = (ph * 256 / dst.3.max(1)) / zoom;
+        let border = 4;
+        let mut row = alloc::vec![0u32; bw];
+        for y in 0..bh {
+            for (x, p) in row.iter_mut().enumerate() {
+                *p = if x < border || y < border || x >= bw - border || y >= bh - border {
+                    // A dark frame with a light inner line.
+                    if x == border - 1 || y == border - 1 || x == bw - border || y == bh - border { 0xFFFFFF } else { 0x202830 }
+                } else {
+                    // Smoothly enlarged (each pixel blended from the four nearest).
+                    let fx = (mx as i64 * 256 + (x as i64 + bx as i64 - sx as i64) * step_x as i64).clamp(px as i64 * 256, ((px + pw) as i64 - 1) * 256);
+                    let fy = (my as i64 * 256 + (y as i64 + by as i64 - sy as i64) * step_y as i64).clamp(py as i64 * 256, ((py + ph) as i64 - 1) * 256);
+                    let (x0, y0) = (((fx >> 8) as usize).min(canvas.w - 1), ((fy >> 8) as usize).min(canvas.h - 1));
+                    let (x1, y1) = ((x0 + 1).min(canvas.w - 1), (y0 + 1).min(canvas.h - 1));
+                    let (wx, wy) = ((fx & 255) as u32, (fy & 255) as u32);
+                    let lerp = |a: u32, b: u32, w: u32| -> u32 {
+                        let rb = ((a & 0xFF00FF) * (256 - w) + (b & 0xFF00FF) * w) >> 8;
+                        let g = ((a & 0x00FF00) * (256 - w) + (b & 0x00FF00) * w) >> 8;
+                        (rb & 0xFF00FF) | (g & 0x00FF00)
+                    };
+                    let top = lerp(canvas.px[y0 * canvas.w + x0], canvas.px[y0 * canvas.w + x1], wx);
+                    let bot = lerp(canvas.px[y1 * canvas.w + x0], canvas.px[y1 * canvas.w + x1], wx);
+                    lerp(top, bot, wy)
+                };
+            }
+            s.put_row(by + y, bx, &row);
+        }
+        // The canvas area under the box (a pixel more each side).
+        let cx0 = (px + (bx.saturating_sub(dst.0)) * pw / dst.2.max(1)).saturating_sub(1);
+        let cy0 = (py + (by.saturating_sub(dst.1)) * ph / dst.3.max(1)).saturating_sub(1);
+        let cw = bw * pw / dst.2.max(1) + 3;
+        let ch = bh * ph / dst.3.max(1) + 3;
+        return Some((k, (cx0, cy0, cw, ch)));
+    }
+    None
 }
 
 /// Draw the pointer on screen `k` where it shows the desktop point (x, y), or take it off that

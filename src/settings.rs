@@ -24,6 +24,9 @@ pub const DOUBLE_CLICK: [(&str, u64); 3] = [("Normal", 50), ("Slow", 80), ("Very
 /// Reading aloud: the voice, and how fast (percent of the normal length: bigger is slower).
 pub const VOICES: [&str; 2] = ["Lower", "Higher"];
 pub const SPEECH_SPEEDS: [(&str, u32); 3] = [("Slow", 130), ("Normal", 100), ("Fast", 82)];
+/// How the screen's colours are shown (gfx::Filter), and the magnifier's zoom (1 = off).
+pub const COLOURS: [&str; 3] = ["Normal", "Stronger", "Dark"];
+pub const MAGNIFIER: [(&str, usize); 4] = [("Off", 1), ("2x", 2), ("3x", 3), ("4x", 4)];
 /// Pointer sizes (times normal).
 pub const POINTER_SIZES: [(&str, usize); 3] = [("Normal", 1), ("Large", 2), ("Extra large", 3)];
 
@@ -112,6 +115,10 @@ pub struct Settings {
     pub voice: usize,
     pub speech_speed: usize,
     pub read_notices: bool,
+    /// Seeing: colours (COLOURS), all text bold, and the magnifier (MAGNIFIER).
+    pub colours: usize,
+    pub bold_text: bool,
+    pub magnifier: usize,
 }
 
 impl Settings {
@@ -153,6 +160,9 @@ impl Settings {
             voice: 0,
             speech_speed: 1,
             read_notices: false,
+            colours: 0,
+            bold_text: false,
+            magnifier: 0,
         };
         for i in (0..SIZES.len()).rev() {
             if screen_w >= 2400 && s.size_fits(i, screen_w, screen_h) {
@@ -168,6 +178,14 @@ impl Settings {
         let mut v = if self.voice == 1 { crate::speech::Voice::HIGHER } else { crate::speech::Voice::LOWER };
         v.slow = SPEECH_SPEEDS[self.speech_speed.min(SPEECH_SPEEDS.len() - 1)].1 as f32 / 100.0;
         v
+    }
+
+    pub fn filter(&self) -> crate::gfx::Filter {
+        match self.colours {
+            1 => crate::gfx::Filter::Stronger,
+            2 => crate::gfx::Filter::Dark,
+            _ => crate::gfx::Filter::Normal,
+        }
     }
 
     pub fn scale(&self) -> u32 {
@@ -206,6 +224,7 @@ impl Settings {
         t += &format!("pointer={}\npointer_dark={}\nshake_find={}\n", self.pointer, self.pointer_dark as u8, self.shake_find as u8);
         t += &format!("dbl_speed={}\none_click={}\nsteady={}\n", self.dbl_speed, self.one_click as u8, self.steady as u8);
         t += &format!("voice={}\nspeech_speed={}\nread_notices={}\n", self.voice, self.speech_speed, self.read_notices as u8);
+        t += &format!("colours={}\nbold_text={}\nmagnifier={}\n", self.colours, self.bold_text as u8, self.magnifier);
         t
     }
 
@@ -271,6 +290,9 @@ impl Settings {
                 "voice" if n < VOICES.len() => s.voice = n,
                 "speech_speed" if n < SPEECH_SPEEDS.len() => s.speech_speed = n,
                 "read_notices" if n <= 1 => s.read_notices = n == 1,
+                "colours" if n < COLOURS.len() => s.colours = n,
+                "bold_text" if n <= 1 => s.bold_text = n == 1,
+                "magnifier" if n < MAGNIFIER.len() => s.magnifier = n,
                 _ => {}
             }
         }

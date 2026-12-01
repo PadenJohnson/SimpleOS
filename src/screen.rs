@@ -206,6 +206,27 @@ impl Screen {
     }
 
     /// Write converted pixels to row `y` from column `x`.
+    /// Write pixels (desktop colours) straight to row `y` from column `x`, past what `present`
+    /// keeps track of (the magnifier's lens; `forget` the area afterwards).
+    pub fn put_row(&self, y: usize, x: usize, src: &[u32]) {
+        self.write_row(y, x, src);
+    }
+
+    /// Forget what was sent for `area` (x, y, w, h of the canvas), so the next `present_area`
+    /// sends it again (after something was drawn over it straight to the screen).
+    pub fn forget(&self, area: (usize, usize, usize, usize)) {
+        let mut last = self.last.borrow_mut();
+        let Some(l) = last.as_mut() else { return };
+        let (px, py, pw, ph) = l.part;
+        let x0 = area.0.saturating_sub(px).min(pw);
+        let x1 = (area.0 + area.2).saturating_sub(px).min(pw);
+        let y0 = area.1.saturating_sub(py).min(ph);
+        let y1 = (area.1 + area.3).saturating_sub(py).min(ph);
+        for y in y0..y1 {
+            l.px[y * pw + x0..y * pw + x1].fill(0xFFFF_FFFF);
+        }
+    }
+
     fn write_row(&self, y: usize, x: usize, src: &[u32]) {
         let n = src.len().min(self.width.saturating_sub(x));
         if y >= self.height || n == 0 {

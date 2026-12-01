@@ -48,8 +48,58 @@ impl Size {
     }
 }
 
+/// All the desktop's text in bold (Settings > Appearance > Bold text).
+static BOLD_ALL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn set_bold_all(on: bool) {
+    BOLD_ALL.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
+fn ui_face(bold: bool) -> Face {
+    if bold || BOLD_ALL.load(core::sync::atomic::Ordering::Relaxed) {
+        Face::SansBold
+    } else {
+        Face::Sans
+    }
+}
+
 pub fn text_width(s: &str, size: Size, bold: bool) -> i32 {
-    crate::font::width(s, if bold { Face::SansBold } else { Face::Sans }, size.px())
+    crate::font::width(s, ui_face(bold), size.px())
+}
+
+/// How the whole picture's colours are shown (Settings > Appearance > Colours).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Filter {
+    Normal,
+    /// Dark things darker, light ones lighter (colours kept).
+    Stronger,
+    /// Light and dark swapped (colours kept): light text on dark.
+    Dark,
+}
+
+/// The lightness map for a filter: new lightness for each old one.
+fn filter_lut(f: Filter) -> [u8; 256] {
+    let mut t = [0u8; 256];
+    for (y, v) in t.iter_mut().enumerate() {
+        *v = match f {
+            Filter::Normal => y as u8,
+            Filter::Stronger => {
+                // A gamma of 1.6 below 248 (grey text towards black, light greys kept apart
+                // from white so buttons still show), white above.
+                if y >= 248 {
+                    255
+                } else {
+                    (libm::powf(y as f32 / 248.0, 1.6) * 255.0) as u8
+                }
+            }
+            Filter::Dark => {
+                // Swapped, with white becoming a dark grey (easier on the eyes than black)
+                // and black text a soft white.
+                (24.0 + (255 - y) as f32 * (236.0 - 24.0) / 255.0) as u8
+            }
+        };
+    }
+    t
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +134,37 @@ impl Canvas {
     }
 
     /// Restrict all drawing to `r` (intersected with the canvas).
+    /// Change the colours of `area` (all of it if None) for a filter: each pixel's lightness
+    /// mapped, its colour kept.
+    pub fn filter(&mut self, f: Filter, area: Option<Rect>) {
+        if f == Filter::Normal {
+            return;
+        }
+        let lut = filter_lut(f);
+        let (x0, y0, x1, y1) = match area {
+            Some(r) => (r.x.max(0) as usize, r.y.max(0) as usize, ((r.x + r.w).max(0) as usize).min(self.w), ((r.y + r.h).max(0) as usize).min(self.h)),
+            None => (0, 0, self.w, self.h),
+        };
+        for y in y0..y1 {
+            for p in &mut self.px[y * self.w + x0..y * self.w + x1.max(x0)] {
+                let (r, g, b) = ((*p >> 16) & 255, (*p >> 8) & 255, *p & 255);
+                let l = (r * 77 + g * 150 + b * 29) >> 8;
+                let d = lut[l as usize] as i32 - l as i32;
+                let (r, g, b) = if f == Filter::Dark {
+                    // Shift all three by the change in lightness (the colour's tint stays).
+                    ((r as i32 + d).clamp(0, 255), (g as i32 + d).clamp(0, 255), (b as i32 + d).clamp(0, 255))
+                } else if l > 0 {
+                    // Scale (the colour's hue and saturation stay).
+                    let k = lut[l as usize] as i32;
+                    ((r as i32 * k / l as i32).min(255), (g as i32 * k / l as i32).min(255), (b as i32 * k / l as i32).min(255))
+                } else {
+                    (r as i32, g as i32, b as i32)
+                };
+                *p = (*p & 0xFF00_0000) | (r as u32) << 16 | (g as u32) << 8 | b as u32;
+            }
+        }
+    }
+
     pub fn set_clip(&mut self, r: Rect) {
         self.clip_box = (r.x.max(0), r.y.max(0), (r.x + r.w).min(self.w as i32), (r.y + r.h).min(self.h as i32));
     }
@@ -281,7 +362,7 @@ impl Canvas {
     /// Draw text with its top-left at (x, y) (the box is 16, 20 or 32 px tall for Small,
     /// Medium and Large). Returns the width drawn.
     pub fn text(&mut self, x: i32, y: i32, s: &str, size: Size, bold: bool, c: u32) -> i32 {
-        let face = if bold { Face::SansBold } else { Face::Sans };
+        let face = ui_face(bold);
         self.text_face(x * 64, y + size.baseline(), s, face, size.px(), c) / 64
     }
 
