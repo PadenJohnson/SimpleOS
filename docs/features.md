@@ -152,6 +152,12 @@ A folder in the Applications menu.
 - Family files are safe: Solon storage won't delete, rename, move or save over anything that
   was there (photos can't be edited in place, documents can't be saved over); kids can save
   new drawings and documents, and save their own again.
+- Screen time (on the same page, while kids mode is on): a break every 30 minutes to 2 hours
+  of use (a friendly "Time for a break" card with a five-minute countdown covers the screen
+  and music, videos and reading aloud pause; ten minutes away from the computer count as a
+  break), and a bedtime from 7 to 10 PM until six in the morning (an "It's bedtime" card, then
+  the computer sleeps a minute later, and again if it's woken in the night). "Grown-ups: skip
+  the break" and "Grown-ups: not tonight" ask for the PIN.
 - A padlock in the taskbar is the way out: a click asks for the PIN (a wrong one is refused).
   Forgot it? On another computer, change the `kids=` line in Settings.txt in Solon storage
   to `kids=0`.

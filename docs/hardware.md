@@ -349,6 +349,12 @@ its defaults), and the screen: QEMU's Bochs graphics get their mode back (and ar
 the VGA attribute controller's palette-source bit, as Linux's bochs driver sets it), Intel's
 panel is lit by the driver, and the whole picture is sent again.
 
+**The keyboard after waking**: the 8042 controller's configuration byte as the firmware left
+it at start is kept and written back after deep sleep, with scan code translation on and both
+ports' clocks running, and the keyboard is told to scan again (F4), as Linux's i8042 driver
+does on resume: QEMU's firmware (and likely others) leave translation off after S3, and the
+keyboard's codes then came in scan code set 2, which Solon doesn't read (the mouse still
+worked).
 **Lid wake**: before `\_PTS` the lid device's `_DSW(1, 3, 3)` (or the older `_PSW(1)`) arms it,
 and the GPE its `_PRW` names gets its enable bit set in the GPE0 block just before SLP_EN
 (other GPEs are cleared, so nothing else wakes it); `_WAK` time disarms it again.
