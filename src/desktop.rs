@@ -258,9 +258,44 @@ enum DockItem {
     Entry(MenuEntry),
     /// Bring every window back into view (shown while any is open).
     Gather,
+    /// Kids mode: the padlock a grown-up clicks (with the PIN) to turn it off.
+    Lock,
     /// A laptop's battery: its charge, beside the clock.
     Battery,
     Power,
+}
+
+/// What the grown-up PIN's keypad is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PinFor {
+    /// Choosing a new PIN (then kids mode goes on, if `then_on`), and typing it again.
+    Choose { then_on: bool },
+    Again { pin: u32, then_on: bool },
+    /// Turning kids mode off.
+    Unlock,
+}
+
+struct PinPad {
+    purpose: PinFor,
+    digits: String,
+    /// The last try was wrong (or the two didn't match).
+    wrong: bool,
+}
+
+impl PinPad {
+    fn new(purpose: PinFor) -> PinPad {
+        PinPad { purpose, digits: String::new(), wrong: false }
+    }
+    /// The title and the line under it.
+    fn words(&self) -> (&'static str, &'static str) {
+        match (self.purpose, self.wrong) {
+            (PinFor::Choose { .. }, false) => ("Choose a grown-up PIN", "Four numbers kids don't know"),
+            (PinFor::Choose { .. }, true) => ("Choose a grown-up PIN", "The two didn't match. Try again"),
+            (PinFor::Again { .. }, _) => ("Type it again", "To be sure it's right"),
+            (PinFor::Unlock, false) => ("Grown-ups only", "Type the PIN to turn kids mode off"),
+            (PinFor::Unlock, true) => ("Grown-ups only", "That's not it. Try again"),
+        }
+    }
 }
 
 /// A window being made bigger or smaller by dragging one of its edges or corners: which,
@@ -369,6 +404,8 @@ pub struct Desktop {
     notice_read: Option<String>,
     /// The Windows key is down (with + or - it changes the magnifier).
     win_down: bool,
+    /// The grown-up PIN's keypad, while it's showing.
+    pin_pad: Option<PinPad>,
     /// The Applications menu is open (and which item the keyboard is on).
     apps_menu: Option<usize>,
     /// The right-click menu on the desktop: where it opened, and the item under the pointer.
@@ -602,6 +639,7 @@ impl Desktop {
             press_at: None,
             notice_read: None,
             win_down: false,
+            pin_pad: None,
             apps_menu: None,
             desk_menu: None,
             handoff: None,
@@ -688,7 +726,8 @@ impl Desktop {
         };
         d.refresh_storage_view();
         d.installed_disk = d.usb.boot_disk_id().and_then(|id| d.storage.boot_internal(id));
-        d.install_notice = !d.settings.install_notice && (0..d.storage.disk_count()).any(|i| crate::install::blocker(&d.storage, &d.usb, i).is_none());
+        d.install_notice = !d.settings.install_notice && !d.settings.kids && (0..d.storage.disk_count()).any(|i| crate::install::blocker(&d.storage, &d.usb, i).is_none());
+        crate::library::set_kids_lock(d.settings.kids);
         if d.install_notice {
             kprintln!("solon: showing the install notice");
         }
@@ -827,6 +866,22 @@ impl Desktop {
         crate::clicks::set(settings::DOUBLE_CLICK[n.dbl_speed].1, n.one_click, n.steady);
         crate::speak::set_voice(n.speech_voice());
         crate::gfx::set_bold_all(n.bold_text);
+        crate::library::set_kids_lock(n.kids);
+        if n.kids && !old.kids {
+            // Kids mode: the grown-ups' apps and menus close.
+            kprintln!("kids: kids mode on");
+            let shut: Vec<App> = self.windows.iter().map(|w| w.app).filter(|&a| !n.kids_allow(a)).collect();
+            for a in shut {
+                self.close_app(a);
+            }
+            self.desk_menu = None;
+            self.dock_menu = None;
+            self.install_notice = false;
+            self.toast = Some((String::from("Kids mode is on. Grown-ups: the padlock at the bottom turns it off"), Self::now() + 8 * HZ));
+        } else if !n.kids && old.kids {
+            kprintln!("kids: kids mode off");
+            self.toast = Some((String::from("Kids mode is off"), Self::now() + 4 * HZ));
+        }
         crate::spell::set_mode(n.spelling);
         if n.sound_out != old.sound_out {
             crate::hda::choose(n.sound_out);
@@ -860,6 +915,112 @@ impl Desktop {
     fn confirm_cancel(&self) -> Rect {
         let b = self.confirm_box();
         Rect::new(b.x + b.w - 24 - 150 - 12 - 110, b.y + b.h - 60, 110, 40)
+    }
+
+    // ---- the grown-up PIN -------------------------------------------------------------------
+
+    fn pin_box(&self) -> Rect {
+        let m = self.main_screen();
+        Rect::new(m.x + (m.w - 380) / 2, m.y + (m.h - 496) / 2, 380, 496)
+    }
+
+    /// Key `k` of the pad: 0-9, then '<' (rub out), 'x' (cancel), 'k' (OK).
+    fn pin_key_rect(&self, k: usize) -> Rect {
+        let b = self.pin_box();
+        Rect::new(b.x + 30 + (k % 3) as i32 * 110, b.y + 170 + (k / 3) as i32 * 76, 100, 66)
+    }
+    const PIN_KEYS: [char; 12] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '<', '0', 'x'];
+
+    fn draw_pin_pad(&self, c: &mut Canvas) {
+        let Some(p) = &self.pin_pad else { return };
+        c.fill_rect_alpha(0, 0, self.w, self.h, 0, 120);
+        let b = self.pin_box();
+        c.shadow(b.x, b.y + 8, b.w, b.h, 18, 28, 110);
+        c.round_rect(b.x, b.y, b.w, b.h, 18, WIN_BG);
+        let (title, line) = p.words();
+        c.text_centered(b.x + b.w / 2, b.y + 26, title, Size::Medium, true, rgb(32, 36, 44));
+        c.text_centered(b.x + b.w / 2, b.y + 60, line, Size::Small, false, if p.wrong { rgb(200, 50, 40) } else { rgb(108, 114, 126) });
+        for k in 0..4 {
+            let (cx, cy) = (b.x + b.w / 2 - 75 + k * 50, b.y + 118);
+            if (k as usize) < p.digits.len() {
+                c.circle(cx, cy, 12, rgb(46, 134, 222));
+            } else {
+                c.circle(cx, cy, 12, rgb(200, 206, 216));
+                c.circle(cx, cy, 9, WIN_BG);
+            }
+        }
+        for (k, &ch) in Self::PIN_KEYS.iter().enumerate() {
+            let r = self.pin_key_rect(k);
+            c.round_rect(r.x, r.y, r.w, r.h, 12, if ch == 'x' { rgb(250, 228, 226) } else { rgb(236, 239, 244) });
+            let label = match ch {
+                '<' => String::from("Rub out"),
+                'x' => String::from("Cancel"),
+                d => String::from(d),
+            };
+            let size = if ch.is_ascii_digit() { Size::Large } else { Size::Small };
+            c.text_centered(r.x + r.w / 2, r.y + if ch.is_ascii_digit() { 17 } else { 25 }, &label, size, true, rgb(32, 36, 44));
+        }
+    }
+
+    fn pin_click(&mut self, x: i32, y: i32) {
+        if let Some(k) = (0..Self::PIN_KEYS.len()).find(|&k| self.pin_key_rect(k).contains(x, y)) {
+            self.pin_key(Self::PIN_KEYS[k]);
+        }
+    }
+
+    fn pin_key(&mut self, k: char) {
+        let Some(p) = &mut self.pin_pad else { return };
+        match k {
+            'x' => {
+                self.pin_pad = None;
+                return;
+            }
+            '<' => {
+                p.digits.pop();
+                return;
+            }
+            d if d.is_ascii_digit() && p.digits.len() < 4 => {
+                p.digits.push(d);
+                p.wrong = false;
+            }
+            _ => return,
+        }
+        if p.digits.len() < 4 {
+            return;
+        }
+        let pin: u32 = p.digits.parse().unwrap_or(0);
+        let mut s = self.settings;
+        match p.purpose {
+            PinFor::Choose { then_on } => {
+                p.purpose = PinFor::Again { pin, then_on };
+                p.digits.clear();
+            }
+            PinFor::Again { pin: first, then_on } => {
+                if pin == first {
+                    s.kids_pin = pin;
+                    s.kids |= then_on;
+                    self.pin_pad = None;
+                    kprintln!("kids: a grown-up PIN was chosen");
+                    if !then_on {
+                        self.toast = Some((String::from("Grown-up PIN saved"), Self::now() + 4 * HZ));
+                    }
+                    self.apply_settings(s);
+                } else {
+                    *p = PinPad { purpose: PinFor::Choose { then_on }, digits: String::new(), wrong: true };
+                }
+            }
+            PinFor::Unlock => {
+                if pin == self.settings.kids_pin {
+                    self.pin_pad = None;
+                    s.kids = false;
+                    self.apply_settings(s);
+                } else {
+                    kprintln!("kids: a wrong PIN");
+                    p.digits.clear();
+                    p.wrong = true;
+                }
+            }
+        }
     }
 
     // ---- "Show me how" -----------------------------------------------------------------
@@ -1013,10 +1174,11 @@ impl Desktop {
         // (The button itself is drawn with the dock.)
         if self.power_menu {
             let top = self.power_item(0);
-            let (x, y, w, h) = (top.x - 6, top.y - 6, top.w + 12, 3 * 46 + 8);
+            let labels = self.power_labels();
+            let (x, y, w, h) = (top.x - 6, top.y - 6, top.w + 12, labels.len() as i32 * 46 + 8);
             c.shadow(x, y + 4, w, h, 14, 18, 80);
             c.round_rect(x, y, w, h, 14, WIN_BG);
-            for (i, label) in ["Sleep", "Restart", "Shut down"].iter().enumerate() {
+            for (i, label) in labels.iter().enumerate() {
                 let r = self.power_item(i as i32);
                 c.round_rect(r.x, r.y, r.w, r.h, 10, rgb(238, 241, 246));
                 c.text(r.x + 16, r.y + 12, label, Size::Small, true, INK);
@@ -1056,7 +1218,8 @@ impl Desktop {
         }
         if self.power_menu {
             self.power_menu = false;
-            match (0..3).find(|&i| self.power_item(i).contains(x, y)) {
+            let n = self.power_labels().len() as i32;
+            match (0..n).find(|&i| self.power_item(i).contains(x, y)) {
                 Some(0) => self.sleep("the power menu"),
                 Some(1) => self.confirm = Some(PowerRequest::Restart),
                 Some(2) => self.confirm = Some(PowerRequest::ShutDown),
@@ -2019,6 +2182,14 @@ impl Desktop {
 
     /// Test hook (boot option "selftest=originals"): replace a library photo, then rename,
     /// move, recycle and restore it, checking its original stays linked; then revert.
+    pub fn self_test_kids(&mut self) {
+        let r = self.storage.self_test_kids(&mut self.usb);
+        kprintln!("selftest: kids {}", if r.is_ok() { "PASSED" } else { "FAILED" });
+        if let Err(e) = r {
+            kprintln!("selftest: {}", e);
+        }
+    }
+
     pub fn self_test_originals(&mut self) {
         let r = self.storage.self_test_originals(&mut self.usb);
         kprintln!("selftest: originals {}", if r.is_ok() { "PASSED" } else { "FAILED" });
@@ -2907,6 +3078,10 @@ impl Desktop {
     /// Open an app's window, or bring it forward if it's already open.
     fn open(&mut self, app: App) {
         self.apps_menu = None;
+        if !self.settings.kids_allow(app) {
+            self.toast = Some((String::from("That's for grown-ups (kids mode is on)"), Self::now() + 4 * HZ));
+            return;
+        }
         if self.is_open(app) {
             self.raise(app);
             kprintln!("solon: switch to {}", app.name());
@@ -3059,6 +3234,9 @@ impl Desktop {
         if !self.windows.is_empty() {
             v.push(DockItem::Gather);
         }
+        if self.settings.kids {
+            v.push(DockItem::Lock);
+        }
         v
     }
 
@@ -3079,6 +3257,7 @@ impl Desktop {
             DockItem::Entry(e) => Some(String::from(e.name())),
             DockItem::Battery => self.power.as_ref().map(crate::battery::status_text),
             DockItem::Gather => Some(String::from("Bring all windows back")),
+            DockItem::Lock => Some(String::from("Kids mode (grown-ups: click to turn it off)")),
             DockItem::Power => Some(String::from("Turn off or restart")),
         }
     }
@@ -3137,11 +3316,21 @@ impl Desktop {
         self.dock_layout().1.last().unwrap().1
     }
 
+    /// The power menu's choices (kids mode: only Sleep).
+    fn power_labels(&self) -> &'static [&'static str] {
+        if self.settings.kids {
+            &["Sleep"]
+        } else {
+            &["Sleep", "Restart", "Shut down"]
+        }
+    }
+
     fn power_item(&self, i: i32) -> Rect {
         let p = self.power_button();
         let (dock, _) = self.dock_layout();
         let m = self.dock_screen();
-        Rect::new((p.x + p.w - 220).min(m.x + m.w - 236), dock.y - 12 - 3 * 46 + i * 46, 220, 42)
+        let n = self.power_labels().len() as i32;
+        Rect::new((p.x + p.w - 220).min(m.x + m.w - 236), dock.y - 12 - n * 46 + i * 46, 220, 42)
     }
 
     /// Columns in the Applications menu.
@@ -3151,9 +3340,19 @@ impl Desktop {
 
     /// What the Applications menu shows: the apps and folders, or a folder's apps.
     fn menu_entries(&self) -> Vec<MenuEntry> {
+        // In kids mode only the apps a grown-up allowed (a folder if any of its apps is).
+        let s = &self.settings;
         match self.folder {
-            Some(f) => core::iter::once(MenuEntry::Back).chain(f.apps().iter().map(|&a| MenuEntry::App(a))).collect(),
-            None => APPS.to_vec(),
+            Some(f) => core::iter::once(MenuEntry::Back).chain(f.apps().iter().filter(|&&a| s.kids_allow(a)).map(|&a| MenuEntry::App(a))).collect(),
+            None => APPS
+                .iter()
+                .copied()
+                .filter(|e| match e {
+                    MenuEntry::App(a) => s.kids_allow(*a),
+                    MenuEntry::Folder(f) => f.apps().iter().any(|&a| s.kids_allow(a)),
+                    MenuEntry::Back => true,
+                })
+                .collect(),
         }
     }
 
@@ -3226,7 +3425,7 @@ impl Desktop {
             c.fill_rect_alpha(x, dock.y + 14, 1, dock.h - 28, 0, 40);
         }
         for &(item, r) in &items {
-            if hover == Some(item) && matches!(item, DockItem::Entry(_) | DockItem::Battery | DockItem::Gather) {
+            if hover == Some(item) && matches!(item, DockItem::Entry(_) | DockItem::Battery | DockItem::Gather | DockItem::Lock) {
                 c.round_rect(r.x - 4, r.y - 4, r.w + 8, r.h + 8, 14, rgb(228, 233, 242));
             }
             match item {
@@ -3264,6 +3463,16 @@ impl Desktop {
                     c.round_rect(bx + 1, by + 4, 16, 9, 2, rgb(234, 237, 242));
                     c.round_rect(bx + 8, by + 8, 18, 14, 3, INK);
                     c.round_rect(bx + 9, by + 12, 16, 9, 2, rgb(255, 255, 255));
+                }
+                DockItem::Lock => {
+                    // A padlock.
+                    c.round_rect(r.x + 4, r.y + 8, r.w - 8, r.h - 16, 10, rgb(255, 238, 214));
+                    let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
+                    c.circle(cx, cy - 5, 8, rgb(200, 120, 30));
+                    c.circle(cx, cy - 5, 5, rgb(255, 238, 214));
+                    c.fill_rect(cx - 8, cy - 5, 16, 5, rgb(255, 238, 214));
+                    c.round_rect(cx - 10, cy - 2, 20, 15, 3, rgb(200, 120, 30));
+                    c.circle(cx, cy + 4, 2, rgb(255, 238, 214));
                 }
                 DockItem::Power => {
                     let bg = if self.power_menu && in_use { rgb(214, 220, 230) } else { rgb(234, 237, 242) };
@@ -3483,6 +3692,7 @@ impl Desktop {
             self.draw_install_notice(c);
         }
         self.draw_display_trial(c);
+        self.draw_pin_pad(c);
         self.draw_power(c);
         if self.show_log {
             self.on_main(c, |sub| self.draw_log(sub));
@@ -3741,6 +3951,10 @@ impl Desktop {
                         kprintln!("backlight: {}%", p);
                         redraw = true;
                     }
+                    SettingsAction::KidsPin { then_on } => {
+                        self.pin_pad = Some(PinPad::new(PinFor::Choose { then_on }));
+                        redraw = true;
+                    }
                     SettingsAction::TrySpeech => {
                         crate::speak::say(crate::speak::SAMPLE, "Hello. This is how Solon reads books, the encyclopedia and your documents aloud.");
                         redraw = true;
@@ -3932,7 +4146,7 @@ impl Desktop {
 
         // Right button: games use it (flags in Mines), editors show spelling suggestions.
         let rpressed = buttons & 2 != 0 && prev & 2 == 0;
-        if rpressed && self.apps_menu.is_none() && !self.power_menu && !self.install_notice {
+        if rpressed && self.apps_menu.is_none() && !self.power_menu && !self.install_notice && !self.settings.kids {
             // On a taskbar: its menu of personal options.
             if let Some(k) = self.dock_strip_at(x, y) {
                 if self.dock_layout_on(self.screens[k]).0.contains(x, y) {
@@ -4153,6 +4367,10 @@ impl Desktop {
             }
             redraw = true;
         }
+        if self.pin_pad.is_some() {
+            self.pin_click(x, y);
+            return true;
+        }
         if let Some(r) = self.handoff_click(x, y, now) {
             return r;
         }
@@ -4203,6 +4421,7 @@ impl Desktop {
                 }
                 Some(DockItem::Battery) => self.open_settings(Page::ThisPc, false),
                 Some(DockItem::Gather) => self.gather(),
+                Some(DockItem::Lock) => self.pin_pad = Some(PinPad::new(PinFor::Unlock)),
                 None => {
                     // The clock and date open the Calendar.
                     let (dock, items) = self.dock_layout();
@@ -4331,6 +4550,21 @@ impl Desktop {
                 0x1C => self.end_display_trial(true),
                 0x01 => self.end_display_trial(false),
                 _ => return false,
+            }
+            return true;
+        }
+        if self.pin_pad.is_some() {
+            if sc & 0x80 == 0 {
+                let key = match sc {
+                    0x02..=0x0A => Some(char::from(b'1' + sc - 0x02)),
+                    0x0B => Some('0'),
+                    0x0E => Some('<'),
+                    0x01 => Some('x'),
+                    _ => None,
+                };
+                if let Some(k) = key {
+                    self.pin_key(k);
+                }
             }
             return true;
         }

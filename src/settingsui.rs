@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::gfx::{mix, rgb, text_width, Canvas, Rect, Size};
-use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, POINTER_SIZES, DOUBLE_CLICK, VOICES, SPEECH_SPEEDS, COLOURS, MAGNIFIER, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS};
+use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, POINTER_SIZES, DOUBLE_CLICK, VOICES, SPEECH_SPEEDS, COLOURS, MAGNIFIER, KIDS_CHOICES, NO_PIN, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS};
 use crate::wallpaper::{CUSTOM, FIRST_PHOTO, PHOTOS};
 
 const INK: u32 = rgb(32, 36, 44);
@@ -40,6 +40,8 @@ pub enum SettingsAction {
     Brightness(u8),
     /// Read a sample sentence in the chosen voice.
     TrySpeech,
+    /// Choose the grown-up PIN (and then turn kids mode on, if `then_on`).
+    KidsPin { then_on: bool },
 }
 
 /// The sections in the sidebar.
@@ -52,12 +54,13 @@ pub enum Page {
     Mouse,
     Bluetooth,
     Spelling,
+    Kids,
     ThisPc,
     About,
 }
 
 impl Page {
-    pub const ALL: [Page; 9] = [Page::Appearance, Page::DateTime, Page::Display, Page::Sound, Page::Mouse, Page::Bluetooth, Page::Spelling, Page::ThisPc, Page::About];
+    pub const ALL: [Page; 10] = [Page::Appearance, Page::DateTime, Page::Display, Page::Sound, Page::Mouse, Page::Bluetooth, Page::Spelling, Page::Kids, Page::ThisPc, Page::About];
     pub fn name(self) -> &'static str {
         match self {
             Page::Appearance => "Appearance",
@@ -67,6 +70,7 @@ impl Page {
             Page::Mouse => "Mouse",
             Page::Bluetooth => "Bluetooth",
             Page::Spelling => "Spelling",
+            Page::Kids => "Kids",
             Page::ThisPc => "This PC",
             Page::About => "About",
         }
@@ -80,6 +84,7 @@ impl Page {
             Page::Mouse => "Pointer, clicks",
             Page::Bluetooth => "Keyboards, mice",
             Page::Spelling => "Language, your words",
+            Page::Kids => "Kids mode, grown-up PIN",
             Page::ThisPc if crate::aml::latest().is_some_and(|p| p.has_battery()) => "Battery, CPU, memory",
             Page::ThisPc => "CPU, memory, sensors",
             Page::About => "Version, screen, graphics",
@@ -123,6 +128,9 @@ enum Act {
     PointerDark(bool),
     ShakeFind,
     DblSpeed(usize),
+    Kids,
+    KidsApp(usize),
+    KidsPin,
     Colours(usize),
     BoldText,
     Magnifier(usize),
@@ -399,6 +407,26 @@ impl SettingsApp {
                 ui.end_card();
             }
             Page::Spelling => self.spelling(&mut ui, s),
+            Page::Kids => {
+                ui.card("Kids mode");
+                let row = ui.row("Kids mode", "Only the apps below; nothing can be deleted or changed", ROW + 8);
+                ui.items.push((Rect::new(row.x + row.w - 52, row.y + (row.h - 28) / 2, 52, 28), It::Toggle { on: s.kids, act: Act::Kids }));
+                let row = ui.row("Grown-up PIN", "Four numbers that turn kids mode off (the padlock in the taskbar)", ROW + 8);
+                let label = if s.kids_pin == NO_PIN { "Choose a PIN" } else { "Change the PIN" };
+                let w = text_width(label, Size::Small, true) + 36;
+                ui.button(Rect::new(row.x + row.w - w, row.y + (row.h - 36) / 2, w, 36), label, false, Act::KidsPin);
+                ui.end_card();
+                ui.card("Apps kids can use");
+                for (i, (name, _)) in KIDS_CHOICES.iter().enumerate() {
+                    let row = ui.row(name, "", ROW - 6);
+                    ui.items.push((Rect::new(row.x + row.w - 52, row.y + (row.h - 28) / 2, 52, 28), It::Toggle { on: s.kids_apps & (1 << i) != 0, act: Act::KidsApp(i) }));
+                }
+                ui.end_card();
+                ui.card("Always kept from kids");
+                ui.row("Settings, Files, Disks, Import, Backup and Printers", "Deleting, renaming, moving or saving over photos, songs and documents", ROW + 8);
+                ui.row("Shutting down and restarting", "The power button's menu only offers Sleep", ROW + 8);
+                ui.end_card();
+            }
             Page::Bluetooth => self.bluetooth(&mut ui),
             Page::ThisPc => self.this_pc(&mut ui),
             Page::About => {
@@ -1317,6 +1345,10 @@ impl SettingsApp {
             Act::PointerDark(v) => n.pointer_dark = v,
             Act::ShakeFind => n.shake_find = !n.shake_find,
             Act::DblSpeed(i) => n.dbl_speed = i,
+            Act::Kids if !n.kids && n.kids_pin == NO_PIN => return SettingsAction::KidsPin { then_on: true },
+            Act::Kids => n.kids = !n.kids,
+            Act::KidsApp(i) => n.kids_apps ^= 1 << i,
+            Act::KidsPin => return SettingsAction::KidsPin { then_on: false },
             Act::Colours(i) => n.colours = i,
             Act::BoldText => n.bold_text = !n.bold_text,
             Act::Magnifier(i) => n.magnifier = i,

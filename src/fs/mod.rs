@@ -40,6 +40,8 @@ pub enum FsError {
     ReadOnly,
     Full,
     Exists,
+    /// Kids mode: family files can't be changed or removed.
+    Locked,
 }
 
 impl FsError {
@@ -51,6 +53,7 @@ impl FsError {
             FsError::ReadOnly => "This drive is read-only",
             FsError::Full => "Solon storage is full",
             FsError::Exists => "A file with that name already exists",
+            FsError::Locked => "Kids mode keeps the family's files as they are",
         }
     }
 }

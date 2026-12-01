@@ -24,6 +24,31 @@ pub const DOUBLE_CLICK: [(&str, u64); 3] = [("Normal", 50), ("Slow", 80), ("Very
 /// Reading aloud: the voice, and how fast (percent of the normal length: bigger is slower).
 pub const VOICES: [&str; 2] = ["Lower", "Higher"];
 pub const SPEECH_SPEEDS: [(&str, u32); 3] = [("Slow", 130), ("Normal", 100), ("Fast", 82)];
+/// Apps a grown-up can let kids use in kids mode (the games go together), and the ones on
+/// at first.
+pub const KIDS_CHOICES: [(&str, &[crate::desktop::App]); 13] = {
+    use crate::desktop::App::*;
+    [
+        ("Photos", &[Photos]),
+        ("Photo Frame", &[PhotoFrame]),
+        ("Videos", &[Videos]),
+        ("Music", &[Music]),
+        ("Paint", &[Paint]),
+        ("Books", &[Books]),
+        ("Encyclopedia", &[Encyclopedia]),
+        ("Games", &[Mines, Solitaire, FreeCell, Sudoku, Pinball, Shooter]),
+        ("Calculator", &[Calculator]),
+        ("Calendar", &[Calendar]),
+        ("Writer", &[Writer]),
+        ("Text Editor", &[TextEdit]),
+        ("Show me how", &[Guide]),
+    ]
+};
+/// Which of KIDS_CHOICES are on at first (bits).
+pub const KIDS_DEFAULT: u32 = 0b1_0001_1111_1101;
+/// No grown-up PIN chosen yet.
+pub const NO_PIN: u32 = 10_000;
+
 /// How the screen's colours are shown (gfx::Filter), and the magnifier's zoom (1 = off).
 pub const COLOURS: [&str; 3] = ["Normal", "Stronger", "Dark"];
 pub const MAGNIFIER: [(&str, usize); 4] = [("Off", 1), ("2x", 2), ("3x", 3), ("4x", 4)];
@@ -119,6 +144,11 @@ pub struct Settings {
     pub colours: usize,
     pub bold_text: bool,
     pub magnifier: usize,
+    /// Kids mode: on, the grown-up PIN (NO_PIN: none yet), and the apps allowed (bits of
+    /// KIDS_CHOICES).
+    pub kids: bool,
+    pub kids_pin: u32,
+    pub kids_apps: u32,
 }
 
 impl Settings {
@@ -163,6 +193,9 @@ impl Settings {
             colours: 0,
             bold_text: false,
             magnifier: 0,
+            kids: false,
+            kids_pin: NO_PIN,
+            kids_apps: KIDS_DEFAULT,
         };
         for i in (0..SIZES.len()).rev() {
             if screen_w >= 2400 && s.size_fits(i, screen_w, screen_h) {
@@ -178,6 +211,11 @@ impl Settings {
         let mut v = if self.voice == 1 { crate::speech::Voice::HIGHER } else { crate::speech::Voice::LOWER };
         v.slow = SPEECH_SPEEDS[self.speech_speed.min(SPEECH_SPEEDS.len() - 1)].1 as f32 / 100.0;
         v
+    }
+
+    /// An app a child may open now (everything, outside kids mode).
+    pub fn kids_allow(&self, app: crate::desktop::App) -> bool {
+        !self.kids || KIDS_CHOICES.iter().enumerate().any(|(i, (_, apps))| self.kids_apps & (1 << i) != 0 && apps.contains(&app))
     }
 
     pub fn filter(&self) -> crate::gfx::Filter {
@@ -225,6 +263,7 @@ impl Settings {
         t += &format!("dbl_speed={}\none_click={}\nsteady={}\n", self.dbl_speed, self.one_click as u8, self.steady as u8);
         t += &format!("voice={}\nspeech_speed={}\nread_notices={}\n", self.voice, self.speech_speed, self.read_notices as u8);
         t += &format!("colours={}\nbold_text={}\nmagnifier={}\n", self.colours, self.bold_text as u8, self.magnifier);
+        t += &format!("kids={}\nkids_pin={}\nkids_apps={}\n", self.kids as u8, self.kids_pin, self.kids_apps);
         t
     }
 
@@ -293,6 +332,9 @@ impl Settings {
                 "colours" if n < COLOURS.len() => s.colours = n,
                 "bold_text" if n <= 1 => s.bold_text = n == 1,
                 "magnifier" if n < MAGNIFIER.len() => s.magnifier = n,
+                "kids" if n <= 1 => s.kids = n == 1,
+                "kids_pin" if n <= NO_PIN as usize => s.kids_pin = n as u32,
+                "kids_apps" if n < 1 << KIDS_CHOICES.len() => s.kids_apps = n as u32,
                 _ => {}
             }
         }

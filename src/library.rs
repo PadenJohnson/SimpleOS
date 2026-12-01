@@ -15,6 +15,18 @@ use crate::fs::{self, part, BlockDev, DirEntry, FsError, Volume};
 use crate::interrupts::TICKS;
 use crate::usb::Usb;
 
+/// Kids mode is on (Settings > Kids): see `Storage::guard`. And the files made while it's on
+/// (first cluster, name), which may be saved over.
+static KIDS_LOCK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static KIDS_MADE: spin::Mutex<Vec<(u32, String)>> = spin::Mutex::new(Vec::new());
+
+pub fn set_kids_lock(on: bool) {
+    KIDS_LOCK.store(on, Relaxed);
+    if !on {
+        KIDS_MADE.lock().clear();
+    }
+}
+
 const MIN_SIZE: u64 = 64 * 1024 * 1024;
 const LABEL: &str = "SOLON";
 /// Recycle bin folder (at the top of the library) and its index of where items came from.
@@ -237,6 +249,16 @@ impl Storage {
 
     // ---- Files app operations -----------------------------------------------------------
 
+    /// Kids mode: nothing that's there may be deleted, renamed, moved or overwritten (new
+    /// files may be made, and the ones made during kids mode changed).
+    fn guard(&self, e: &DirEntry) -> Result<(), FsError> {
+        if KIDS_LOCK.load(Relaxed) && !KIDS_MADE.lock().contains(&(e.first_cluster, e.name.clone())) {
+            kprintln!("library: kids mode keeps \"{}\" as it is", e.name);
+            return Err(FsError::Locked);
+        }
+        Ok(())
+    }
+
     pub fn root(&mut self, usb: &mut Usb) -> Result<DirEntry, FsError> {
         self.with(usb, |vol, _| Ok(vol.root()))
     }
@@ -247,11 +269,13 @@ impl Storage {
 
     /// Rename an item in place (`parent` = the folder it's in).
     pub fn rename(&mut self, usb: &mut Usb, e: &DirEntry, parent: &DirEntry, new_name: &str) -> Result<DirEntry, FsError> {
+        self.guard(e)?;
         self.with(usb, |vol, d| vol.relink(d, e, parent, new_name))
     }
 
     /// Move an item into another folder (renamed " (2)" etc. if the name is taken).
     pub fn move_to(&mut self, usb: &mut Usb, e: &DirEntry, dest: &DirEntry) -> Result<DirEntry, FsError> {
+        self.guard(e)?;
         let existing = self.names_in(usb, dest)?;
         let name = unique_name(&existing, &e.name, u64::MAX).ok_or(FsError::Exists)?;
         self.with(usb, |vol, d| vol.relink(d, e, dest, &name))
@@ -286,6 +310,7 @@ impl Storage {
     /// Move an item to the Recycle bin. `from` is the path of the folder it was in
     /// (e.g. "Photos/2026-11-20 VACATION"), used to put it back.
     pub fn recycle(&mut self, usb: &mut Usb, e: &DirEntry, from: &str) -> Result<(), FsError> {
+        self.guard(e)?;
         let bin = self.bin_dir(usb, true)?.ok_or(FsError::Io)?;
         let moved = self.move_to(usb, e, &bin)?;
         let mut idx = self.bin_index(usb);
@@ -327,6 +352,7 @@ impl Storage {
 
     /// Permanently delete one item from the Recycle bin.
     pub fn delete_forever(&mut self, usb: &mut Usb, e: &DirEntry) -> Result<(), FsError> {
+        self.guard(e)?;
         self.drop_backups(usb, e);
         self.with(usb, |vol, d| vol.delete_tree(d, e))?;
         let mut idx = self.bin_index(usb);
@@ -335,6 +361,9 @@ impl Storage {
     }
 
     pub fn empty_bin(&mut self, usb: &mut Usb) -> Result<usize, FsError> {
+        if KIDS_LOCK.load(Relaxed) {
+            return Err(FsError::Locked);
+        }
         let items = self.bin_items(usb);
         for (e, _) in &items {
             self.drop_backups(usb, e);
@@ -454,6 +483,7 @@ impl Storage {
     }
 
     pub fn delete(&mut self, usb: &mut Usb, e: &DirEntry) -> Result<(), FsError> {
+        self.guard(e)?;
         self.with(usb, |vol, d| vol.delete(d, e))
     }
 
@@ -523,6 +553,9 @@ impl Storage {
     /// (`old`), then give the new one its name. A crash leaves at least one whole copy.
     /// Returns the saved file (named `name`, or "name (2)" if another file has it).
     pub fn save_file(&mut self, usb: &mut Usb, dir: &DirEntry, old: Option<&DirEntry>, name: &str, data: &[u8]) -> Result<DirEntry, FsError> {
+        if let Some(o) = old {
+            self.guard(o)?;
+        }
         let existing = self.names_in(usb, dir)?;
         let tmp = unique_name(&existing, &format!("{}.saving", name), u64::MAX).ok_or(FsError::Exists)?;
         let new = self.create_in(usb, dir, &tmp, data)?;
@@ -531,7 +564,12 @@ impl Storage {
         }
         let existing = self.names_in(usb, dir)?;
         let final_name = unique_name(&existing, name, u64::MAX).ok_or(FsError::Exists)?;
-        self.with(usb, |vol, d| vol.relink(d, &new, dir, &final_name))
+        let saved = self.with(usb, |vol, d| vol.relink(d, &new, dir, &final_name))?;
+        if KIDS_LOCK.load(Relaxed) {
+            // Made in kids mode: it may be saved over again.
+            KIDS_MADE.lock().push((saved.first_cluster, saved.name.clone()));
+        }
+        Ok(saved)
     }
 
     fn collect_photos(&mut self, usb: &mut Usb, dir: &DirEntry, depth: u32, out: &mut Vec<(DirEntry, DirEntry)>) {
@@ -643,6 +681,7 @@ impl Storage {
     /// Replace a library photo with its edited version, keeping the first original hidden
     /// in /Originals so it can be restored.
     pub fn replace(&mut self, usb: &mut Usb, folder: &DirEntry, entry: &DirEntry, jpeg: &[u8], ext: &str) -> Result<DirEntry, FsError> {
+        self.guard(entry)?;
         // Keep the original safe first (under a temporary name), then swap the photo.
         let (backup, original_as) = match self.backup_of(usb, folder, entry) {
             Some((_, b)) => {
@@ -667,6 +706,7 @@ impl Storage {
 
     /// Put the hidden original back in place of the edited photo.
     pub fn revert(&mut self, usb: &mut Usb, folder: &DirEntry, entry: &DirEntry) -> Result<DirEntry, FsError> {
+        self.guard(entry)?;
         let (_, backup) = self.backup_of(usb, folder, entry).ok_or(FsError::Io)?;
         let data = self.read_file(usb, &backup)?;
         self.delete(usb, entry)?;
@@ -723,6 +763,43 @@ pub fn stem(name: &str) -> &str {
 impl Storage {
     /// Test hook (boot option "selftest=originals"). Uses the first library photo and
     /// leaves it as it was.
+    /// Boot option "selftest=kids": with kids mode's lock on, a file that was there can't be
+    /// renamed, moved, deleted or saved over; one made meanwhile can be saved over.
+    pub fn self_test_kids(&mut self, usb: &mut Usb) -> Result<(), String> {
+        let e2s = |e: FsError| format!("{:?}", e);
+        let root = self.root(usb).map_err(e2s)?;
+        let old = self.create_in(usb, &root, "selftest family.txt", b"family").map_err(e2s)?;
+        set_kids_lock(true);
+        let checks = [
+            ("rename", self.rename(usb, &old, &root, "selftest renamed.txt").err()),
+            ("delete", self.delete(usb, &old).err()),
+            ("recycle", self.recycle(usb, &old, "").err()),
+            ("save over", self.save_file(usb, &root, Some(&old), "selftest family.txt", b"changed").err()),
+        ];
+        let mut result = Ok(());
+        for (what, err) in checks {
+            if err != Some(FsError::Locked) {
+                result = Err(format!("{} wasn't stopped: {:?}", what, err));
+                break;
+            }
+        }
+        if result.is_ok() {
+            // Made in kids mode: saved, then saved over.
+            let mine = self.save_file(usb, &root, None, "selftest drawing.txt", b"one").map_err(e2s)?;
+            let again = self.save_file(usb, &root, Some(&mine), "selftest drawing.txt", b"two");
+            match again {
+                Ok(e) => {
+                    set_kids_lock(false);
+                    let _ = self.delete(usb, &e);
+                }
+                Err(e) => result = Err(format!("a kid's own file couldn't be saved over: {:?}", e)),
+            }
+        }
+        set_kids_lock(false);
+        let _ = self.delete(usb, &old);
+        result
+    }
+
     pub fn self_test_originals(&mut self, usb: &mut Usb) -> Result<(), String> {
         let fail = |what: &str| Err(format!("{}", what));
         let e2s = |e: FsError| format!("{:?}", e);
