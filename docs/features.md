@@ -135,6 +135,27 @@ A folder in the Applications menu.
 - Starting a video or the Sound Editor pauses the music, and the other way round; game sounds
   stay quiet while music plays.
 
+## Reading aloud
+
+- Solon reads books, encyclopedia articles and documents aloud with a voice of its own,
+  made inside Solon as the talking computers of the 1980s made theirs (no internet, no voice
+  recordings): English spelling turned into sounds by the US Navy's letter-to-sound rules
+  (1976) and a list of common words they get wrong; numbers, years, money, times, ordinals,
+  Roman numerals after "Chapter", abbreviations ("Dr.", "St.", "e.g.") and acronyms (spelled
+  out) said as people say them; a formant synthesizer (a voice source through resonators for
+  the mouth's shapes, a nasal branch, and filtered noise for s, sh, f and the bursts of p, t
+  and k), with stressed syllables raised and drawn out and the pitch falling at the end of a
+  sentence, or rising for a question.
+- A bar above the taskbar shows the sentence being read in large type, with Back and Next (a
+  sentence), Pause and Stop. Music pauses while it reads.
+- Books: Read aloud from the page you're on (the page turns along, into the next chapter).
+  Encyclopedia: from what's on screen to the end of the article (it scrolls along). Documents
+  and Text Editor: the whole document, or what's selected.
+- Settings > Sound > Reading aloud: a lower or higher voice, slow, normal or fast, "Read
+  notices aloud" (the messages at the bottom of the screen), and Try it.
+- Not a natural voice: it sounds like a computer, and names and unusual words can come out
+  wrong.
+
 ## Books
 
 - E-books in the EPUB format (versions 2 and 3, as Standard Ebooks, Project Gutenberg and most
@@ -152,6 +173,8 @@ A folder in the Applications menu.
   links in the book (notes, the table of contents) work. Headings, italics, centred lines,
   quotes, lists and pictures are shown as the book sets them.
 - Each book opens where you left it (Books.txt in Solon storage).
+- **Read aloud** reads from the top of the page you're on; the pages turn as it reads, and it
+  goes on into the next chapter (see Reading aloud below).
 
 ## Encyclopedia
 
@@ -165,7 +188,8 @@ A folder in the Applications menu.
   on the page before, and Home shows the file's first page. Pictures, section headings,
   lists and the boxes of facts are shown; references and navigation boxes are left out.
 - Big files open as quickly as small ones: the file is read in pieces as needed, with
-  Solon's own xz decoder for files made before 2021 and zstd for newer ones. Checked with
+  Solon's own xz decoder for files made before 2021 and zstd for newer ones. Read aloud reads
+  the article from what's on screen, scrolling along. Checked with
   all of English Wikipedia's 6.9 million articles in 14 GB (the "all mini" file: each
   article's introduction) and the 50,000 best-known articles with pictures in 7 GB; on an
   exFAT drive Solon reads only the part of the file it needs, however far in.
