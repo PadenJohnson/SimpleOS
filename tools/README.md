@@ -7,7 +7,7 @@ computer. The Rust tools are separate crates, built for the computer you work on
 | Tool | What it does |
 |---|---|
 | `make-usb.sh`, `make-usb.ps1` | Build the real-PC USB files (`dist/solon-usb/`) and disk image (`dist/solon.img`) |
-| `publish-usb.sh` | Upload `dist/` to the GitHub release `latest` (run by the pre-push hook) |
+| `publish-usb.sh` | Upload `dist/` to the GitHub release `latest` (run by the pre-push hook); the disk image goes up xz-compressed as `solon.img.xz` |
 | `update-stick.sh` | Put the new Solon on a plugged-in Solon stick: only its kernel, the user's files untouched, the stick's log kept, unmounted afterwards (run by the pre-push hook; Linux) |
 | `make-esp.sh`, `make-esp.ps1` | Assemble the boot folder for QEMU (`esp/`) with the kernel, test photos and (optionally) songs |
 | `make-samples.ps1` | Generate the synthetic test photos in `samples/` |
@@ -26,6 +26,6 @@ computer. The Rust tools are separate crates, built for the computer you work on
 | `bttest/` | The Bluetooth stack (`src/bt.rs`) against a pretend adapter and keyboard: search, pairing with a passkey, the HID channels, reconnecting |
 | `cdtest/` | The audio CD reader (`src/fs/audiocd.rs`) with a pretend disc: every sample compared, CD-Text read, WAV files for ffprobe |
 | `zimtest/` | Checks the Encyclopedia's ZIM reader and xz decoder against real Kiwix files on the host PC (`src/zim.rs`, `src/xz.rs`) |
-| `acpitest/` | Runs the battery and laptop code (`src/battery.rs`, `src/laptop.rs`: lid, brightness, I2C touch devices; and the vendored ACPI interpreter) against laptops' ACPI tables with a pretend embedded controller; `fetch.sh` gets tables from the linuxhw/ACPI collection, `tests/basics` is a machine with known answers, `tests/qemu/battery.aml` gives QEMU a battery and `laptop.aml` a lid and screen brightness (`./run.sh <folders>`, needs nightly Rust) |
+| `acpitest/` | Runs the battery and laptop code (`src/battery.rs`, `src/laptop.rs`: lid, brightness, I2C touch devices; and the vendored ACPI interpreter) against laptops' ACPI tables with a pretend embedded controller; `fetch.sh` gets tables from the linuxhw/ACPI collection, `tests/basics` is a machine with known answers, `tests/qemu/battery.aml` gives QEMU a battery and `laptop.aml` a lid (a wake-up source) and screen brightness (`./run.sh <folders>`, needs nightly Rust) |
 
 See [docs/development.md](../docs/development.md) for how they fit together.
