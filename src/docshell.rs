@@ -38,6 +38,8 @@ pub enum EdAction {
     Pick { purpose: u8, exts: &'static [&'static str], title: &'static str, many: bool },
     /// Save a copy in another format (asks for a name).
     Export { ext: &'static str, bytes: Vec<u8> },
+    /// Read this aloud (or stop, if the document is being read).
+    ReadAloud(String),
 }
 
 pub trait DocEditor {
@@ -350,6 +352,16 @@ impl<E: DocEditor> DocShell<E> {
             EdAction::Save => self.save(storage, usb, false),
             EdAction::SaveAs => self.save(storage, usb, true),
             EdAction::Print => DocsAction::WantPrinters,
+            EdAction::ReadAloud(t) => {
+                if crate::speak::reading_for(crate::speak::DOCUMENTS) {
+                    crate::speak::stop();
+                } else if t.trim().is_empty() {
+                    return self.message(String::from("There are no words to read yet."));
+                } else {
+                    crate::speak::say(crate::speak::DOCUMENTS, &t);
+                }
+                DocsAction::Redraw
+            }
             EdAction::Toast(m) => DocsAction::Toast(m),
             EdAction::Message(m) => self.message(m),
             EdAction::Close => {

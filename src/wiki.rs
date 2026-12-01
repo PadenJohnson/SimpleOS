@@ -59,6 +59,8 @@ struct Page {
     made_for: i32,
     scroll: i32,
     goto_anchor: Option<String>,
+    /// Reading aloud: where each line of the text being read starts in it, and its place.
+    aloud: Option<Vec<(usize, i32)>>,
 }
 
 pub struct WikiApp {
@@ -234,6 +236,10 @@ impl WikiApp {
     /// Show entry `i` (an article), scrolled to `scroll` or to an anchor.
     fn show(&mut self, i: u32, scroll: i32, anchor: Option<String>, storage: &mut Storage, usb: &mut Usb) -> bool {
         let Some(k) = self.open else { return false };
+        // Another article: stop reading the last one aloud.
+        if crate::speak::reading_for(crate::speak::ENCYCLOPEDIA) {
+            crate::speak::stop();
+        }
         let f = &mut self.files[k];
         let Some(z) = f.zim.as_mut() else { return false };
         let mut rd = ZimIo { io: LibIo { storage, usb }, src: &f.src };
@@ -260,7 +266,7 @@ impl WikiApp {
         self.pictures.clear();
         self.scaled.clear();
         self.note = None;
-        self.page = Some(Page { entry: i, path: format!("{}/{}", e.ns as char, e.url), laid: Laid::default(), doc, made_for: 0, scroll, goto_anchor: anchor });
+        self.page = Some(Page { entry: i, path: format!("{}/{}", e.ns as char, e.url), laid: Laid::default(), doc, made_for: 0, scroll, goto_anchor: anchor, aloud: None });
         true
     }
 
@@ -320,8 +326,11 @@ impl WikiApp {
     fn files_btn(r: Rect) -> Rect {
         Rect::new(r.x + r.w - 12 - 120, r.y + 12, 120, 32)
     }
+    fn aloud_btn(r: Rect) -> Rect {
+        Rect::new(r.x + r.w - 12 - 120 - 8 - 130, r.y + 12, 130, 32)
+    }
     fn search_box(r: Rect) -> Rect {
-        let w = (r.w - 360).clamp(200, 560);
+        let w = (r.w - 620).clamp(200, 560);
         Rect::new(r.x + (r.w - w) / 2, r.y + 12, w, 32)
     }
     fn results_box(&self, r: Rect) -> Rect {
@@ -364,6 +373,25 @@ impl WikiApp {
         }
         let max = (p.laid.height + 40 - ah).max(0);
         p.scroll = p.scroll.clamp(0, max);
+    }
+
+    /// While reading aloud: keep the sentence being read on screen. True if it scrolled.
+    pub fn follow_reading(&mut self) -> bool {
+        let r = self.body;
+        let Some(p) = &mut self.page else { return false };
+        let Some(map) = &p.aloud else { return false };
+        if !crate::speak::reading_for(crate::speak::ENCYCLOPEDIA) {
+            p.aloud = None;
+            return true;
+        }
+        let Some(st) = crate::speak::state() else { return false };
+        let y = map.iter().rev().find(|(at, _)| *at <= st.start).map(|(_, y)| *y).unwrap_or(0);
+        let h = Self::area(r).h;
+        if y < p.scroll || y > p.scroll + h - 120 {
+            p.scroll = (y - 40).max(0);
+            return true;
+        }
+        false
     }
 
     pub fn scroll_info(&self, r: Rect) -> Option<(Rect, i32, i32)> {
@@ -442,6 +470,9 @@ impl WikiApp {
         btn(c, Self::back_btn(r), "<", !self.back.is_empty());
         btn(c, Self::home_btn(r), "Home", true);
         btn(c, Self::files_btn(r), if self.files.len() > 1 { "Other files" } else { "About" }, true);
+        if let Some(p) = &self.page {
+            btn(c, Self::aloud_btn(r), if p.aloud.is_some() { "Stop reading" } else { "Read aloud" }, true);
+        }
         let s = Self::search_box(r);
         if self.search_focus {
             self.search.draw(c, s);
@@ -575,6 +606,19 @@ impl WikiApp {
         if Self::home_btn(r).contains(x, y) {
             self.go_home(storage, usb);
             return WikiAction::Redraw;
+        }
+        if Self::aloud_btn(r).contains(x, y) {
+            if let Some(p) = &mut self.page {
+                if p.aloud.take().is_some() {
+                    crate::speak::stop();
+                } else {
+                    // From the top of what's on screen to the end of the article.
+                    let (text, map) = p.laid.text_from(p.scroll);
+                    crate::speak::say(crate::speak::ENCYCLOPEDIA, &text);
+                    p.aloud = crate::speak::reading_for(crate::speak::ENCYCLOPEDIA).then_some(map);
+                }
+                return WikiAction::Redraw;
+            }
         }
         if Self::files_btn(r).contains(x, y) {
             if self.files.len() > 1 {

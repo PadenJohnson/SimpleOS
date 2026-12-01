@@ -60,6 +60,7 @@ struct Snapshot {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Btn {
+    Read,
     Back,
     Save,
     SaveAs,
@@ -73,11 +74,12 @@ enum Btn {
     Bigger,
 }
 
-const BUTTONS: [(Btn, &str); 11] = [
+const BUTTONS: [(Btn, &str); 12] = [
     (Btn::Back, "< Files"),
     (Btn::Save, "Save"),
     (Btn::SaveAs, "Save as"),
     (Btn::Print, "Print"),
+    (Btn::Read, "Read aloud"),
     (Btn::Undo, "Undo"),
     (Btn::Redo, "Redo"),
     (Btn::Find, "Find"),
@@ -223,7 +225,7 @@ impl TextEd {
             .map(|&(b, label)| {
                 let w = text_width(label, Size::Small, true) + 26;
                 let rect = Rect::new(x, r.y + 9, w, 34);
-                x += w + if matches!(b, Btn::Print | Btn::Redo | Btn::Spell) { 18 } else { 6 };
+                x += w + if matches!(b, Btn::Read | Btn::Redo | Btn::Spell) { 18 } else { 6 };
                 (b, rect)
             })
             .collect()
@@ -535,6 +537,11 @@ impl TextEd {
             Btn::Save => EdAction::Save,
             Btn::SaveAs => EdAction::SaveAs,
             Btn::Print => EdAction::Print,
+            Btn::Read => {
+                // What's selected, else all of it.
+                let sel = self.selected_text();
+                EdAction::ReadAloud(if sel.trim().is_empty() { self.lines.iter().map(|l| l.iter().collect::<String>()).collect::<Vec<_>>().join("\n") } else { sel })
+            }
             Btn::Undo => {
                 self.do_undo();
                 EdAction::Redraw

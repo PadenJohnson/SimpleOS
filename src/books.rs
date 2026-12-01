@@ -70,6 +70,11 @@ struct Reading {
     /// After a relayout: show the page holding this point of the chapter (per mille).
     goto_permille: Option<u32>,
     goto_anchor: Option<String>,
+    /// Reading aloud: where each line of the text being read starts in it, and its place on
+    /// the chapter (to turn the pages along); and "start reading once laid out" (the next
+    /// chapter, when one ends while reading).
+    aloud: Option<Vec<(usize, i32)>>,
+    read_on: bool,
 }
 
 pub struct BooksApp {
@@ -218,10 +223,17 @@ impl BooksApp {
         (r.x + (r.w - w) / 2, w)
     }
     fn page_area(r: Rect) -> Rect {
-        Rect::new(r.x, r.y + BAR + 20, r.w, r.h - BAR - 20 - 48)
+        // While the book is read aloud, the reading bar at the bottom of the screen mustn't
+        // hide the page's last lines.
+        let bar = if crate::speak::reading_for(crate::speak::BOOKS) { 110 } else { 0 };
+        Rect::new(r.x, r.y + BAR + 20, r.w, r.h - BAR - 20 - 48 - bar)
     }
     fn back_btn(r: Rect) -> Rect {
         Rect::new(r.x + 12, r.y + 10, 100, 32)
+    }
+    fn aloud_btn(r: Rect) -> Rect {
+        let c = Self::contents_btn(r);
+        Rect::new(c.x - 8 - 136, c.y, 136, 32)
     }
     fn contents_btn(r: Rect) -> Rect {
         Rect::new(r.x + r.w - 12 - 44 - 8 - 44 - 12 - 110, r.y + 10, 110, 32)
@@ -278,6 +290,9 @@ impl BooksApp {
             None => (keep as i64 * rd.laid.height as i64 / 1000) as i32,
         };
         rd.page = Laid::page_of(&rd.pages, y);
+        if core::mem::take(&mut rd.read_on) {
+            Self::read_page(rd);
+        }
     }
 
     /// Remember where the open book is.
@@ -380,10 +395,11 @@ impl BooksApp {
             c.text_centered(b.x + b.w / 2, b.y + 7, label, Size::Small, true, if on { INK } else { rgb(190, 182, 172) });
         };
         btn(c, Self::back_btn(r), "< Books", true);
+        btn(c, Self::aloud_btn(r), if rd.aloud.is_some() { "Stop reading" } else { "Read aloud" }, true);
         btn(c, Self::contents_btn(r), "Contents", true);
         btn(c, Self::smaller_btn(r), "A-", size > 0);
         btn(c, Self::bigger_btn(r), "A+", size + 1 < SIZES.len());
-        let title = ellipsize(&rd.book.title, Self::contents_btn(r).x - Self::back_btn(r).x - 140, Size::Small, true);
+        let title = ellipsize(&rd.book.title, Self::aloud_btn(r).x - Self::back_btn(r).x - 140, Size::Small, true);
         c.text_centered(r.x + r.w / 2 - 30, r.y + 17, &title, Size::Small, true, DIM);
 
         let (x0, _) = Self::column(r, px);
@@ -478,8 +494,47 @@ impl BooksApp {
             contents_scroll: 0,
             goto_permille: Some(pm),
             goto_anchor: None,
+            aloud: None,
+            read_on: false,
         });
         BooksAction::Redraw
+    }
+
+    /// Read aloud from the top of the page shown.
+    fn read_page(rd: &mut Reading) {
+        let top = rd.pages.get(rd.page).map(|p| p.0).unwrap_or(0);
+        let (text, map) = rd.laid.text_from(top);
+        if text.trim().is_empty() {
+            return;
+        }
+        crate::speak::say(crate::speak::BOOKS, &text);
+        rd.aloud = crate::speak::reading_for(crate::speak::BOOKS).then_some(map);
+    }
+
+    /// While reading aloud: turn to the page being read, and go on into the next chapter at
+    /// the end of one. True if the page changed.
+    pub fn follow(&mut self) -> bool {
+        let Some(rd) = &mut self.reading else { return false };
+        let Some(map) = &rd.aloud else { return false };
+        if crate::speak::reading_for(crate::speak::BOOKS) {
+            let Some(st) = crate::speak::state() else { return false };
+            let y = map.iter().rev().find(|(at, _)| *at <= st.start).map(|(_, y)| *y).unwrap_or(0);
+            let page = Laid::page_of(&rd.pages, y);
+            if page != rd.page {
+                rd.page = page;
+                return true;
+            }
+            return false;
+        }
+        rd.aloud = None;
+        if crate::speak::finished(crate::speak::BOOKS) && rd.chapter + 1 < rd.book.chapters.len() {
+            let next = rd.chapter + 1;
+            self.go_chapter(next, false, None);
+            if let Some(rd) = &mut self.reading {
+                rd.read_on = true;
+            }
+        }
+        true
     }
 
     fn go_chapter(&mut self, k: usize, at_end: bool, anchor: Option<String>) {
@@ -520,6 +575,9 @@ impl BooksApp {
     }
 
     fn close_book(&mut self) -> BooksAction {
+        if crate::speak::reading_for(crate::speak::BOOKS) {
+            crate::speak::stop();
+        }
         let save = self.note_place();
         self.reading = None;
         match save {
@@ -530,6 +588,9 @@ impl BooksApp {
 
     /// The window is closing: keep the place.
     pub fn closed(&mut self) -> Option<String> {
+        if crate::speak::reading_for(crate::speak::BOOKS) {
+            crate::speak::stop();
+        }
         let save = self.note_place();
         self.reading = None;
         save
@@ -566,6 +627,16 @@ impl BooksApp {
         }
         if Self::back_btn(r).contains(x, y) {
             return self.close_book();
+        }
+        if Self::aloud_btn(r).contains(x, y) {
+            if let Some(rd) = &mut self.reading {
+                if rd.aloud.take().is_some() {
+                    crate::speak::stop();
+                } else {
+                    Self::read_page(rd);
+                }
+            }
+            return BooksAction::Redraw;
         }
         if Self::contents_btn(r).contains(x, y) {
             if let Some(rd) = &mut self.reading {

@@ -56,6 +56,7 @@ enum Tool {
     SaveAs,
     Print,
     Pdf,
+    Read,
     Undo,
     Redo,
     ZoomOut,
@@ -176,7 +177,7 @@ pub fn load(name: &str, b: &[u8]) -> Result<WriterEd, String> {
 }
 
 fn toolbar_row1() -> &'static [(Tool, &'static str)] {
-    &[(Tool::Back, "< Documents"), (Tool::Save, "Save"), (Tool::SaveAs, "Save as"), (Tool::Print, "Print"), (Tool::Pdf, "Save as PDF"), (Tool::Undo, "Undo"), (Tool::Redo, "Redo"), (Tool::ZoomOut, "-"), (Tool::ZoomIn, "+")]
+    &[(Tool::Back, "< Documents"), (Tool::Save, "Save"), (Tool::SaveAs, "Save as"), (Tool::Print, "Print"), (Tool::Pdf, "Save as PDF"), (Tool::Read, "Read aloud"), (Tool::Undo, "Undo"), (Tool::Redo, "Redo"), (Tool::ZoomOut, "-"), (Tool::ZoomIn, "+")]
 }
 
 fn toolbar_row2() -> &'static [(Tool, &'static str)] {
@@ -755,6 +756,7 @@ impl WriterEd {
             Tool::Save => return EdAction::Save,
             Tool::SaveAs => return EdAction::SaveAs,
             Tool::Print => return EdAction::Print,
+            Tool::Read => return EdAction::ReadAloud(self.doc.plain_text()),
             Tool::Pdf => {
                 return match self.to_pdf() {
                     Ok(bytes) => EdAction::Export { ext: "pdf", bytes },

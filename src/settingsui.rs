@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::gfx::{mix, rgb, text_width, Canvas, Rect, Size};
-use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, POINTER_SIZES, DOUBLE_CLICK, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS};
+use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, POINTER_SIZES, DOUBLE_CLICK, VOICES, SPEECH_SPEEDS, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS};
 use crate::wallpaper::{CUSTOM, FIRST_PHOTO, PHOTOS};
 
 const INK: u32 = rgb(32, 36, 44);
@@ -38,6 +38,8 @@ pub enum SettingsAction {
     TestSound(u32),
     /// The screen's brightness was set (per cent).
     Brightness(u8),
+    /// Read a sample sentence in the chosen voice.
+    TrySpeech,
 }
 
 /// The sections in the sidebar.
@@ -74,7 +76,7 @@ impl Page {
             Page::Appearance => "Background, text size",
             Page::DateTime => "Clock, date, time",
             Page::Display => "Screens, resolution",
-            Page::Sound => "Speakers, headphones",
+            Page::Sound => "Speakers, reading aloud",
             Page::Mouse => "Pointer, clicks",
             Page::Bluetooth => "Keyboards, mice",
             Page::Spelling => "Language, your words",
@@ -121,6 +123,10 @@ enum Act {
     PointerDark(bool),
     ShakeFind,
     DblSpeed(usize),
+    Voice(usize),
+    SpeechSpeed(usize),
+    ReadNotices,
+    TrySpeech,
     OneClick,
     Steady,
     Spell(usize),
@@ -498,6 +504,18 @@ impl SettingsApp {
         let row = ui.row("How loud", "For everything Solon plays", ROW + 8);
         let opts: Vec<(&str, bool, bool, Act)> = VOLUMES.iter().map(|&(l, v)| (l, s.volume == v, true, Act::Volume(v))).collect();
         ui.seg(row, &opts);
+        ui.end_card();
+        ui.card("Reading aloud");
+        let row = ui.row("Voice", "Books, the Encyclopedia and documents have a Read aloud button", ROW + 8);
+        let opts: Vec<(&str, bool, bool, Act)> = VOICES.iter().enumerate().map(|(i, &l)| (l, s.voice == i, true, Act::Voice(i))).collect();
+        ui.seg(row, &opts);
+        let row = ui.row("Speed", "How quickly it reads", ROW + 8);
+        let opts: Vec<(&str, bool, bool, Act)> = SPEECH_SPEEDS.iter().enumerate().map(|(i, &(l, _))| (l, s.speech_speed == i, true, Act::SpeechSpeed(i))).collect();
+        ui.seg(row, &opts);
+        let row = ui.row("Read notices aloud", "Messages at the bottom of the screen are read out too", ROW + 8);
+        ui.items.push((Rect::new(row.x + row.w - 52, row.y + (row.h - 28) / 2, 52, 28), It::Toggle { on: s.read_notices, act: Act::ReadNotices }));
+        let row = ui.row("Hear it", "A sentence in this voice", ROW + 8);
+        ui.button(Rect::new(row.x + row.w - 110, row.y + (row.h - 36) / 2, 110, 36), "Try it", false, Act::TrySpeech);
         ui.end_card();
     }
 
@@ -1286,6 +1304,10 @@ impl SettingsApp {
             Act::PointerDark(v) => n.pointer_dark = v,
             Act::ShakeFind => n.shake_find = !n.shake_find,
             Act::DblSpeed(i) => n.dbl_speed = i,
+            Act::Voice(i) => n.voice = i,
+            Act::SpeechSpeed(i) => n.speech_speed = i,
+            Act::ReadNotices => n.read_notices = !n.read_notices,
+            Act::TrySpeech => return SettingsAction::TrySpeech,
             Act::OneClick => n.one_click = !n.one_click,
             Act::Steady => n.steady = !n.steady,
             Act::Spell(i) => n.spelling = i,

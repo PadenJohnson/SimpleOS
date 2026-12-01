@@ -1073,6 +1073,7 @@ pub const MUSIC: u32 = 2;
 pub const VIDEO_EDITOR: u32 = 3;
 pub const SOUND_EDITOR: u32 = 4;
 pub const GAMES: u32 = 5;
+pub const SPEECH: u32 = 6;
 static OWNER: AtomicU32 = AtomicU32::new(0);
 
 /// The app playing now (or that played last).

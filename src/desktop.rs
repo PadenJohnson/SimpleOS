@@ -358,6 +358,8 @@ pub struct Desktop {
     /// Where the left button went down, while it's held and the pointer hasn't yet moved
     /// further than a wobble (Settings > Mouse > Steady clicks): until then it's a click.
     press_at: Option<(i32, i32)>,
+    /// The last notice read aloud (Settings > Sound > Read notices aloud).
+    notice_read: Option<String>,
     /// The Applications menu is open (and which item the keyboard is on).
     apps_menu: Option<usize>,
     /// The right-click menu on the desktop: where it opened, and the item under the pointer.
@@ -586,6 +588,7 @@ impl Desktop {
             clock: (0, 0),
             last_title: None,
             press_at: None,
+            notice_read: None,
             apps_menu: None,
             desk_menu: None,
             handoff: None,
@@ -807,6 +810,7 @@ impl Desktop {
         self.settings = n;
         crate::ps2::set_speed(settings::MOUSE[n.mouse].1);
         crate::clicks::set(settings::DOUBLE_CLICK[n.dbl_speed].1, n.one_click, n.steady);
+        crate::speak::set_voice(n.speech_voice());
         crate::spell::set_mode(n.spelling);
         if n.sound_out != old.sound_out {
             crate::hda::choose(n.sound_out);
@@ -840,6 +844,98 @@ impl Desktop {
     fn confirm_cancel(&self) -> Rect {
         let b = self.confirm_box();
         Rect::new(b.x + b.w - 24 - 150 - 12 - 110, b.y + b.h - 60, 110, 40)
+    }
+
+    // ---- reading aloud ------------------------------------------------------------------
+
+    /// The bar above the taskbar while something is read aloud.
+    fn reading_bar(m: Rect) -> Rect {
+        let w = (m.w - 60).min(980);
+        Rect::new(m.x + (m.w - w) / 2, m.y + m.h - BAR_H - 22 - 104, w, 104)
+    }
+
+    /// Its buttons: back a sentence, pause or go on, on a sentence, stop.
+    fn reading_buttons(m: Rect) -> [Rect; 4] {
+        let b = Self::reading_bar(m);
+        core::array::from_fn(|k| Rect::new(b.x + 18 + k as i32 * 56, b.y + 30, 46, 46))
+    }
+
+    fn draw_reading(&self, c: &mut Canvas) {
+        let Some(st) = crate::speak::state() else { return };
+        let m = self.main_screen();
+        let b = Self::reading_bar(m);
+        c.shadow(b.x, b.y + 4, b.w, b.h, 16, 18, 90);
+        c.round_rect(b.x, b.y, b.w, b.h, 16, rgb(255, 255, 255));
+        let ink = rgb(32, 36, 44);
+        let accent = rgb(46, 134, 222);
+        let btns = Self::reading_buttons(m);
+        for (k, r) in btns.iter().enumerate() {
+            let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
+            c.circle(cx, cy, r.w / 2, if k == 1 { accent } else { rgb(236, 239, 244) });
+            let col = if k == 1 { rgb(255, 255, 255) } else { ink };
+            match k {
+                0 => {
+                    // Back: a bar and a triangle pointing left.
+                    c.fill_rect(cx - 9, cy - 8, 3, 16, col);
+                    c.triangle([(cx + 8, cy - 9), (cx + 8, cy + 9), (cx - 5, cy)], col);
+                }
+                1 if st.paused => c.triangle([(cx - 6, cy - 10), (cx - 6, cy + 10), (cx + 10, cy)], col),
+                1 => {
+                    c.fill_rect(cx - 7, cy - 9, 5, 18, col);
+                    c.fill_rect(cx + 2, cy - 9, 5, 18, col);
+                }
+                2 => {
+                    c.triangle([(cx - 8, cy - 9), (cx - 8, cy + 9), (cx + 5, cy)], col);
+                    c.fill_rect(cx + 6, cy - 8, 3, 16, col);
+                }
+                _ => c.round_rect(cx - 7, cy - 7, 14, 14, 2, col),
+            }
+        }
+        let tx = btns[3].x + btns[3].w + 24;
+        let tw = b.x + b.w - 20 - tx;
+        let head = format!("{}  \u{b7}  {} of {}", if st.paused { "Paused" } else { "Reading aloud" }, st.index + 1, st.count);
+        c.text(tx, b.y + 12, &head, Size::Small, true, rgb(108, 114, 126));
+        // The sentence, big enough to follow along (two lines, shortened if longer).
+        let mut lines: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        for word in st.sentence.split_whitespace() {
+            let t = if cur.is_empty() { String::from(word) } else { format!("{} {}", cur, word) };
+            if text_width(&t, Size::Medium, false) <= tw || cur.is_empty() {
+                cur = t;
+            } else {
+                lines.push(core::mem::replace(&mut cur, String::from(word)));
+            }
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+        if lines.len() > 2 {
+            lines.truncate(2);
+            let last = format!("{}...", lines[1]);
+            lines[1] = crate::photos::ellipsize(&last, tw, Size::Medium, false);
+        }
+        for (k, l) in lines.iter().enumerate() {
+            c.text(tx, b.y + 38 + k as i32 * 28, l, Size::Medium, false, ink);
+        }
+    }
+
+    /// A click on the reading bar (true if it was there).
+    fn reading_click(&mut self, x: i32, y: i32) -> bool {
+        if !crate::speak::active() {
+            return false;
+        }
+        let m = self.main_screen();
+        if !Self::reading_bar(m).contains(x, y) {
+            return false;
+        }
+        match Self::reading_buttons(m).iter().position(|r| r.contains(x, y)) {
+            Some(0) => crate::speak::step(-1),
+            Some(1) => crate::speak::toggle_pause(),
+            Some(2) => crate::speak::step(1),
+            Some(_) => crate::speak::stop(),
+            None => {}
+        }
+        true
     }
 
     fn draw_power(&self, c: &mut Canvas) {
@@ -1252,6 +1348,16 @@ impl Desktop {
         }
         redraw |= self.tick_scan(now);
         crate::hda::poll(now);
+        // Reading aloud: keep the voice going; notices read out when asked for (not over a
+        // book being read).
+        redraw |= crate::speak::tick();
+        if self.settings.read_notices {
+            let msg = self.toast.as_ref().map(|(m, _)| m.clone());
+            if msg.is_some() && msg != self.notice_read && (!crate::speak::active() || crate::speak::reading_for(crate::speak::NOTICE)) {
+                crate::speak::say(crate::speak::NOTICE, msg.as_deref().unwrap_or(""));
+            }
+            self.notice_read = msg;
+        }
         if self.usb.poll() {
             let ids: Vec<u32> = self.usb.drives.iter().map(|d| d.id).chain(self.usb.phones.iter().map(|p| p.id)).collect();
             if let Some(p) = self.usb.phones.iter().find(|p| !self.drive_ids.contains(&p.id)) {
@@ -1356,6 +1462,13 @@ impl Desktop {
         // Books: read the shelf's titles and covers, one book at a time.
         if self.is_open(App::Books) && self.books.busy() {
             redraw |= self.books.tick(&mut self.storage, &mut self.usb);
+        }
+        // Reading a book or an article aloud: the pages turn (or scroll) along.
+        if self.is_open(App::Books) {
+            redraw |= self.books.follow();
+        }
+        if self.is_open(App::Encyclopedia) {
+            redraw |= self.wiki.follow_reading();
         }
         if let Some(win) = self.windows.iter().find(|w| w.app == App::SoundEditor) {
             let visible = !win.minimized;
@@ -2778,6 +2891,15 @@ impl Desktop {
                 self.save_book_places(&t);
             }
         }
+        // Closing what's being read aloud stops the reading.
+        let reader = match app {
+            App::Encyclopedia => Some(crate::speak::ENCYCLOPEDIA),
+            App::Writer | App::TextEdit | App::Pdf | App::Documents => Some(crate::speak::DOCUMENTS),
+            _ => None,
+        };
+        if reader.is_some_and(crate::speak::reading_for) {
+            crate::speak::stop();
+        }
         if app == App::SoundEditor {
             self.sound_edit.closed();
         }
@@ -3205,10 +3327,12 @@ impl Desktop {
         }
 
         self.draw_docks(c);
+        self.draw_reading(c);
         if let Some((msg, _)) = &self.toast {
             let tw = text_width(msg, Size::Small, true) + 40;
             let m = self.main_screen();
-            let (y, cx) = (m.y + m.h - BAR_H - 46, m.x + m.w / 2);
+            let lift = if crate::speak::active() { Self::reading_bar(m).h + 12 } else { 0 };
+            let (y, cx) = (m.y + m.h - BAR_H - 46 - lift, m.x + m.w / 2);
             c.shadow(cx - tw / 2, y + 3, tw, 34, 17, 12, 70);
             c.round_rect(cx - tw / 2, y, tw, 34, 17, rgb(36, 40, 50));
             c.text_centered(cx, y + 9, msg, Size::Small, true, rgb(255, 255, 255));
@@ -3476,6 +3600,10 @@ impl Desktop {
                         kprintln!("backlight: {}%", p);
                         redraw = true;
                     }
+                    SettingsAction::TrySpeech => {
+                        crate::speak::say(crate::speak::SAMPLE, "Hello. This is how Solon reads books, the encyclopedia and your documents aloud.");
+                        redraw = true;
+                    }
                     SettingsAction::TestSound(key) => {
                         crate::hda::test(key);
                         redraw = true;
@@ -3640,6 +3768,10 @@ impl Desktop {
             return true;
         }
 
+        // The reading-aloud bar sits above everything but menus.
+        if pressed && self.apps_menu.is_none() && !self.power_menu && self.reading_click(x, y) {
+            return true;
+        }
         // The wheel scrolls whichever window is under the pointer.
         if wheel != 0 && self.apps_menu.is_none() {
             if let Some(i) = self.windows.iter().rposition(|w| !w.minimized && w.rect().contains(x, y)) {

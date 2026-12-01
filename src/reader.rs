@@ -53,6 +53,35 @@ struct Word<'a> {
 }
 
 impl Laid {
+    /// The words from `y` down, as plain text for reading aloud (each paragraph and heading on
+    /// a line of its own), and where each line starts in that text with its place (y).
+    pub fn text_from(&self, y: i32) -> (String, Vec<(usize, i32)>) {
+        let mut text = String::new();
+        let mut at = Vec::new();
+        let mut prev: Option<&Line> = None;
+        for l in self.lines.iter().filter(|l| l.y + l.h > y) {
+            let words: Vec<&str> = l.pieces.iter().filter_map(|p| if let Piece::Text { text, .. } = p { Some(text.as_str()) } else { None }).collect();
+            if words.is_empty() || words.iter().all(|w| w.chars().all(|c| c == '\u{2014}' || c.is_whitespace())) {
+                continue;
+            }
+            if let Some(p) = prev {
+                // A gap (a new paragraph) or a heading ending: a new line.
+                if p.keep_with_next != l.keep_with_next || l.y > p.y + p.h + 4 {
+                    text.push('\n');
+                } else if !text.ends_with(' ') {
+                    text.push(' ');
+                }
+            }
+            at.push((text.len(), l.y));
+            // Pieces are runs of words, each with its space after it.
+            for w in words {
+                text.push_str(w);
+            }
+            prev = Some(l);
+        }
+        (text, at)
+    }
+
     /// Where an anchor is, by id.
     pub fn anchor(&self, id: &str) -> Option<i32> {
         self.anchors.iter().find(|(a, _)| a == id).map(|(_, y)| *y)

@@ -90,6 +90,8 @@ mod scrollbar;
 mod settings;
 mod settingsui;
 mod clicks;
+mod speak;
+mod speech;
 mod smbios;
 mod smp;
 mod spell;
@@ -435,6 +437,7 @@ extern "C" fn kernel_main() -> ! {
     kprintln!("settings: {:?}", settings);
     ps2::set_speed(settings::MOUSE[settings.mouse].1);
     clicks::set(settings::DOUBLE_CLICK[settings.dbl_speed].1, settings.one_click, settings.steady);
+    speak::set_voice(settings.speech_voice());
     spell::set_mode(settings.spelling);
     hda::set_volume(settings.volume);
     hda::choose(settings.sound_out);
