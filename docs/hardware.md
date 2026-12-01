@@ -104,6 +104,45 @@ board's Ethernet and Wi-Fi stay unused.
    never finish link training (front-panel cabling, probably); Solon gives up on them after a
    warm reset each, which costs boot time. The board's RGB lights (an ASUS Aura USB device).
 
+## Intel processors, and more sensor chips (2026-12-01)
+
+**Intel processors** (`cpu.rs`) now show what AMD's do, read as Linux's coretemp and intel_rapl
+read them: the temperature from IA32_PACKAGE_THERM_STATUS (MSR 0x1B1, the hottest core; or
+IA32_THERM_STATUS 0x19C, this core, where there's no package sensor), in degrees below TjMax
+(MSR_TEMPERATURE_TARGET 0x1A2, bits 23:16; 100 if it can't be read); package power from the
+RAPL energy counter (MSR 0x611, its unit in MSR_RAPL_POWER_UNIT 0x606: the same layout as AMD's,
+so one piece of code reads both; a counter that never moves, as emulators give, shows nothing);
+the base clock from MSR_PLATFORM_INFO (0xCE, bits 15:8, 100 MHz each) and the top boost from
+MSR_TURBO_RATIO_LIMIT (0x1AD, bits 7:0), or CPUID leaf 0x16. The clock while busy was already
+APERF/MPERF on both.
+
+**Cores and threads** are counted from the cores' APIC IDs, which Limine lists: IDs that differ
+only in the thread bits (CPUID leaf 0xB's shift) are one core. Before, Intel's count came from
+the first core's threads per core, which made a hybrid processor's efficiency cores (one
+thread each) count half. **Hybrid processors** (CPUID 7 EDX bit 15): each core notes its type
+as it starts (CPUID leaf 0x1A: 0x40 performance, 0x20 efficiency), and This PC says "8
+performance + 8 efficiency cores". Background tasks (a playing video's decoding, `smp::spawn`)
+go to a performance core when one is waiting: an efficiency core leaves the task alone while a
+performance core is idle.
+
+**Sensor chips** (`hwmon.rs`), each found with its own Super I/O key and ID, read as Linux's
+drivers read them:
+- the whole Nuvoton NCT6779D to NCT6799D family (`nct6775`; one layout): fans as RPM at
+  0x4c0-0x4ce, temperature channels with sources (motherboard, CPU socket, the CPU over PECI;
+  the extra channels at 0x670 on the NCT6791D and later), the CPU core voltage at 8.88 mV a
+  step (8 mV on the NCT6798D and NCT6799D), 3.3 V, 3.3 V standby and the battery;
+- ITE IT86xx and IT87xx (`it87`; key 0x87 0x01 0x55 0x55, or 0xaa at 0x4e; environment
+  controller in logical device 4): temperatures 1-3, fans 1-6 as 16-bit counts, the CPU core
+  voltage at 16, 12 or 10.9 mV a step by chip;
+- Fintek F71808, F71862, F71868, F71869, F71882 and F71889 (`f71882fg`; maker ID 0x1934):
+  temperatures 1-3, fans as 16-bit counts, 3.3 V.
+
+ITE's and Fintek's temperature and fan inputs are wired differently on every board, so they're
+numbered rather than named. Boot option `testsensors=nuvoton` (or `ite`, `fintek`) adds a pretend
+chip whose registers hold a desktop at rest; in QEMU each reads as expected in the log and in
+This PC. Not yet tried: Intel's registers on a real processor (QEMU's Intel models don't have
+them) and the ITE and Fintek chips.
+
 ## Timer and interrupts on legacy-free PCs (2026-12-01)
 
 Solon's 100 Hz timer came from the PIT (8254) through the 8259 PIC, with the keyboard and

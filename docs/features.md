@@ -446,10 +446,15 @@ click.
   on where the processor has it), instead of floating point done in software.
 - All of the computer's memory is used for the heap (it stopped at 2 GB), with quick lists for
   small blocks; Settings > This PC shows how much is in use.
-- Settings > This PC: the processor (name, cores and threads; on AMD Ryzen its clock,
-  temperature and package power, live), the motherboard, BIOS and each memory module (from the
-  firmware's SMBIOS tables), and the board's sensors on Nuvoton NCT6798D/NCT6799D chips (fans,
-  temperatures, voltages). See [hardware.md](hardware.md).
+- Settings > This PC: the processor (name, cores and threads, its clock live, base and boost
+  speeds, temperature and package power: on AMD Ryzen with each chiplet's temperature, on Intel
+  Core the hottest core's), Intel's hybrid processors (12th generation and newer) as their
+  performance and efficiency cores (a playing video's pictures are decoded on a performance
+  core when one is free), the motherboard, BIOS and each memory module (from the firmware's
+  SMBIOS tables), and the board's sensors (fans, temperatures, voltages) on Nuvoton
+  NCT6779D-NCT6799D chips (most ASUS and MSI boards), ITE IT86xx/IT87xx (most Gigabyte, many
+  ASRock) and Fintek F718xx. Intel's readings and the ITE and Fintek chips are *waiting for a
+  try*. See [hardware.md](hardware.md).
 
 ## Laptops
 
