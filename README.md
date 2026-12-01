@@ -63,6 +63,8 @@ extends the desktop), with the choices in Settings for anyone who wants them.
   5x7, Letter and A4.
 - **Everyday documents.** Writer opens and saves Word files, Spreadsheets opens and saves Excel
   files, PDFs can be filled in, signed and combined, and spelling works everywhere you type.
+- **The everyday things.** A Calendar with reminders, a Clock with alarms, a kitchen timer and a
+  stopwatch, Contacts with everyone's birthdays, and Notes that save themselves.
 - **Videos from phones, cameras and DVDs.** H.264, HEVC, VP9, MPEG-2 and more, with sound, all
   decoded by Solon itself and checked against FFmpeg; home-made DVDs play straight from the
   drive; and a simple video editor that makes MP4s.
