@@ -412,7 +412,13 @@ In sections with a sidebar, saved in Solon storage:
 - **Mouse**: the pointer's size (Normal, Large, Extra large: drawn smooth from an outline,
   not blown up), its colour (white, or black for light pages and pictures), and "Shake to
   find it" (on unless switched off: moving the mouse quickly from side to side makes the
-  pointer four times bigger for a moment, then it shrinks back); pointer speed.
+  pointer four times bigger for a moment, then it shrinks back); pointer speed. Clicking:
+  "Open with one click" (photos, songs, files, folders and documents open with a single
+  click; in Files a round tick at each row's left picks it for Rename, Move or Delete without
+  opening it), the double-click speed (Normal 0.5 s, Slow 0.8 s, Very slow 1.2 s, for every
+  double-click: title bars, words in documents, cells), and "Steady clicks" (on unless
+  switched off: the pointer may wobble 10 pixels while the button is down and it's still a
+  click, not a drag, so nothing moves by accident).
 - **Spelling** (language, and the words you added, with Remove), **This
   PC** and **About**.
 
