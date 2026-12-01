@@ -18,7 +18,8 @@
 #                       "move:-560,-300" (relative mouse move), "click", "rclick" (right button),
 #                       "dblclick", "down", "up",
 #                       "wheel:down", "hold:w,1500", "wait:500" (ms), "shot:name" (test-out/name.png),
-#                       "plug:<id>", "unplug:<id>", "power" (press the power button)
+#                       "plug:<id>", "unplug:<id>", "power" (press the power button), "wake" (out of deep sleep), "status" (print
+#                       QEMU's run state: "suspended" in deep sleep)
 #   --photos DIR...     photo folders to put on the boot drive (default: ./samples)
 #   --music DIR         songs for the boot drive's "music" folder (as the demo songs on a stick;
 #                       tools/make-demo-music.sh makes them)
@@ -372,6 +373,8 @@ try:
         elif kind == "plug": Q("device_add", driver="usb-storage", bus=os.environ.get("USB_BUS", "xhci.0"), drive=arg, id="dev-" + arg)
         elif kind == "unplug": Q("device_del", id="dev-" + arg)
         elif kind == "power": Q("system_powerdown")     # press the power button
+        elif kind == "wake": Q("system_wakeup")         # wake from deep sleep (S3)
+        elif kind == "status": print("qemu status:", Q("query-status").get("return", {}).get("status"))
         elif kind == "down": button(True)
         elif kind == "up": button(False)
         elif kind == "wait": ms(int(arg))
