@@ -3,14 +3,14 @@
 <p align="center">
   <b>A calm, complete computer for the family.</b><br>
   Photos, documents, videos, music and games, with no internet, no accounts and no passwords.<br>
-  An operating system written from scratch in Rust for 64-bit PCs.
+  An operating system written from scratch in Rust for 64-bit PCs and the Raspberry Pi 4.
 </p>
 
 <p align="center">
   <a href="https://github.com/PadenJohnson/SimpleOS/releases/tag/latest"><img alt="Download the latest USB image" src="https://img.shields.io/badge/download-latest%20USB%20image-2e86de?logo=github"></a>
   <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-b7410e?logo=rust">
-  <img alt="Runs on 64-bit PCs with UEFI or BIOS" src="https://img.shields.io/badge/runs%20on-64--bit%20PCs%2C%20UEFI%20%26%20BIOS-555">
+  <img alt="Runs on 64-bit PCs with UEFI or BIOS, and the Raspberry Pi 4" src="https://img.shields.io/badge/runs%20on-64--bit%20PCs%20%26%20Raspberry%20Pi%204-555">
   <img alt="No network, on purpose" src="https://img.shields.io/badge/network-none%2C%20on%20purpose-2a9d8f">
 </p>
 
@@ -115,6 +115,9 @@ Everything, app by app: [docs/features.md](docs/features.md).
 3. Start the PC from the stick (the boot menu key at power-on, often F8, F11 or F12). Secure Boot
    can stay on: the first time, approve SimpleOS once in the blue shim screen.
 
+On a **Raspberry Pi 4**, download **`solon-pi.img.xz`** instead and write it to a USB stick the
+same way (or with Raspberry Pi Imager): see [docs/raspberry-pi.md](docs/raspberry-pi.md).
+
 Your photos and documents are kept on the stick itself, in a partition of its own. To keep
 SimpleOS on the computer for good, open **Disks** and choose **Install Solon here**. The full
 walk-through, with what to do if a PC won't start from the stick, is in
@@ -124,7 +127,7 @@ walk-through, with what to do if a PC won't start from the stick, is in
 
 | Part | What works |
 |---|---|
-| Computers | 64-bit (x86-64) PCs with UEFI (Secure Boot on or off) or an older BIOS |
+| Computers | 64-bit (x86-64) PCs with UEFI (Secure Boot on or off) or an older BIOS; the Raspberry Pi 4 and Pi 400 (64-bit ARM, new: [raspberry-pi.md](docs/raspberry-pi.md)) |
 | Processors | Every core is used; on AMD Ryzen, the live clock, temperature and power |
 | Graphics | Every Intel, AMD and NVIDIA card through the firmware's screen; on NVIDIA RTX 30 series cards, a second monitor through Solon's own driver |
 | Disks | NVMe and SATA drives, USB drives and SD card readers (FAT and exFAT) |
@@ -150,6 +153,8 @@ git clone https://github.com/limine-bootloader/limine.git --branch=v9.x-binary -
 ./run.sh              # build and run it in a QEMU window
 ./test.sh --help      # headless tests that drive the mouse and keyboard and take screenshots
 tools/make-usb.sh     # build dist/solon.img for a real PC
+tools/make-usb.sh --pi  # build dist/solon-pi.img for a Raspberry Pi 4
+./test.sh --arm       # the 64-bit ARM build, headless in QEMU's ARM machine
 ```
 
 On Windows the same scripts end in `.ps1` (`.\run.ps1`, `.\test.ps1`,
@@ -169,7 +174,7 @@ options, the host tools and the release hook.
 | [`vendor/acpi/`](vendor/acpi) | The acpi crate (ACPI tables and the AML interpreter) with Solon's fixes ([what changed](vendor/acpi/README.solon.md)) |
 | [`samples/`](samples) | Test photos for development |
 | `run.sh`, `test.sh` | Run Solon in QEMU, and headless tests (`run.ps1`, `test.ps1` on Windows) |
-| `Cargo.toml`, `build.rs`, `linker.ld`, `limine.conf` | The crate, its build script, the kernel's memory layout, the boot menu |
+| `Cargo.toml`, `build.rs`, `linker.ld`, `limine.conf` | The crate, its build script, the kernel's memory layout (`linker-aarch64.ld` for ARM), the boot menu |
 | `x86_64-solon.json` | Solon's build target: bare-metal x86-64 with the floating-point and vector unit in use |
 
 ## Credits

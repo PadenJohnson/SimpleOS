@@ -1,7 +1,8 @@
 # src: the Solon kernel
 
 All of SimpleOS is one Rust program running on the bare machine (`no_std`, Solon's own target
-`x86_64-solon.json`: bare-metal x86-64 with the floating-point and vector unit in use). [Limine](https://github.com/limine-bootloader/limine) loads it;
+`x86_64-solon.json`: bare-metal x86-64 with the floating-point and vector unit in use; or Rust's
+`aarch64-unknown-none` for 64-bit ARM, the Raspberry Pi 4). [Limine](https://github.com/limine-bootloader/limine) loads it;
 `main.rs` sets the PC up and then runs the desktop's main loop, which polls the drivers between
 frames. There are no processes, no system calls and no network. Every file starts with a short
 summary of what it does.
@@ -19,6 +20,8 @@ summary of what it does.
 | `pci.rs`, `power.rs`, `rtc.rs` | The PCI bus, ACPI power off and restart, the real-time clock |
 | `aml.rs`, `battery.rs` | A laptop's battery and charger: the firmware's ACPI code run on a worker core (the embedded controller, a guard against panics), and what the batteries say |
 | `serial.rs`, `crash.rs` | The log (serial port and on screen with F12) and the crash screen |
+| `port.rs`, `mmio.rs` | I/O ports (PCs; on ARM they read as nothing) and mapping device registers and video memory on PCs |
+| `arch/aarch64/` | 64-bit ARM's own `interrupts`, `cpu`, `smp`, `sleep` and `mmio` (used instead of the PC's files), and `firmware.rs`: what the ACPI tables say (interrupt controller, serial port, PCI, PSCI) |
 
 ## Screens and drawing
 
