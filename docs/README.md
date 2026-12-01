@@ -3,6 +3,7 @@
 | Document | What it covers |
 |---|---|
 | [features.md](features.md) | Everything SimpleOS does, app by app |
+| [app-plans.md](app-plans.md) | The apps still to come, why, and what each needs |
 | [real-pc-guide.md](real-pc-guide.md) | Making a USB stick and starting a real PC from it, Secure Boot included |
 | [raspberry-pi.md](raspberry-pi.md) | SimpleOS on a Raspberry Pi 4: the stick, what works, how it starts |
 | [development.md](development.md) | Building, running and testing in QEMU; boot options; the release hook |

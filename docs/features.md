@@ -296,11 +296,30 @@ click.
 - **Solitaire** (draw 1 or 3), **FreeCell**, **Mines** (easy, medium, hard; right-click or
   "Flag" for flags) and **Sudoku** (puzzles made on the spot, always with one answer; notes).
 
-## Calendar, Paint and Calculator
+## Calendar, Clock, Contacts, Notes, Paint and Calculator
 
 - **Calendar**: month view with today marked, US holidays, and events (times, every
   week/month/year for birthdays) kept in Solon storage; today's appear under the desktop clock,
-  and clicking the dock clock opens the Calendar.
+  and clicking the dock clock opens the Calendar. Birthdays from Contacts show on their day.
+- **Clock**: the time in big numbers and three tabs. **Alarms**: a time, a name ("Pills"),
+  just once, every day, weekdays or weekends, each with an on/off switch; an alarm rings with
+  the reminder notice and a chime (again every few seconds, for up to five minutes, until OK or
+  "In 10 minutes"), even with the Clock closed; one set for just once switches itself off.
+  **Timer**: 1, 3, 5, 10, 15, 30 or 60 minutes with one click, or a minute more or less; start,
+  pause, reset; a ring empties as it counts down, and it rings the same way when it's done (its
+  time shows on its tab while you look at the others). **Stopwatch**: start, stop, laps, reset.
+  Space starts and stops. Alarms are kept in Solon storage ("Clock.txt").
+- **Contacts**: an address book. Everyone in alphabetical order with round initials; type to
+  find someone (by name, phone or email). Mobile and home phones, email, address, birthday
+  (typed any common way, "June 4, 1945" or "6/4"; shown with the age they turn) and notes; add,
+  change, delete (asked first). Birthdays show in the Calendar and under the desktop clock on
+  the day. Kept as "Contacts.vcf", a vCard file: the format phones and email programs use.
+- **Notes**: quick notes and lists, like sticky notes: the list on the left (newest first, with
+  each note's first line and when it was changed), the note on the right in one of six
+  colours, word wrap, New note, Delete (asked first, unless it's empty), Read aloud. Notes save
+  themselves a moment after you stop typing ("Notes.txt" in Solon storage).
+- **Applications menu**: the everyday apps sit together (Calendar, Clock, Contacts, Notes,
+  Calculator); the menu uses six columns on small screens so everything still fits.
 - **Reminders**: each event can remind you at its time (all-day events: that morning), 15
   minutes or an hour before, or the day before. A reminder chimes and stays on screen until
   you press OK (or "In 10 minutes" to be reminded again); one that came due while the computer
@@ -554,4 +573,5 @@ In sections with a sidebar, saved in Solon storage:
 ## Planned
 
 Faster decoding of 1080p and 4K video (all cores); HDMI monitors and their sound; more native
-graphics drivers; on the Raspberry Pi, SD cards, HDMI sound and the Pi 5. No network, ever: SimpleOS stays offline on purpose.
+graphics drivers; on the Raspberry Pi, SD cards, HDMI sound and the Pi 5. More apps, in the
+order they're planned: [app-plans.md](app-plans.md). No network, ever: SimpleOS stays offline on purpose.
