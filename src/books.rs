@@ -183,7 +183,7 @@ impl BooksApp {
         kprintln!("books: {} found", found.len());
         self.entries = found
             .into_iter()
-            .map(|(name, src, size)| Entry { title: String::from(name.trim_end_matches(".epub").trim_end_matches(".EPUB")), name, src, size, author: String::new(), cover: None, chapters: 0, read: false, problem: None })
+            .map(|(name, src, size)| Entry { title: name.trim_end_matches(".epub").trim_end_matches(".EPUB").replace(['-', '_'], " "), name, src, size, author: String::new(), cover: None, chapters: 0, read: false, problem: None })
             .collect();
         self.scanned = true;
         self.scroll = 0;

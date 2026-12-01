@@ -56,9 +56,97 @@ enum Tool {
     Rect,
     RoundRect,
     Ellipse,
+    Stamp,
 }
 
-const TOOLS: [Tool; 12] = [Tool::Select, Tool::Picker, Tool::Pencil, Tool::Brush, Tool::Spray, Tool::Eraser, Tool::Fill, Tool::Text, Tool::Line, Tool::Rect, Tool::RoundRect, Tool::Ellipse];
+const TOOLS: [Tool; 13] = [Tool::Select, Tool::Picker, Tool::Pencil, Tool::Brush, Tool::Spray, Tool::Eraser, Tool::Fill, Tool::Text, Tool::Line, Tool::Rect, Tool::RoundRect, Tool::Ellipse, Tool::Stamp];
+
+/// The stamps: a star, a heart, a flower, a sun, a smiley face and a paw print.
+const STAMPS: usize = 6;
+
+/// A stamp's shapes at (cx, cy), `r` pixels from the middle to the edge: the parts in the
+/// colour, and (for the smiley) the parts in white on top.
+fn stamp_polys(kind: usize, cx: f32, cy: f32, r: f32) -> (Vec<Vec<(f32, f32)>>, Vec<Vec<(f32, f32)>>) {
+    let circle = |x: f32, y: f32, rad: f32| ellipse_poly(x - rad, y - rad, x + rad, y + rad);
+    let pi = core::f32::consts::PI;
+    match kind {
+        0 => {
+            // Star: five points.
+            let pts = (0..10)
+                .map(|k| {
+                    let a = -pi / 2.0 + k as f32 * pi / 5.0;
+                    let rr = if k % 2 == 0 { r } else { r * 0.42 };
+                    (cx + rr * libm::cosf(a), cy + rr * libm::sinf(a))
+                })
+                .collect();
+            (alloc::vec![pts], Vec::new())
+        }
+        1 => {
+            // Heart: the classic curve.
+            let pts = (0..64)
+                .map(|k| {
+                    let t = k as f32 * 2.0 * pi / 64.0;
+                    let s = libm::sinf(t);
+                    let x = 16.0 * s * s * s;
+                    let y = 13.0 * libm::cosf(t) - 5.0 * libm::cosf(2.0 * t) - 2.0 * libm::cosf(3.0 * t) - libm::cosf(4.0 * t);
+                    (cx + x / 17.0 * r, cy - y / 17.0 * r - r * 0.1)
+                })
+                .collect();
+            (alloc::vec![pts], Vec::new())
+        }
+        2 => {
+            // Flower: five petals round a middle (the middle in white).
+            let mut v: Vec<Vec<(f32, f32)>> = (0..5)
+                .map(|k| {
+                    let a = -pi / 2.0 + k as f32 * 2.0 * pi / 5.0;
+                    circle(cx + 0.55 * r * libm::cosf(a), cy + 0.55 * r * libm::sinf(a), 0.42 * r)
+                })
+                .collect();
+            v.push(circle(cx, cy, 0.3 * r));
+            (v, alloc::vec![circle(cx, cy, 0.22 * r)])
+        }
+        3 => {
+            // Sun: a disc with eight rays.
+            let mut v = alloc::vec![circle(cx, cy, 0.5 * r)];
+            for k in 0..8 {
+                let a = k as f32 * pi / 4.0;
+                let (ca, sa) = (libm::cosf(a), libm::sinf(a));
+                let (pa, pb) = (-sa, ca);
+                v.push(alloc::vec![
+                    (cx + 0.62 * r * ca + 0.12 * r * pa, cy + 0.62 * r * sa + 0.12 * r * pb),
+                    (cx + r * ca, cy + r * sa),
+                    (cx + 0.62 * r * ca - 0.12 * r * pa, cy + 0.62 * r * sa - 0.12 * r * pb),
+                ]);
+            }
+            (v, Vec::new())
+        }
+        4 => {
+            // Smiley: a face, with white eyes and smile.
+            let face = alloc::vec![circle(cx, cy, r)];
+            let mut white = alloc::vec![circle(cx - 0.35 * r, cy - 0.25 * r, 0.13 * r), circle(cx + 0.35 * r, cy - 0.25 * r, 0.13 * r)];
+            let mut smile = Vec::new();
+            for k in 0..=16 {
+                let a = pi * 0.15 + k as f32 * pi * 0.7 / 16.0;
+                smile.push((cx + 0.6 * r * libm::cosf(a), cy + 0.6 * r * libm::sinf(a)));
+            }
+            for k in (0..=16).rev() {
+                let a = pi * 0.15 + k as f32 * pi * 0.7 / 16.0;
+                smile.push((cx + 0.45 * r * libm::cosf(a), cy + 0.45 * r * libm::sinf(a)));
+            }
+            white.push(smile);
+            (face, white)
+        }
+        _ => {
+            // Paw print: a pad and four toes.
+            let pad = ellipse_poly(cx - 0.5 * r, cy - 0.05 * r, cx + 0.5 * r, cy + 0.75 * r);
+            let mut v = alloc::vec![pad];
+            for (dx, dy) in [(-0.62, -0.25), (-0.24, -0.62), (0.24, -0.62), (0.62, -0.25)] {
+                v.push(circle(cx + dx * r, cy + dy * r, 0.22 * r));
+            }
+            (v, Vec::new())
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Style {
@@ -357,6 +445,8 @@ pub struct PaintEd {
     cursor: Option<(i32, i32)>,
     resize_dialog: bool,
     seed: u32,
+    /// The stamp chosen (STAMPS).
+    stamp: usize,
 }
 
 pub fn new_doc() -> PaintEd {
@@ -402,6 +492,7 @@ impl PaintEd {
             cursor: None,
             resize_dialog: false,
             seed: 0x1234_5678,
+            stamp: 0,
         }
     }
 
@@ -585,6 +676,28 @@ impl PaintEd {
             }
             _ => {}
         }
+    }
+
+    /// How big a stamp is (from the middle to its edge), for the size chosen.
+    fn stamp_r(&self) -> f32 {
+        (8 + SIZES[self.size] * 3) as f32
+    }
+
+    /// Stamp the chosen stamp at p.
+    fn stamp_at(&mut self, p: (i32, i32)) {
+        let (color, white) = stamp_polys(self.stamp, p.0 as f32, p.1 as f32, self.stamp_r());
+        let c = self.color;
+        self.pic.fill_polys(&color, c, false);
+        if !white.is_empty() {
+            self.pic.fill_polys(&white, 0xFF_FFFF, false);
+        }
+        self.last = p;
+    }
+
+    /// The stamp choices, under the tools (shown while Stamp is the tool).
+    fn stamp_rect(r: Rect, k: usize) -> Rect {
+        let base = Self::tool_rect(r, TOOLS.len() - 1).y + 70;
+        Rect::new(r.x + 10 + (k % 2) as i32 * 34, base + (k / 2) as i32 * 36, 30, 32)
     }
 
     fn stroke_to(&mut self, p: (i32, i32)) {
@@ -862,6 +975,27 @@ impl PaintEd {
                 c.circle(x, y, 8, ink);
                 c.circle(x, y, 6, rgb(255, 255, 255));
             }
+            Tool::Stamp => Self::draw_stamp_icon(c, 0, b, ink),
+        }
+    }
+
+    /// A stamp, small, in a button.
+    fn draw_stamp_icon(c: &mut Canvas, kind: usize, b: Rect, ink: u32) {
+        let (cx, cy, r) = (b.x as f32 + b.w as f32 / 2.0, b.y as f32 + b.h as f32 / 2.0, 10.0);
+        let (color, white) = stamp_polys(kind, cx, cy, r);
+        let mut pic = Pic::new(b.w as usize, b.h as usize, 0);
+        let shift = |polys: &Vec<Vec<(f32, f32)>>| -> Vec<Vec<(f32, f32)>> { polys.iter().map(|p| p.iter().map(|&(x, y)| (x - b.x as f32, y - b.y as f32)).collect()).collect() };
+        pic.fill_polys(&shift(&color), 1, false);
+        if !white.is_empty() {
+            pic.fill_polys(&shift(&white), 2, false);
+        }
+        for yy in 0..b.h {
+            for xx in 0..b.w {
+                match pic.px[(yy * b.w + xx) as usize] {
+                    1 => c.fill_rect(b.x + xx, b.y + yy, 1, 1, ink),
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -1055,9 +1189,18 @@ impl DocEditor for PaintEd {
             Tool::Rect => "Rectangle",
             Tool::RoundRect => "Rounded",
             Tool::Ellipse => "Ellipse",
+            Tool::Stamp => "Stamps",
         };
         let ty = Self::tool_rect(r, TOOLS.len() - 1).y + 44;
         c.text_centered(r.x + SIDE_W / 2, ty, name, Size::Small, false, DIM);
+        if self.tool == Tool::Stamp {
+            for k in 0..STAMPS {
+                let b = Self::stamp_rect(r, k);
+                let on = k == self.stamp;
+                c.round_rect(b.x, b.y, b.w, b.h, 7, if on { ACCENT } else { rgb(255, 255, 255) });
+                Self::draw_stamp_icon(c, k, b, if on { rgb(255, 255, 255) } else { self.color });
+            }
+        }
         // Colours.
         let by = r.y + r.h - BOTTOM_H;
         c.fill_rect(r.x, by, r.w, BOTTOM_H, rgb(246, 246, 248));
@@ -1119,6 +1262,12 @@ impl DocEditor for PaintEd {
         }
         if let Some((b, _)) = self.buttons(r).into_iter().find(|(_, br)| br.contains(x, y)) {
             return self.press_button(b, r);
+        }
+        if self.tool == Tool::Stamp {
+            if let Some(k) = (0..STAMPS).find(|&k| Self::stamp_rect(r, k).contains(x, y)) {
+                self.stamp = k;
+                return EdAction::Redraw;
+            }
         }
         for (i, &t) in TOOLS.iter().enumerate() {
             if Self::tool_rect(r, i).contains(x, y) {
@@ -1192,6 +1341,13 @@ impl DocEditor for PaintEd {
                 let c = self.color;
                 self.pic.flood(p.0, p.1, c);
             }
+            Tool::Stamp if inside => {
+                // A stamp where clicked; dragging leaves a trail of them.
+                self.settle();
+                self.snapshot();
+                self.stamp_at(p);
+                self.drag = Some(Drag::Stroke);
+            }
             Tool::Text => {
                 if self.text.is_some() {
                     self.commit_text();
@@ -1224,6 +1380,15 @@ impl DocEditor for PaintEd {
         let p = self.to_img(r, x, y);
         self.cursor = Some(p);
         match self.drag.take() {
+            Some(Drag::Stroke) if self.tool == Tool::Stamp => {
+                let gap = self.stamp_r() * 2.2;
+                let (dx, dy) = ((p.0 - self.last.0) as f32, (p.1 - self.last.1) as f32);
+                if dx * dx + dy * dy >= gap * gap {
+                    self.stamp_at(p);
+                    self.dirty = true;
+                }
+                self.drag = Some(Drag::Stroke);
+            }
             Some(Drag::Stroke) => {
                 self.stroke_to(p);
                 self.drag = Some(Drag::Stroke);

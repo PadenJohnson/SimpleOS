@@ -734,6 +734,12 @@ pub fn wrap_lines(m: &str, w: i32, max: usize) -> Vec<String> {
         let last = lines.last_mut().unwrap();
         *last = crate::photos::ellipsize(&format!("{}...", last), w, Size::Small, false);
     }
+    // A single word too long for the width is shortened rather than spilling over.
+    for l in lines.iter_mut() {
+        if text_width(l, Size::Small, false) > w {
+            *l = crate::photos::ellipsize(l, w, Size::Small, false);
+        }
+    }
     lines
 }
 
