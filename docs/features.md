@@ -23,6 +23,11 @@ hardware, but haven't been confirmed on a real PC yet.
   the taskbar on every screen, the date, the 24-hour clock, and the way to the sound and
   screen settings.
 - A centred Applications launcher with folders (Documents, Games).
+- "Where did my window go?": while any window is open the taskbar has a Bring all windows
+  back button (two little windows, after the open apps; also in the taskbar's right-click
+  menu). It closes any open menus, shows minimized windows again and stacks every window in
+  the middle of the screen with its title bar showing, and says how many came back. A
+  window can't be dragged off the desktop: at least 200 pixels of it stay on screen.
 - Several apps open at once in rounded windows that move, minimize and maximize, and change
   size by dragging any side or corner (the pointer turns into a double arrow there; each app
   has a smallest size it still fits in). Smooth Noto Sans and Noto Serif fonts throughout.
