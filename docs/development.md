@@ -5,7 +5,11 @@ SimpleOS (Solon) is a single Rust crate built for its own bare-metal target,
 [Limine](https://github.com/limine-bootloader/limine). Everything runs in the kernel: drivers,
 the desktop and the apps.
 
-The target is Rust's `x86_64-unknown-none` with the processor's floating-point and vector unit
+The same crate also builds for 64-bit ARM (the Raspberry Pi 4) with Rust's own
+`aarch64-unknown-none` target: `cargo build --release --target aarch64-unknown-none`. What's
+different there is in `src/arch/aarch64/` (see [hardware.md](hardware.md#64-bit-arm-and-the-raspberry-pi-4-2026-12-01)).
+
+The PC target is Rust's `x86_64-unknown-none` with the processor's floating-point and vector unit
 (SSE2) in use instead of software floating point: decoding sound, pictures and fonts runs many
 times faster. Every core switches the unit on first thing (`kmain` and `ap_entry`), and AVX2 as
 well where the processor has it (`cpu::enable_simd`); interrupt handlers save the registers
@@ -20,6 +24,8 @@ they use. The standard library's `core` is built for it from source (`build-std`
   - Linux (including a Raspberry Pi): `qemu-system-x86`, `ovmf`, `python3`. On a Pi, QEMU
     emulates the PC in software, so booting takes about 25 seconds.
   - Windows: QEMU for Windows; the PowerShell scripts (`run.ps1`, `test.ps1`) find it.
+  - For the ARM build (`./test.sh --arm`): `qemu-system-arm` and `qemu-efi-aarch64` (AAVMF).
+    On a Raspberry Pi 4 or 5 running Linux, QEMU uses KVM and Solon boots in seconds.
 - The Limine binaries, once per clone:
 
   ```sh
@@ -33,6 +39,8 @@ they use. The standard library's `core` is built for it from source (`build-std`
 | `./run.sh` / `.\run.ps1` | Build and run in a QEMU window with the sample photos |
 | `./test.sh` / `.\test.ps1` | Build and boot headless; drives the mouse and keyboard, takes screenshots, checks the log |
 | `tools/make-usb.sh` / `.\tools\make-usb.ps1` | Build the real-PC USB files and disk image into `dist/` |
+| `tools/make-usb.sh --pi` / `.\tools\make-usb.ps1 -Pi` | The same for a Raspberry Pi 4: `dist/solon-pi-usb/` and `dist/solon-pi.img` |
+| `tools/get-pi-firmware.sh` | Download the Raspberry Pi 4's UEFI firmware once (`make-usb --pi` uses it) |
 | `tools/publish-usb.sh` | Upload `dist/` to the GitHub release `latest` (run by the pre-push hook) |
 | `tools/update-stick.sh` | Put the new Solon on a plugged-in Solon stick (run by the pre-push hook) |
 | `tools/get-steamboat-willie.sh` | Download a public-domain test video and copy it onto a Solon stick |
@@ -77,6 +85,10 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 - `--events power`: press the power button; `wake`: wake from deep sleep (QEMU offers S3
   with OVMF); `status`: print QEMU's run state ("suspended" while in deep sleep).
 - `--cmdline "..."`: boot options, below.
+- `--arm`: the 64-bit ARM build in QEMU's `virt` machine (USB keyboard and mouse, a plain
+  framebuffer, the boot folder on a virtio disk; `--boot-stick dist/solon-pi.img` boots the Pi
+  image); `--tcg` emulates the processor even where KVM is there, which `--cmdline
+  uncacheddma` (the Pi 4's uncached DMA buffers) needs.
 
 Boot options (`--cmdline`):
 
@@ -89,6 +101,7 @@ Boot options (`--cmdline`):
 | `novbe` | Leave QEMU's graphics alone, so resolution changes are scaled as on a real PC |
 | `soundtest` | Play a tone at start |
 | `onecore` | Use only the first processor core |
+| `uncacheddma` | 64-bit ARM: use DMA buffers and the screen uncached, as on a Raspberry Pi 4 (only with `--tcg`) |
 | `nonvidia`, `nolight` | Don't start the NVIDIA driver; don't light a second monitor |
 | `crashtest`, `straytest`, `msrtest` | Check the crash screen, stray interrupts and missing registers |
 | `screentimetest` | Kids mode's screen time counts seconds instead of minutes (a break after 30 s, lasting 30 s) |
@@ -98,10 +111,12 @@ Boot options (`--cmdline`):
 
 Pushing `main` runs `.githooks/pre-push` (turn it on once per clone with
 `git config core.hooksPath .githooks`; needs Linux, QEMU and a logged-in `gh`): it rebuilds the
-USB image, boot-tests it with UEFI and with an old BIOS, and publishes it as the GitHub release
+USB images (the PC's and the Raspberry Pi's), boot-tests the PC's with UEFI and with an old BIOS
+and the Pi's in QEMU's ARM machine (when `qemu-system-aarch64` is on PATH or in
+`$QEMU_AARCH64`), and publishes them as the GitHub release
 [`latest`](https://github.com/PadenJohnson/SimpleOS/releases/tag/latest), so the download always
 matches the code. Then, if a Solon USB stick is plugged in, `tools/update-stick.sh` puts the same
-Solon on it: only `boot/kernel` on its SOLONBOOT partition is replaced (copied in, checked, then
+Solon on it (the PC's or the Pi's, whichever the stick has): only `boot/kernel` on its SOLONBOOT partition is replaced (copied in, checked, then
 renamed over the old one), the user's SOLON partition isn't touched, the log the stick carries
 (SOLONLOG.TXT and the diagnostics saved with F12 then S) is copied to
 `~/.cache/solon-stick-logs` first, and both partitions are unmounted at the end so the stick can

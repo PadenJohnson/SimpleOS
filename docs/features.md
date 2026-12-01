@@ -504,6 +504,11 @@ In sections with a sidebar, saved in Solon storage:
 
 - Boots from a USB stick on UEFI PCs (Secure Boot can stay on, see
   [secureboot/README.md](../secureboot/README.md)) and older BIOS PCs.
+- **Raspberry Pi 4 and Pi 400** (*waiting for a try*): the same Solon built for 64-bit ARM, on
+  its own image (`solon-pi.img.xz`) with the Pi's UEFI firmware. All four cores, the screen,
+  USB keyboards, mice, drives and sound devices through the Pi's USB 3 controller, turning off
+  and restarting, Solon storage on the stick; no SD card, HDMI sound or deep sleep yet. See
+  [raspberry-pi.md](raspberry-pi.md).
 - **Installing**: while Solon runs from its USB stick, Disks offers "Install Solon here" on the
   internal disk (with a one-time notice at startup). It erases that disk after two warnings,
   copies Solon's boot area from the stick (so it starts on UEFI and old BIOS PCs) and copies
@@ -511,7 +516,8 @@ In sections with a sidebar, saved in Solon storage:
 - **Updating**: an installed Solon updates itself from a USB drive (Disks, "Update from USB"):
   a newly written Solon stick, or the `solon-usb` files copied onto any USB drive. Only the
   system is replaced; photos, documents and settings stay. Solon says whether the USB copy is
-  newer, and a power cut during the update leaves the old or the new version.
+  newer, and a power cut during the update leaves the old or the new version. A PC's Solon is
+  never put on a Raspberry Pi, or the other way round.
 
 ## Diagnostics
 
@@ -521,4 +527,4 @@ In sections with a sidebar, saved in Solon storage:
 ## Planned
 
 Faster decoding of 1080p and 4K video (all cores); HDMI monitors and their sound; more native
-graphics drivers. No network, ever: SimpleOS stays offline on purpose.
+graphics drivers; on the Raspberry Pi, SD cards, HDMI sound and the Pi 5. No network, ever: SimpleOS stays offline on purpose.

@@ -403,3 +403,80 @@ Then the pipe's frame counter must move; if it doesn't, the log goes to the stic
 restarts. None of this has run on real hardware yet (QEMU has no Intel graphics); on Intel,
 deep sleep is used only once chosen in Settings.
 
+
+# 64-bit ARM and the Raspberry Pi 4 (2026-12-01)
+
+Solon builds for 64-bit ARM too (`cargo build --release --target aarch64-unknown-none`: Rust's
+own bare-metal target, NEON on, strictly aligned accesses), first for the Raspberry Pi 4 started
+by its UEFI firmware ([github.com/pftf/RPi4](https://github.com/pftf/RPi4)), then Limine. The
+user's guide is [raspberry-pi.md](raspberry-pi.md). What's different from a PC lives in
+`src/arch/aarch64/`; everything else is shared.
+
+## Stages
+
+1. **Building** (`build.rs`, `linker-aarch64.ld`, `src/port.rs`, `src/mmio.rs`): the linker
+   script follows the target; `Cargo.toml` takes the `x86_64` crate only for PCs; I/O ports
+   (which ARM doesn't have) read as all ones and ignore writes, so drivers for PC-only chips
+   find nothing; the processor-specific pieces (`interrupts`, `cpu`, `smp`, `sleep`, `mmio`)
+   come from `src/arch/aarch64/` instead; reading the time-stamp counter, cache-line flushes
+   and memory fences became `cpu::timestamp`, `flush_line`, `write_fence`, `full_fence` and
+   `dma_fence` on both. The firmware's ACPI code (`aml.rs`) saves and restores x19-x30, the
+   stack and d8-d15 around a call instead of the PC's registers.
+2. **Starting** (`main.rs`): the floating-point unit on (CPACR_EL1.FPEN) before any compiled
+   code, and the stack moved to SP_EL1: Limine starts the kernel on SP_EL0, and the first
+   interrupt switched to a stale firmware stack (found from QEMU's `-d int` log: a data abort
+   at the stack, then the same vector over and over).
+3. **The firmware's tables** (`arch/aarch64/firmware.rs`): Limine's direct map on ARM leaves
+   out the firmware's own memory, where the ACPI tables are (a translation fault at the RSDP),
+   so tables are mapped as needed. The MADT gives the GIC (distributor and CPU interface,
+   version 2) and the cores, the MCFG memory-mapped PCI configuration space, the SPCR the serial
+   port (an ARM PL011, or the Pi's mini UART), the FADT whether PSCI goes through HVC or SMC.
+   The log kept in memory until then goes out on the serial port once it's found.
+4. **Interrupts and the timer** (`arch/aarch64/interrupts.rs`): Solon's vector table (VBAR_EL1;
+   every exception saves all registers, the vector registers too), the GIC-400's distributor and
+   CPU interface, the virtual timer (PPI 27) at 100 Hz, `wfi` for idling. Synchronous
+   exceptions end in the crash screen with the exception syndrome decoded.
+5. **Memory types** (`arch/aarch64/mmio.rs`): device registers and video memory are mapped into
+   a window of their own (0xFFFF_C000_0000_0000) by walking and extending the page tables
+   Limine made (TTBR1). Limine's MAIR has write-back memory in its first two slots and device
+   memory in the rest, nothing "normal, not cached": slot 7 gets that (0x44) on every core.
+6. **The cores** (`arch/aarch64/smp.rs`): Limine starts them (PSCI); each gets the floating-point
+   unit, the MAIR, its vector table and timer. Waiting cores sleep with `ldaxr` and `wfe`, the
+   ARM way of watching a memory word (the PC's MONITOR/MWAIT). All 4 work in QEMU.
+7. **The clock** (`rtc.rs`): no CMOS clock on ARM, and the Pi 4 has no clock at all. Limine's
+   date-at-boot (from UEFI's GetTime) plus the counter (CNTVCT, 54 MHz on the Pi); setting the
+   time lasts until the computer is turned off.
+8. **Turning off and restarting** (`power.rs`): PSCI SYSTEM_OFF and SYSTEM_RESET.
+9. **USB on the Pi 4** (`pci.rs`): its VL805 xHCI controller is on the Broadcom (BCM2711) PCI
+   Express lane, whose configuration space isn't ECAM: the root port's is at the start of the
+   controller's registers (0xFD500000), bus 1's through a window at +0x8000 that an index
+   register at +0x9000 points at the device (as Linux's `pcie-brcmstb`). In its default "ACPI +
+   XHCI" mode the firmware describes the controller only as an ACPI device (`XHC0`, in a table
+   named `RPI4XHCI`); Solon recognises that table (or `RPI4PCIE`) and scans the bus itself. The
+   memory window is at 0x6_0000_0000 for the processor and 0xF8000000 for PCI, so BARs are
+   moved by the difference. DMA addresses are the physical ones (the inbound window maps the
+   first 3 GB as they are, and the firmware limits memory to 3 GB). The xHCI driver already used
+   only 32-bit register accesses, which the VL805 needs.
+10. **Caches** (`memory.rs`): the Pi 4's PCI Express isn't cache-coherent (`_CCA` 0), nor is the
+    display. There every DMA buffer gets an uncached view, which drivers use (the buffer's
+    cache lines are written back and dropped first; buffers take whole 64-byte lines so nothing
+    else shares one), and the screen is drawn through an uncached view of the framebuffer.
+    The xHCI rings' and doorbell's fences became `dsb sy` (system-wide). Boot option
+    `uncacheddma` does the same in QEMU; it only works under TCG (`./test.sh --arm --tcg`):
+    with KVM, QEMU's devices read guest memory through the host's caches and see stale data.
+11. **The Pi image** (`tools/make-usb.sh --pi`, `mkimg piimg`): the PC stick's layout (GPT, a
+    128 MiB FAT32 boot partition) with the Pi firmware at its top and a hybrid MBR: entry 1 is
+    the boot partition as type 0xEF, which the Pi's boot ROM looks for; entry 2 is 0xEE from
+    block 1, so UEFI and Solon read the GPT. Solon adds its storage partition to the GPT
+    without touching the MBR, so the Pi still starts afterwards. Self-update (`update.rs`)
+    checks the kernel file's ELF machine, so a PC stick never updates a Pi or the other way;
+    `tools/update-stick.sh` does the same.
+
+Checked in QEMU's ARM machine (`virt`, AAVMF, KVM on the Pi 4 this was written on, and TCG):
+the desktop and apps, four cores, USB keyboard, mouse and drives through xHCI over ECAM,
+turning off, the Pi image started from a USB stick and making its storage partition, and the
+uncached DMA path (TCG). **Not yet tried on a real Pi 4**: the BCM2711 configuration access,
+the VL805, the uncached views, the PL011, the firmware's real tables. Limine in QEMU's ARM
+UEFI crashes (a synchronous exception before its menu) when started from a USB drive backed by
+QEMU's virtual FAT folder (`fat:rw:`), but not from a real image on the same USB drive, so the
+development boot folder goes on a virtio disk instead.
