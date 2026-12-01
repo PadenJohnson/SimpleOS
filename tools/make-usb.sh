@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
-# Build Solon for a real PC (bash version of make-usb.ps1; keep the two in step).
+# Build Solon for a real PC (bash version of make-usb.ps1; keep the two in step), or for a
+# Raspberry Pi 4.
 #
 #   tools/make-usb.sh
 #       -> dist/solon-usb/   files to copy onto a FAT32 USB stick (UEFI PCs)
 #       -> dist/solon.img    disk image for Rufus / balenaEtcher (UEFI and old BIOS PCs)
+#   tools/make-usb.sh --pi
+#       -> dist/solon-pi-usb/  the same for a Raspberry Pi 4 (or Pi 400): the 64-bit ARM build,
+#                              with the Pi's UEFI firmware (tools/get-pi-firmware.sh)
+#       -> dist/solon-pi.img   disk image for a USB stick (or an SD card)
 #
 # Needs a C compiler (for Limine's installer) besides Rust.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+pi=0
+[ "${1:-}" = --pi ] && pi=1
 
 if [ ! -f limine/BOOTX64.EFI ]; then
   echo "Limine binaries not found. Run: git clone https://github.com/limine-bootloader/limine.git --branch=v9.x-binary --depth=1" >&2
@@ -19,14 +26,74 @@ quiet() {   # run a build; show its output only if it fails
   if ! out=$("$@" 2>&1); then printf '%s\n' "$out" >&2; echo "failed: $*" >&2; exit 1; fi
 }
 
+# The demo songs and books, as on the PC's and the Pi's sticks ($1: the stick's folder).
+demo_files() {
+  # The demo songs for the Music app (public-domain recordings; needs curl and FFmpeg).
+  if command -v ffmpeg >/dev/null && command -v curl >/dev/null; then
+    quiet tools/make-demo-music.sh "$1/music"
+  else
+    echo "   (demo songs left out: tools/make-demo-music.sh needs curl and FFmpeg)"
+  fi
+  # The demo books for the Books app (Standard Ebooks' public-domain editions, CC0).
+  if command -v curl >/dev/null && quiet tools/get-demo-books.sh; then
+    mkdir -p "$1/books"
+    cp "$HOME/.cache/solon-books/"*.epub "$HOME/.cache/solon-books/CREDITS.txt" "$1/books/"
+  else
+    echo "   (demo books left out: tools/get-demo-books.sh needs curl, once)"
+  fi
+}
+
+# tools/ would otherwise inherit the kernel's bare-metal target from .cargo/config.toml.
+host=$(cd tools/mkimg && rustc -vV | sed -n 's/^host: //p')
+mkimg=tools/mkimg/target/$host/release/mkimg
+
+if [ $pi = 1 ]; then
+  echo "1/4 Building the kernel for 64-bit ARM (release)..."
+  quiet cargo build --release --target aarch64-unknown-none
+  echo "2/4 Building the image tool, getting the Raspberry Pi 4's UEFI firmware..."
+  (cd tools/mkimg && quiet cargo build --release --target "$host")
+  fw=$(tools/get-pi-firmware.sh)
+  echo "3/4 Assembling dist/solon-pi-usb ..."
+  stage=dist/solon-pi-usb
+  rm -rf "$stage"
+  mkdir -p "$stage/EFI/BOOT" "$stage/boot"
+  # At the top: the Pi's start files and its UEFI firmware (config.txt says to start it).
+  cp -r "$fw"/. "$stage"/
+  cp limine/BOOTAA64.EFI "$stage/EFI/BOOT/BOOTAA64.EFI"
+  cp target/aarch64-unknown-none/release/solon "$stage/boot/kernel"
+  cp limine.conf "$stage/boot/limine.conf"
+  demo_files "$stage"
+  sed 's/$/\r/' > "$stage/SOLON-README.txt" <<'README'
+Solon for the Raspberry Pi 4 - bootable USB files
+=================================================
+Copy everything in this folder onto a USB stick formatted as FAT32 (an MBR partition of
+type 0xEF works best), keeping the folder structure. Plug the stick into the Raspberry Pi 4
+(or Pi 400), with no SD card in, a USB keyboard and mouse, and a screen on the HDMI port
+next to the power socket, then turn it on.
+
+The Raspberry Pi logo appears first (its UEFI firmware, from github.com/pftf/RPi4), then
+Solon. The Pi has no clock that keeps time while it's off: set the time in Settings.
+
+See docs/raspberry-pi.md in the Solon project for the full guide.
+README
+  echo "4/4 Building dist/solon-pi.img ..."
+  "$mkimg" piimg dist/solon-pi.img "$stage"
+  "$mkimg" check dist/solon-pi.img
+  dirty=""; git diff --quiet HEAD -- || dirty="+"
+  echo "$(git rev-parse HEAD)$dirty" > dist/BUILD-pi
+  size=$(du -m dist/solon-pi.img | cut -f1)
+  echo
+  echo "Ready:"
+  echo "  dist/solon-pi-usb/  copy onto a FAT32 stick"
+  echo "  dist/solon-pi.img   $size MB, write with Raspberry Pi Imager or balenaEtcher"
+  exit 0
+fi
+
 echo "1/4 Building the kernel (release)..."
 quiet cargo build --release
 
 echo "2/4 Building the image tool and Limine's installer..."
-# tools/ would otherwise inherit the kernel's bare-metal target from .cargo/config.toml.
-host=$(cd tools/mkimg && rustc -vV | sed -n 's/^host: //p')
 (cd tools/mkimg && quiet cargo build --release --target "$host")
-mkimg=tools/mkimg/target/$host/release/mkimg
 if [ ! -x limine/limine ] || [ limine/limine.c -nt limine/limine ]; then
   quiet make -C limine limine
 fi
@@ -46,19 +113,7 @@ cp limine/limine-bios.sys "$stage/boot/limine-bios.sys"
 cp target/x86_64-solon/release/solon "$stage/boot/kernel"
 # Same boot entry as development, without the test photos.
 cp limine.conf "$stage/boot/limine.conf"
-# The demo songs for the Music app (public-domain recordings; needs curl and FFmpeg).
-if command -v ffmpeg >/dev/null && command -v curl >/dev/null; then
-  quiet tools/make-demo-music.sh "$stage/music"
-else
-  echo "   (demo songs left out: tools/make-demo-music.sh needs curl and FFmpeg)"
-fi
-# The demo books for the Books app (Standard Ebooks' public-domain editions, CC0).
-if command -v curl >/dev/null && quiet tools/get-demo-books.sh; then
-  mkdir -p "$stage/books"
-  cp "$HOME/.cache/solon-books/"*.epub "$HOME/.cache/solon-books/CREDITS.txt" "$stage/books/"
-else
-  echo "   (demo books left out: tools/get-demo-books.sh needs curl, once)"
-fi
+demo_files "$stage"
 # CRLF line ends, like the Windows build, so Notepad shows it properly.
 sed 's/$/\r/' > "$stage/SOLON-README.txt" <<'EOF'
 Solon - bootable USB files

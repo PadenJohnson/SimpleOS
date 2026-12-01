@@ -2,15 +2,17 @@
 # Assemble the UEFI boot folder (./esp) with the kernel and photos (bash version of make-esp.ps1).
 # Photos are loaded into memory by the bootloader (Limine modules); songs (--music) are copied
 # into a "music" folder, which the Music app reads like the demo songs on a real stick.
-# Usage: tools/make-esp.sh [--profile debug|release] [--photos DIR]... [--music DIR] [--cmdline TEXT] [--resolution WxH]
+# Usage: tools/make-esp.sh [--profile debug|release] [--arm] [--photos DIR]... [--music DIR] [--cmdline TEXT] [--resolution WxH]
+# --arm: the 64-bit ARM build (Raspberry Pi; cargo build --target aarch64-unknown-none).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-profile=debug cmdline="" resolution="" music=""
+profile=debug cmdline="" resolution="" music="" arm=0
 photos=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --profile) profile=$2; shift 2 ;;
+    --arm) arm=1; shift ;;
     --photos) photos+=("$2"); shift 2 ;;
     --music) music=$2; shift 2 ;;
     --cmdline) cmdline=$2; shift 2 ;;
@@ -27,8 +29,13 @@ fi
 
 rm -rf esp
 mkdir -p esp/EFI/BOOT esp/boot esp/photos
-cp limine/BOOTX64.EFI esp/EFI/BOOT/BOOTX64.EFI
-cp "target/x86_64-solon/$profile/solon" esp/boot/kernel
+if [ $arm = 1 ]; then
+  cp limine/BOOTAA64.EFI esp/EFI/BOOT/BOOTAA64.EFI
+  cp "target/aarch64-unknown-none/$profile/solon" esp/boot/kernel
+else
+  cp limine/BOOTX64.EFI esp/EFI/BOOT/BOOTX64.EFI
+  cp "target/x86_64-solon/$profile/solon" esp/boot/kernel
+fi
 
 conf=$(cat limine.conf)$'\n'   # $(...) trims trailing newlines, like TrimEnd()
 [ -n "$cmdline" ] && conf+="    cmdline: $cmdline"$'\n'

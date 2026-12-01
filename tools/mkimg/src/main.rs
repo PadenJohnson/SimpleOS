@@ -1015,11 +1015,35 @@ fn tree_from(dirpath: &Path) -> Vec<Node> {
 /// Bootable Solon USB image: GPT with one FAT32 EFI system partition holding `espdir`
 /// (128 MiB: the kernel, room for a new one while updating, and the demo songs).
 fn usb_image(out: &Path, espdir: &Path) {
-    let esp_sectors = 128 * 1024 * 1024 / SECTOR;
+    fs::write(out, usb_image_bytes(espdir)).unwrap();
+}
+
+const ESP_SECTORS: usize = 128 * 1024 * 1024 / SECTOR;
+
+fn usb_image_bytes(espdir: &Path) -> Vec<u8> {
     let tree = tree_from(espdir);
-    let vol = Fat::new(FatKind::F32, esp_sectors, 1, 0, 2048, "SOLONBOOT").build(&tree, "SOLONBOOT");
-    let total = 2048 + esp_sectors + 2048; // 1 MiB slack at the end for the backup GPT
-    let img = gpt_image_multi(total, &[("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", 2048, vol, "Solon boot")]);
+    let vol = Fat::new(FatKind::F32, ESP_SECTORS, 1, 0, 2048, "SOLONBOOT").build(&tree, "SOLONBOOT");
+    let total = 2048 + ESP_SECTORS + 2048; // 1 MiB slack at the end for the backup GPT
+    gpt_image_multi(total, &[("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", 2048, vol, "Solon boot")])
+}
+
+/// The Raspberry Pi 4 image: the same, with a "hybrid" MBR. The Pi's boot ROM reads the MBR
+/// and wants the boot partition there as an EFI one (type 0xEF, first entry); the second entry
+/// still marks the disk as GPT (from block 1), which the Pi's UEFI firmware and Solon use
+/// (Solon adds its storage partition to the GPT and leaves the MBR alone).
+fn pi_image(out: &Path, espdir: &Path) {
+    let mut img = usb_image_bytes(espdir);
+    let mut entry = |slot: usize, ty: u8, start: u32, len: u32| {
+        let e = &mut img[446 + slot * 16..462 + slot * 16];
+        e.fill(0);
+        e[1..4].copy_from_slice(&[0xFE, 0xFF, 0xFF]);
+        e[4] = ty;
+        e[5..8].copy_from_slice(&[0xFE, 0xFF, 0xFF]);
+        e[8..12].copy_from_slice(&start.to_le_bytes());
+        e[12..16].copy_from_slice(&len.to_le_bytes());
+    };
+    entry(0, 0xEF, 2048, ESP_SECTORS as u32);
+    entry(1, 0xEE, 1, 2047);
     fs::write(out, img).unwrap();
 }
 
@@ -1188,6 +1212,11 @@ fn main() {
         Some("iso") if args.len() == 5 => {
             // A CD/DVD image (ISO 9660 with Joliet names) of a folder: mkimg iso out.iso folder LABEL
             fs::write(&args[2], iso_image(&tree_from(Path::new(&args[3])), &args[4])).unwrap();
+            return;
+        }
+        Some("piimg") if args.len() == 4 => {
+            pi_image(Path::new(&args[2]), Path::new(&args[3]));
+            println!("wrote {}", args[2]);
             return;
         }
         Some("usbimg") if args.len() == 4 => {

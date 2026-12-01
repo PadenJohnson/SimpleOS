@@ -6,16 +6,22 @@
 #
 #   powershell -ExecutionPolicy Bypass -File .\tools\make-usb.ps1 -CopyTo E:
 #       also copies the files onto the FAT32 USB stick at E: (nothing is formatted or deleted)
+#
+#   powershell -ExecutionPolicy Bypass -File .\tools\make-usb.ps1 -Pi
+#       -> dist\solon-pi-usb\ and dist\solon-pi.img: the same for a Raspberry Pi 4 (the 64-bit
+#          ARM build with the Pi's UEFI firmware; needs bash, curl and unzip, as in Git for Windows)
 param(
-    [string]$CopyTo = ""
+    [string]$CopyTo = "",
+    [switch]$Pi
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot
 Set-Location $root
 
+$target = if ($Pi) { " --target aarch64-unknown-none" } else { "" }
 Write-Host "1/4 Building the kernel (release)..."
 $ErrorActionPreference = "Continue"
-$out = cmd /c "cargo build --release 2>&1"
+$out = cmd /c "cargo build --release$target 2>&1"
 $code = $LASTEXITCODE
 $ErrorActionPreference = "Stop"
 if ($code -ne 0) { $out | Write-Host; throw "cargo build failed" }
@@ -29,6 +35,50 @@ $ErrorActionPreference = "Stop"
 Pop-Location
 if ($code -ne 0) { $out | Write-Host; throw "mkimg build failed" }
 $mkimg = "tools\mkimg\target\x86_64-pc-windows-msvc\release\mkimg.exe"
+
+if ($Pi) {
+    # The Raspberry Pi 4's UEFI firmware (downloaded once by tools/get-pi-firmware.sh).
+    $fw = bash -c 'cygpath -w "$(tools/get-pi-firmware.sh)"'
+    if ($LASTEXITCODE -ne 0) { throw "getting the Raspberry Pi firmware failed" }
+    Write-Host "3/4 Assembling dist\solon-pi-usb ..."
+    $stage = "dist\solon-pi-usb"
+    if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+    New-Item -ItemType Directory -Force "$stage\EFI\BOOT", "$stage\boot" | Out-Null
+    Copy-Item -Recurse -Force "$fw\*" "$stage\"
+    Copy-Item limine\BOOTAA64.EFI "$stage\EFI\BOOT\BOOTAA64.EFI"
+    Copy-Item target\aarch64-unknown-none\release\solon "$stage\boot\kernel"
+    Copy-Item limine.conf "$stage\boot\limine.conf"
+    if ((Get-Command bash -ErrorAction SilentlyContinue) -and (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+        bash tools/make-demo-music.sh "$stage/music"
+        if ($LASTEXITCODE -ne 0) { throw "making the demo songs failed" }
+    }
+    bash tools/get-demo-books.sh "$stage/books"
+    if ($LASTEXITCODE -ne 0) { throw "getting the demo books failed" }
+@"
+Solon for the Raspberry Pi 4 - bootable USB files
+=================================================
+Copy everything in this folder onto a USB stick formatted as FAT32 (an MBR partition of
+type 0xEF works best), keeping the folder structure. Plug the stick into the Raspberry Pi 4
+(or Pi 400), with no SD card in, a USB keyboard and mouse, and a screen on the HDMI port
+next to the power socket, then turn it on.
+
+The Raspberry Pi logo appears first (its UEFI firmware, from github.com/pftf/RPi4), then
+Solon. The Pi has no clock that keeps time while it's off: set the time in Settings.
+
+See docs\raspberry-pi.md in the Solon project for the full guide.
+"@ | Out-File -Encoding ascii "$stage\SOLON-README.txt"
+    Write-Host "4/4 Building dist\solon-pi.img ..."
+    & $mkimg piimg dist\solon-pi.img $stage
+    if ($LASTEXITCODE -ne 0) { throw "image build failed" }
+    & $mkimg check dist\solon-pi.img
+    if ($LASTEXITCODE -ne 0) { throw "image check failed" }
+    $img = Get-Item dist\solon-pi.img
+    Write-Host ""
+    Write-Host "Ready:"
+    Write-Host "  dist\solon-pi-usb\  copy onto a FAT32 stick"
+    Write-Host ("  dist\solon-pi.img   {0:N1} MB, write with Raspberry Pi Imager or balenaEtcher" -f ($img.Length / 1MB))
+    exit 0
+}
 
 Write-Host "3/4 Assembling dist\solon-usb ..."
 $stage = "dist\solon-usb"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Publish the USB image on GitHub, as the release "latest" (its files replaced each time).
-# Run by the pre-push hook (.githooks/pre-push) after tools/make-usb.sh; needs the gh CLI,
-# logged in (gh auth login).
+# Publish the USB images on GitHub, as the release "latest" (its files replaced each time): the
+# PC's and the Raspberry Pi 4's. Run by the pre-push hook (.githooks/pre-push) after
+# tools/make-usb.sh and tools/make-usb.sh --pi; needs the gh CLI, logged in (gh auth login).
 #
 #   tools/publish-usb.sh upload <commit>   upload dist/ (built from <commit>) to the release
 #   tools/publish-usb.sh retag <commit>    once <commit> is on GitHub, point the release's tag at it
@@ -20,15 +20,24 @@ upload)
     echo "dist/solon.img wasn't built from $sha with a clean tree (dist/BUILD: $(cat dist/BUILD 2>/dev/null || echo none)). Run tools/make-usb.sh." >&2
     exit 1
   }
-  # The image is mostly empty space and already-compressed files: xz makes 136 MB about 37.
-  (cd dist && rm -f solon-usb.zip solon.img.xz && zip -qr solon-usb.zip solon-usb && xz -T0 -6 -k solon.img && sha256sum solon.img.xz solon-usb.zip > SHA256SUMS.txt)
+  [ "$(cat dist/BUILD-pi 2>/dev/null)" = "$sha" ] || {
+    echo "dist/solon-pi.img wasn't built from $sha with a clean tree (dist/BUILD-pi: $(cat dist/BUILD-pi 2>/dev/null || echo none)). Run tools/make-usb.sh --pi." >&2
+    exit 1
+  }
+  # The images are mostly empty space and already-compressed files: xz makes 136 MB about 37.
+  (cd dist && rm -f solon-usb.zip solon.img.xz solon-pi-usb.zip solon-pi.img.xz &&
+    zip -qr solon-usb.zip solon-usb && xz -T0 -6 -k solon.img &&
+    zip -qr solon-pi-usb.zip solon-pi-usb && xz -T0 -6 -k solon-pi.img &&
+    sha256sum solon.img.xz solon-usb.zip solon-pi.img.xz solon-pi-usb.zip > SHA256SUMS.txt)
   short=${sha:0:7}
   notes=$(cat <<EOF
 The newest Solon for a real PC, built from commit $short ($(git log -1 --format=%cs "$sha")): $(git log -1 --format=%s "$sha")
 
 - **solon.img.xz**: write it to a USB stick with balenaEtcher or Rufus (DD Image mode), which take the compressed file as it is, then boot the PC from the stick. Works on UEFI and old BIOS PCs, and keeps your photo library on the stick.
 - **solon-usb.zip**: or unzip it onto a stick formatted as FAT32 (UEFI PCs only).
-- **SHA256SUMS.txt**: checksums of the two files.
+- **solon-pi.img.xz**: the same for a **Raspberry Pi 4** (or Pi 400): write it to a USB stick with Raspberry Pi Imager or balenaEtcher and start the Pi from it (see docs/raspberry-pi.md). New, not yet tried on a real Pi.
+- **solon-pi-usb.zip**: or unzip it onto a FAT32 stick for the Pi.
+- **SHA256SUMS.txt**: checksums of the files.
 
 Secure Boot can stay on: the first time, approve Solon once in the blue shim screen (see docs/real-pc-guide.md).
 
@@ -41,7 +50,7 @@ EOF
   else
     gh release edit "$tag" -R "$repo" --notes "$notes"
   fi
-  gh release upload "$tag" -R "$repo" --clobber dist/solon.img.xz dist/solon-usb.zip dist/SHA256SUMS.txt
+  gh release upload "$tag" -R "$repo" --clobber dist/solon.img.xz dist/solon-usb.zip dist/solon-pi.img.xz dist/solon-pi-usb.zip dist/SHA256SUMS.txt
   # The uncompressed image from before is no longer offered.
   gh release delete-asset "$tag" solon.img -R "$repo" -y >/dev/null 2>&1 || true
   echo "Published: https://github.com/$repo/releases/tag/$tag"

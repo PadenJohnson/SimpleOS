@@ -3,6 +3,9 @@
 # Run by the pre-push hook (.githooks/pre-push) after the image is built, boot-tested and
 # published; also by hand: tools/update-stick.sh   (Linux, needs udisksctl)
 #
+# A PC stick gets the PC's Solon (dist/solon-usb), a Raspberry Pi stick the 64-bit ARM one
+# (dist/solon-pi-usb, from tools/make-usb.sh --pi): which one the stick has now decides.
+#
 # A Solon stick has two partitions: SOLONBOOT (FAT32: the boot loader and the kernel, plus the
 # log and diagnostics Solon saves there with F12 then S) and SOLON (the user's photos, music,
 # documents and settings). Only boot/kernel on SOLONBOOT is replaced: copied in as kernel.new,
@@ -13,12 +16,10 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-kernel=dist/solon-usb/boot/kernel
 logs=${SOLON_STICK_LOGS:-$HOME/.cache/solon-stick-logs}
 say() { echo "update-stick: $*"; }
 
 command -v udisksctl >/dev/null || { say "udisksctl not found; stick not updated"; exit 0; }
-[ -f "$kernel" ] || { say "no $kernel (run tools/make-usb.sh first)"; exit 1; }
 boot=$(readlink -f /dev/disk/by-label/SOLONBOOT 2>/dev/null)
 if [ -z "$boot" ] || [ ! -b "$boot" ]; then
   say "no Solon stick plugged in; nothing to update"
@@ -46,6 +47,18 @@ if [ -z "$mnt" ]; then
 fi
 if [ ! -f "$mnt/boot/kernel" ] || [ ! -f "$mnt/boot/limine.conf" ]; then
   say "$boot is labelled SOLONBOOT but has no boot/kernel and boot/limine.conf; left alone"
+  unmount_all
+  exit 1
+fi
+
+# A PC's stick or a Raspberry Pi's: the kernel's processor (ELF machine 0xB7: 64-bit ARM).
+if [ "$(od -An -tx1 -j18 -N1 "$mnt/boot/kernel" | tr -d ' ')" = b7 ]; then
+  kernel=dist/solon-pi-usb/boot/kernel build=dist/BUILD-pi kind="Raspberry Pi" make="tools/make-usb.sh --pi"
+else
+  kernel=dist/solon-usb/boot/kernel build=dist/BUILD kind=PC make=tools/make-usb.sh
+fi
+if [ ! -f "$kernel" ]; then
+  say "this is a $kind stick, but there's no $kernel (run $make first)"
   unmount_all
   exit 1
 fi
@@ -84,6 +97,6 @@ if [ "$(sha256sum < "$kernel")" != "$(sha256sum < "$mnt/boot/kernel.new")" ]; th
   exit 1
 fi
 mv "$mnt/boot/kernel.new" "$mnt/boot/kernel" && sync
-say "the stick ($disk) now has Solon $(cat dist/BUILD 2>/dev/null | cut -c1-7)"
+say "the $kind stick ($disk) now has Solon $(cat "$build" 2>/dev/null | cut -c1-7)"
 unmount_all
 exit 0
