@@ -91,6 +91,7 @@ Boot options (`--cmdline`):
 | `onecore` | Use only the first processor core |
 | `nonvidia`, `nolight` | Don't start the NVIDIA driver; don't light a second monitor |
 | `crashtest`, `straytest`, `msrtest` | Check the crash screen, stray interrupts and missing registers |
+| `selftest=originals`, `selftest=kids` | With a library: edited photos' hidden originals survive renaming, moving and the bin; kids mode's lock stops family files being renamed, deleted or saved over (logs "selftest: ... PASSED") |
 
 ## The pre-push hook
 

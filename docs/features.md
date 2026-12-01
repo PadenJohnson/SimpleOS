@@ -140,6 +140,22 @@ A folder in the Applications menu.
 - Starting a video or the Sound Editor pauses the music, and the other way round; game sounds
   stay quiet while music plays.
 
+## Kids mode
+
+- Settings > Kids: a grown-up chooses a four-digit PIN (typed twice, on a big keypad) and
+  which apps kids may use: Photos, Videos, Music, Paint, Books, the Encyclopedia, the games,
+  Calculator and Show me how at first, Photo Frame, Calendar, Writer and Text Editor if
+  wanted.
+- With kids mode on, the Applications menu shows only those; Settings, Files, Disks, Import,
+  Backup and Printers can't be opened, the desktop's and the taskbar's right-click menus
+  don't open, and the power menu offers only Sleep.
+- Family files are safe: Solon storage won't delete, rename, move or save over anything that
+  was there (photos can't be edited in place, documents can't be saved over); kids can save
+  new drawings and documents, and save their own again.
+- A padlock in the taskbar is the way out: a click asks for the PIN (a wrong one is refused).
+  Forgot it? On another computer, change the `kids=` line in Settings.txt in Solon storage
+  to `kids=0`.
+
 ## Show me how
 
 - An app of short guides, in the Applications menu (it never opens by itself): look at the
