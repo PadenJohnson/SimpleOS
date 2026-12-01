@@ -57,6 +57,7 @@ pub enum App {
     Paint,
     Books,
     Encyclopedia,
+    Guide,
 }
 
 impl App {
@@ -89,6 +90,7 @@ impl App {
             App::Sudoku => "Sudoku",
             App::Pinball => "Neon Grill",
             App::Shooter => "Starbase Breach",
+            App::Guide => "Show me how",
         }
     }
 
@@ -122,6 +124,7 @@ impl App {
             App::Calendar => (640, 540),
             App::Books => (640, 480),
             App::Encyclopedia => (720, 480),
+            App::Guide => (720, 560),
             App::PhotoFrame | App::Backup | App::Printers | App::Import | App::Disks | App::Files => (640, 440),
             _ => (600, 400),
         }
@@ -163,7 +166,7 @@ const INK_DIM: u32 = rgb(96, 104, 116);
 const WIN_BG: u32 = rgb(251, 251, 253);
 
 /// The Applications menu, in order (folders open in place).
-const APPS: [MenuEntry; 19] = [
+const APPS: [MenuEntry; 20] = [
     MenuEntry::App(App::Photos),
     MenuEntry::App(App::PhotoFrame),
     MenuEntry::Folder(Folder::Documents),
@@ -183,6 +186,7 @@ const APPS: [MenuEntry; 19] = [
     MenuEntry::App(App::Settings),
     MenuEntry::App(App::Books),
     MenuEntry::App(App::Encyclopedia),
+    MenuEntry::App(App::Guide),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -485,6 +489,9 @@ pub struct Desktop {
     music: MusicApp,
     books: BooksApp,
     wiki: WikiApp,
+    guide: crate::guide::GuideApp,
+    /// "Show me" in a guide: a ring around the real button, until then (ticks).
+    hint: Option<(crate::guide::Target, u64)>,
     sound_edit: SoundEditor,
     /// Spreadsheet pages waiting to be printed (on the next tick, after the notice shows).
     pending_sheet_print: Option<(Vec<Canvas>, Layout, PrinterInfo)>,
@@ -671,6 +678,8 @@ impl Desktop {
             music: MusicApp::new(),
             books: BooksApp::new(),
             wiki: WikiApp::new(),
+            guide: crate::guide::GuideApp::new(),
+            hint: None,
             sound_edit: SoundEditor::new(),
             pending_sheet_print: None,
             pending_phone_import: None,
@@ -851,6 +860,61 @@ impl Desktop {
     fn confirm_cancel(&self) -> Rect {
         let b = self.confirm_box();
         Rect::new(b.x + b.w - 24 - 150 - 12 - 110, b.y + b.h - 60, 110, 40)
+    }
+
+    // ---- "Show me how" -----------------------------------------------------------------
+
+    fn guide_action(&mut self, a: crate::guide::GuideAction) -> bool {
+        use crate::guide::{GuideAction, Target};
+        match a {
+            GuideAction::None => false,
+            GuideAction::Redraw => true,
+            GuideAction::Speak(t) => {
+                crate::speak::say(crate::speak::SAMPLE, &t);
+                true
+            }
+            GuideAction::Show(t) => {
+                kprintln!("guide: showing {:?}", t);
+                if let Target::App(_) = t {
+                    // The app is in the Applications menu: open it, and ring the icon.
+                    self.folder = None;
+                    self.apps_menu = Some(0);
+                }
+                self.hint = Some((t, Self::now() + 6 * HZ));
+                true
+            }
+        }
+    }
+
+    /// Where "Show me" points: the real button on the screen.
+    fn hint_rect(&self) -> Option<Rect> {
+        use crate::guide::Target;
+        let (t, _) = self.hint?;
+        match t {
+            Target::Power => Some(self.power_button()),
+            Target::Gather => self.dock_layout().1.into_iter().find(|(i, _)| *i == DockItem::Gather).map(|(_, r)| r),
+            Target::App(a) => {
+                if self.apps_menu.is_none() {
+                    return Some(self.apps_button());
+                }
+                let entries = self.menu_entries();
+                entries.iter().position(|e| *e == MenuEntry::App(a)).map(|i| self.menu_item(i))
+            }
+        }
+    }
+
+    /// The ring, pulsing in and out.
+    fn draw_hint(&self, c: &mut Canvas) {
+        let Some(r) = self.hint_rect() else { return };
+        let t = (Self::now() % 60) as i32;
+        let grow = 6 + if t < 30 { t / 3 } else { (60 - t) / 3 };
+        let (x, y, w, h) = (r.x - grow, r.y - grow, r.w + 2 * grow, r.h + 2 * grow);
+        let col = rgb(240, 120, 30);
+        let th = 5;
+        c.fill_rect(x, y, w, th, col);
+        c.fill_rect(x, y + h - th, w, th, col);
+        c.fill_rect(x, y, th, h, col);
+        c.fill_rect(x + w - th, y, th, h, col);
     }
 
     // ---- reading aloud ------------------------------------------------------------------
@@ -1469,6 +1533,15 @@ impl Desktop {
         // Books: read the shelf's titles and covers, one book at a time.
         if self.is_open(App::Books) && self.books.busy() {
             redraw |= self.books.tick(&mut self.storage, &mut self.usb);
+        }
+        // "Show me": the ring pulses until it times out.
+        if let Some((_, until)) = self.hint {
+            if now >= until {
+                self.hint = None;
+                redraw = true;
+            } else if now % 5 == 0 {
+                redraw = true;
+            }
         }
         // Reading a book or an article aloud: the pages turn (or scroll) along.
         if self.is_open(App::Books) {
@@ -2908,6 +2981,9 @@ impl Desktop {
         if app == App::Encyclopedia {
             self.wiki.opened(&mut self.storage, &mut self.usb);
         }
+        if app == App::Guide {
+            self.guide.opened();
+        }
         if app == App::SoundEditor {
             let a = self.sound_edit.opened();
             self.edit_action(a);
@@ -3364,6 +3440,7 @@ impl Desktop {
                 App::Music => self.music.draw(c, body),
                 App::Books => self.books.draw(c, body),
                 App::Encyclopedia => self.wiki.draw(c, body, &mut self.storage, &mut self.usb),
+                App::Guide => self.guide.draw(c, body),
                 App::SoundEditor => self.sound_edit.draw(c, body),
                 App::Calculator => self.calculator.draw(c, body),
                 App::Printers => {
@@ -3399,6 +3476,7 @@ impl Desktop {
         self.draw_handoff(c);
         self.draw_reminder(c);
         self.draw_apps_menu(c);
+        self.draw_hint(c);
         self.draw_desk_menu(c);
         self.draw_dock_menu(c);
         if self.install_notice {
@@ -3590,6 +3668,10 @@ impl Desktop {
                 let a = self.wiki.on_press(x, y, body, &mut self.storage, &mut self.usb);
                 redraw |= matches!(a, WikiAction::Redraw);
             }
+            App::Guide => {
+                let a = self.guide.on_press(x, y, body);
+                redraw |= self.guide_action(a);
+            }
             App::SoundEditor => {
                 let a = self.sound_edit.on_press(x, y, body, now, &mut self.storage, &mut self.usb);
                 self.capture = true;
@@ -3726,6 +3808,10 @@ impl Desktop {
             App::Music => Some(self.music.on_key(sc, &mut self.storage, &mut self.usb)),
             App::Books => self.books.on_key(sc).map(|a| self.books_action(a)),
             App::Encyclopedia => self.wiki.on_key(sc, &mut self.storage, &mut self.usb).map(|a| matches!(a, WikiAction::Redraw)),
+            App::Guide => {
+                let a = self.guide.on_key(sc);
+                Some(self.guide_action(a))
+            }
             App::SoundEditor => {
                 let a = self.sound_edit.on_key(sc, &mut self.storage, &mut self.usb);
                 Some(self.edit_action(a))
@@ -3827,6 +3913,10 @@ impl Desktop {
             return true;
         }
 
+        // Any click puts away a guide's "Show me" ring.
+        if pressed && self.hint.take().is_some() {
+            redraw = true;
+        }
         // The reading-aloud bar sits above everything but menus.
         if pressed && self.apps_menu.is_none() && !self.power_menu && self.reading_click(x, y) {
             return true;

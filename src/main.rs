@@ -91,6 +91,7 @@ mod settings;
 mod settingsui;
 mod clicks;
 mod speak;
+mod guide;
 mod speech;
 mod smbios;
 mod smp;

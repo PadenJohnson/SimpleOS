@@ -34,6 +34,7 @@ pub fn tile_color(app: App) -> u32 {
         App::Paint => rgb(255, 255, 255),
         App::Books => rgb(176, 98, 46),
         App::Encyclopedia => rgb(250, 250, 250),
+        App::Guide => rgb(52, 152, 219),
     }
 }
 
@@ -58,6 +59,10 @@ pub fn back(c: &mut Canvas, x: i32, y: i32) {
 
 /// Draw a 64x64 icon with its top-left at (x, y).
 pub fn draw(c: &mut Canvas, app: App, x: i32, y: i32) {
+    if app == App::Guide {
+        crate::guide::draw_icon(c, x, y);
+        return;
+    }
     let bg = tile_color(app);
     c.round_rect_alpha(x + 2, y + 4, 64, 64, 14, 0, 70); // shadow
     c.round_rect(x, y, 64, 64, 14, bg);
@@ -296,6 +301,7 @@ pub fn draw(c: &mut Canvas, app: App, x: i32, y: i32) {
             c.triangle([(x + 26, y + 34), (x + 38, y + 34), (x + 32, y + 42)], bg); // arrow
             c.fill_rect(x + 30, y + 27, 4, 8, bg);
         }
+        App::Guide => {}
     }
 }
 
