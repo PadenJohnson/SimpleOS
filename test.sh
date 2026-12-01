@@ -164,7 +164,7 @@ if [ $arm = 1 ]; then
   # ARM: QEMU's "virt" machine (one serial port), a plain framebuffer that stays after UEFI
   # (ramfb), and KVM when this is an ARM computer that offers it.
   args[1]=virt
-  args+=(-device ramfb)
+  args+=(-device ramfb)   # its firmware offers 640x480, 800x600 and 1024x768 (--resolution)
   if [ $tcg = 0 ] && [ "$(uname -m)" = aarch64 ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
     args+=(-accel kvm); [ -n "$cpu" ] || cpu=host
   else
