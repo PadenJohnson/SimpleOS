@@ -244,6 +244,7 @@ enum DockOpt {
     Clock24,
     Sound,
     Screens,
+    Gather,
 }
 
 /// What's in the dock.
@@ -251,6 +252,8 @@ enum DockOpt {
 enum DockItem {
     Apps,
     Entry(MenuEntry),
+    /// Bring every window back into view (shown while any is open).
+    Gather,
     /// A laptop's battery: its charge, beside the clock.
     Battery,
     Power,
@@ -2584,6 +2587,9 @@ impl Desktop {
         }
         v.push(("Show the date", DockOpt::Date));
         v.push(("24-hour clock", DockOpt::Clock24));
+        if !self.windows.is_empty() {
+            v.push(("Bring all windows back", DockOpt::Gather));
+        }
         v.push(("Sound settings", DockOpt::Sound));
         v.push(("Screen settings", DockOpt::Screens));
         v
@@ -2772,6 +2778,42 @@ impl Desktop {
         }
     }
 
+    /// Bring every window back into view: menus closed, minimized windows shown, and the
+    /// others stacked in the middle of the main screen, each title bar showing; maximized
+    /// ones fill the main screen. For "where did my window go?".
+    fn gather(&mut self) {
+        self.apps_menu = None;
+        self.folder = None;
+        self.power_menu = false;
+        self.desk_menu = None;
+        self.dock_menu = None;
+        let n = self.windows.len();
+        kprintln!("solon: bringing {} window(s) back", n);
+        if n == 0 {
+            self.toast = Some((String::from("No windows are open"), Self::now() + 3 * HZ));
+            return;
+        }
+        let work = self.work();
+        let stacked = self.windows.iter().filter(|w| w.restore.is_none()).count() as i32;
+        let mut k = 0;
+        for w in self.windows.iter_mut() {
+            w.minimized = false;
+            if w.restore.is_some() {
+                (w.x, w.y, w.w, w.h) = (work.x, work.y, work.w, work.h);
+                continue;
+            }
+            w.w = w.w.min(work.w - 40).max(200);
+            w.h = w.h.min(work.h - 40).max(120);
+            // A cascade around the middle: each one down and to the right of the one before.
+            let shift = (k - (stacked - 1) / 2) * 34;
+            w.x = (work.x + (work.w - w.w) / 2 + shift).clamp(work.x, work.x + (work.w - w.w).max(0));
+            w.y = (work.y + (work.h - w.h) / 2 + shift).clamp(work.y, work.y + (work.h - w.h).max(0));
+            k += 1;
+        }
+        let msg = if n == 1 { String::from("Your window is back") } else { format!("All {} windows are back", n) };
+        self.toast = Some((msg, Self::now() + 4 * HZ));
+    }
+
     /// Keep windows on screen after the desktop size changes.
     fn fit_windows(&mut self) {
         for i in 0..self.windows.len() {
@@ -2938,6 +2980,9 @@ impl Desktop {
                 v.push(e);
             }
         }
+        if !self.windows.is_empty() {
+            v.push(DockItem::Gather);
+        }
         v
     }
 
@@ -2957,6 +3002,7 @@ impl Desktop {
             DockItem::Apps => Some(String::from("All apps")),
             DockItem::Entry(e) => Some(String::from(e.name())),
             DockItem::Battery => self.power.as_ref().map(crate::battery::status_text),
+            DockItem::Gather => Some(String::from("Bring all windows back")),
             DockItem::Power => Some(String::from("Turn off or restart")),
         }
     }
@@ -3104,7 +3150,7 @@ impl Desktop {
             c.fill_rect_alpha(x, dock.y + 14, 1, dock.h - 28, 0, 40);
         }
         for &(item, r) in &items {
-            if hover == Some(item) && matches!(item, DockItem::Entry(_) | DockItem::Battery) {
+            if hover == Some(item) && matches!(item, DockItem::Entry(_) | DockItem::Battery | DockItem::Gather) {
                 c.round_rect(r.x - 4, r.y - 4, r.w + 8, r.h + 8, 14, rgb(228, 233, 242));
             }
             match item {
@@ -3133,6 +3179,15 @@ impl Desktop {
                     if let Some(p) = &self.power {
                         draw_battery(c, r, p);
                     }
+                }
+                DockItem::Gather => {
+                    // Two windows, one in front of the other.
+                    c.round_rect(r.x + 4, r.y + 8, r.w - 8, r.h - 16, 10, rgb(234, 237, 242));
+                    let (bx, by) = (r.x + 11, r.y + 13);
+                    c.round_rect(bx, by, 18, 14, 3, INK_DIM);
+                    c.round_rect(bx + 1, by + 4, 16, 9, 2, rgb(234, 237, 242));
+                    c.round_rect(bx + 8, by + 8, 18, 14, 3, INK);
+                    c.round_rect(bx + 9, by + 12, 16, 9, 2, rgb(255, 255, 255));
                 }
                 DockItem::Power => {
                     let bg = if self.power_menu && in_use { rgb(214, 220, 230) } else { rgb(234, 237, 242) };
@@ -3927,7 +3982,8 @@ impl Desktop {
             let full_w = self.w;
             if let Some(i) = self.index_of(app) {
                 let win = &mut self.windows[i];
-                win.x = (x - ox).clamp(-win.w + 120, full_w - 120);
+                // At least 200 pixels stay on the desktop, so it can't be lost off an edge.
+                win.x = (x - ox).clamp(-win.w + 200, full_w - 200);
                 win.y = (y - oy).clamp(work.y, work.y + work.h - TITLE_H);
                 return true;
             }
@@ -3983,6 +4039,7 @@ impl Desktop {
                     DockOpt::Clock24 => n.clock24 = !n.clock24,
                     DockOpt::Sound => self.open_settings(Page::Sound, false),
                     DockOpt::Screens => self.open_settings(Page::Display, false),
+                    DockOpt::Gather => self.gather(),
                 }
                 if n != self.settings {
                     self.apply_settings(n);
@@ -4055,6 +4112,7 @@ impl Desktop {
                     self.apps_menu = Some(0);
                 }
                 Some(DockItem::Battery) => self.open_settings(Page::ThisPc, false),
+                Some(DockItem::Gather) => self.gather(),
                 None => {
                     // The clock and date open the Calendar.
                     let (dock, items) = self.dock_layout();
