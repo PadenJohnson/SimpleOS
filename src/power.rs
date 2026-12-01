@@ -354,12 +354,21 @@ pub fn enter_s3(a: &Acpi, waking_vector: u32) -> Result<(), &'static str> {
         }
         core::ptr::write_volatile((facs + 12) as *mut u32, waking_vector);
         core::ptr::write_volatile((facs + 24) as *mut u64, 0);
-        // Pending general-purpose events would wake it at once.
+        // Pending general-purpose events would wake it at once; the lid's event may wake it.
         for &(blk, len) in &a.gpe {
             if blk != 0 && len >= 2 {
                 for i in 0..len as u16 / 2 {
                     Port::<u8>::new(blk + i).write(0xFF);
                 }
+            }
+        }
+        if let Some(n) = crate::aml::wake_gpe() {
+            let (blk, len) = a.gpe[0];
+            let half = len as u32 / 2;
+            if blk != 0 && n < half * 8 {
+                let mut en = Port::<u8>::new(blk + (half + n / 8) as u16);
+                let v = en.read();
+                en.write(v | 1 << (n % 8));
             }
         }
         if let Some(sc) = a.sleep_control {

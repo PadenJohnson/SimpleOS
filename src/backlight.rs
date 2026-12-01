@@ -22,7 +22,7 @@ static KIND: AtomicU32 = AtomicU32::new(0);
 const SNB: u32 = 1;
 const LPT: u32 = 2;
 const CNP: u32 = 3;
-/// The brightness before sleeping (per cent).
+/// The brightness before sleeping (per cent), plus one (0: not dimmed for sleep).
 static BEFORE: AtomicU32 = AtomicU32::new(0);
 
 fn r(off: u64) -> u32 {
@@ -114,7 +114,13 @@ pub fn set(percent: u8) {
 
 /// Going to sleep: the backlight off (or as low as the firmware goes).
 pub fn sleep() {
-    BEFORE.store(get().unwrap_or(0) as u32, SeqCst);
+    if !available() {
+        return;
+    }
+    // A reading of nothing (or dark, though the screen was in use) is wrong: full brightness
+    // afterwards rather than a screen left dark.
+    let now = get().filter(|&b| b >= 5).unwrap_or(100);
+    BEFORE.store(now as u32 + 1, SeqCst);
     if MMIO.load(SeqCst) != 0 {
         native_set(0);
     } else if let Some(l) = crate::aml::lowest_level() {
@@ -124,8 +130,8 @@ pub fn sleep() {
 
 /// Awake again: the brightness as it was.
 pub fn wake() {
-    let b = BEFORE.load(SeqCst);
+    let b = BEFORE.swap(0, SeqCst);
     if b > 0 {
-        set(b as u8);
+        set((b - 1) as u8);
     }
 }

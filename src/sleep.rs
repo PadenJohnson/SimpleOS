@@ -74,9 +74,14 @@ core::arch::global_asm!(
     ".quad 0",
     ".quad 0",
     ".fill 24, 1, 0",
-    // 0x60: the code.
+    // 0x60: the code. First a far jump to 0x67 with the segment patched to the code's own
+    // (ACPI says firmware enters at vector>>4 : vector&15, but some enter at 0 : vector; Linux's
+    // wake-up code does the same).
     "cli",
     "cld",
+    ".byte 0xEA",
+    ".word 0x67",
+    ".word 0",
     "mov ax, cs",
     "mov ds, ax",
     "xor ebx, ebx",
@@ -150,7 +155,7 @@ fn layout() -> Option<Layout> {
     // The 32-bit far jump: EA, 4 bytes, 18 00.
     let far64 = code32 + code[code32..].windows(7).position(|w| w[0] == 0xEA && w[5] == 0x18 && w[6] == 0)? + 1;
     let code64 = far64 + 6;
-    let ok = code[0x10..0x18] == 0x00CF9A000000FFFFu64.to_le_bytes() && code[0x28] == 31;
+    let ok = code[0x10..0x18] == 0x00CF9A000000FFFFu64.to_le_bytes() && code[0x28] == 31 && code[0x62..0x65] == [0xEA, 0x67, 0];
     ok.then_some(Layout { far32, code32, far64, code64, gdt: 0x08, gdtr: 0x28, cr3: 0x30, stack: 0x38, entry: 0x40, len: end - start })
 }
 
@@ -244,6 +249,7 @@ pub fn prepare_trampoline(entry: u64, stack: u64) -> Option<u64> {
         core::ptr::copy_nonoverlapping(src, dst, l.len);
         let put32 = |off: usize, v: u32| core::ptr::write_unaligned(dst.add(off) as *mut u32, v);
         let put64 = |off: usize, v: u64| core::ptr::write_unaligned(dst.add(off) as *mut u64, v);
+        core::ptr::write_unaligned(dst.add(0x65) as *mut u16, (low >> 4) as u16);
         put32(l.far32, (low + l.code32 as u64) as u32);
         put32(l.far64, (low + l.code64 as u64) as u32);
         put32(l.gdtr + 2, (low + l.gdt as u64) as u32);

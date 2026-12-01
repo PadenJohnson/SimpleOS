@@ -568,7 +568,10 @@ impl Usb {
         let mut msc_plan = None;
         // Bluetooth: the first interface of class E0/01/01 (the second, for sound, is left).
         let mut bt_plan = None;
-        if let Some(f) = ifaces.iter().find(|f| f.class == 0xE0 && f.sub == 1 && f.proto == 1) {
+        // Broadcom-based adapters (Dell's, Foxconn's, Lite-On's...) say "vendor-specific" (FF)
+        // instead, as Linux's btusb knows.
+        let broadcom = matches!(vid, 0x0A5C | 0x413C | 0x0489 | 0x04CA | 0x13D3 | 0x050D | 0x0930 | 0x0B05 | 0x145F | 0x19FF);
+        if let Some(f) = ifaces.iter().find(|f| f.sub == 1 && f.proto == 1 && (f.class == 0xE0 || (f.class == 0xFF && broadcom))) {
             let ev = f.eps.iter().find(|e| e.0 & 0x80 != 0 && e.1 & 3 == 3).copied();
             let bi = f.eps.iter().find(|e| e.0 & 0x80 != 0 && e.1 & 3 == 2).copied();
             let bo = f.eps.iter().find(|e| e.0 & 0x80 == 0 && e.1 & 3 == 2).copied();
@@ -625,8 +628,8 @@ impl Usb {
                 let dci = (addr & 0xF) * 2 + 1;
                 eps.push(EpConfig { dci, kind: EpType::InterruptIn, max_packet: mps, interval, max_burst: burst });
                 hid_plans.push((f.num, dci, mps, HidKind::XInput(Box::default())));
-            } else if f.class == 7 || f.class == 0xE0 {
-                // printer, Bluetooth: handled above
+            } else if f.class == 7 || f.class == 0xE0 || bt_plan.is_some_and(|b| b.0 == f.num) || (broadcom && f.class == 0xFF) {
+                // printer, Bluetooth: handled above (a Broadcom adapter's other interfaces aren't used)
             } else if f.class == 8 && f.sub == 6 && f.proto == 0x50 && msc_plan.is_none() {
                 let ein = f.eps.iter().find(|e| e.0 & 0x80 != 0 && e.1 & 3 == 2);
                 let eout = f.eps.iter().find(|e| e.0 & 0x80 == 0 && e.1 & 3 == 2);

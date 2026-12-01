@@ -506,6 +506,7 @@ extern "C" fn kernel_main() -> ! {
     let deep = power::s3_possible(acpi.as_ref()) && sleep::low_page().is_some() && screen_back && !boot_option("nodeepsleep");
     sleep::AVAILABLE.store(deep, Relaxed);
     desktop.set_deep_sleep(deep, !display::vbe_present());
+    desktop.check_deep_sleep();
     kprintln!(
         "sleep: deep sleep {}",
         if deep { "available" } else if !power::s3_possible(acpi.as_ref()) { "not offered by the firmware" } else if !screen_back { "not used: Solon can't light this screen again afterwards yet" } else { "not available" }
@@ -678,6 +679,8 @@ extern "C" fn kernel_main() -> ! {
                         desktop.save_diagnostics();
                         power::restart(acpi.as_ref());
                     }
+                    ps2::set_leds(0);
+                    desktop.mark_deep_sleep(false);
                     // The screen's memory was lost: send all of it, not just what changed.
                     screen.clear();
                     screen.invalidate();
@@ -784,6 +787,10 @@ extern "C" fn kernel_main() -> ! {
 /// again. True if the computer really slept.
 fn deep_sleep(desktop: &mut Desktop, acpi: &power::Acpi) -> bool {
     let t0 = cpu::now_us();
+    // Scroll Lock alone while getting ready: real sleep switches the keyboard off, so if it's
+    // still lit with the screen dark, Solon stuck before sleeping (in `_PTS`, say).
+    ps2::set_leds(1);
+    desktop.mark_deep_sleep(true);
     desktop.prepare_deep_sleep();
     intel::before_sleep();
     aml::sleep_method("_PTS", 3);
@@ -797,6 +804,9 @@ fn deep_sleep(desktop: &mut Desktop, acpi: &power::Acpi) -> bool {
             Ok(()) => slept = true,
             Err(e) => kprintln!("sleep: {}", e),
         }
+        // Waking, step by step on the keyboard's lights (nothing else shows yet): Caps Lock,
+        // then Num Lock, then Scroll Lock; all off once the screen is back.
+        ps2::set_leds(4);
         interrupts::resume();
         pci::restore_all();
         power::after_wake(acpi);
@@ -807,7 +817,9 @@ fn deep_sleep(desktop: &mut Desktop, acpi: &power::Acpi) -> bool {
     }
     smp::restart_all();
     aml::sleep_method("_WAK", 3);
+    ps2::set_leds(6);
     desktop.after_deep_sleep();
+    ps2::set_leds(7);
     kprintln!("sleep: devices ready again ({} ms)", (cpu::now_us() - t0) / 1000);
     slept
 }

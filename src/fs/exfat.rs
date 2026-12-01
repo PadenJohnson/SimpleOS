@@ -35,6 +35,9 @@ pub struct ExFat {
     clusters: u32,
     root_cluster: u32,
     rw: Option<WriteState>,
+    /// Where the last walk along a fragmented file's cluster chain got to: (its first
+    /// cluster, index, cluster there), so reading on from there doesn't start over.
+    walked: Option<(u32, usize, u32)>,
 }
 
 pub fn is_exfat(b: &[u8]) -> bool {
@@ -72,6 +75,7 @@ impl ExFat {
             clusters: le32(b, 92),
             root_cluster: le32(b, 96),
             rw: None,
+            walked: None,
         };
         let size = le64(b, 72) << sector_shift;
         let mut io = VolumeIo::new(start, 1 << sector_shift);
@@ -144,6 +148,38 @@ impl ExFat {
                 return Ok(v); // end of chain (0xFFFFFFFF) or bad
             }
             c = n;
+        }
+    }
+
+    /// Clusters `from..to` of a fragmented file, walking on from the last walk when it was
+    /// this file and not past `from`.
+    fn chain_part(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, first: u32, from: usize, to: usize) -> Result<Vec<u32>, FsError> {
+        let (mut k, mut c) = match self.walked {
+            Some((f, k, c)) if f == first && k <= from => (k, c),
+            _ => (0, first),
+        };
+        if !self.valid(c) {
+            return Ok(Vec::new());
+        }
+        let mut v = Vec::with_capacity(to - from);
+        loop {
+            if k >= from {
+                if k == from {
+                    self.walked = Some((first, k, c));
+                }
+                v.push(c);
+                if k + 1 >= to {
+                    return Ok(v);
+                }
+            }
+            let mut b = [0u8; 4];
+            io.read_at(dev, self.fat_offset(c), &mut b)?;
+            let n = u32::from_le_bytes(b);
+            if !self.valid(n) {
+                return Ok(v);
+            }
+            c = n;
+            k += 1;
         }
     }
 
@@ -266,12 +302,21 @@ impl ExFat {
         let cb = self.cluster_bytes();
         let first = (offset / cb) as usize;
         let last = ((end + cb - 1) / cb) as usize;
-        let chain = self.chain(io, dev, f.first_cluster, f.contiguous, last)?;
-        if chain.len() < last {
+        // Only the clusters this part needs (a big file read near its end would otherwise
+        // list every cluster from the start, each time).
+        let part: Vec<u32> = if f.contiguous {
+            if !self.valid(f.first_cluster) || f.first_cluster as u64 + last as u64 > self.clusters as u64 + 2 {
+                return Err(FsError::Corrupt);
+            }
+            (first as u32..last as u32).map(|k| f.first_cluster + k).collect()
+        } else {
+            self.chain_part(io, dev, f.first_cluster, first, last)?
+        };
+        if part.len() < last - first {
             return Err(FsError::Corrupt);
         }
         let mut out = Vec::with_capacity((last - first) * cb as usize);
-        self.read_clusters(io, dev, &chain[first..last], &mut out)?;
+        self.read_clusters(io, dev, &part, &mut out)?;
         let skip = (offset - first as u64 * cb) as usize;
         Ok(out[skip..skip + (end - offset) as usize].to_vec())
     }

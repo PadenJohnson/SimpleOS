@@ -207,6 +207,20 @@ unsafe fn controller_cmd(c: u8) {
     Port::<u8>::new(CMD).write(c);
 }
 
+/// The keyboard's lights (bit 0 Scroll Lock, 1 Num Lock, 2 Caps Lock), with interrupts off
+/// (the keyboard's acknowledgements are dropped, not taken for keys). Deep sleep shows how far
+/// waking got with them, where nothing else can be seen.
+pub fn set_leds(mask: u8) {
+    x86_64::instructions::interrupts::without_interrupts(|| unsafe {
+        for b in [0xED, mask & 7] {
+            write_data(b);
+            if wait_read() {
+                Port::<u8>::new(DATA).read();
+            }
+        }
+    });
+}
+
 unsafe fn write_data(d: u8) {
     wait_write();
     Port::<u8>::new(DATA).write(d);

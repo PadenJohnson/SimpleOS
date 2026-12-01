@@ -325,3 +325,18 @@ pub fn describe(l: &Laptop) -> String {
     }
     s
 }
+
+/// The general-purpose event that wakes the computer for a device (`_PRW`'s first element,
+/// when it's a plain number in the first GPE block), after telling the device to arm its wake
+/// (`_DSW` for sleep state 3, or the older `_PSW`).
+pub fn arm_wake<H: Handler>(i: &Interpreter<H>, dev: &AmlName, on: bool) -> Option<u32> {
+    let has_dsw = has(i, dev, "_DSW");
+    if has_dsw {
+        let _ = eval(i, dev, "_DSW", vec![Object::Integer(on as u64).wrap(), Object::Integer(3).wrap(), Object::Integer(3).wrap()]);
+    } else if has(i, dev, "_PSW") {
+        let _ = eval(i, dev, "_PSW", vec![Object::Integer(on as u64).wrap()]);
+    }
+    let o = eval(i, dev, "_PRW", vec![]).ok()??;
+    let Object::Package(p) = &*o else { return None };
+    int(&p.first()?.clone().unwrap_reference()).map(|v| v as u32)
+}

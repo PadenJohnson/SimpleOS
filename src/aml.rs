@@ -463,6 +463,14 @@ static EC_PORTS: AtomicU32 = AtomicU32::new(0);
 /// Touchpads and touch screens on I2C, and their controllers (from the firmware's tables).
 static I2C: Mutex<Option<(Vec<laptop::I2cHid>, Vec<laptop::I2cController>)>> = Mutex::new(None);
 static CYCLES: AtomicU32 = AtomicU32::new(0);
+/// The lid's wake event plus one (0: none).
+static WAKE_GPE: AtomicU32 = AtomicU32::new(0);
+
+/// The general-purpose event the lid wakes the computer with (from `_PRW`, armed by
+/// `sleep_method("_PTS")`).
+pub fn wake_gpe() -> Option<u32> {
+    WAKE_GPE.load(SeqCst).checked_sub(1)
+}
 
 static MACHINE: Mutex<Option<Machine>> = Mutex::new(None);
 /// The latest reading, and a number that changes with it.
@@ -876,6 +884,14 @@ pub fn sleep_method(name: &'static str, state: u64) {
         let r = guard::run(|| {
             let g = MACHINE.lock();
             let m = g.as_ref()?;
+            // The lid wakes the computer: armed before sleeping, disarmed after.
+            if let Some(lid) = m.laptop.lids.first() {
+                let gpe = laptop::arm_wake(&m.interp, lid, name == "_PTS");
+                if name == "_PTS" {
+                    kprintln!("acpi: the lid wakes the computer through GPE {:?}", gpe);
+                    WAKE_GPE.store(gpe.map(|g| g + 1).unwrap_or(0), SeqCst);
+                }
+            }
             let root = acpi::aml::namespace::AmlName::root();
             Some(battery::eval(&m.interp, &root, name, alloc::vec![acpi::aml::object::Object::Integer(state).wrap()]))
         });

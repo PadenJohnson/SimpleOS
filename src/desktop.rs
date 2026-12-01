@@ -1519,6 +1519,11 @@ impl Desktop {
     /// F12, then S: the log (and what the NVIDIA driver read: VBIOS, registers) to the Solon
     /// stick's boot partition, to read on another computer.
     pub fn save_diagnostics(&mut self) {
+        self.save_log_as("SOLONLOG.TXT");
+    }
+
+    /// The log (and the NVIDIA driver's findings) to the Solon stick, under `name`.
+    pub fn save_log_as(&mut self, name: &'static str) {
         let mut text = String::new();
         for line in crate::serial::LOG.lock().lines() {
             text.push_str(&String::from_utf8_lossy(&line));
@@ -1527,7 +1532,7 @@ impl Desktop {
         let fw_edid = crate::display::INFO.lock().as_ref().map(|i| i.edid.clone()).unwrap_or_default();
         let report = crate::nvidia::REPORT.lock();
         let edid_names: Vec<String> = (0..16).map(|k| format!("NVEDID{:X}.BIN", k)).collect();
-        let mut files: Vec<(&str, &[u8])> = Vec::from([("SOLONLOG.TXT", text.as_bytes())]);
+        let mut files: Vec<(&str, &[u8])> = Vec::from([(name, text.as_bytes())]);
         if !fw_edid.is_empty() {
             files.push(("FWEDID.BIN", &fw_edid));
         }
@@ -4144,6 +4149,33 @@ impl Desktop {
     pub fn set_deep_sleep(&mut self, ok: bool, choose: bool) {
         self.deep_ok = ok;
         self.deep_choose = choose;
+    }
+
+    /// Before deep sleep: the log to the stick (SLEEPLOG.TXT) and a mark in the settings that
+    /// deep sleep is under way; if the computer never comes back, the next start sees the
+    /// mark and uses light sleep from then on.
+    pub fn mark_deep_sleep(&mut self, under_way: bool) {
+        let mut s = self.settings;
+        s.deep_pending = under_way;
+        self.apply_settings(s);
+        if under_way {
+            self.save_log_as("SLEEPLOG.TXT");
+            self.toast = None;
+        }
+    }
+
+    /// At start: a deep sleep that never came back last time.
+    pub fn check_deep_sleep(&mut self) {
+        if !self.settings.deep_pending {
+            return;
+        }
+        kprintln!("sleep: the last deep sleep didn't come back; using light sleep from now on");
+        let mut s = self.settings;
+        s.deep_pending = false;
+        s.deep_sleep = false;
+        s.deep_chosen = false;
+        self.apply_settings(s);
+        self.toast = Some((String::from("Deep sleep didn't come back last time, so Solon now sleeps lightly (SLEEPLOG.TXT on the stick has the log)"), Self::now() + 15 * HZ));
     }
 
     /// Before deep sleep: USB controllers and sound stopped (they'd write into memory).
