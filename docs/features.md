@@ -373,16 +373,30 @@ click.
   (HP and compatibles), PCL 6 and PostScript (Brother, Kyocera, Lexmark, Ricoh, Xerox, Samsung,
   Konica Minolta, Canon imageCLASS lasers). Letter, A4, 4x6 and 5x7; fit or fill; 1, 4 or 9
   photos per page; colour or black & white; copies. The Printers app shows each printer, how
-  Solon talks to it and its status, prints a test page, and explains printers that only speak
+  Solon talks to it, its status and how much ink or toner each cartridge has left (driverless
+  printers; low ones in red), prints a test page, and explains printers that only speak
   a closed format (HP host-based, Canon CAPT, Samsung GDI, older Epson and Canon inkjets).
   Checked with test printers and decoders (tools/printtest); *waiting for a try* on a real
   printer.
 - **Scanning**: printer-scanners that scan "driverless" (eSCL, also called AirScan or Mopria
   Scan: nearly every one made since about 2017, from HP, Canon, Epson, Brother and others)
-  show a "Scan a photo" button in Printers. The photo on the glass is scanned in colour at 300
-  dpi and saved into Photos, in a dated "Scans" folder; the desktop keeps working meanwhile.
-  Checked with a built-in pretend scanner (boot option `testscanner`); *waiting for a try*
-  with a real one.
+  get a **Scan** tab beside Print in the Printers app, with every choice in view as a row of
+  buttons (only what the scanner can do is offered):
+  - **A photo** or **A document**, which sets the rest to suit (a photo: the glass, colour,
+    into Photos; a document: the feeder if there is one, black and white, Letter or A4, a PDF);
+  - **From** the glass, the document feeder, or the feeder scanning both sides of each sheet;
+  - **Colour** or **Black and white**; **Quality** Quick, Good or Best (about 150, 300 or 600
+    dpi, the scanner's nearest, shown beside them);
+  - **Size**: the whole glass, a Letter or A4 page, or a 4 x 6 photo;
+  - **Save to** Photos (each page a picture, in a dated "Scans" folder) or Documents (all the
+    pages as one PDF, each page its real size).
+
+  A stack in the feeder comes through in one go, into one PDF. A document on the glass goes a
+  page at a time: "Scan next page" after each, then "Save document". A scan can be cancelled
+  (the scanner stops too), the last page scanned shows under the list of printers with where it
+  went, and an empty or jammed feeder is said in plain words. The desktop keeps working
+  meanwhile. Checked with a built-in pretend scanner with a glass and a two-sided feeder (boot
+  option `testscanner`); *waiting for a try* with a real one.
 
 ## Sound
 

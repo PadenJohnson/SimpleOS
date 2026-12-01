@@ -94,7 +94,8 @@ Boot options (`--cmdline`):
 
 | Option | What it does |
 |---|---|
-| `testprinter=ipp` (or `urf`, `pcl`, `pclmono`, `pclxl`, `ps`) | A pretend printer whose jobs are captured for checking |
+| `testprinter=ipp` (or `urf`, `pcl`, `pclmono`, `pclxl`, `ps`) | A pretend printer whose jobs are captured for checking (the driverless kinds show pretend ink levels) |
+| `testscanner` | A pretend scanner with a glass and a two-sided document feeder holding two sheets; with `testprinter` too, the two are one printer-scanner (the Print and Scan tabs). The log shows what each scan asked for ("testscanner: scan from Feeder (both sides), ...") |
 | `testphone` | A pretend phone with photos, a video and a document |
 | `testcd` | A pretend CD drive with an audio CD in it (three short tracks, with CD-Text) |
 | `secondtest` | The right part of the screen plays a second monitor (for the extended desktop) |

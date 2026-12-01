@@ -246,6 +246,30 @@ the pointer and screen keep moving while the glass is scanned. The JPEG goes int
 the same requests (busy for two status checks, then a picture); in QEMU the scan comes through
 and is saved. Not yet tried on a real scanner.
 
+**All the choices (2026-12-01)**: ScannerCapabilities is read per source: `Platen`
+(PlatenInputCaps) and `Adf` (AdfSimplexInputCaps; two-sided if there's an AdfDuplexInputCaps or
+an `AdfOption` Duplex), each with its own resolutions, colour modes (RGB24, Grayscale8) and
+largest page, plus the formats (image/jpeg, application/pdf). ScanSettings then carries the
+choices: `InputSource` Platen or Feeder, `scan:Duplex`, the ColorMode, X/YResolution, and the
+ScanRegion (the whole glass, Letter 2550 x 3300, A4 2480 x 3508 or a 4 x 6 photo 1200 x 1800, in
+300ths of an inch, within the source's largest). Quality buttons are the scanner's resolutions
+nearest 150, 300 and 600 dpi. Before a feeder scan, ScannerStatus's `AdfState` is checked
+(ScannerAdfEmpty, ScannerAdfJam, ScannerAdfDoorOpen become plain messages). A feeder job's
+pages are fetched with NextDocument one after another (half a second apart) until it answers
+404; each comes to the desktop as it arrives. Cancel sends `DELETE` to the job. Pictures go to
+Photos as they come; for a PDF the JPEGs are kept and written as one PDF (`pdf::write::DocPdf`,
+each JPEG embedded as it is, DCTDecode), with pages the size of the scanned region, into
+Documents. Scanners that send only PDFs get each document saved as it comes. The Printers app
+shows it all as rows of buttons on a Scan tab (beside Print for printer-scanners), packed closer
+with shorter words when the window is small (800 x 600 screens). The pretend scanner now has a
+two-sided feeder with two sheets in it and logs each request's settings; scans from the glass,
+the feeder (two pages, one PDF), both sides (four), a two-page document from the glass and a
+cancelled scan were checked in QEMU, and the PDFs open in poppler as Letter pages.
+
+**Ink and toner**: Get-Printer-Attributes now also asks for `marker-names`, `marker-levels` and
+`marker-colors`; the Print tab draws a bar per cartridge in its own colour (levels of 15% or
+less in red; a negative level, which means the printer can't tell, shows "?").
+
 ## CD and DVD drives (2026-11-30)
 
 `optical.rs`: drives found on SATA ports (signature 0xEB140101: IDENTIFY PACKET DEVICE, then
