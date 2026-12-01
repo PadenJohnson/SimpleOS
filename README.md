@@ -72,7 +72,7 @@ extends the desktop), with the choices in Settings for anyone who wants them.
   Entertainer to Gershwin himself playing Rhapsody in Blue in 1924.
 - **CDs, too.** Audio CDs play in Music and copy into it as FLAC with their titles; photo and
   data discs open in Files.
-- **Laptops looked after.** Battery, brightness keys, sleep when the lid closes, touchpads with
+- **Laptops looked after.** Battery, brightness keys, deep sleep when the lid closes, touchpads with
   tap and two-finger scrolling, Bluetooth keyboards and mice, and a safe shutdown before the
   battery runs out.
 - **Books to read.** A shelf and a page-turning reader for EPUB e-books that remembers your
