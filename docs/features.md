@@ -409,7 +409,11 @@ In sections with a sidebar, saved in Solon storage:
 - **Display**: resolution, the monitor's name and refresh rate, the screens (see above), and
   the screensaver.
 - **Sound**: where sound plays, with a Test button for each, and how loud.
-- **Mouse** (speed), **Spelling** (language, and the words you added, with Remove), **This
+- **Mouse**: the pointer's size (Normal, Large, Extra large: drawn smooth from an outline,
+  not blown up), its colour (white, or black for light pages and pictures), and "Shake to
+  find it" (on unless switched off: moving the mouse quickly from side to side makes the
+  pointer four times bigger for a moment, then it shrinks back); pointer speed.
+- **Spelling** (language, and the words you added, with Remove), **This
   PC** and **About**.
 
 ## Installing and updating
