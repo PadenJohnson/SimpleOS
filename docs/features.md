@@ -427,7 +427,13 @@ click.
 In sections with a sidebar, saved in Solon storage:
 
 - **Appearance**: background, and text and icon size (Normal / Large / Extra large, the whole
-  desktop scaled, which also helps on 4K screens).
+  desktop scaled, which also helps on 4K screens); Bold text (every word on the screen in
+  bold). Seeing: Colours (Normal; Stronger, which makes grey words nearly black and pages
+  white while keeping colours and the edges of buttons; or Dark, light words on dark grey,
+  for eyes that find white glaring: a filter on the whole picture, so every app follows) and
+  the Magnifier (a framed lens around the pointer that enlarges what's under it 2, 3 or 4
+  times, smoothly; the Windows key with + or - changes it anywhere, and with Esc turns it
+  off).
 - **Date & time**: 12/24-hour clock, the date next to the clock, and setting the date on a
   calendar and the time from drop-down lists.
 - **Display**: resolution, the monitor's name and refresh rate, the screens (see above), and
