@@ -46,6 +46,10 @@ pub const KIDS_CHOICES: [(&str, &[crate::desktop::App]); 13] = {
 };
 /// Which of KIDS_CHOICES are on at first (bits).
 pub const KIDS_DEFAULT: u32 = 0b1_0001_1111_1101;
+/// Kids mode's screen time: a break after this long (minutes; 0 = no breaks), and bedtime
+/// (minutes after midnight; 0 = none), which lasts until six in the morning.
+pub const BREAKS: [(&str, u64); 6] = [("Off", 0), ("30 min", 30), ("45 min", 45), ("1 hour", 60), ("1.5 hours", 90), ("2 hours", 120)];
+pub const BEDTIMES: [(&str, u32); 8] = [("Off", 0), ("7:00 PM", 1140), ("7:30 PM", 1170), ("8:00 PM", 1200), ("8:30 PM", 1230), ("9:00 PM", 1260), ("9:30 PM", 1290), ("10:00 PM", 1320)];
 /// No grown-up PIN chosen yet.
 pub const NO_PIN: u32 = 10_000;
 
@@ -149,6 +153,9 @@ pub struct Settings {
     pub kids: bool,
     pub kids_pin: u32,
     pub kids_apps: u32,
+    /// Screen time in kids mode: BREAKS and BEDTIMES.
+    pub kids_break: usize,
+    pub bedtime: usize,
 }
 
 impl Settings {
@@ -196,6 +203,8 @@ impl Settings {
             kids: false,
             kids_pin: NO_PIN,
             kids_apps: KIDS_DEFAULT,
+            kids_break: 0,
+            bedtime: 0,
         };
         for i in (0..SIZES.len()).rev() {
             if screen_w >= 2400 && s.size_fits(i, screen_w, screen_h) {
@@ -264,6 +273,7 @@ impl Settings {
         t += &format!("voice={}\nspeech_speed={}\nread_notices={}\n", self.voice, self.speech_speed, self.read_notices as u8);
         t += &format!("colours={}\nbold_text={}\nmagnifier={}\n", self.colours, self.bold_text as u8, self.magnifier);
         t += &format!("kids={}\nkids_pin={}\nkids_apps={}\n", self.kids as u8, self.kids_pin, self.kids_apps);
+        t += &format!("kids_break={}\nbedtime={}\n", self.kids_break, self.bedtime);
         t
     }
 
@@ -335,6 +345,8 @@ impl Settings {
                 "kids" if n <= 1 => s.kids = n == 1,
                 "kids_pin" if n <= NO_PIN as usize => s.kids_pin = n as u32,
                 "kids_apps" if n < 1 << KIDS_CHOICES.len() => s.kids_apps = n as u32,
+                "kids_break" if n < BREAKS.len() => s.kids_break = n,
+                "bedtime" if n < BEDTIMES.len() => s.bedtime = n,
                 _ => {}
             }
         }

@@ -96,6 +96,10 @@ static AREAS: [AtomicI32; 8] = [const { AtomicI32::new(0) }; 8];
 
 static PKT: [AtomicU8; 4] = [AtomicU8::new(0), AtomicU8::new(0), AtomicU8::new(0), AtomicU8::new(0)];
 static PKT_IDX: AtomicU8 = AtomicU8::new(0);
+/// The controller's configuration as the firmware left it at start (0: not read yet). After
+/// deep sleep the firmware may not set the controller up again (translation to scan code set
+/// 1 off, the keyboard's clock stopped), so it's written back, as Linux does.
+static START_CFG: AtomicU8 = AtomicU8::new(0);
 /// 3 for a plain mouse, 4 once the scroll wheel (IntelliMouse mode) is enabled.
 static PKT_LEN: AtomicU8 = AtomicU8::new(3);
 
@@ -256,11 +260,23 @@ pub fn init() -> bool {
 
         controller_cmd(0xA8); // enable the auxiliary (mouse) port
         controller_cmd(0x20); // read controller config byte
-        let mut cfg = read_data().unwrap_or(0x47);
+        let now = read_data().unwrap_or(0x47);
+        let mut cfg = match START_CFG.load(Relaxed) {
+            0 => {
+                START_CFG.store(now | 1, Relaxed);
+                now
+            }
+            saved => saved,
+        };
         cfg |= 0b11; // enable IRQ1 (keyboard) and IRQ12 (mouse)
-        cfg &= !(1 << 5); // make sure the mouse clock is enabled
+        cfg |= 1 << 6; // translate the keyboard's scan codes to set 1 (what Solon reads)
+        cfg &= !(1 << 5 | 1 << 4); // make sure the mouse's and the keyboard's clocks run
+        controller_cmd(0xAE); // the keyboard port on
         controller_cmd(0x60); // write controller config byte
         write_data(cfg);
+        // The keyboard scanning (after deep sleep it may wait to be told), with its ACK dropped.
+        write_data(0xF4);
+        let _ = read_data();
 
         let mut ok = mouse_write(0xF6); // defaults
 

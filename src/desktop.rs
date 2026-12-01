@@ -273,6 +273,9 @@ enum PinFor {
     Again { pin: u32, then_on: bool },
     /// Turning kids mode off.
     Unlock,
+    /// Skipping a break, or keeping the computer on past bedtime tonight.
+    SkipBreak,
+    Bedtime,
 }
 
 struct PinPad {
@@ -293,7 +296,9 @@ impl PinPad {
             (PinFor::Choose { .. }, true) => ("Choose a grown-up PIN", "The two didn't match. Try again"),
             (PinFor::Again { .. }, _) => ("Type it again", "To be sure it's right"),
             (PinFor::Unlock, false) => ("Grown-ups only", "Type the PIN to turn kids mode off"),
-            (PinFor::Unlock, true) => ("Grown-ups only", "That's not it. Try again"),
+            (PinFor::Unlock, true) | (PinFor::SkipBreak, true) | (PinFor::Bedtime, true) => ("Grown-ups only", "That's not it. Try again"),
+            (PinFor::SkipBreak, false) => ("Grown-ups only", "Type the PIN to skip this break"),
+            (PinFor::Bedtime, false) => ("Grown-ups only", "Type the PIN to keep it on tonight"),
         }
     }
 }
@@ -406,6 +411,14 @@ pub struct Desktop {
     win_down: bool,
     /// The grown-up PIN's keypad, while it's showing.
     pin_pad: Option<PinPad>,
+    /// Kids mode's screen time: when this stretch of use began, a break under way (until
+    /// then), bedtime showing (since then), and the night a grown-up kept it on.
+    use_from: u64,
+    rest: Option<u64>,
+    bed_since: Option<u64>,
+    bedtime_waived: Option<(u16, u8, u8)>,
+    /// Boot option "screentimetest": screen time's minutes are seconds.
+    pub fast_minutes: bool,
     /// Something just went to the Recycle bin: its name there, and until when the notice
     /// offers Undo.
     undo: Option<(String, String, u64)>,
@@ -644,6 +657,11 @@ impl Desktop {
             win_down: false,
             pin_pad: None,
             undo: None,
+            use_from: 0,
+            rest: None,
+            bed_since: None,
+            bedtime_waived: None,
+            fast_minutes: false,
             apps_menu: None,
             desk_menu: None,
             handoff: None,
@@ -921,6 +939,160 @@ impl Desktop {
         Rect::new(b.x + b.w - 24 - 150 - 12 - 110, b.y + b.h - 60, 110, 40)
     }
 
+    // ---- screen time (kids mode) ---------------------------------------------------------
+
+    /// The night it is: the date it began (before six in the morning, yesterday).
+    fn night(&self) -> (u16, u8, u8) {
+        let (y, m, d) = self.date;
+        if self.clock.0 >= 6 {
+            return (y, m, d);
+        }
+        if d > 1 {
+            (y, m, d - 1)
+        } else if m > 1 {
+            (y, m - 1, settings::days_in_month(y, m - 1))
+        } else {
+            (y - 1, 12, 31)
+        }
+    }
+
+    /// It's bedtime now (kids mode, a bedtime set, between it and six in the morning, and not
+    /// a night a grown-up kept it on).
+    fn bedtime_now(&self) -> bool {
+        let bed = settings::BEDTIMES[self.settings.bedtime].1;
+        if !self.settings.kids || bed == 0 || self.bedtime_waived == Some(self.night()) {
+            return false;
+        }
+        let t = self.clock.0 as u32 * 60 + self.clock.1 as u32;
+        t >= bed || t < 6 * 60
+    }
+
+    fn tick_screen_time(&mut self, now: u64) -> bool {
+        if !self.settings.kids || self.asleep {
+            self.use_from = now;
+            self.rest = None;
+            self.bed_since = None;
+            return false;
+        }
+        let mut redraw = false;
+        let minute = if self.fast_minutes { HZ } else { 60 * HZ };
+        // Breaks: ten minutes away from the computer count as one.
+        let mins = settings::BREAKS[self.settings.kids_break].1;
+        if mins == 0 || now.saturating_sub(self.last_input) > 10 * minute || self.use_from == 0 {
+            self.use_from = now;
+        }
+        match self.rest {
+            None if mins > 0 && now.saturating_sub(self.use_from) >= mins * minute => {
+                kprintln!("kids: time for a break");
+                // Five minutes (half a minute when testing).
+                self.rest = Some(now + if self.fast_minutes { 30 * HZ } else { 5 * minute });
+                self.pause_everything();
+                redraw = true;
+            }
+            Some(until) if now >= until => {
+                kprintln!("kids: the break is over");
+                self.rest = None;
+                self.use_from = now;
+                self.toast = Some((String::from("Welcome back!"), now + 4 * HZ));
+                redraw = true;
+            }
+            Some(_) => redraw |= now % HZ == 0,
+            None => {}
+        }
+        // Bedtime: a minute's warning, then sleep (and again if woken in the night).
+        if self.bedtime_now() {
+            match self.bed_since {
+                None => {
+                    kprintln!("kids: bedtime");
+                    self.bed_since = Some(now);
+                    self.pause_everything();
+                    redraw = true;
+                }
+                Some(t) if now >= t + 60 * HZ => {
+                    self.bed_since = None;
+                    self.sleep("bedtime");
+                    redraw = true;
+                }
+                Some(_) => redraw |= now % HZ == 0,
+            }
+        } else if self.bed_since.take().is_some() {
+            redraw = true;
+        }
+        redraw
+    }
+
+    fn pause_everything(&mut self) {
+        self.music.pause();
+        if self.videos.playing() {
+            self.videos.play_pause();
+        }
+        crate::speak::stop();
+        self.apps_menu = None;
+        self.power_menu = false;
+    }
+
+    /// A break or bedtime is showing (it covers everything).
+    fn screen_time_shown(&self) -> bool {
+        self.rest.is_some() || self.bed_since.is_some()
+    }
+
+    fn screen_time_card(&self) -> Rect {
+        let m = self.main_screen();
+        Rect::new(m.x + (m.w - 620) / 2, m.y + (m.h - 400) / 2, 620, 400)
+    }
+
+    fn screen_time_button(&self) -> Rect {
+        let b = self.screen_time_card();
+        Rect::new(b.x + (b.w - 300) / 2, b.y + b.h - 70, 300, 46)
+    }
+
+    fn draw_screen_time(&self, c: &mut Canvas) {
+        if !self.screen_time_shown() {
+            return;
+        }
+        let now = Self::now();
+        let bed = self.bed_since.is_some();
+        c.fill_rect_alpha(0, 0, self.w, self.h, if bed { rgb(10, 16, 40) } else { rgb(20, 60, 90) }, 200);
+        let b = self.screen_time_card();
+        c.shadow(b.x, b.y + 8, b.w, b.h, 24, 28, 110);
+        c.round_rect(b.x, b.y, b.w, b.h, 24, WIN_BG);
+        let (cx, iy) = (b.x + b.w / 2, b.y + 72);
+        if bed {
+            // A moon and two stars.
+            c.circle(cx, iy, 34, rgb(250, 210, 90));
+            c.circle(cx + 16, iy - 10, 30, WIN_BG);
+            c.circle(cx + 52, iy - 26, 4, rgb(250, 210, 90));
+            c.circle(cx - 50, iy + 8, 3, rgb(250, 210, 90));
+        } else {
+            // A cup of something warm.
+            c.round_rect(cx - 30, iy - 22, 60, 50, 12, rgb(46, 134, 222));
+            c.circle(cx + 34, iy, 14, rgb(46, 134, 222));
+            c.circle(cx + 34, iy, 8, WIN_BG);
+            for k in 0..3 {
+                c.round_rect(cx - 16 + k * 14, iy - 46, 4, 16, 2, rgb(170, 178, 190));
+            }
+        }
+        let (title, line1, line2) = if bed {
+            ("It's bedtime", "Time to rest. See you in the morning!", "The computer goes to sleep in a minute.")
+        } else {
+            ("Time for a break", "Stretch, look out of the window, have a drink of water.", "Back in a few minutes.")
+        };
+        c.text_centered(cx, b.y + 136, title, Size::Large, true, rgb(32, 36, 44));
+        c.text_centered(cx, b.y + 186, line1, Size::Medium, false, rgb(60, 66, 78));
+        c.text_centered(cx, b.y + 216, line2, Size::Small, false, rgb(108, 114, 126));
+        // How long is left.
+        let left = match (self.rest, self.bed_since) {
+            (_, Some(t)) => (t + 60 * HZ).saturating_sub(now),
+            (Some(until), _) => until.saturating_sub(now),
+            _ => 0,
+        } / HZ;
+        let clock = format!("{}:{:02}", left / 60, left % 60);
+        c.text_centered(cx, b.y + 250, &clock, Size::Large, true, rgb(46, 134, 222));
+        let bt = self.screen_time_button();
+        c.round_rect(bt.x, bt.y, bt.w, bt.h, 12, rgb(236, 239, 244));
+        c.text_centered(bt.x + bt.w / 2, bt.y + 15, if bed { "Grown-ups: not tonight" } else { "Grown-ups: skip the break" }, Size::Small, true, rgb(32, 36, 44));
+    }
+
     // ---- notices --------------------------------------------------------------------------
 
     /// Where the notice is, and its Undo button (after something went to the Recycle bin).
@@ -1046,11 +1218,26 @@ impl Desktop {
                     *p = PinPad { purpose: PinFor::Choose { then_on }, digits: String::new(), wrong: true };
                 }
             }
-            PinFor::Unlock => {
+            PinFor::Unlock | PinFor::SkipBreak | PinFor::Bedtime => {
                 if pin == self.settings.kids_pin {
+                    let purpose = p.purpose;
                     self.pin_pad = None;
-                    s.kids = false;
-                    self.apply_settings(s);
+                    match purpose {
+                        PinFor::SkipBreak => {
+                            kprintln!("kids: a grown-up skipped the break");
+                            self.rest = None;
+                            self.use_from = Self::now();
+                        }
+                        PinFor::Bedtime => {
+                            kprintln!("kids: a grown-up kept the computer on tonight");
+                            self.bed_since = None;
+                            self.bedtime_waived = Some(self.night());
+                        }
+                        _ => {
+                            s.kids = false;
+                            self.apply_settings(s);
+                        }
+                    }
                 } else {
                     kprintln!("kids: a wrong PIN");
                     p.digits.clear();
@@ -1734,6 +1921,7 @@ impl Desktop {
         if self.is_open(App::Books) && self.books.busy() {
             redraw |= self.books.tick(&mut self.storage, &mut self.usb);
         }
+        redraw |= self.tick_screen_time(now);
         // "Show me": the ring pulses until it times out.
         if let Some((_, until)) = self.hint {
             if now >= until {
@@ -3740,6 +3928,7 @@ impl Desktop {
             self.draw_install_notice(c);
         }
         self.draw_display_trial(c);
+        self.draw_screen_time(c);
         self.draw_pin_pad(c);
         self.draw_power(c);
         if self.show_log {
@@ -4175,6 +4364,17 @@ impl Desktop {
             return true;
         }
 
+        // A break or bedtime covers everything: only its grown-ups' button (and the PIN pad).
+        if self.screen_time_shown() {
+            if pressed {
+                if self.pin_pad.is_some() {
+                    self.pin_click(x, y);
+                } else if self.screen_time_button().contains(x, y) {
+                    self.pin_pad = Some(PinPad::new(if self.bed_since.is_some() { PinFor::Bedtime } else { PinFor::SkipBreak }));
+                }
+            }
+            return true;
+        }
         // The notice's Undo (after deleting something).
         if pressed && matches!(self.toast_rects(), Some((_, Some(u))) if u.contains(x, y)) {
             self.undo_recycle();
@@ -4620,6 +4820,9 @@ impl Desktop {
                 }
             }
             return true;
+        }
+        if self.screen_time_shown() {
+            return false;
         }
         if self.install_notice && sc & 0x80 == 0 {
             match sc {

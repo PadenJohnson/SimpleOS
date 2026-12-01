@@ -568,6 +568,10 @@ extern "C" fn kernel_main() -> ! {
     if cmdline.split_whitespace().any(|w| w == "selftest=originals") {
         desktop.self_test_originals();
     }
+    // Boot option "screentimetest": kids mode's screen time counts seconds, not minutes.
+    if cmdline.split_whitespace().any(|w| w == "screentimetest") {
+        desktop.fast_minutes = true;
+    }
     // Boot option "selftest=kids": kids mode's lock on family files.
     if cmdline.split_whitespace().any(|w| w == "selftest=kids") {
         desktop.self_test_kids();

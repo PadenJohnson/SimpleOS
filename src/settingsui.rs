@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::gfx::{mix, rgb, text_width, Canvas, Rect, Size};
-use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, POINTER_SIZES, DOUBLE_CLICK, VOICES, SPEECH_SPEEDS, COLOURS, MAGNIFIER, KIDS_CHOICES, NO_PIN, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS};
+use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, POINTER_SIZES, DOUBLE_CLICK, VOICES, SPEECH_SPEEDS, COLOURS, MAGNIFIER, KIDS_CHOICES, NO_PIN, BREAKS, BEDTIMES, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS};
 use crate::wallpaper::{CUSTOM, FIRST_PHOTO, PHOTOS};
 
 const INK: u32 = rgb(32, 36, 44);
@@ -102,6 +102,7 @@ enum Drop {
     SaverWait,
     SlideTime,
     SleepWait,
+    Bedtime,
 }
 
 /// What a click on an item does.
@@ -130,6 +131,7 @@ enum Act {
     DblSpeed(usize),
     Kids,
     KidsApp(usize),
+    KidsBreak(usize),
     KidsPin,
     Colours(usize),
     BoldText,
@@ -415,6 +417,14 @@ impl SettingsApp {
                 let label = if s.kids_pin == NO_PIN { "Choose a PIN" } else { "Change the PIN" };
                 let w = text_width(label, Size::Small, true) + 36;
                 ui.button(Rect::new(row.x + row.w - w, row.y + (row.h - 36) / 2, w, 36), label, false, Act::KidsPin);
+                ui.end_card();
+                ui.card("Screen time");
+                let row = ui.row("A break every", "Five minutes' rest, with a countdown", ROW + 8);
+                let opts: Vec<(&str, bool, bool, Act)> = BREAKS.iter().enumerate().map(|(i, &(l, _))| (l, s.kids_break == i, true, Act::KidsBreak(i))).collect();
+                ui.seg(row, &opts);
+                let row = ui.row("Bedtime", "Then the computer goes to sleep until 6 in the morning", ROW + 8);
+                let label = String::from(BEDTIMES[s.bedtime].0);
+                ui.drop_right(row, 150, &label, Act::Open(Drop::Bedtime));
                 ui.end_card();
                 ui.card("Apps kids can use");
                 for (i, (name, _)) in KIDS_CHOICES.iter().enumerate() {
@@ -1007,6 +1017,7 @@ impl SettingsApp {
             Drop::Saver => (SAVERS.iter().map(|x| String::from(*x)).collect(), 1, Some(s.saver)),
             Drop::SaverWait => (SAVER_WAIT.iter().map(|x| String::from(x.0)).collect(), 1, Some(s.saver_wait)),
             Drop::SleepWait => (SLEEP_WAIT.iter().map(|x| String::from(x.0)).collect(), 1, Some(s.sleep_wait)),
+            Drop::Bedtime => (BEDTIMES.iter().map(|x| String::from(x.0)).collect(), 1, Some(s.bedtime)),
             Drop::SlideTime => (SLIDE_TIME.iter().map(|x| String::from(x.0)).collect(), 1, Some(s.slide_time)),
         }
     }
@@ -1063,6 +1074,7 @@ impl SettingsApp {
             Drop::SaverWait => n.saver_wait = i,
             Drop::SleepWait => n.sleep_wait = i,
             Drop::SlideTime => n.slide_time = i,
+            Drop::Bedtime => n.bedtime = i,
         }
         if n != *s {
             SettingsAction::Change(n)
@@ -1348,6 +1360,7 @@ impl SettingsApp {
             Act::Kids if !n.kids && n.kids_pin == NO_PIN => return SettingsAction::KidsPin { then_on: true },
             Act::Kids => n.kids = !n.kids,
             Act::KidsApp(i) => n.kids_apps ^= 1 << i,
+            Act::KidsBreak(i) => n.kids_break = i,
             Act::KidsPin => return SettingsAction::KidsPin { then_on: false },
             Act::Colours(i) => n.colours = i,
             Act::BoldText => n.bold_text = !n.bold_text,
