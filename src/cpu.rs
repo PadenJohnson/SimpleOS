@@ -53,9 +53,19 @@ pub fn info() -> &'static Info {
     INFO.call_once(probe)
 }
 
-/// Time-stamp counts per microsecond, measured once over 10 timer ticks (100 ms).
+static PER_US: AtomicU64 = AtomicU64::new(0);
+
+/// The time-stamp counter's speed, as measured when the timer was set up (counts a
+/// microsecond).
+pub fn set_tsc_per_us(v: u64) {
+    if v > 0 {
+        PER_US.store(v, Relaxed);
+    }
+}
+
+/// Time-stamp counts per microsecond: as the timer's set-up measured it, or else measured
+/// once over 10 timer ticks (100 ms).
 pub fn tsc_per_us() -> u64 {
-    static PER_US: AtomicU64 = AtomicU64::new(0);
     let mut per_us = PER_US.load(Relaxed);
     if per_us == 0 {
         let ticks = &crate::interrupts::TICKS;

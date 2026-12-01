@@ -35,8 +35,6 @@ mod mmio;
 #[cfg(target_arch = "aarch64")]
 #[path = "arch/aarch64/mmio.rs"]
 mod mmio;
-#[cfg(target_arch = "aarch64")]
-#[path = "arch/aarch64/firmware.rs"]
 mod firmware;
 mod intel;
 mod bt;
@@ -96,6 +94,7 @@ mod hwmon;
 mod nvme;
 mod nvidia;
 mod pci;
+mod vmd;
 mod paint;
 mod pdf;
 mod pdfui;
@@ -302,14 +301,19 @@ extern "C" fn kernel_main() -> ! {
     let hhdm = HHDM_REQUEST.get_response().expect("no HHDM").offset();
     let (heap, total) = memory::init(mmap.entries(), hhdm);
     kprintln!("solon: heap {} MiB (of {} MiB usable RAM)", heap >> 20, total >> 20);
-    // On ARM the firmware's tables say where the serial port and the interrupt controller
-    // are; the log's start (so far only in memory) goes out once the port is found.
+    // The firmware's ACPI tables: on PCs they say where the interrupt controllers and the
+    // reference clocks are; on ARM also the serial port, whose log's start (so far only in
+    // memory) goes out once it's found.
+    if let Some(r) = RSDP_REQUEST.get_response() {
+        let a = r.address() as u64;
+        firmware::init(if a >= hhdm { a - hhdm } else { a });
+    }
+    // Boot option "testvmd": QEMU's NVMe drives as if behind an Intel VMD controller.
+    if boot_option("testvmd") {
+        vmd::set_test();
+    }
     #[cfg(target_arch = "aarch64")]
     {
-        if let Some(r) = RSDP_REQUEST.get_response() {
-            let a = r.address() as u64;
-            firmware::init(if a >= hhdm { a - hhdm } else { a });
-        }
         serial::find_uart();
         if let Some(r) = DATE_AT_BOOT_REQUEST.get_response() {
             rtc::start(r.timestamp().as_secs());
@@ -414,7 +418,7 @@ extern "C" fn kernel_main() -> ! {
     }
 
     bootscreen::step(&screen, 18, 26, "Getting the keyboard and mouse ready...");
-    interrupts::init();
+    interrupts::init(!boot_option("legacytimer"));
     ps2::set_bounds(w, h);
     // PS/2 keyboards and mice are a PC thing (ARM computers have USB ones only).
     #[cfg(target_arch = "x86_64")]
@@ -443,10 +447,20 @@ extern "C" fn kernel_main() -> ! {
     }
 
     // Everything (timeouts, double-clicks, the clock) depends on the timer: make sure it ticks.
-    let start = TICKS.load(Relaxed);
+    // (A local APIC timer that doesn't tick within about half a second: the old PIT instead.)
+    #[allow(unused_mut)]
+    let mut start = TICKS.load(Relaxed);
     let mut spins: u64 = 0;
+    #[cfg(target_arch = "x86_64")]
+    let (t0, half_second) = (cpu::timestamp(), cpu::tsc_per_us() * 500_000);
     while TICKS.load(Relaxed) < start + 2 {
         spins += 1;
+        #[cfg(target_arch = "x86_64")]
+        if interrupts::apic_timer() && cpu::timestamp().wrapping_sub(t0) > half_second {
+            interrupts::fall_back_to_pit();
+            start = TICKS.load(Relaxed);
+            spins = 0;
+        }
         if spins > 2_000_000_000 {
             panic!("The system timer isn't sending interrupts on this computer, so Solon can't run yet.");
         }

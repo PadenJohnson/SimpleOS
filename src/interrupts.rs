@@ -1,4 +1,13 @@
-//! GDT, IDT and the legacy 8259 PIC.
+//! GDT, IDT, and where interrupts come from.
+//!
+//! The 100 Hz timer and the PS/2 keyboard and mouse (everything else is polled) come one of two
+//! ways. Where the firmware lists an I/O APIC (every PC since about 2005): the timer is the
+//! first core's local APIC timer, its speed measured at start against the HPET or the ACPI
+//! power-management timer (or worked out from CPUID), and the keyboard and mouse arrive
+//! through the I/O APIC; the old 8259 PICs are silenced. That works on "legacy-free" computers
+//! too, which have no PIT, no 8259s, or switch them off. Otherwise, or with the boot option
+//! "legacytimer", or if the local APIC timer doesn't tick: the old way, the PIT through the
+//! 8259 PIC.
 //!
 //! Real PCs send interrupts QEMU never does: "spurious" IRQ 7 / 15 from the 8259 PIC, and
 //! timers or other local-APIC interrupts the firmware left switched on. Every one of the 256
@@ -121,7 +130,25 @@ static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
     idt
 });
 
-pub fn init() {
+/// The timer and the PS/2 interrupts come through the local APIC and the I/O APIC (rather
+/// than the PIT and the 8259 PIC).
+static APIC_MODE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// The local APIC is in x2APIC mode (its registers are MSRs).
+static X2APIC: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// The local APIC timer's count for one tick (divided by 16).
+static TIMER_COUNT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// The I/O APICs (virtual address, first GSI, inputs) and what Solon routes through them
+/// (GSI, vector, MPS flags), kept for after deep sleep.
+static IOAPICS: spin::Mutex<alloc::vec::Vec<(u64, u32, u32)>> = spin::Mutex::new(alloc::vec::Vec::new());
+static ROUTES: spin::Mutex<alloc::vec::Vec<(u32, u8, u16)>> = spin::Mutex::new(alloc::vec::Vec::new());
+
+/// Whether the timer runs on the local APIC (for the log and diagnostics).
+pub fn apic_timer() -> bool {
+    APIC_MODE.load(Ordering::Relaxed)
+}
+
+/// `prefer_apic`: use the local APIC timer and the I/O APIC where the computer has them.
+pub fn init(prefer_apic: bool) {
     // Load our own GDT so we don't depend on the one Limine left behind.
     let (gdt, sel) = &*GDT;
     gdt.load();
@@ -134,10 +161,267 @@ pub fn init() {
     }
     IDT.load();
     quiet_lapic();
+    // The 8259s (if there are any) send their interrupts, stray ones too, to vectors 32-47.
+    unsafe { pic_init() };
+    if prefer_apic && apic_init() {
+        unsafe { pic_mask_all() };
+    } else {
+        unsafe { pit_init() };
+        kprintln!("interrupts: timer from the PIT, keyboard and mouse through the 8259 PIC");
+    }
+}
+
+/// The time it takes the local APIC timer is hard to know beforehand: measure it against a
+/// clock whose speed is known.
+enum Reference {
+    /// The HPET's main counter (registers' virtual address, femtoseconds a count, 64-bit).
+    Hpet(u64, u64, bool),
+    /// The ACPI power-management timer (3.579545 MHz): address, in memory, 32 bits wide.
+    Pm(u64, bool, bool),
+    /// The time-stamp counter, its speed from CPUID (Hz).
+    Tsc(u64),
+}
+
+impl Reference {
+    fn find() -> Option<Reference> {
+        if let Some(phys) = crate::firmware::hpet() {
+            let v = crate::memory::map_mmio(phys, 0x400);
+            let cap = unsafe { core::ptr::read_volatile(v as *const u64) };
+            let fs = cap >> 32;
+            if (100_000..=100_000_000).contains(&fs) {
+                // Start its counter if the firmware left it stopped (bit 0 of the configuration).
+                let cfg = (v + 0x10) as *mut u64;
+                unsafe { core::ptr::write_volatile(cfg, core::ptr::read_volatile(cfg) | 1) };
+                return Some(Reference::Hpet(v, fs, cap & (1 << 13) != 0));
+            }
+        }
+        if let Some((addr, mmio, wide)) = crate::firmware::pm_timer() {
+            let addr = if mmio { crate::memory::map_mmio(addr, 4) } else { addr };
+            return Some(Reference::Pm(addr, mmio, wide));
+        }
+        // Intel since Skylake: the crystal's frequency and the TSC's ratio to it (leaf 0x15),
+        // or the processor's base frequency (leaf 0x16).
+        let max = core::arch::x86_64::__cpuid(0).eax;
+        if max >= 0x15 {
+            let l = core::arch::x86_64::__cpuid(0x15);
+            if l.eax != 0 && l.ebx != 0 && l.ecx != 0 {
+                return Some(Reference::Tsc(l.ecx as u64 * l.ebx as u64 / l.eax as u64));
+            }
+        }
+        if max >= 0x16 {
+            let mhz = core::arch::x86_64::__cpuid(0x16).eax & 0xFFFF;
+            if mhz != 0 {
+                return Some(Reference::Tsc(mhz as u64 * 1_000_000));
+            }
+        }
+        None
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Reference::Hpet(..) => "the HPET",
+            Reference::Pm(..) => "the ACPI power-management timer",
+            Reference::Tsc(_) => "the processor's own description of its clock",
+        }
+    }
+
+    fn hz(&self) -> u64 {
+        match *self {
+            Reference::Hpet(_, fs, _) => 1_000_000_000_000_000 / fs,
+            Reference::Pm(..) => 3_579_545,
+            Reference::Tsc(hz) => hz,
+        }
+    }
+
+    fn now(&self) -> u64 {
+        match *self {
+            Reference::Hpet(v, _, true) => unsafe { core::ptr::read_volatile((v + 0xF0) as *const u64) },
+            Reference::Hpet(v, _, false) => unsafe { core::ptr::read_volatile((v + 0xF0) as *const u32) as u64 },
+            Reference::Pm(a, true, _) => unsafe { core::ptr::read_volatile(a as *const u32) as u64 },
+            Reference::Pm(a, false, _) => unsafe { Port::<u32>::new(a as u16).read() as u64 },
+            Reference::Tsc(_) => unsafe { core::arch::x86_64::_rdtsc() },
+        }
+    }
+
+    /// Counts between two readings (the counter may wrap: 24 or 32 bits wide).
+    fn since(&self, then: u64) -> u64 {
+        let now = self.now();
+        match *self {
+            Reference::Hpet(_, _, false) | Reference::Pm(_, _, true) => (now as u32).wrapping_sub(then as u32) as u64,
+            Reference::Pm(_, _, false) => now.wrapping_sub(then) & 0xFF_FFFF,
+            _ => now.wrapping_sub(then),
+        }
+    }
+}
+
+fn lapic_read(off: u32) -> u32 {
+    if X2APIC.load(Ordering::Relaxed) {
+        return unsafe { Msr::new(0x800 + off / 16).read() } as u32;
+    }
+    let v = LAPIC.load(Ordering::Relaxed);
+    if v == 0 { 0 } else { unsafe { core::ptr::read_volatile((v + off as u64) as *const u32) } }
+}
+
+fn lapic_write(off: u32, val: u32) {
+    if X2APIC.load(Ordering::Relaxed) {
+        unsafe { Msr::new(0x800 + off / 16).write(val as u64) };
+        return;
+    }
+    let v = LAPIC.load(Ordering::Relaxed);
+    if v != 0 {
+        unsafe { core::ptr::write_volatile((v + off as u64) as *mut u32, val) };
+    }
+}
+
+/// This core's local APIC ID.
+fn lapic_id() -> u32 {
+    if X2APIC.load(Ordering::Relaxed) { lapic_read(0x20) } else { lapic_read(0x20) >> 24 }
+}
+
+fn ioapic_reg(virt: u64, reg: u32) -> u32 {
+    unsafe {
+        core::ptr::write_volatile(virt as *mut u32, reg);
+        core::ptr::read_volatile((virt + 0x10) as *const u32)
+    }
+}
+
+fn ioapic_set(virt: u64, reg: u32, val: u32) {
+    unsafe {
+        core::ptr::write_volatile(virt as *mut u32, reg);
+        core::ptr::write_volatile((virt + 0x10) as *mut u32, val);
+    }
+}
+
+/// Every I/O APIC input masked, then Solon's routes (to this core, fixed delivery, with the
+/// polarity and trigger the firmware's overrides give; ISA's are high and edge otherwise).
+fn ioapic_program() {
+    let apics = IOAPICS.lock();
+    let dest = lapic_id() & 0xFF;
+    for &(v, _, n) in apics.iter() {
+        for i in 0..n {
+            ioapic_set(v, 0x10 + 2 * i, 1 << 16);
+        }
+    }
+    for &(gsi, vector, flags) in ROUTES.lock().iter() {
+        let Some(&(v, base, _)) = apics.iter().find(|&&(_, base, n)| gsi >= base && gsi < base + n) else { continue };
+        let i = gsi - base;
+        let low = flags & 3 == 3;
+        let level = (flags >> 2) & 3 == 3;
+        ioapic_set(v, 0x11 + 2 * i, dest << 24);
+        ioapic_set(v, 0x10 + 2 * i, vector as u32 | (low as u32) << 13 | (level as u32) << 15);
+    }
+}
+
+/// The local APIC timer: periodic, `TIMER_COUNT` (divided by 16) a tick, on the timer vector.
+fn lapic_timer_start() {
+    lapic_write(0x3E0, 0x3);
+    lapic_write(0x320, VEC_TIMER as u32 | 1 << 17);
+    lapic_write(0x380, TIMER_COUNT.load(Ordering::Relaxed));
+}
+
+/// Set up the local APIC timer and the I/O APIC; false (and nothing changed) if this computer
+/// can't have them.
+fn apic_init() -> bool {
+    let base = unsafe { Msr::new(0x1B).read() };
+    if base & (1 << 11) == 0 {
+        return false;
+    }
+    let (apics, overrides, _) = crate::firmware::ioapics();
+    if apics.is_empty() {
+        kprintln!("interrupts: the firmware lists no I/O APIC");
+        return false;
+    }
+    let Some(reference) = Reference::find() else {
+        kprintln!("interrupts: no clock to measure the local APIC timer against");
+        return false;
+    };
+    // The APIC on (spurious vector register bit 8), then the timer counted down once from the
+    // top for 20 ms of the reference clock.
+    lapic_write(0xF0, lapic_read(0xF0) | 1 << 8);
+    lapic_write(0x3E0, 0x3);
+    lapic_write(0x320, VEC_TIMER as u32 | 1 << 16);
+    let (counted, elapsed, tsc) = without_interrupts(|| {
+        let want = reference.hz() / 50;
+        let t0 = reference.now();
+        let tsc0 = unsafe { core::arch::x86_64::_rdtsc() };
+        lapic_write(0x380, u32::MAX);
+        let mut elapsed = 0;
+        for _ in 0..200_000_000u64 {
+            elapsed = reference.since(t0);
+            if elapsed >= want {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        let left = lapic_read(0x390);
+        let tsc = unsafe { core::arch::x86_64::_rdtsc() } - tsc0;
+        lapic_write(0x380, 0);
+        ((u32::MAX - left) as u64, elapsed, tsc)
+    });
+    if elapsed == 0 || counted == 0 {
+        kprintln!("interrupts: measuring the local APIC timer against {} failed", reference.name());
+        return false;
+    }
+    let per_sec = counted * reference.hz() / elapsed;
+    if !(100_000..=2_000_000_000).contains(&per_sec) {
+        kprintln!("interrupts: the local APIC timer seemed to run at {} Hz; not used", per_sec);
+        return false;
+    }
+    let tsc_per_us = tsc * reference.hz() / elapsed / 1_000_000;
+    crate::cpu::set_tsc_per_us(tsc_per_us);
+    TIMER_COUNT.store((per_sec / HZ) as u32, Ordering::Relaxed);
+    // The I/O APICs: mapped, every input masked, then the keyboard and the mouse.
+    {
+        let mut list = IOAPICS.lock();
+        list.clear();
+        for a in &apics {
+            let v = crate::memory::map_mmio(a.addr, 0x20);
+            let n = ((ioapic_reg(v, 1) >> 16) & 0xFF) + 1;
+            kprintln!("interrupts: I/O APIC {} at {:#x}, interrupts {} to {}", a.id, a.addr, a.gsi_base, a.gsi_base + n - 1);
+            list.push((v, a.gsi_base, n));
+        }
+    }
+    {
+        let mut routes = ROUTES.lock();
+        routes.clear();
+        for (irq, vector) in [(1u8, VEC_KEYBOARD), (12, VEC_MOUSE)] {
+            let (gsi, flags) = crate::firmware::isa_route(&overrides, irq);
+            routes.push((gsi, vector, flags));
+            if gsi != irq as u32 || flags != 0 {
+                kprintln!("interrupts: ISA IRQ {} arrives as interrupt {} (flags {:#x})", irq, gsi, flags);
+            }
+        }
+    }
+    ioapic_program();
+    APIC_MODE.store(true, Ordering::Relaxed);
+    lapic_timer_start();
+    let arat = core::arch::x86_64::__cpuid(6).eax & (1 << 2) != 0;
+    kprintln!(
+        "interrupts: timer from the local APIC ({} kHz, measured against {}{}), keyboard and mouse through the I/O APIC; time-stamp counter {} MHz",
+        per_sec / 1000,
+        reference.name(),
+        if arat { "; keeps running in sleep states" } else { "" },
+        tsc_per_us
+    );
+    true
+}
+
+/// The local APIC timer didn't tick (seen at start): back to the PIT and the 8259 PIC.
+pub fn fall_back_to_pit() {
+    if !APIC_MODE.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    lapic_write(0x320, VEC_TIMER as u32 | 1 << 16);
+    for &(v, _, n) in IOAPICS.lock().iter() {
+        for i in 0..n {
+            ioapic_set(v, 0x10 + 2 * i, 1 << 16);
+        }
+    }
     unsafe {
         pic_init();
         pit_init();
     }
+    kprintln!("interrupts: the local APIC timer didn't tick; using the PIT and the 8259 PIC");
 }
 
 /// Another core, started to do work: its own GDT and TSS (each core needs its own TSS, and its
@@ -174,6 +458,7 @@ fn quiet_lapic() {
     }
     if base & (1 << 10) != 0 {
         // x2APIC mode: registers are MSRs.
+        X2APIC.store(true, Ordering::Relaxed);
         unsafe {
             for msr in [0x832u32, 0x833, 0x834, 0x837] {
                 let mut m = Msr::new(msr);
@@ -266,7 +551,17 @@ unsafe fn pic_init() {
     s_data.write(!(1u8 << 4));
 }
 
+/// Silence the 8259s (the I/O APIC brings the interrupts instead).
+unsafe fn pic_mask_all() {
+    Port::<u8>::new(PIC1_DATA).write(0xFF);
+    Port::<u8>::new(PIC2_DATA).write(0xFF);
+}
+
 fn eoi(irq: u8) {
+    if APIC_MODE.load(Ordering::Relaxed) {
+        lapic_eoi();
+        return;
+    }
     unsafe {
         if irq >= 8 {
             Port::<u8>::new(PIC2_CMD).write(0x20);
@@ -445,9 +740,15 @@ pub fn resume() {
         }
     }
     quiet_lapic();
-    unsafe {
-        pic_init();
-        pit_init();
+    unsafe { pic_init() };
+    if APIC_MODE.load(Ordering::Relaxed) {
+        // The same routes and timer as before (the I/O APIC forgot them).
+        unsafe { pic_mask_all() };
+        lapic_write(0xF0, lapic_read(0xF0) | 1 << 8);
+        ioapic_program();
+        lapic_timer_start();
+    } else {
+        unsafe { pit_init() };
     }
 }
 

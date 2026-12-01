@@ -266,7 +266,7 @@ fn start_core() {
 }
 
 /// The vectors first (so a fault is reported), then the interrupt controller and the timer.
-pub fn init() {
+pub fn init(_prefer_apic: bool) {
     unsafe {
         asm!("msr vbar_el1, {}", "isb", in(reg) &raw const solon_vectors as u64, options(nostack, preserves_flags));
     }

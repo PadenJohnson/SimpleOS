@@ -14,14 +14,15 @@ summary of what it does.
 | `main.rs` | The entry point: memory, interrupts, screens, drivers and settings, then the desktop's main loop |
 | `bootscreen.rs` | The screen while Solon starts: a sunrise, the progress bar (kept moving by another core) and what's happening |
 | `memory.rs` | The kernel heap (all of the largest memory region, with quick lists for small blocks), DMA buffers, and mapping device registers |
-| `interrupts.rs` | GDT, IDT, the interrupt controller and the 100 Hz timer |
+| `interrupts.rs` | GDT, IDT, the interrupt controllers (I/O APIC, or the old 8259) and the 100 Hz timer (local APIC, or the old PIT) |
 | `smp.rs` | The other processor cores: shared jobs (decoding, drawing) and background tasks (a video's pictures) |
 | `cpu.rs`, `smbios.rs`, `hwmon.rs` | The processor, the motherboard's description, and its sensor chip (Settings > This PC) |
 | `pci.rs`, `power.rs`, `rtc.rs` | The PCI bus, ACPI power off and restart, the real-time clock |
 | `aml.rs`, `battery.rs` | A laptop's battery and charger: the firmware's ACPI code run on a worker core (the embedded controller, a guard against panics), and what the batteries say |
 | `serial.rs`, `crash.rs` | The log (serial port and on screen with F12) and the crash screen |
 | `port.rs`, `mmio.rs` | I/O ports (PCs; on ARM they read as nothing) and mapping device registers and video memory on PCs |
-| `arch/aarch64/` | 64-bit ARM's own `interrupts`, `cpu`, `smp`, `sleep` and `mmio` (used instead of the PC's files), and `firmware.rs`: what the ACPI tables say (interrupt controller, serial port, PCI, PSCI) |
+| `firmware.rs` | What the ACPI tables say early at start: the interrupt controllers and reference clocks (PCs); the serial port, PCI and PSCI (ARM) |
+| `arch/aarch64/` | 64-bit ARM's own `interrupts`, `cpu`, `smp`, `sleep` and `mmio` (used instead of the PC's files) |
 
 ## Screens and drawing
 
@@ -41,7 +42,7 @@ summary of what it does.
 | `hid.rs` | Other USB input from HID report descriptors: tablets, touch screens, media keys, gamepads; Xbox 360-style controllers |
 | `msc.rs`, `phone.rs`, `usbprint.rs`, `usbaudio.rs` | USB drives, phones and cameras (MTP/PTP), printers, sound devices |
 | `scan.rs` | Scanning with driverless (eSCL) printer-scanners over the printer's USB connection, and a pretend scanner |
-| `ahci.rs`, `ide.rs`, `nvme.rs`, `disk.rs`, `fs/` | SATA (AHCI and RAID mode, or IDE mode) and NVMe disks, partition tables, FAT and exFAT, and the CD/DVD file systems (ISO 9660 and Joliet; audio CD tracks as WAV files) |
+| `ahci.rs`, `ide.rs`, `nvme.rs`, `vmd.rs`, `disk.rs`, `fs/` | SATA (AHCI and RAID mode, or IDE mode) and NVMe disks (also behind Intel VMD), partition tables, FAT and exFAT, and the CD/DVD file systems (ISO 9660 and Joliet; audio CD tracks as WAV files) |
 | `library.rs`, `install.rs`, `update.rs`, `backup.rs` | Solon storage, installing, updating from USB, backups |
 | `hda.rs` | Sound: HD Audio controllers, the computer's jacks and the monitors |
 

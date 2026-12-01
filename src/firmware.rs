@@ -1,8 +1,12 @@
-//! What a 64-bit ARM computer's UEFI firmware says about it, from its ACPI tables (the
-//! Raspberry Pi 4's UEFI firmware and QEMU's both have them): the interrupt controller and
-//! the cores (MADT), PCI configuration space (MCFG), the serial port (SPCR) and how to turn
-//! the computer off (FADT: PSCI through HVC or SMC). PCs read the same tables elsewhere
-//! (`power.rs`, `aml.rs`); this is only what ARM needs before those.
+//! What the firmware says about the computer, from its ACPI tables, early at start.
+//!
+//! On PCs: the interrupt controllers (MADT: each I/O APIC, and the old ISA interrupts that are
+//! wired differently, "interrupt source overrides") and the clocks to measure others against
+//! (the HPET, and the FADT's ACPI power-management timer). On 64-bit ARM computers (the
+//! Raspberry Pi 4's UEFI firmware and QEMU's both have the tables): the interrupt controller
+//! and the cores (MADT), PCI configuration space (MCFG), the serial port (SPCR) and how to
+//! turn the computer off (FADT: PSCI through HVC or SMC). Power off, sleep and the firmware's
+//! code are read elsewhere (`power.rs`, `aml.rs`).
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -70,6 +74,7 @@ pub fn table(sig: &[u8; 4]) -> Option<&'static [u8]> {
     find(|t| &t[0..4] == sig)
 }
 
+#[cfg(target_arch = "aarch64")]
 /// Whether this is a Raspberry Pi 4 started by its UEFI firmware (github.com/pftf/RPi4): its
 /// extra tables are named for it (the USB controller's, or the PCI Express one's when the
 /// firmware is set to show that instead).
@@ -104,6 +109,82 @@ fn find(want: impl Fn(&[u8]) -> bool) -> Option<&'static [u8]> {
     None
 }
 
+#[cfg(target_arch = "x86_64")]
+/// An I/O APIC (PCs): its ID, registers' physical address, and the first interrupt (GSI) it
+/// takes.
+#[derive(Clone, Copy, Debug)]
+pub struct IoApic {
+    pub id: u8,
+    pub addr: u64,
+    pub gsi_base: u32,
+}
+
+#[cfg(target_arch = "x86_64")]
+/// An old ISA interrupt wired to another input, or another way (MADT interrupt source
+/// override): ISA `irq` arrives as `gsi`; `flags` (MPS INTI flags): bits 0-1 polarity (3: active
+/// low), bits 2-3 trigger mode (3: level).
+#[derive(Clone, Copy, Debug)]
+pub struct Override {
+    pub irq: u8,
+    pub gsi: u32,
+    pub flags: u16,
+}
+
+#[cfg(target_arch = "x86_64")]
+/// What the MADT says on a PC: the I/O APICs, the overrides, and whether there are also the
+/// old 8259 PICs (flag PCAT_COMPAT).
+pub fn ioapics() -> (Vec<IoApic>, Vec<Override>, bool) {
+    let Some(m) = table(b"APIC") else { return (Vec::new(), Vec::new(), true) };
+    let (mut apics, mut overrides) = (Vec::new(), Vec::new());
+    let pcat = m.len() >= 44 && rd32(m, 40) & 1 != 0;
+    let mut o = 44;
+    while o + 2 <= m.len() {
+        let (kind, len) = (m[o], m[o + 1] as usize);
+        if len < 2 || o + len > m.len() {
+            break;
+        }
+        match kind {
+            1 if len >= 12 => apics.push(IoApic { id: m[o + 2], addr: rd32(m, o + 4) as u64, gsi_base: rd32(m, o + 8) }),
+            2 if len >= 10 && m[o + 2] == 0 => overrides.push(Override { irq: m[o + 3], gsi: rd32(m, o + 4), flags: rd16(m, o + 8) }),
+            _ => {}
+        }
+        o += len;
+    }
+    (apics, overrides, pcat)
+}
+
+#[cfg(target_arch = "x86_64")]
+/// Where an ISA interrupt arrives (GSI) and how (polarity and trigger flags, as in `Override`).
+pub fn isa_route(overrides: &[Override], irq: u8) -> (u32, u16) {
+    overrides.iter().find(|o| o.irq == irq).map_or((irq as u32, 0), |o| (o.gsi, o.flags))
+}
+
+#[cfg(target_arch = "x86_64")]
+/// The high precision event timer's registers (physical address), if the firmware lists one.
+pub fn hpet() -> Option<u64> {
+    let t = table(b"HPET")?;
+    // Its address is a Generic Address Structure at offset 40; 0 = memory space.
+    (t.len() >= 56 && t[40] == 0).then(|| rd64(t, 44)).filter(|&a| a != 0)
+}
+
+#[cfg(target_arch = "x86_64")]
+/// The ACPI power-management timer (3.579545 MHz): (where it is, in I/O space, or memory if
+/// `mmio`; 32 bits wide rather than 24). Not on "hardware-reduced" computers.
+pub fn pm_timer() -> Option<(u64, bool, bool)> {
+    let f = table(b"FACP")?;
+    let wide = f.len() > 116 && rd32(f, 112) & (1 << 8) != 0;
+    if f.len() >= 220 && rd64(f, 212) != 0 {
+        // X_PM_TMR_BLK: 0 = memory, 1 = I/O.
+        match f[208] {
+            0 => return Some((rd64(f, 212), true, wide)),
+            1 => return Some((rd64(f, 212), false, wide)),
+            _ => {}
+        }
+    }
+    (f.len() >= 80 && rd32(f, 76) != 0).then(|| (rd32(f, 76) as u64, false, wide))
+}
+
+#[cfg(target_arch = "aarch64")]
 /// The generic interrupt controller: (distributor, CPU interface, GIC version), physical
 /// addresses (version 2: GIC-400 on the Raspberry Pi 4, and QEMU's "virt" machine).
 pub fn gic() -> Option<(u64, u64, u8)> {
@@ -130,6 +211,7 @@ pub fn gic() -> Option<(u64, u64, u8)> {
     (gicd != 0).then_some((gicd, gicc, ver))
 }
 
+#[cfg(target_arch = "aarch64")]
 /// How many cores the firmware lists (enabled ones).
 pub fn cpu_count() -> usize {
     let Some(m) = table(b"APIC") else { return 1 };
@@ -148,6 +230,7 @@ pub fn cpu_count() -> usize {
     n.max(1)
 }
 
+#[cfg(target_arch = "aarch64")]
 /// PCI configuration space mapped into memory (ECAM): (physical base, segment, first bus,
 /// last bus) for each.
 pub fn ecam() -> Vec<(u64, u16, u8, u8)> {
@@ -161,6 +244,7 @@ pub fn ecam() -> Vec<(u64, u16, u8, u8)> {
     v
 }
 
+#[cfg(target_arch = "aarch64")]
 /// The serial port: (physical address, kind). Kind 3 is an ARM PL011 (QEMU, the Raspberry
 /// Pi's main UART); 0x10 the Broadcom "mini UART".
 pub fn uart() -> Option<(u64, u8)> {
@@ -172,6 +256,7 @@ pub fn uart() -> Option<(u64, u8)> {
     (base != 0).then_some((base, s[36]))
 }
 
+#[cfg(target_arch = "aarch64")]
 /// PSCI, the firmware's call for turning off and restarting: through HVC (in a virtual
 /// machine) rather than SMC.
 pub fn psci_hvc() -> bool {

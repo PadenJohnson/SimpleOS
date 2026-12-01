@@ -98,10 +98,15 @@ pub fn scan() -> Vec<InternalDisk> {
         if d.class != 0x01 {
             continue;
         }
+        let behind = if d.domain != 0 { " behind the VMD" } else { "" };
         kprintln!(
-            "disk: controller {:04x}:{:04x} at {:02x}:{:02x}.{}, class 01:{:02x}:{:02x} ({})",
-            d.vendor, d.device, d.bus, d.dev, d.func, d.subclass, d.prog_if, kind_name(d.subclass, d.prog_if)
+            "disk: controller {:04x}:{:04x} at {:02x}:{:02x}.{}{}, class 01:{:02x}:{:02x} ({})",
+            d.vendor, d.device, d.bus, d.dev, d.func, behind, d.subclass, d.prog_if, kind_name(d.subclass, d.prog_if)
         );
+        if crate::vmd::is_vmd(d.vendor, d.device) {
+            kprintln!("disk:   Intel VMD (Rapid Storage): its drives are looked for behind it");
+            continue;
+        }
         match (d.subclass, d.prog_if) {
             (0x08, 0x02) => match Nvme::init(&d) {
                 Some(n) => {

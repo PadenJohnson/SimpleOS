@@ -10,6 +10,8 @@ use crate::port::Port;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Device {
+    /// 0: the computer's own PCI bus; 1 and up: behind an Intel VMD controller (`vmd.rs`).
+    pub domain: u8,
     pub bus: u8,
     pub dev: u8,
     pub func: u8,
@@ -178,20 +180,52 @@ pub fn write16(bus: u8, dev: u8, func: u8, off: u8, v: u16) {
     }
 }
 
+/// Configuration space in any domain (behind an Intel VMD: through its window).
+fn dom_read32(domain: u8, bus: u8, dev: u8, func: u8, off: u8) -> u32 {
+    if domain == 0 {
+        return read32(bus, dev, func, off);
+    }
+    match crate::vmd::cfg_at(domain, bus, dev, func, off & 0xFC) {
+        Some(crate::vmd::At::Mmio(a)) => unsafe { core::ptr::read_volatile(a as *const u32) },
+        Some(crate::vmd::At::Main(b, d, f)) => read32(b, d, f, off),
+        None => 0xFFFF_FFFF,
+    }
+}
+
+fn dom_write32(domain: u8, bus: u8, dev: u8, func: u8, off: u8, v: u32) {
+    if domain == 0 {
+        return write32(bus, dev, func, off, v);
+    }
+    match crate::vmd::cfg_at(domain, bus, dev, func, off & 0xFC) {
+        Some(crate::vmd::At::Mmio(a)) => unsafe { core::ptr::write_volatile(a as *mut u32, v) },
+        Some(crate::vmd::At::Main(b, d, f)) => write32(b, d, f, off, v),
+        None => {}
+    }
+}
+
 impl Device {
     pub fn read(&self, off: u8) -> u32 {
-        read32(self.bus, self.dev, self.func, off)
+        dom_read32(self.domain, self.bus, self.dev, self.func, off)
     }
     pub fn write(&self, off: u8, v: u32) {
-        write32(self.bus, self.dev, self.func, off, v)
+        dom_write32(self.domain, self.bus, self.dev, self.func, off, v)
     }
     pub fn read8(&self, off: u8) -> u8 {
-        read8(self.bus, self.dev, self.func, off)
+        if self.domain == 0 {
+            return read8(self.bus, self.dev, self.func, off);
+        }
+        (self.read(off & 0xFC) >> ((off & 3) * 8)) as u8
     }
     /// Change the bits of byte `off` in `mask` to `v`.
     pub fn mask8(&self, off: u8, mask: u8, v: u8) {
         let old = self.read8(off);
-        write8(self.bus, self.dev, self.func, off, (old & !mask) | (v & mask));
+        let new = (old & !mask) | (v & mask);
+        if self.domain == 0 {
+            return write8(self.bus, self.dev, self.func, off, new);
+        }
+        let shift = (off & 3) * 8;
+        let word = self.read(off & 0xFC);
+        self.write(off & 0xFC, (word & !(0xFF << shift)) | (new as u32) << shift);
     }
 
     /// Physical address and size of a memory BAR (handles 64-bit BARs).
@@ -232,12 +266,18 @@ impl Device {
 }
 
 fn probe(bus: u8, dev: u8, func: u8) -> Option<Device> {
-    let id = read32(bus, dev, func, 0);
+    probe_in(0, bus, dev, func)
+}
+
+/// The device at these numbers in a domain, if there is one.
+pub fn probe_in(domain: u8, bus: u8, dev: u8, func: u8) -> Option<Device> {
+    let id = dom_read32(domain, bus, dev, func, 0);
     if id & 0xFFFF == 0xFFFF {
         return None;
     }
-    let class = read32(bus, dev, func, 0x08);
+    let class = dom_read32(domain, bus, dev, func, 0x08);
     Some(Device {
+        domain,
         bus,
         dev,
         func,
@@ -265,21 +305,24 @@ pub fn scan() -> Vec<Device> {
             }
         }
     }
+    // The drives behind Intel VMD controllers.
+    let behind = crate::vmd::devices(&mut found);
+    found.extend(behind);
     found
 }
 
 /// Every device's configuration header (its addresses and switches), kept across deep sleep:
-/// firmware doesn't always put it back. (bus, dev, func, the 16 dwords).
-static SAVED: spin::Mutex<Vec<(u8, u8, u8, [u32; 16])>> = spin::Mutex::new(Vec::new());
+/// firmware doesn't always put it back. (domain, bus, dev, func, the 16 dwords).
+static SAVED: spin::Mutex<Vec<(u8, u8, u8, u8, [u32; 16])>> = spin::Mutex::new(Vec::new());
 
 pub fn save_all() {
     let mut v = Vec::new();
     for d in scan() {
         let mut regs = [0u32; 16];
         for (k, r) in regs.iter_mut().enumerate() {
-            *r = read32(d.bus, d.dev, d.func, (k * 4) as u8);
+            *r = d.read((k * 4) as u8);
         }
-        v.push((d.bus, d.dev, d.func, regs));
+        v.push((d.domain, d.bus, d.dev, d.func, regs));
     }
     *SAVED.lock() = v;
 }
@@ -288,7 +331,10 @@ pub fn save_all() {
 /// (D0) and its command register (memory, I/O, bus mastering) last.
 pub fn restore_all() {
     let saved = SAVED.lock().clone();
-    for (bus, dev, func, regs) in saved {
+    // (The VMD controllers come first, so the drives behind them can be reached after.)
+    for (domain, bus, dev, func, regs) in saved {
+        let read32 = |b: u8, d: u8, f: u8, off: u8| dom_read32(domain, b, d, f, off);
+        let write32 = |b: u8, d: u8, f: u8, off: u8, v: u32| dom_write32(domain, b, d, f, off, v);
         if read32(bus, dev, func, 0) == 0xFFFF_FFFF {
             continue;
         }
