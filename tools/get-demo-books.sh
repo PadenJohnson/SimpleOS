@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Download the demo books the USB image carries for the Books app: ten classics from Standard
 # Ebooks (standardebooks.org), carefully made public-domain editions that Standard Ebooks
-# releases under CC0 (no rights reserved). Kept in ~/.cache/solon-books (or $1) and checked:
-# each must be an EPUB (a zip starting with "mimetype"). tools/make-usb.sh puts them in the
-# image's books/ folder.
-#   tools/get-demo-books.sh [folder]
+# releases under CC0 (no rights reserved). Kept in ~/.cache/solon-books (or the folder given)
+# and checked: each must be an EPUB (a zip starting with "mimetype"). tools/make-usb.sh puts
+# them in the image's books/ folder.
+# With --kids: fifteen children's classics instead (Alice, Peter Pan, Winnie-the-Pooh, The
+# Jungle Book, Beatrix Potter's tales...), kept in ~/.cache/solon-books-kids, for a
+# "Children's books" folder in Solon storage (Books finds books in folders inside Books).
+#   tools/get-demo-books.sh [--kids] [folder]
 set -euo pipefail
-out=${1:-$HOME/.cache/solon-books}
+kids=0
+if [ "${1:-}" = "--kids" ]; then kids=1; shift; fi
+out=${1:-$HOME/.cache/solon-books$([ $kids = 1 ] && echo -kids)}
 mkdir -p "$out"
 books=(
   jane-austen/pride-and-prejudice
@@ -20,8 +25,28 @@ books=(
   kenneth-grahame/the-wind-in-the-willows
   mark-twain/the-adventures-of-tom-sawyer
 )
+if [ $kids = 1 ]; then
+  books=(
+    lewis-carroll/alices-adventures-in-wonderland/john-tenniel
+    lewis-carroll/through-the-looking-glass/john-tenniel
+    j-m-barrie/peter-and-wendy
+    a-a-milne/winnie-the-pooh
+    beatrix-potter/short-fiction
+    rudyard-kipling/the-jungle-book
+    rudyard-kipling/just-so-stories
+    anna-sewell/black-beauty
+    e-nesbit/the-railway-children
+    e-nesbit/five-children-and-it
+    frances-hodgson-burnett/a-little-princess
+    hugh-lofting/the-story-of-doctor-dolittle
+    carlo-collodi/the-adventures-of-pinocchio
+    johanna-spyri/heidi/elisabeth-p-stork
+    l-frank-baum/ozma-of-oz
+  )
+fi
 for b in "${books[@]}"; do
-  name=$(basename "$b")
+  # The book's name (not the translator's or illustrator's at the end).
+  name=$(printf '%s' "$b" | cut -d/ -f2)
   [ -s "$out/$name.epub" ] && continue
   page=$(curl -sfL "https://standardebooks.org/ebooks/$b") || { echo "can't open $b" >&2; exit 1; }
   # The plain EPUB (not the Kobo or "advanced" one).

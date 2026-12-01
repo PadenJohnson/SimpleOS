@@ -12,7 +12,7 @@ computer. The Rust tools are separate crates, built for the computer you work on
 | `make-esp.sh`, `make-esp.ps1` | Assemble the boot folder for QEMU (`esp/`) with the kernel, test photos and (optionally) songs |
 | `make-samples.ps1` | Generate the synthetic test photos in `samples/` |
 | `secureboot.ps1` | Give Limine the ".sbat" section shim needs for Secure Boot, and test it (see `secureboot/`) |
-| `get-demo-books.sh` | Download the ten public-domain e-books (EPUB, from Standard Ebooks) the USB image carries for Books, once, with their credits |
+| `get-demo-books.sh` | Download the ten public-domain e-books (EPUB, from Standard Ebooks) the USB image carries for Books, once, with their credits; `--kids`: fifteen children's classics instead (for a "Children's books" folder) |
 | `get-steamboat-willie.sh` | Download Steamboat Willie (1928) and copy it onto a Solon stick, for testing Videos |
 | `make-demo-music.sh` | Make the seven public-domain demo songs the USB image carries for Music (downloaded once from Wikimedia Commons, checked, turned into MP3, M4A, Ogg, Opus and FLAC with tags and a cover) |
 | `mkimg/` | Disk images: the USB image, FAT/exFAT/GPT test disks, CD/DVD images (ISO 9660 + Joliet), partition checks, print-job and file extraction, crash-address lookup |
