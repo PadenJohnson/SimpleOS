@@ -526,6 +526,8 @@ extern "C" fn kernel_main() -> ! {
     // that screen's part of the desktop.
     let mut cursor = Cursor::new();
     let mut cursor2 = Cursor::new();
+    // Shaking the mouse makes the pointer big for a moment (to find it).
+    let mut shake = cursor::Shake::new();
     cursor.set_zoom(lay.cursor_zoom(0, &screen, view.dst));
     let (mut mx, mut my) = ps2::mouse_pos();
     place_pointer(&mut cursor, &screen, &lay, 0, mx, my, view.dst);
@@ -578,6 +580,10 @@ extern "C" fn kernel_main() -> ! {
         while let Some(ev) = ps2::pop() {
             match ev {
                 Event::Mouse { x, y, buttons: b, wheel } => {
+                    // (Not while a button is held: that's dragging.)
+                    if b == 0 && shake.feed(x, y, now) && desktop.settings().shake_find {
+                        kprintln!("solon: the mouse was shaken (pointer shown big)");
+                    }
                     redraw |= desktop.on_mouse(x, y, b, buttons, wheel, now);
                     buttons = b;
                     moved |= (x, y) != (mx, my);
@@ -768,6 +774,19 @@ extern "C" fn kernel_main() -> ! {
                 );
                 draw_stats = (0, 0, 0, 0, t2);
             }
+        }
+        // The pointer's size and colour (Settings > Mouse), bigger for a moment after a shake.
+        let st = desktop.settings();
+        let boost = if st.shake_find { shake.boost(now) } else { 0 };
+        let look = cursor::Look { size: settings::POINTER_SIZES[st.pointer].1 + boost, dark: st.pointer_dark };
+        if look != cursor.look() {
+            cursor.hide(&screen);
+            cursor.set_look(look);
+            if let Some(s2) = &second {
+                cursor2.hide(s2);
+            }
+            cursor2.set_look(look);
+            moved = true;
         }
         if (redraw || moved) && !desktop.hide_pointer() {
             // A double arrow over a window's edge or corner (drag it to change the size).

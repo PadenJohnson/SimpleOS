@@ -19,6 +19,8 @@ pub const SIZES: [(&str, u32); 3] = [("Normal", 2), ("Large", 3), ("Extra large"
 
 /// Mouse speeds (percent of normal).
 pub const MOUSE: [(&str, i32); 3] = [("Slow", 50), ("Normal", 100), ("Fast", 180)];
+/// Pointer sizes (times normal).
+pub const POINTER_SIZES: [(&str, usize); 3] = [("Normal", 1), ("Large", 2), ("Extra large", 3)];
 
 /// What the screen shows when the computer isn't used.
 pub const SAVERS: [&str; 3] = ["Show photos", "Show the clock", "Do nothing"];
@@ -91,6 +93,11 @@ pub struct Settings {
     pub deep_chosen: bool,
     /// A deep sleep is under way (still set at start: it never came back).
     pub deep_pending: bool,
+    /// The pointer: how big (POINTER_SIZES), black instead of white, and shaking the mouse
+    /// makes it big for a moment.
+    pub pointer: usize,
+    pub pointer_dark: bool,
+    pub shake_find: bool,
 }
 
 impl Settings {
@@ -123,6 +130,9 @@ impl Settings {
             deep_sleep: true,
             deep_chosen: false,
             deep_pending: false,
+            pointer: 0,
+            pointer_dark: false,
+            shake_find: true,
         };
         for i in (0..SIZES.len()).rev() {
             if screen_w >= 2400 && s.size_fits(i, screen_w, screen_h) {
@@ -165,6 +175,12 @@ impl Settings {
     }
 
     pub fn to_text(&self) -> String {
+        let mut t = self.to_text_old();
+        t += &format!("pointer={}\npointer_dark={}\nshake_find={}\n", self.pointer, self.pointer_dark as u8, self.shake_find as u8);
+        t
+    }
+
+    fn to_text_old(&self) -> String {
         format!(
             "background={}\nsize={}\nclock24={}\nshow_date={}\nmouse={}\ninstall_notice={}\nsaver={}\nsaver_wait={}\nslide_time={}\nshuffle={}\nspelling={}\nresolution={}x{}\nscreens={}\nmain_screen={}\nside={}\nalign={}\ndock_all={}\nsound_out={}\nvolume={}\ndst={}\ndst_on={}\nsleep_wait={}\nlid_sleep={}\ndeep_sleep={}\ndeep_chosen={}\ndeep_pending={}\n",
             self.background, self.size, self.clock24 as u8, self.show_date as u8, self.mouse, self.install_notice as u8, self.saver, self.saver_wait, self.slide_time, self.shuffle as u8, self.spelling, self.resolution.0, self.resolution.1,
@@ -217,6 +233,9 @@ impl Settings {
                 "deep_sleep" if n <= 1 => s.deep_sleep = n == 1,
                 "deep_chosen" if n <= 1 => s.deep_chosen = n == 1,
                 "deep_pending" if n <= 1 => s.deep_pending = n == 1,
+                "pointer" if n < POINTER_SIZES.len() => s.pointer = n,
+                "pointer_dark" if n <= 1 => s.pointer_dark = n == 1,
+                "shake_find" if n <= 1 => s.shake_find = n == 1,
                 _ => {}
             }
         }

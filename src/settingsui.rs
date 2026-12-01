@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::gfx::{mix, rgb, text_width, Canvas, Rect, Size};
-use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS};
+use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, POINTER_SIZES, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS};
 use crate::wallpaper::{CUSTOM, FIRST_PHOTO, PHOTOS};
 
 const INK: u32 = rgb(32, 36, 44);
@@ -75,7 +75,7 @@ impl Page {
             Page::DateTime => "Clock, date, time",
             Page::Display => "Screens, resolution",
             Page::Sound => "Speakers, headphones",
-            Page::Mouse => "Pointer speed",
+            Page::Mouse => "Pointer size, speed",
             Page::Bluetooth => "Keyboards, mice",
             Page::Spelling => "Language, your words",
             Page::ThisPc if crate::aml::latest().is_some_and(|p| p.has_battery()) => "Battery, CPU, memory",
@@ -117,6 +117,9 @@ enum Act {
     ResetClock,
     FrameApp,
     Mouse(usize),
+    PointerSize(usize),
+    PointerDark(bool),
+    ShakeFind,
     Spell(usize),
     Remove(usize),
     /// Two screens: how they're used, the main one, where the second is, how they line up.
@@ -355,6 +358,15 @@ impl SettingsApp {
             Page::Display => self.display(&mut ui, s),
             Page::Sound => self.sound(&mut ui, s),
             Page::Mouse => {
+                ui.card("Pointer");
+                let row = ui.row("Size", "A bigger arrow is easier to see and to follow", ROW + 8);
+                let opts: Vec<(&str, bool, bool, Act)> = POINTER_SIZES.iter().enumerate().map(|(i, z)| (z.0, s.pointer == i, true, Act::PointerSize(i))).collect();
+                ui.seg(row, &opts);
+                let row = ui.row("Colour", "Black shows up better on light pictures and pages", ROW + 8);
+                ui.seg(row, &[("White", !s.pointer_dark, true, Act::PointerDark(false)), ("Black", s.pointer_dark, true, Act::PointerDark(true))]);
+                let row = ui.row("Shake to find it", "Move the mouse quickly from side to side and the pointer grows", ROW + 8);
+                ui.items.push((Rect::new(row.x + row.w - 52, row.y + (row.h - 28) / 2, 52, 28), It::Toggle { on: s.shake_find, act: Act::ShakeFind }));
+                ui.end_card();
                 ui.card("Mouse");
                 let row = ui.row("Pointer speed", "How far the pointer moves for a move of the mouse", ROW + 8);
                 let opts: Vec<(&str, bool, bool, Act)> = MOUSE.iter().enumerate().map(|(i, m)| (m.0, s.mouse == i, true, Act::Mouse(i))).collect();
@@ -1258,6 +1270,9 @@ impl SettingsApp {
             }
             Act::FrameApp => return SettingsAction::Screensaver,
             Act::Mouse(i) => n.mouse = i,
+            Act::PointerSize(i) => n.pointer = i,
+            Act::PointerDark(v) => n.pointer_dark = v,
+            Act::ShakeFind => n.shake_find = !n.shake_find,
             Act::Spell(i) => n.spelling = i,
             Act::Remove(i) => {
                 if let Some(w) = crate::spell::user_words().get(i) {

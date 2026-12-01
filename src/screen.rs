@@ -169,6 +169,11 @@ impl Screen {
         ((c.0 as u32) << self.r_shift) | ((c.1 as u32) << self.g_shift) | ((c.2 as u32) << self.b_shift)
     }
 
+    /// The RGB colour of a pixel in the framebuffer's format.
+    pub fn unpack(&self, px: u32) -> Rgb {
+        Rgb((px >> self.r_shift) as u8, (px >> self.g_shift) as u8, (px >> self.b_shift) as u8)
+    }
+
     fn native(&self) -> bool {
         self.r_shift == 16 && self.g_shift == 8 && self.b_shift == 0
     }
