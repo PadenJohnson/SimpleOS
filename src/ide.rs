@@ -10,6 +10,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+#[cfg(target_arch = "x86_64")]
 use core::arch::asm;
 use core::sync::atomic::Ordering;
 
@@ -38,30 +39,50 @@ const ERR: u8 = 0x01;
 /// What one DMA transfer moves at most: one 64 KiB buffer, one table entry.
 const DMA_MAX: usize = 64 * 1024;
 
+#[cfg(target_arch = "x86_64")]
 fn inb(port: u16) -> u8 {
     let v: u8;
     unsafe { asm!("in al, dx", out("al") v, in("dx") port, options(nomem, nostack, preserves_flags)) };
     v
 }
+#[cfg(target_arch = "x86_64")]
 fn outb(port: u16, v: u8) {
     unsafe { asm!("out dx, al", in("dx") port, in("al") v, options(nomem, nostack, preserves_flags)) };
 }
+#[cfg(target_arch = "x86_64")]
 fn outl(port: u16, v: u32) {
     unsafe { asm!("out dx, eax", in("dx") port, in("eax") v, options(nomem, nostack, preserves_flags)) };
 }
 /// Read `buf.len()` 16-bit words from the data port.
+#[cfg(target_arch = "x86_64")]
 fn insw(port: u16, buf: &mut [u16]) {
     unsafe {
         asm!("rep insw", in("dx") port, inout("rdi") buf.as_mut_ptr() => _, inout("rcx") buf.len() => _,
              options(nostack, preserves_flags));
     }
 }
+#[cfg(target_arch = "x86_64")]
 fn outsw(port: u16, buf: &[u16]) {
     unsafe {
         asm!("rep outsw", in("dx") port, inout("rsi") buf.as_ptr() => _, inout("rcx") buf.len() => _,
              options(nostack, preserves_flags, readonly));
     }
 }
+// Other processors have no I/O ports (and no IDE controllers): nothing answers.
+#[cfg(not(target_arch = "x86_64"))]
+fn inb(_port: u16) -> u8 {
+    0xFF
+}
+#[cfg(not(target_arch = "x86_64"))]
+fn outb(_port: u16, _v: u8) {}
+#[cfg(not(target_arch = "x86_64"))]
+fn outl(_port: u16, _v: u32) {}
+#[cfg(not(target_arch = "x86_64"))]
+fn insw(_port: u16, buf: &mut [u16]) {
+    buf.fill(0xFFFF);
+}
+#[cfg(not(target_arch = "x86_64"))]
+fn outsw(_port: u16, _buf: &[u16]) {}
 
 fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)

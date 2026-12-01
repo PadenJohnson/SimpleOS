@@ -138,11 +138,11 @@ fn key_of(bdf: u32, codec: u32, pin: u32) -> u32 {
 
 /// Write a cache line back to memory (the controller may not see the caches).
 fn flush_line(addr: usize) {
-    unsafe { core::arch::asm!("clflush [{0}]", in(reg) addr, options(nostack, preserves_flags)) };
+    crate::cpu::flush_line(addr);
 }
 
 fn fence() {
-    unsafe { core::arch::asm!("mfence", options(nostack, preserves_flags)) };
+    crate::cpu::full_fence();
 }
 
 impl Ctl {

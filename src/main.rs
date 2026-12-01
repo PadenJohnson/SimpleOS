@@ -6,7 +6,7 @@
 
 #![no_std]
 #![no_main]
-#![feature(abi_x86_interrupt)]
+#![cfg_attr(target_arch = "x86_64", feature(abi_x86_interrupt))]
 
 extern crate alloc;
 
@@ -21,7 +21,23 @@ mod cursor;
 mod ahci;
 mod aml;
 mod battery;
+// Deep sleep, interrupts and timers, the processor and its other cores, and mapping device
+// registers differ between PCs (x86-64) and 64-bit ARM computers (the Raspberry Pi): each
+// has its own version of these modules, with the same functions.
+#[cfg(target_arch = "x86_64")]
 mod sleep;
+#[cfg(target_arch = "aarch64")]
+#[path = "arch/aarch64/sleep.rs"]
+mod sleep;
+mod port;
+#[cfg(target_arch = "x86_64")]
+mod mmio;
+#[cfg(target_arch = "aarch64")]
+#[path = "arch/aarch64/mmio.rs"]
+mod mmio;
+#[cfg(target_arch = "aarch64")]
+#[path = "arch/aarch64/firmware.rs"]
+mod firmware;
 mod intel;
 mod bt;
 mod i2c;
@@ -58,6 +74,10 @@ mod import;
 mod image;
 mod imgfmt;
 mod install;
+#[cfg(target_arch = "x86_64")]
+mod interrupts;
+#[cfg(target_arch = "aarch64")]
+#[path = "arch/aarch64/interrupts.rs"]
 mod interrupts;
 mod keys;
 mod library;
@@ -67,6 +87,10 @@ mod movie;
 mod music;
 mod soundedit;
 mod msc;
+#[cfg(target_arch = "x86_64")]
+mod cpu;
+#[cfg(target_arch = "aarch64")]
+#[path = "arch/aarch64/cpu.rs"]
 mod cpu;
 mod hwmon;
 mod nvme;
@@ -94,6 +118,10 @@ mod speak;
 mod guide;
 mod speech;
 mod smbios;
+#[cfg(target_arch = "x86_64")]
+mod smp;
+#[cfg(target_arch = "aarch64")]
+#[path = "arch/aarch64/smp.rs"]
 mod smp;
 mod spell;
 mod sheetui;
@@ -127,8 +155,10 @@ use limine::request::{
     ExecutableCmdlineRequest, ExecutableFileRequest, FramebufferRequest, HhdmRequest, MemoryMapRequest, ModuleRequest, MpRequest, RequestsEndMarker, RequestsStartMarker,
     RsdpRequest, SmbiosRequest, StackSizeRequest,
 };
+#[cfg(target_arch = "aarch64")]
+use limine::request::DateAtBootRequest;
 use limine::BaseRevision;
-use x86_64::instructions::{hlt, interrupts as cpu_irq};
+use interrupts::{cpu_irq, hlt};
 
 use cursor::Cursor;
 use desktop::{Desktop, PowerRequest};
@@ -179,6 +209,12 @@ static EXECUTABLE_CMDLINE_REQUEST: ExecutableCmdlineRequest = ExecutableCmdlineR
 #[link_section = ".requests"]
 static RSDP_REQUEST: RsdpRequest = RsdpRequest::new();
 
+/// The date and time at start-up, from the firmware (64-bit ARM computers have no CMOS clock).
+#[cfg(target_arch = "aarch64")]
+#[used]
+#[link_section = ".requests"]
+static DATE_AT_BOOT_REQUEST: DateAtBootRequest = DateAtBootRequest::new();
+
 /// The other processor cores: Limine starts them and parks them for Solon to take over.
 #[used]
 #[link_section = ".requests"]
@@ -212,6 +248,7 @@ static _REQUESTS_END: RequestsEndMarker = RequestsEndMarker::new();
 /// Where Limine starts the kernel: switch on the floating-point and vector unit (SSE) before
 /// any compiled code can use it, line the stack up the way compiled code expects, then go on
 /// in `kernel_main`. (AVX is switched on later, by `cpu::enable_simd`.)
+#[cfg(target_arch = "x86_64")]
 #[unsafe(naked)]
 #[no_mangle]
 extern "C" fn kmain() -> ! {
@@ -230,10 +267,34 @@ extern "C" fn kmain() -> ! {
     )
 }
 
+/// The same on 64-bit ARM: the floating-point and vector unit on (CPACR_EL1.FPEN), the
+/// stack lined up, then `kernel_main`.
+#[cfg(target_arch = "aarch64")]
+#[unsafe(naked)]
+#[no_mangle]
+extern "C" fn kmain() -> ! {
+    core::arch::naked_asm!(
+        "mrs x9, cpacr_el1",
+        "orr x9, x9, #(3 << 20)",
+        "msr cpacr_el1, x9",
+        "isb",
+        // Limine starts us on SP_EL0; interrupts use SP_EL1, so carry on with that.
+        "mov x9, sp",
+        "and x9, x9, #-16",
+        "msr spsel, #1",
+        "mov sp, x9",
+        "bl {main}",
+        "brk #1",
+        main = sym kernel_main,
+    )
+}
+
 extern "C" fn kernel_main() -> ! {
     cpu::enable_simd();
+    #[cfg(target_arch = "aarch64")]
+    mmio::setup_core();
     serial::init();
-    kprintln!("solon: kernel entered (build {})", env!("SOLON_BUILD"));
+    kprintln!("solon: kernel entered (build {}, {})", env!("SOLON_BUILD"), if cfg!(target_arch = "aarch64") { "64-bit ARM" } else { "64-bit PC" });
 
     assert!(BASE_REVISION.is_supported(), "bootloader does not support our protocol revision");
 
@@ -241,6 +302,34 @@ extern "C" fn kernel_main() -> ! {
     let hhdm = HHDM_REQUEST.get_response().expect("no HHDM").offset();
     let (heap, total) = memory::init(mmap.entries(), hhdm);
     kprintln!("solon: heap {} MiB (of {} MiB usable RAM)", heap >> 20, total >> 20);
+    // On ARM the firmware's tables say where the serial port and the interrupt controller
+    // are; the log's start (so far only in memory) goes out once the port is found.
+    #[cfg(target_arch = "aarch64")]
+    {
+        if let Some(r) = RSDP_REQUEST.get_response() {
+            let a = r.address() as u64;
+            firmware::init(if a >= hhdm { a - hhdm } else { a });
+        }
+        serial::find_uart();
+        if let Some(r) = DATE_AT_BOOT_REQUEST.get_response() {
+            rtc::start(r.timestamp().as_secs());
+        }
+        // The Raspberry Pi 4: its USB controller and screen don't see the processor's caches
+        // (boot option "uncacheddma" tries that way in a virtual machine), and its PCI Express
+        // is its own kind (its registers at 0xFD500000; the memory window, where the USB
+        // controller's registers are, at 0x6_0000_0000 for the processor, 0xF8000000 for PCI).
+        let pi4 = firmware::raspberry_pi4();
+        if pi4 || boot_option("uncacheddma") {
+            memory::set_dma_uncached();
+            kprintln!("solon: {}devices don't see the processor's caches: DMA buffers are used uncached", if pi4 { "Raspberry Pi 4: " } else { "" });
+        }
+        if pi4 {
+            pci::set_brcm(0xFD50_0000, 0x6_0000_0000, 0xF800_0000);
+        } else if let Some(&(phys, _, first, last)) = firmware::ecam().first() {
+            // PCI configuration space, mapped into memory (the first segment).
+            pci::set_ecam(phys, first, last);
+        }
+    }
     // Free memory below 1 MB, for the code that wakes the computer from deep sleep.
     let low: alloc::vec::Vec<(u64, u64)> = mmap.entries().iter().filter(|e| e.entry_type == limine::memory_map::EntryType::USABLE && e.base < 0x10_0000).map(|e| (e.base, e.length)).collect();
     sleep::init(&low);
@@ -264,13 +353,24 @@ extern "C" fn kernel_main() -> ! {
         Screen::raw(right as *mut u8, fw - w1, fh, pitch, (16, 8, 0)).clear();
         (right, (fw - w1) as u32, (fh * 2 / 3) as u32, pitch as u32)
     });
+    // Where devices don't see the caches, neither does the display controller: draw on the
+    // screen through an uncached view of it.
+    #[cfg(target_arch = "aarch64")]
+    if memory::dma_uncached() && screen.base_addr() >= hhdm {
+        let (fw, fh, pitch) = (screen.width, screen.height, screen.pitch());
+        let v = memory::map_wc(screen.base_addr() - hhdm, (pitch * fh) as u64);
+        screen.set_mode(v as *mut u8, fw, fh, pitch);
+    }
     let (w, h) = (screen.width, screen.height);
     screen.register_for_crashes();
     kprintln!("solon: framebuffer {}x{}", w, h);
     // The boot screen, until the desktop is ready.
     bootscreen::show(&screen);
     bootscreen::step(&screen, 3, 18, "Getting the screens ready...");
+    #[cfg(target_arch = "x86_64")]
     kprintln!("display: framebuffer memory is cached {:?}, PAT {:#018x}", memory::caching_of(screen.base_addr()), unsafe { x86_64::registers::model_specific::Msr::new(0x277).read() });
+    #[cfg(not(target_arch = "x86_64"))]
+    kprintln!("display: framebuffer memory is mapped {:?}", memory::caching_of(screen.base_addr()));
     // The screen modes the firmware offers, and what the monitor says about itself.
     if let Some(fb) = FRAMEBUFFER_REQUEST.get_response().and_then(|resp| resp.framebuffers().next()) {
         let modes: alloc::vec::Vec<(u32, u32, u16)> = fb.modes().unwrap_or(&[]).iter().map(|m| (m.width as u32, m.height as u32, m.bpp)).collect();
@@ -316,16 +416,21 @@ extern "C" fn kernel_main() -> ! {
     bootscreen::step(&screen, 18, 26, "Getting the keyboard and mouse ready...");
     interrupts::init();
     ps2::set_bounds(w, h);
-    let mouse_ok = ps2::init();
-    kprintln!(
-        "solon: ps2 mouse init {}{}",
-        if mouse_ok { "ok" } else { "FAILED" },
-        if ps2::has_wheel() { " (scroll wheel)" } else { "" }
-    );
+    // PS/2 keyboards and mice are a PC thing (ARM computers have USB ones only).
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mouse_ok = ps2::init();
+        kprintln!(
+            "solon: ps2 mouse init {}{}",
+            if mouse_ok { "ok" } else { "FAILED" },
+            if ps2::has_wheel() { " (scroll wheel)" } else { "" }
+        );
+    }
     kprintln!("solon: stack {}", if STACK_SIZE_REQUEST.get_response().is_some() { "1 MiB" } else { "default (64 KiB)" });
     cpu_irq::enable(); // the timer drives timeouts from here on
     // Boot option "straytest": fire the interrupts real PCs send unasked (spurious IRQ 7/15,
     // a stray APIC vector, the APIC spurious vector, an NMI); Solon must carry on.
+    #[cfg(target_arch = "x86_64")]
     if EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).is_some_and(|c| c.split_whitespace().any(|w| w == "straytest")) {
         unsafe {
             x86_64::instructions::interrupts::software_interrupt::<39>();
@@ -343,7 +448,7 @@ extern "C" fn kernel_main() -> ! {
     while TICKS.load(Relaxed) < start + 2 {
         spins += 1;
         if spins > 2_000_000_000 {
-            panic!("The system timer (PIT) isn't sending interrupts on this PC, so Solon can't run yet.");
+            panic!("The system timer isn't sending interrupts on this computer, so Solon can't run yet.");
         }
         core::hint::spin_loop();
     }
@@ -352,6 +457,7 @@ extern "C" fn kernel_main() -> ! {
     bootscreen::step(&screen, 26, 32, "Waking up the processor's cores...");
     kprintln!("cpu: {}", cpu::describe());
     // Boot option "msrtest": a register no processor has must read as "not there", not crash.
+    #[cfg(target_arch = "x86_64")]
     if EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).is_some_and(|c| c.split_whitespace().any(|w| w == "msrtest")) {
         let apic = unsafe { x86_64::registers::model_specific::Msr::new(0x1b).read() };
         kprintln!(
@@ -363,6 +469,7 @@ extern "C" fn kernel_main() -> ! {
         let a = e.get() as u64;
         smbios::init(if a >= hhdm { a - hhdm } else { a });
     }
+    #[cfg(target_arch = "x86_64")]
     kprintln!("hwmon: {}", hwmon::init());
     // Boot option "onecore": leave the other cores alone (Limine still starts them; they sleep).
     let one_core = EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).is_some_and(|c| c.split_whitespace().any(|w| w == "onecore"));

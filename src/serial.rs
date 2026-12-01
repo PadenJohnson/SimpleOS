@@ -4,10 +4,31 @@
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering::{Acquire, Relaxed, Release}};
 use spin::Mutex;
-use x86_64::instructions::interrupts::without_interrupts;
-use x86_64::instructions::port::Port;
+use crate::interrupts::without_interrupts;
+use crate::port::Port;
 
 const COM1: u16 = 0x3F8;
+
+/// A memory-mapped serial port (64-bit ARM computers have no COM1): its virtual address and
+/// kind (3: an ARM PL011, 0x10: the Broadcom "mini UART"); 0 until found.
+static UART: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static UART_KIND: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// 64-bit ARM: the serial port from the firmware's SPCR table, and the log so far sent to it.
+#[cfg(target_arch = "aarch64")]
+pub fn find_uart() {
+    let Some((phys, kind)) = crate::firmware::uart() else { return };
+    if kind != 3 && kind != 0x10 {
+        return;
+    }
+    UART.store(crate::memory::map_mmio(phys, 0x1000), Relaxed);
+    UART_KIND.store(kind, Relaxed);
+    let lines = LOG.lock().lines();
+    for l in lines {
+        Serial.write_bytes(&l);
+        Serial.write_bytes(b"\n");
+    }
+}
 const LOG_SIZE: usize = 128 * 1024;
 
 pub struct LogBuf {
@@ -123,6 +144,24 @@ struct Serial;
 
 impl Serial {
     fn write_bytes(&mut self, bytes: &[u8]) {
+        let uart = UART.load(Relaxed);
+        if uart != 0 {
+            // PL011: wait while the transmit FIFO is full (FR bit 5), then the data register.
+            // Mini UART: wait for room (LSR bit 5, at +0x14 from its data register).
+            let pl011 = UART_KIND.load(Relaxed) == 3;
+            for &b in bytes {
+                unsafe {
+                    for _ in 0..100_000 {
+                        let room = if pl011 { core::ptr::read_volatile((uart + 0x18) as *const u32) & (1 << 5) == 0 } else { core::ptr::read_volatile((uart + 0x14) as *const u32) & (1 << 5) != 0 };
+                        if room {
+                            break;
+                        }
+                    }
+                    core::ptr::write_volatile(uart as *mut u32, b as u32);
+                }
+            }
+            return;
+        }
         for &b in bytes {
             unsafe {
                 // Wait (briefly) for the transmit buffer; a PC without COM1 must not hang here.

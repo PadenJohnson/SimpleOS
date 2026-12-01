@@ -31,6 +31,14 @@ const VEC_KEYBOARD: u8 = IRQ_BASE + 1;
 const VEC_LAPIC_SPURIOUS: u8 = 0xFF;
 
 /// Timer ticks since boot (HZ per second).
+/// What the rest of Solon uses to hold off interrupts, sleep until one, and so on (the ARM
+/// version of this module has the same).
+pub use x86_64::instructions::hlt;
+pub use x86_64::instructions::interrupts::without_interrupts;
+pub mod cpu_irq {
+    pub use x86_64::instructions::interrupts::{disable, enable, enable_and_hlt};
+}
+
 pub static TICKS: AtomicU64 = AtomicU64::new(0);
 pub const HZ: u64 = 100;
 const VEC_MOUSE: u8 = IRQ_BASE + 12;

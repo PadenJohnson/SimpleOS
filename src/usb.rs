@@ -220,7 +220,10 @@ impl BlockDev for BootDisk<'_> {
         })
     }
     fn flush(&mut self) -> Result<(), FsError> {
-        self.ms.flush(self.hc).map_err(|_| FsError::Io)
+        self.ms.flush(self.hc).map_err(|e| {
+            kprintln!("usb: boot stick flush error: {:?}", e);
+            FsError::Io
+        })
     }
 }
 

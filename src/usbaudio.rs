@@ -434,8 +434,8 @@ fn fence_buffers(d: &Dma) {
     let base = d.ptr::<u8>() as usize;
     let mut a = base & !63;
     while a < base + d.len() {
-        unsafe { core::arch::asm!("clflush [{0}]", in(reg) a, options(nostack, preserves_flags)) };
+        crate::cpu::flush_line(a);
         a += 64;
     }
-    unsafe { core::arch::asm!("mfence", options(nostack, preserves_flags)) };
+    crate::cpu::full_fence();
 }

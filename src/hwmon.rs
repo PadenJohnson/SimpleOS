@@ -7,13 +7,15 @@
 //! registers 0x60/0x61), once at start. After that only the monitor's own index/data
 //! ports are used (base + 5 and base + 6; register 0x4e picks the bank), and only read:
 //! fan control is left to the board.
+// Read through I/O ports: PCs only (not started on 64-bit ARM).
+#![cfg_attr(target_arch = "aarch64", allow(dead_code))]
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU16, Ordering::Relaxed};
 use spin::Mutex;
-use x86_64::instructions::port::Port;
+use crate::port::Port;
 
 /// The monitor's I/O base (0: none found), and the chip.
 static BASE: AtomicU16 = AtomicU16::new(0);

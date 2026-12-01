@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
-use x86_64::instructions::port::Port;
+use crate::port::Port;
 
 use crate::interrupts::{HZ, TICKS};
 use crate::memory::Dma;

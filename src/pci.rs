@@ -1,8 +1,12 @@
-//! PCI bus scan through the legacy configuration ports (0xCF8 / 0xCFC).
+//! PCI bus scan through the legacy configuration ports (0xCF8 / 0xCFC) on PCs, or through
+//! configuration space mapped into memory (ECAM, from the firmware's MCFG table) on 64-bit
+//! ARM computers, which have no I/O ports. The Raspberry Pi 4's PCI Express (one lane, with
+//! the USB controller on it) is neither: its own registers, see `set_brcm`.
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
 use spin::Mutex;
-use x86_64::instructions::port::Port;
+use crate::port::Port;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Device {
@@ -24,7 +28,78 @@ fn addr(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
 /// battery code (`aml.rs`, on another core) uses them too, so each access holds this.
 static CONFIG: Mutex<()> = Mutex::new(());
 
+/// Memory-mapped configuration space: its virtual address (bus `ECAM_FIRST`, device 0,
+/// function 0) and the buses it covers; 0 when the ports are used.
+static ECAM: AtomicU64 = AtomicU64::new(0);
+static ECAM_FIRST: AtomicU8 = AtomicU8::new(0);
+static ECAM_LAST: AtomicU8 = AtomicU8::new(0);
+
+/// The Raspberry Pi 4's PCI Express controller (Broadcom's): its registers' virtual address
+/// (0 if this isn't one). The root port's configuration space is at the start of them; the
+/// device behind it (bus 1) is reached through a window at +0x8000, pointed at it by an index
+/// register at +0x9000. The firmware has already brought the link up and given the device
+/// its addresses.
+static BRCM: AtomicU64 = AtomicU64::new(0);
+/// What to add to a device's memory address (as PCI sees it) for where the processor sees it.
+static MEM_OFFSET: AtomicU64 = AtomicU64::new(0);
+
+/// Use the Raspberry Pi 4's PCI Express controller at `regs` (physical), whose memory window
+/// the processor sees at `cpu` and PCI at `pci`.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+pub fn set_brcm(regs: u64, cpu: u64, pci: u64) {
+    BRCM.store(crate::memory::map_mmio(regs, 0xA000), Relaxed);
+    MEM_OFFSET.store(cpu.wrapping_sub(pci), Relaxed);
+    kprintln!("pci: Raspberry Pi 4 PCI Express at {:#x}, memory window {:#x} (PCI {:#x})", regs, cpu, pci);
+}
+
+/// Where a register is on the Raspberry Pi 4 (Some(0): no such device). Bus 1's window is
+/// pointed at the device first, under `CONFIG` (held by the caller).
+fn brcm_at(bus: u8, dev: u8, func: u8, off: u8) -> Option<u64> {
+    let base = BRCM.load(Relaxed);
+    if base == 0 {
+        return None;
+    }
+    Some(match (bus, dev, func) {
+        (0, 0, 0) => base + off as u64,
+        (1, 0, _) => {
+            unsafe { core::ptr::write_volatile((base + 0x9000) as *mut u32, 1 << 20 | (func as u32) << 12) };
+            base + 0x8000 + off as u64
+        }
+        _ => 0,
+    })
+}
+
+/// Use memory-mapped configuration space at `phys` for buses `first` to `last` (at most 16
+/// of them are mapped: 1 MiB each).
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+pub fn set_ecam(phys: u64, first: u8, last: u8) {
+    let last = last.min(first.saturating_add(15));
+    let size = (last as u64 - first as u64 + 1) << 20;
+    ECAM.store(crate::memory::map_mmio(phys, size), Relaxed);
+    ECAM_FIRST.store(first, Relaxed);
+    ECAM_LAST.store(last, Relaxed);
+    kprintln!("pci: configuration space in memory at {:#x}, buses {} to {}", phys, first, last);
+}
+
+/// Where a register is in memory-mapped configuration space (None: not there, or the
+/// ports are used).
+fn ecam_at(bus: u8, dev: u8, func: u8, off: u8) -> Option<u64> {
+    let base = ECAM.load(Relaxed);
+    if base == 0 {
+        return brcm_at(bus, dev, func, off);
+    }
+    let first = ECAM_FIRST.load(Relaxed);
+    if bus < first || bus > ECAM_LAST.load(Relaxed) {
+        return Some(0);
+    }
+    Some(base + (((bus - first) as u64) << 20 | (dev as u64 & 31) << 15 | (func as u64 & 7) << 12 | off as u64))
+}
+
 pub fn read32(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
+    let _pi = (BRCM.load(Relaxed) != 0).then(|| CONFIG.lock());
+    if let Some(a) = ecam_at(bus, dev, func, off & 0xFC) {
+        return if a == 0 { 0xFFFF_FFFF } else { unsafe { core::ptr::read_volatile(a as *const u32) } };
+    }
     let _g = CONFIG.lock();
     unsafe {
         Port::<u32>::new(0xCF8).write(addr(bus, dev, func, off));
@@ -33,6 +108,13 @@ pub fn read32(bus: u8, dev: u8, func: u8, off: u8) -> u32 {
 }
 
 pub fn write32(bus: u8, dev: u8, func: u8, off: u8, v: u32) {
+    let _pi = (BRCM.load(Relaxed) != 0).then(|| CONFIG.lock());
+    if let Some(a) = ecam_at(bus, dev, func, off & 0xFC) {
+        if a != 0 {
+            unsafe { core::ptr::write_volatile(a as *mut u32, v) };
+        }
+        return;
+    }
     let _g = CONFIG.lock();
     unsafe {
         Port::<u32>::new(0xCF8).write(addr(bus, dev, func, off));
@@ -42,6 +124,10 @@ pub fn write32(bus: u8, dev: u8, func: u8, off: u8, v: u32) {
 
 /// One byte of configuration space (registers that must be changed a byte at a time).
 pub fn read8(bus: u8, dev: u8, func: u8, off: u8) -> u8 {
+    let _pi = (BRCM.load(Relaxed) != 0).then(|| CONFIG.lock());
+    if let Some(a) = ecam_at(bus, dev, func, off) {
+        return if a == 0 { 0xFF } else { unsafe { core::ptr::read_volatile(a as *const u8) } };
+    }
     let _g = CONFIG.lock();
     unsafe {
         Port::<u32>::new(0xCF8).write(addr(bus, dev, func, off));
@@ -50,6 +136,13 @@ pub fn read8(bus: u8, dev: u8, func: u8, off: u8) -> u8 {
 }
 
 pub fn write8(bus: u8, dev: u8, func: u8, off: u8, v: u8) {
+    let _pi = (BRCM.load(Relaxed) != 0).then(|| CONFIG.lock());
+    if let Some(a) = ecam_at(bus, dev, func, off) {
+        if a != 0 {
+            unsafe { core::ptr::write_volatile(a as *mut u8, v) };
+        }
+        return;
+    }
     let _g = CONFIG.lock();
     unsafe {
         Port::<u32>::new(0xCF8).write(addr(bus, dev, func, off));
@@ -59,6 +152,10 @@ pub fn write8(bus: u8, dev: u8, func: u8, off: u8, v: u8) {
 
 /// Two bytes (an aligned half of a 32-bit register).
 pub fn read16(bus: u8, dev: u8, func: u8, off: u8) -> u16 {
+    let _pi = (BRCM.load(Relaxed) != 0).then(|| CONFIG.lock());
+    if let Some(a) = ecam_at(bus, dev, func, off & 0xFE) {
+        return if a == 0 { 0xFFFF } else { unsafe { core::ptr::read_volatile(a as *const u16) } };
+    }
     let _g = CONFIG.lock();
     unsafe {
         Port::<u32>::new(0xCF8).write(addr(bus, dev, func, off));
@@ -67,6 +164,13 @@ pub fn read16(bus: u8, dev: u8, func: u8, off: u8) -> u16 {
 }
 
 pub fn write16(bus: u8, dev: u8, func: u8, off: u8, v: u16) {
+    let _pi = (BRCM.load(Relaxed) != 0).then(|| CONFIG.lock());
+    if let Some(a) = ecam_at(bus, dev, func, off & 0xFE) {
+        if a != 0 {
+            unsafe { core::ptr::write_volatile(a as *mut u16, v) };
+        }
+        return;
+    }
     let _g = CONFIG.lock();
     unsafe {
         Port::<u32>::new(0xCF8).write(addr(bus, dev, func, off));
@@ -114,7 +218,7 @@ impl Device {
             (0, 0xFFFF_FFFF)
         };
         self.write(0x04, cmd);
-        let base = (hi as u64) << 32 | (lo & !0xF) as u64;
+        let base = ((hi as u64) << 32 | (lo & !0xF) as u64).wrapping_add(MEM_OFFSET.load(Relaxed));
         let mask = (size_hi as u64) << 32 | size_lo as u64;
         let size = (!mask).wrapping_add(1) & if is64 { u64::MAX } else { 0xFFFF_FFFF };
         Some((base, size))

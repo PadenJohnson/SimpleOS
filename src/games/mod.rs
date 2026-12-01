@@ -35,7 +35,7 @@ static SEED: AtomicU64 = AtomicU64::new(0);
 pub fn rand() -> u32 {
     let mut s = SEED.load(Relaxed);
     if s == 0 {
-        s = unsafe { core::arch::x86_64::_rdtsc() } | 1;
+        s = crate::cpu::timestamp() | 1;
     }
     s ^= s << 13;
     s ^= s >> 7;

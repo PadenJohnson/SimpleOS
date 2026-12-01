@@ -6,7 +6,7 @@
 //! controller, then a deliberate triple fault.
 
 use alloc::vec::Vec;
-use x86_64::instructions::port::Port;
+use crate::port::Port;
 
 use crate::memory::map_mmio;
 
@@ -208,10 +208,39 @@ pub fn init(rsdp_phys: u64) -> Option<Acpi> {
     Some(a)
 }
 
+/// Write every cache back to memory (before the power goes; a PC's WBINVD).
+fn write_back_caches() {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("wbinvd", options(nostack));
+    }
+}
+
+/// On 64-bit ARM the firmware turns the computer off and restarts it: PSCI's SYSTEM_OFF and
+/// SYSTEM_RESET, called through HVC in a virtual machine and SMC on real hardware (the
+/// firmware's FADT says which).
+#[cfg(target_arch = "aarch64")]
+fn psci(function: u64) {
+    unsafe {
+        if crate::firmware::psci_hvc() {
+            core::arch::asm!("hvc #0", inout("x0") function => _, options(nostack));
+        } else {
+            core::arch::asm!("smc #0", inout("x0") function => _, options(nostack));
+        }
+    }
+}
+
 /// Turn the computer off. Returns only if that didn't work.
 pub fn shutdown(acpi: Option<&Acpi>) {
     kprintln!("power: shutting down");
-    x86_64::instructions::interrupts::disable();
+    crate::interrupts::cpu_irq::disable();
+    #[cfg(target_arch = "aarch64")]
+    {
+        let _ = acpi;
+        psci(0x8400_0008);
+        return;
+    }
+    #[allow(unreachable_code)]
     let Some(a) = acpi else { return };
     let Some((typ_a, typ_b)) = a.s5 else { return };
     if let Some(sc) = a.sleep_control {
@@ -232,7 +261,7 @@ pub fn shutdown(acpi: Option<&Acpi>) {
             quiet_wake_events(a);
             // Like Linux: keep the other bits (ACPI mode!), write the sleep type, then set
             // SLP_EN in a second write.
-            core::arch::asm!("wbinvd", options(nostack));
+            write_back_caches();
             let keep = |v: u16| v & !(7 << 10 | 1 << 13);
             let a_val = keep(cnt.read()) | (typ_a as u16 & 7) << 10;
             let mut cnt_b = Port::<u16>::new(a.pm1b_cnt);
@@ -256,7 +285,16 @@ pub fn shutdown(acpi: Option<&Acpi>) {
 /// Restart the computer.
 pub fn restart(acpi: Option<&Acpi>) -> ! {
     kprintln!("power: restarting");
-    x86_64::instructions::interrupts::disable();
+    crate::interrupts::cpu_irq::disable();
+    #[cfg(target_arch = "aarch64")]
+    {
+        let _ = acpi;
+        psci(0x8400_0009);
+        loop {
+            crate::interrupts::hlt();
+        }
+    }
+    #[allow(unreachable_code)]
     if let Some((reg, val)) = acpi.and_then(|a| a.reset) {
         reg.write8(val);
         for _ in 0..10_000_000u64 {
@@ -276,13 +314,14 @@ pub fn restart(acpi: Option<&Acpi>) -> ! {
         core::hint::spin_loop();
     }
     // Last resort: an empty interrupt table makes the next exception a triple fault.
+    #[cfg(target_arch = "x86_64")]
     unsafe {
         let null = x86_64::structures::DescriptorTablePointer { limit: 0, base: x86_64::VirtAddr::new(0) };
         x86_64::instructions::tables::lidt(&null);
         core::arch::asm!("int3");
     }
     loop {
-        x86_64::instructions::hlt();
+        crate::interrupts::hlt();
     }
 }
 
@@ -342,6 +381,7 @@ pub fn s3_possible(acpi: Option<&Acpi>) -> bool {
 /// Enter S3: the waking vector into the FACS, pending events cleared (the lid's and the power
 /// button's stay able to wake), then the sleep type and SLP_EN. Returns only if the computer
 /// stayed awake.
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))] // PCs only so far
 pub fn enter_s3(a: &Acpi, waking_vector: u32) -> Result<(), &'static str> {
     let (typ_a, typ_b) = a.s3.ok_or("no S3")?;
     if a.facs == 0 {
@@ -385,7 +425,7 @@ pub fn enter_s3(a: &Acpi, waking_vector: u32) -> Result<(), &'static str> {
             let keep = |v: u16| v & !(7 << 10 | 1 << 13);
             let a_val = keep(cnt.read()) | (typ_a as u16 & 7) << 10;
             let b_val = if a.pm1b_cnt != 0 { keep(cnt_b.read()) | (typ_b as u16 & 7) << 10 } else { 0 };
-            core::arch::asm!("wbinvd", options(nostack));
+            write_back_caches();
             cnt.write(a_val);
             if a.pm1b_cnt != 0 {
                 cnt_b.write(b_val);

@@ -160,6 +160,32 @@ pub fn after_sleep() {
 }
 
 /// Microseconds since start (from the time-stamp counter), for timing work.
+/// The processor's time-stamp counter (for seeds and quick timing).
+pub fn timestamp() -> u64 {
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+/// Make this core's writes (to write-combined memory) go out now.
+pub fn write_fence() {
+    unsafe { core::arch::x86_64::_mm_sfence() };
+}
+
+/// Write the cache line at `addr` back to memory (for devices that don't see the caches).
+pub fn flush_line(addr: usize) {
+    unsafe { core::arch::asm!("clflush [{0}]", in(reg) addr, options(nostack, preserves_flags)) };
+}
+
+/// Order every memory access before this against every one after.
+pub fn full_fence() {
+    unsafe { core::arch::asm!("mfence", options(nostack, preserves_flags)) };
+}
+
+/// Order memory a device reads or writes by DMA against this core's other accesses (and
+/// against register writes such as a doorbell).
+pub fn dma_fence() {
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+}
+
 pub fn now_us() -> u64 {
     tsc() / tsc_per_us()
 }

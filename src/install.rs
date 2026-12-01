@@ -75,7 +75,7 @@ pub fn blocker(storage: &Storage, usb: &Usb, i: usize) -> Option<&'static str> {
 }
 
 fn random_guid(salt: u64) -> [u8; 16] {
-    let mut x = unsafe { core::arch::x86_64::_rdtsc() } ^ salt.rotate_left(17) ^ (crate::rtc::fat_timestamp() as u64) << 32;
+    let mut x = crate::cpu::timestamp() ^ salt.rotate_left(17) ^ (crate::rtc::fat_timestamp() as u64) << 32;
     let mut g = [0u8; 16];
     for b in g.iter_mut() {
         // xorshift

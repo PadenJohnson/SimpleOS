@@ -1,7 +1,64 @@
-//! CMOS real-time clock (wall-clock time).
+//! The wall clock: a PC's CMOS real-time clock. 64-bit ARM computers have no CMOS clock (the
+//! Raspberry Pi 4 has no clock at all): there the time is the date the UEFI firmware gave at
+//! start-up (through Limine), carried forward by the processor's counter, and setting it only
+//! lasts until the computer is turned off.
 
-use x86_64::instructions::port::Port;
+#[cfg(target_arch = "x86_64")]
+use crate::port::Port;
 
+/// 64-bit ARM: the clock in seconds since 1970 at the moment the counter read 0, local time.
+#[cfg(target_arch = "aarch64")]
+static ARM_BASE: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
+
+/// 64-bit ARM: start the clock from the firmware's date (seconds since 1970).
+#[cfg(target_arch = "aarch64")]
+pub fn start(unix_seconds: u64) {
+    ARM_BASE.store(unix_seconds as i64 - (crate::cpu::now_us() / 1_000_000) as i64, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// 64-bit ARM: the clock now, seconds since 1970.
+#[cfg(target_arch = "aarch64")]
+fn arm_now() -> i64 {
+    ARM_BASE.load(core::sync::atomic::Ordering::Relaxed) + (crate::cpu::now_us() / 1_000_000) as i64
+}
+
+/// Days since 1970 -> (year, month, day).
+#[cfg(target_arch = "aarch64")]
+fn civil(days: i64) -> (u16, u8, u8) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    (y.clamp(1970, 9999) as u16, m, d)
+}
+
+#[cfg(target_arch = "aarch64")]
+fn set_seconds(y: u16, mo: u8, d: u8, h: u8, mi: u8, sec: u8) {
+    let days = crate::calendar::day_number(y, mo, d) - crate::calendar::day_number(1970, 1, 1);
+    let t = days * 86_400 + h as i64 * 3600 + mi as i64 * 60 + sec as i64;
+    ARM_BASE.store(t - (crate::cpu::now_us() / 1_000_000) as i64, core::sync::atomic::Ordering::Relaxed);
+    kprintln!("rtc: set to {:04}-{:02}-{:02} {:02}:{:02}", y, mo, d, h, mi);
+}
+
+/// Current (hour, minute, second), 24-hour clock.
+#[cfg(target_arch = "aarch64")]
+pub fn time() -> (u8, u8, u8) {
+    let s = arm_now().rem_euclid(86_400);
+    ((s / 3600) as u8, (s / 60 % 60) as u8, (s % 60) as u8)
+}
+
+/// Current (year, month, day).
+#[cfg(target_arch = "aarch64")]
+pub fn date() -> (u16, u8, u8) {
+    civil(arm_now().div_euclid(86_400))
+}
+
+#[cfg(target_arch = "x86_64")]
 fn read(reg: u8) -> u8 {
     unsafe {
         Port::<u8>::new(0x70).write(reg);
@@ -9,10 +66,12 @@ fn read(reg: u8) -> u8 {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 fn bcd(v: u8) -> u8 {
     (v & 0x0F) + (v >> 4) * 10
 }
 
+#[cfg(target_arch = "x86_64")]
 fn write(reg: u8, v: u8) {
     unsafe {
         Port::<u8>::new(0x70).write(reg);
@@ -52,6 +111,7 @@ pub fn shift_hours(delta: i32) {
     set_seconds(ny, nm, nd, hour as u8, mi, s);
 }
 
+#[cfg(target_arch = "x86_64")]
 fn set_seconds(y: u16, mo: u8, d: u8, h: u8, mi: u8, sec: u8) {
     let b = read(0x0B);
     let binary = b & 0x04 != 0;
@@ -75,6 +135,7 @@ fn set_seconds(y: u16, mo: u8, d: u8, h: u8, mi: u8, sec: u8) {
 }
 
 /// Current (hour, minute, second), 24-hour clock.
+#[cfg(target_arch = "x86_64")]
 pub fn time() -> (u8, u8, u8) {
     // Wait for any in-progress update to finish so we don't read a torn value.
     for _ in 0..10_000 {
@@ -102,6 +163,7 @@ pub fn time() -> (u8, u8, u8) {
 }
 
 /// Current (year, month, day).
+#[cfg(target_arch = "x86_64")]
 pub fn date() -> (u16, u8, u8) {
     for _ in 0..10_000 {
         if read(0x0A) & 0x80 == 0 {

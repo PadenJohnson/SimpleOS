@@ -237,7 +237,7 @@ impl MusicApp {
             volume: 80,
             dragging: 0,
             last_click: None,
-            rng: unsafe { core::arch::x86_64::_rdtsc() } | 1,
+            rng: crate::cpu::timestamp() | 1,
             shown_sec: u64::MAX,
             scanned: false,
             tag_next: 0,

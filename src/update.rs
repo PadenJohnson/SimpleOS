@@ -57,6 +57,13 @@ pub fn kernel_build(data: &[u8]) -> Option<Build> {
     Some(Build { id: String::from(id), time: time.parse().ok()? })
 }
 
+/// Whether a kernel file runs on this kind of processor (its ELF header's machine: a PC's
+/// 64-bit x86 or a Raspberry Pi's 64-bit ARM), so a PC stick never updates a Pi or the other way.
+fn for_this_processor(data: &[u8]) -> bool {
+    const MACHINE: u16 = if cfg!(target_arch = "aarch64") { 0xB7 } else { 0x3E };
+    data.len() > 20 && data[..4] == *b"\x7fELF" && u16::from_le_bytes([data[18], data[19]]) == MACHINE
+}
+
 /// Look for Solon kernels on the plugged-in USB drives (not phones).
 pub fn find(usb: &mut Usb) -> Vec<(Candidate, Vec<u8>)> {
     let mut out = Vec::new();
@@ -67,6 +74,10 @@ pub fn find(usb: &mut Usb) -> Vec<(Candidate, Vec<u8>)> {
         let Ok(files) = usb.list(s.drive, s.vol, &boot) else { continue };
         let Some(k) = files.into_iter().find(|e| !e.is_dir && e.name.eq_ignore_ascii_case("kernel") && e.size < 64 * 1024 * 1024) else { continue };
         let Ok(data) = usb.read_file(s.drive, s.vol, &k) else { continue };
+        if !for_this_processor(&data) {
+            kprintln!("update: the Solon on \"{}\" is for another kind of computer (PC or Raspberry Pi); left alone", s.label);
+            continue;
+        }
         if let Some(build) = kernel_build(&data) {
             kprintln!("update: Solon {} on \"{}\"", build.label(), s.label);
             out.push((Candidate { label: s.label, build }, data));

@@ -1,10 +1,12 @@
 //! PS/2 keyboard + mouse. Interrupt handlers push events into a queue;
 //! the main loop pops them and does the drawing.
+// A PC thing: on 64-bit ARM computers only the pointer position bookkeeping is used.
+#![cfg_attr(target_arch = "aarch64", allow(dead_code))]
 
 use core::sync::atomic::{AtomicI32, AtomicU8, Ordering::*};
 use spin::Mutex;
-use x86_64::instructions::interrupts::without_interrupts;
-use x86_64::instructions::port::Port;
+use crate::interrupts::without_interrupts;
+use crate::port::Port;
 
 const DATA: u16 = 0x60;
 const CMD: u16 = 0x64; // status register when read, command register when written
@@ -215,7 +217,7 @@ unsafe fn controller_cmd(c: u8) {
 /// (the keyboard's acknowledgements are dropped, not taken for keys). Deep sleep shows how far
 /// waking got with them, where nothing else can be seen.
 pub fn set_leds(mask: u8) {
-    x86_64::instructions::interrupts::without_interrupts(|| unsafe {
+    crate::interrupts::without_interrupts(|| unsafe {
         for b in [0xED, mask & 7] {
             write_data(b);
             if wait_read() {

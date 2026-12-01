@@ -5022,7 +5022,7 @@ impl Desktop {
         crate::hda::choose(self.settings.sound_out);
         // With interrupts off, as at start: the interrupt handler would take the mouse's
         // answers to the set-up commands.
-        x86_64::instructions::interrupts::without_interrupts(crate::ps2::init);
+        crate::interrupts::without_interrupts(crate::ps2::init);
         self.drive_ids = self.usb.drives.iter().map(|d| d.id).chain(self.usb.phones.iter().map(|p| p.id)).collect();
         self.import.drives_changed(&self.usb);
         self.files.drives_changed(&mut self.storage, &mut self.usb);

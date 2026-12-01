@@ -401,7 +401,7 @@ impl Screen {
                 fit_rows(c, dh, xmap, r0, r1, |row, line| out.write(dy + row, dx + ox0, line));
                 // Write-combined memory: send this core's last writes on now, not whenever it
                 // next writes.
-                unsafe { core::arch::x86_64::_mm_sfence() };
+                crate::cpu::write_fence();
             }
         });
         self.written.set(self.written.get() + ((ox1 - ox0) * rows) as u64);

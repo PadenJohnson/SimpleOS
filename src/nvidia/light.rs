@@ -873,7 +873,7 @@ impl<'a, 'b> Light<'a, 'b> {
         for (k, &v) in img.iter().enumerate() {
             unsafe { core::ptr::write_volatile(p.add(k), v) };
         }
-        unsafe { core::arch::x86_64::_mm_sfence() };
+        crate::cpu::write_fence();
         let wrong = img.iter().enumerate().filter(|&(k, &v)| unsafe { core::ptr::read_volatile(p.add(k)) } != v).count();
         let pramin = super::vram_read(self.r, self.inst + 0x2000, 20);
         kprintln!(
@@ -1911,5 +1911,5 @@ fn draw_test_picture(virt: u64, w: u32, h: u32, pitch: u32, info: &str) {
             unsafe { core::ptr::write_volatile(dst.add(x), p) };
         }
     }
-    unsafe { core::arch::x86_64::_mm_sfence() };
+    crate::cpu::write_fence();
 }

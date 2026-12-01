@@ -30,7 +30,7 @@ use acpi::sdt::fadt::Fadt;
 use acpi::{AcpiTables, Handle, Handler, PciAddress, PhysicalMapping, RawPhysicalMapping};
 use alloc::collections::BTreeMap;
 use spin::Mutex;
-use x86_64::instructions::port::Port;
+use crate::port::Port;
 
 use crate::battery::{self, Devices, Power};
 use crate::laptop::{self, Laptop};
@@ -325,18 +325,26 @@ pub mod guard {
 
     /// The callee-saved registers, stack pointer and return address of `call_saving`.
     #[repr(C)]
-    struct Jump([u64; 8]);
+    struct Jump([u64; 24]);
 
-    static mut JUMP: Jump = Jump([0; 8]);
+    static mut JUMP: Jump = Jump([0; 24]);
     /// The core running guarded code (its APIC ID), or none.
     static CORE: AtomicU32 = AtomicU32::new(u32::MAX);
 
+    #[cfg(target_arch = "x86_64")]
     fn core_id() -> u32 {
         core::arch::x86_64::__cpuid(1).ebx >> 24
+    }
+    #[cfg(target_arch = "aarch64")]
+    fn core_id() -> u32 {
+        let mpidr: u64;
+        unsafe { core::arch::asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack, preserves_flags)) };
+        (mpidr & 0xFF_FFFF) as u32
     }
 
     /// Save where to come back to, then call `f(arg)`. Returns 0 when `f` returns, 1 when a
     /// panic inside it jumped back (`jump_back`).
+    #[cfg(target_arch = "x86_64")]
     #[unsafe(naked)]
     unsafe extern "C" fn call_saving(jump: *mut Jump, f: extern "C" fn(*mut u8), arg: *mut u8) -> u64 {
         core::arch::naked_asm!(
@@ -361,6 +369,7 @@ pub mod guard {
     }
 
     /// Return from `call_saving` once more, with 1, abandoning everything called since.
+    #[cfg(target_arch = "x86_64")]
     #[unsafe(naked)]
     unsafe extern "C" fn jump_back(jump: *const Jump) -> ! {
         core::arch::naked_asm!(
@@ -373,6 +382,54 @@ pub mod guard {
             "mov rsp, [rdi + 48]",
             "mov eax, 1",
             "jmp qword ptr [rdi + 56]",
+        )
+    }
+
+    /// The same on 64-bit ARM: x19-x30, the stack pointer and d8-d15 (what a call keeps).
+    #[cfg(target_arch = "aarch64")]
+    #[unsafe(naked)]
+    unsafe extern "C" fn call_saving(jump: *mut Jump, f: extern "C" fn(*mut u8), arg: *mut u8) -> u64 {
+        core::arch::naked_asm!(
+            "stp x19, x20, [x0, #0]",
+            "stp x21, x22, [x0, #16]",
+            "stp x23, x24, [x0, #32]",
+            "stp x25, x26, [x0, #48]",
+            "stp x27, x28, [x0, #64]",
+            "stp x29, x30, [x0, #80]",
+            "mov x9, sp",
+            "str x9, [x0, #96]",
+            "stp d8, d9, [x0, #104]",
+            "stp d10, d11, [x0, #120]",
+            "stp d12, d13, [x0, #136]",
+            "stp d14, d15, [x0, #152]",
+            "stp x29, x30, [sp, #-16]!",
+            "mov x9, x1",
+            "mov x0, x2",
+            "blr x9",
+            "ldp x29, x30, [sp], #16",
+            "mov x0, #0",
+            "ret",
+        )
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[unsafe(naked)]
+    unsafe extern "C" fn jump_back(jump: *const Jump) -> ! {
+        core::arch::naked_asm!(
+            "ldp x19, x20, [x0, #0]",
+            "ldp x21, x22, [x0, #16]",
+            "ldp x23, x24, [x0, #32]",
+            "ldp x25, x26, [x0, #48]",
+            "ldp x27, x28, [x0, #64]",
+            "ldp x29, x30, [x0, #80]",
+            "ldr x9, [x0, #96]",
+            "mov sp, x9",
+            "ldp d8, d9, [x0, #104]",
+            "ldp d10, d11, [x0, #120]",
+            "ldp d12, d13, [x0, #136]",
+            "ldp d14, d15, [x0, #152]",
+            "mov x0, #1",
+            "ret",
         )
     }
 
@@ -468,6 +525,7 @@ static WAKE_GPE: AtomicU32 = AtomicU32::new(0);
 
 /// The general-purpose event the lid wakes the computer with (from `_PRW`, armed by
 /// `sleep_method("_PTS")`).
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))] // deep sleep: PCs only so far
 pub fn wake_gpe() -> Option<u32> {
     WAKE_GPE.load(SeqCst).checked_sub(1)
 }

@@ -82,7 +82,7 @@ struct Vbe {
 static VBE: Mutex<Option<Vbe>> = Mutex::new(None);
 
 fn vbe_reg(i: u16) -> u16 {
-    use x86_64::instructions::port::Port;
+    use crate::port::Port;
     unsafe {
         Port::<u16>::new(VBE_INDEX).write(i);
         Port::<u16>::new(VBE_DATA).read()
@@ -90,7 +90,7 @@ fn vbe_reg(i: u16) -> u16 {
 }
 
 fn vbe_set(i: u16, v: u16) {
-    use x86_64::instructions::port::Port;
+    use crate::port::Port;
     unsafe {
         Port::<u16>::new(VBE_INDEX).write(i);
         Port::<u16>::new(VBE_DATA).write(v);
@@ -138,8 +138,8 @@ pub fn vbe_switch(w: u32, h: u32) -> Option<(*mut u8, usize)> {
     // Unblank (the VGA attribute controller's "palette address source" bit, as Linux's bochs
     // driver does): after a reset, as after deep sleep, the picture stays dark without it.
     unsafe {
-        x86_64::instructions::port::Port::<u8>::new(0x3DA).read();
-        x86_64::instructions::port::Port::<u8>::new(0x3C0).write(0x20);
+        crate::port::Port::<u8>::new(0x3DA).read();
+        crate::port::Port::<u8>::new(0x3C0).write(0x20);
     }
     if vbe_reg(1) != w as u16 || vbe_reg(2) != h as u16 {
         return None;

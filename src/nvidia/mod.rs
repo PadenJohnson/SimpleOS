@@ -552,7 +552,7 @@ fn poll_ms(r: &Bar0, tries: u32, ms: u64, mut f: impl FnMut(&Bar0) -> bool) -> b
 /// Busy-wait about `us` microseconds, timed by the processor's time-stamp counter (calibrated
 /// once against the 100 Hz timer).
 pub fn udelay(us: u64) {
-    let tsc = || unsafe { core::arch::x86_64::_rdtsc() };
+    let tsc = || crate::cpu::timestamp();
     let end = tsc() + us * crate::cpu::tsc_per_us();
     while tsc() < end {
         core::hint::spin_loop();

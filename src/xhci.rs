@@ -6,7 +6,7 @@
 
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{fence, Ordering};
+use core::sync::atomic::Ordering;
 
 use crate::interrupts::{HZ, TICKS};
 use crate::memory::{map_mmio, Dma};
@@ -138,7 +138,7 @@ impl Ring {
             write_volatile(p, t[0]);
             write_volatile(p.add(1), t[1]);
             write_volatile(p.add(2), t[2]);
-            fence(Ordering::SeqCst);
+            crate::cpu::dma_fence();
             write_volatile(p.add(3), t[3]); // control (with cycle bit) last
         }
     }
@@ -514,7 +514,7 @@ impl Xhci {
             if ctrl & 1 != self.evt.cycle {
                 break;
             }
-            fence(Ordering::SeqCst);
+            crate::cpu::dma_fence();
             let (lo, hi, status) = unsafe { (read_volatile(p), read_volatile(p.add(1)), read_volatile(p.add(2))) };
             let ty = (ctrl >> 10) & 0x3F;
             let code = (status >> 24) as u8;
@@ -551,7 +551,7 @@ impl Xhci {
     }
 
     fn ring_doorbell(&self, slot: u8, target: u32) {
-        fence(Ordering::SeqCst);
+        crate::cpu::dma_fence();
         w32(self.db + 4 * slot as u64, target);
     }
 
