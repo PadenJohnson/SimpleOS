@@ -127,10 +127,10 @@ walk-through, with what to do if a PC won't start from the stick, is in
 
 | Part | What works |
 |---|---|
-| Computers | 64-bit (x86-64) PCs with UEFI (Secure Boot on or off) or an older BIOS; the Raspberry Pi 4 and Pi 400 (64-bit ARM, new: [raspberry-pi.md](docs/raspberry-pi.md)) |
+| Computers | 64-bit (x86-64) PCs with UEFI (Secure Boot on or off) or an older BIOS, legacy-free ones too; the Raspberry Pi 4 and Pi 400 (64-bit ARM, new: [raspberry-pi.md](docs/raspberry-pi.md)) |
 | Processors | Every core is used; on AMD Ryzen, the live clock, temperature and power |
 | Graphics | Every Intel, AMD and NVIDIA card through the firmware's screen; on NVIDIA RTX 30 series cards, a second monitor through Solon's own driver |
-| Disks | NVMe and SATA drives, USB drives and SD card readers (FAT and exFAT) |
+| Disks | NVMe and SATA drives (also with Intel Rapid Storage: RAID and VMD modes), USB drives and SD card readers (FAT and exFAT) |
 | USB | USB 3, USB 2 and USB 1 controllers (every kind), hubs, keyboards and mice, tablets and touch screens, gamepads, Android phones, iPhones and cameras |
 | Printers | USB printers that speak IPP (AirPrint), PCL, PCL 6 or PostScript, with their ink levels; scanning photos and documents (glass or document feeder, one or both sides, to Photos or as a PDF) with driverless (eSCL) printer-scanners |
 | Sound | HD Audio: speakers, headphones and optical out, and monitor speakers on NVIDIA RTX cards; USB headsets, speakers and headphones (USB Audio Class 1 and 2) |
