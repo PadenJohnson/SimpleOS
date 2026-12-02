@@ -535,8 +535,9 @@ In sections with a sidebar, saved in Solon storage:
 - **Sound**: where sound plays, with a Test button for each, and how loud.
 - **Mouse**: the pointer's size (Normal, Large, Extra large: drawn smooth from an outline,
   not blown up), its colour (white, or black for light pages and pictures), and "Shake to
-  find it" (on unless switched off: moving the mouse quickly from side to side makes the
-  pointer four times bigger for a moment, then it shrinks back); pointer speed. Clicking:
+  find it" (on unless switched off: a quick shake from side to side, a few short strokes,
+  makes the pointer four times bigger for a moment, then it shrinks back; moving across the
+  screen and back to click things doesn't); pointer speed. Clicking:
   "Open with one click" (photos, songs, files, folders and documents open with a single
   click; in Files a round tick at each row's left picks it for Rename, Move or Delete without
   opening it), the double-click speed (Normal 0.5 s, Slow 0.8 s, Very slow 1.2 s, for every

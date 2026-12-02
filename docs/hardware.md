@@ -435,6 +435,23 @@ opening them; SET_PROTOCOL boot, then boot keyboard and mouse reports. `tools/bt
 the whole exchange against a pretend adapter and keyboard (pairing with a passkey, a key
 press, reconnecting). Not yet tried on a real adapter: QEMU no longer emulates one.
 
+**From the E6530 (2026-12-01)**: its log was 2,200 lines of the Bluetooth adapter set up and
+dropped 731 times. On this Ivy Bridge laptop the internal devices (Bluetooth, webcam,
+fingerprint reader) sit behind the chipset's rate-matching hubs on the USB 2 (EHCI)
+controllers, and EHCI's `queue` only kept interrupt transfers waiting: the adapter's bulk IN
+(incoming data) failed with "NoDevice", the setup was undone, and the next hub poll (four a
+second) started over, so the log's start (and what else happened) was pushed out. Now EHCI
+keeps a bulk IN transfer waiting the same way (its queue head on the asynchronous schedule
+gets a qTD of its own); a hub port whose device can't be set up is tried three times, then
+left alone until something is plugged in there again (one log line says so); and exactly the
+same log line coming more than 40 times in a minute is kept only every 100th time, saying
+how many were left out (`floodtest` boot option). Lines that differ, if only in a number (a
+driver's table dumps, the clicks), all stay. The same log showed **shake to find** going off 37
+times while moving between Settings' list on the left and its switches on the right on the
+touchpad: it counted turns on both axes together and any stroke of 40 pixels. Now a turn counts
+only after a stroke of at most a quarter of a second, and it takes four on one axis within 1.2
+seconds.
+
 ## Deep sleep (S3) and the Intel driver (2026-12-01)
 
 **Deep sleep** (`sleep.rs`, `power.rs`, `smp.rs`): the firmware's `\_S3_` gives the sleep types;
