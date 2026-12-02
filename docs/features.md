@@ -318,8 +318,17 @@ click.
   each note's first line and when it was changed), the note on the right in one of six
   colours, word wrap, New note, Delete (asked first, unless it's empty), Read aloud. Notes save
   themselves a moment after you stop typing ("Notes.txt" in Solon storage).
-- **Applications menu**: the everyday apps sit together (Calendar, Clock, Contacts, Notes,
-  Calculator); the menu uses six columns on small screens so everything still fits.
+- **Applications menu**: every app with its full name under its icon (long names on two
+  lines). The icons are rounded tiles with a gentle gradient, each in its own colour (no two
+  side by side alike) with its own picture: Settings is a gear, the Games and Documents folders
+  show the apps inside them. The line along the bottom says what the app the pointer (or the
+  arrow keys) is on is for ("Contacts: Names, phone numbers, addresses and birthdays").
+  **Type to find an app**: just start typing while the menu is open; it finds apps by name or
+  by what they're for or known as ("word" finds Writer, "excel" Spreadsheets, "alarm" Clock,
+  "wikipedia" the Encyclopedia), apps inside the folders too; Backspace takes letters away, Esc
+  shows everything again, Enter opens the first. The everyday apps sit together (Calendar,
+  Clock, Contacts, Notes, Calculator); the menu uses six columns on small screens so
+  everything still fits.
 - **Reminders**: each event can remind you at its time (all-day events: that morning), 15
   minutes or an hour before, or the day before. A reminder chimes and stays on screen until
   you press OK (or "In 10 minutes" to be reminded again); one that came due while the computer
