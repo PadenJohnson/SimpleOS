@@ -66,7 +66,7 @@ fi
 # Keep the stick's last log (and the diagnostics saved with it) if it's one we haven't kept.
 if [ -f "$mnt/SOLONLOG.TXT" ]; then
   mkdir -p "$logs"
-  last=$(ls -1d "$logs"/*/ 2>/dev/null | tail -1)
+  last=$(ls -1dt "$logs"/*/ 2>/dev/null | head -1) # the newest kept
   if [ -z "$last" ] || ! cmp -s "$mnt/SOLONLOG.TXT" "$last/SOLONLOG.TXT"; then
     dest="$logs/$(date +%Y-%m-%d_%H%M%S)"
     mkdir -p "$dest"
