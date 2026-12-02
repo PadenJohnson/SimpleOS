@@ -389,6 +389,14 @@ click.
   and VIA chipsets, OHCI on AMD, NVIDIA and others, also as the companions that take a USB 2
   port's slow devices). USB drives, SD card readers (FAT12/16/32 and exFAT), hubs, printers,
   phones, keyboards and mice on any port; USB sound devices on USB 3 ports.
+- **SD card slots and eMMC** (new): the card slot built into most laptops (SD host
+  controllers, "SDHCI": O2 Micro, Ricoh, Intel, Broadcom and others) works like a USB card
+  reader: put a camera's card in and it shows up in Import and Files (with an SD card
+  picture), taken out and it's gone; Files can add copies to it and Disks can erase it,
+  unless its write-protect switch is on. SD, SDHC and SDXC cards, four data lines at up to
+  50 MHz. The eMMC chip that cheap laptops, tablets and mini PCs keep their storage on is an
+  internal disk, where Solon storage can be set up. Not yet: Realtek's own PCIe card readers
+  (RTS5227, RTS522A and alike, in many laptops since about 2014), which aren't SDHCI.
 - **More input**: drawing tablets and USB touch screens (they point where you touch),
   keyboards' volume, mute and play keys (USB keyboards and laptops' own keyboards alike: the
   volume changes in steps with a notice, and play/pause, next and previous work in Music and

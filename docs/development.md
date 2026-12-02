@@ -107,6 +107,7 @@ Boot options (`--cmdline`):
 | `onecore` | Use only the first processor core |
 | `legacytimer` | The timer from the old PIT and the keyboard and mouse through the 8259 PIC, instead of the local APIC timer and the I/O APIC |
 | `testvmd` | QEMU's NVMe drives as if behind an Intel VMD controller (Rapid Storage) |
+| `selftest=card` | With `--internal sd:<image>`: add a 300 KB file to the SD card, read it back and compare (logs "selftest: card PASSED") |
 | `floodtest` | The same log line 500 times: the log keeps 40 and every 100th after |
 | `testsensors=nuvoton` (or `ite`, `fintek`) | A pretend motherboard sensor chip with made-up readings (Settings > This PC) |
 | `uncacheddma` | 64-bit ARM: use DMA buffers and the screen uncached, as on a Raspberry Pi 4 (only with `--tcg`) |

@@ -452,6 +452,33 @@ touchpad: it counted turns on both axes together and any stroke of 40 pixels. No
 only after a stroke of at most a quarter of a second, and it takes four on one axis within 1.2
 seconds.
 
+## SD card slots and eMMC (2026-12-02)
+
+`sdhci.rs` drives SD host controllers (PCI class 08:05; each slot has its own BAR, the count
+and first BAR in config register 0x40). Per slot: software reset, the capabilities (base
+clock, SDMA, high speed, voltages, embedded or removable), power at the highest voltage
+offered, a 400 kHz clock, interrupts on but not signalled (polled). The card: CMD0; CMD8
+(0x1AA: SD version 2); CMD55+ACMD41 with HCS until ready (SD), or CMD1 0x40FF8080 (MMC/eMMC);
+CMD2 (CID: the product name), CMD3 (SD: its RCA; MMC: given RCA 1), CMD9 (CSD: version 2's
+C_SIZE x 512 KiB, version 1's C_SIZE/C_SIZE_MULT/READ_BL_LEN; the controller leaves out R2's
+CRC byte, so the 120 bits are shifted up 8), CMD7, CMD16 512 for byte-addressed cards, four
+data lines (ACMD6 2, or eMMC's SWITCH of BUS_WIDTH), eMMC's EXT_CSD (CMD8) for SEC_COUNT, and
+high speed where the controller has it (SD CMD6 0x80FFFFF1 checking function group 1, or eMMC
+HS_TIMING) at 50/52 MHz, else 25/26. Blocks: CMD17/18 and CMD24/25 by SDMA with auto CMD12,
+through a 512 KiB bounce buffer below 4 GiB aligned to SDMA's 512 KiB boundary. The write
+protect switch (present state bit 19) makes the card read only.
+
+eMMC (an MMC card, or anything in an embedded slot) becomes an internal disk (`disk.rs`, kind
+"eMMC"); removable slots go to `usb.rs` (as CD drives do), which looks at the card-inserted
+bit twice a second and adds the card to the drives (`Media::Card`), with writes for Files and
+Disks through the same path as other USB drives. Checked in QEMU (`test.sh --internal
+sd:<image>`, QEMU's sdhci-pci with an sd-card): a FAT32 camera card from `tools/mkimg`
+listed in Import and read file by file (every byte matching mkimg's manifest), and
+`selftest=card` writing a 300 KB file to FAT32 and exFAT cards and reading it back (mkimg's
+fatcheck finds the FAT32 card intact afterwards). eMMC isn't emulated by this QEMU, and no real
+slot has been tried yet. Not done: Realtek's PCIe card readers (rtsx: their own registers, not
+SDHCI), SDR50/SDR104 (1.8 V signalling), eMMC's 8-bit bus and HS200.
+
 ## PS/2 touchpads and the E6530's second monitor (2026-12-02)
 
 The E6530's log showed its touchpad as a plain PS/2 mouse (no wheel), so it couldn't scroll,

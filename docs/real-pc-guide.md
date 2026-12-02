@@ -114,8 +114,8 @@ release notes will say. With Secure Boot off, none of this appears.
   dock's DVI) and is new; if it stays dark, F12 then S saves the log (lines starting
   `intel:`) to the stick.
 - **Very high-resolution screens** (4K): choose Large or Extra large text in Settings.
-- **USB keyboards and mice on USB 2-only ports** (PCs from before about 2012) don't work yet;
-  drives, phones and printers do.
+- **Built-in SD card slots** work when they're the standard kind (most laptops); Realtek's
+  own card readers (many laptops since about 2014) don't yet: use a USB card reader there.
 - **No Wi-Fi or networking**: that's by design.
 - **Sound** works with Intel High Definition Audio, the sound chip in nearly every PC since
   about 2005. Sound over HDMI to a TV isn't supported yet. If the Video Editor says
