@@ -12,8 +12,13 @@
 //!
 //! This file is only the protocol (bytes in, bytes out); `usb.rs` moves the bytes. It uses
 //! nothing but `alloc`, so `tools/bttest` runs it against a pretend adapter on the host.
-//! Not yet: Bluetooth Low Energy devices (most newer mice), sound, adapters that need
-//! firmware loaded first (Intel's since 2017, most Realtek ones).
+//!
+//! Bluetooth Low Energy keyboards and mice (most new ones) too: found by scanning while
+//! searching (those advertising the HID service, or a keyboard's or mouse's appearance),
+//! paired with legacy pairing (btle.rs), encrypted, and their HID service switched to boot
+//! reports over GATT; known ones reconnect by themselves (the adapter connects as soon as one
+//! advertises). Adapters that need firmware first (Intel's, Realtek's) get it from btfw.rs.
+//! Not yet: sound.
 
 use alloc::format;
 use alloc::string::String;
@@ -44,6 +49,16 @@ pub struct Known {
     pub key: [u8; 16],
     /// Class of device (keyboard, mouse...).
     pub class: u32,
+    /// A Low Energy device: its address type and the long-term key, EDIV and rand it gave.
+    pub le: Option<LeKey>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LeKey {
+    pub addr_type: u8,
+    pub ltk: [u8; 16],
+    pub ediv: u16,
+    pub rand: [u8; 8],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -53,6 +68,8 @@ pub struct Found {
     pub class: u32,
     pub scan_mode: u8,
     pub clock: u16,
+    /// A Low Energy device: its address type.
+    pub le: Option<u8>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -74,6 +91,8 @@ struct Conn {
     /// Reassembling an L2CAP frame split over several ACL packets.
     partial: Vec<u8>,
     booted: bool,
+    /// A Low Energy connection (its channels are the fixed ones: 4 ATT, 6 SMP).
+    le: bool,
 }
 
 /// How things stand, for Settings.
@@ -101,6 +120,14 @@ pub struct Stack {
     next_id: u8,
     /// Addresses being connected to (so a new connection knows it was asked for).
     pairing_with: Option<Addr>,
+    /// Our own address (for Low Energy pairing), random numbers, Low Energy pairing and GATT
+    /// in progress (by connection), and whether the adapter is waiting to connect to a known
+    /// Low Energy device.
+    ours: Addr,
+    rng: u64,
+    le_pair: Option<(u16, crate::btle::Pairing)>,
+    gatt: Vec<(u16, crate::btle::Gatt)>,
+    le_waiting: bool,
 }
 
 fn cmd(ogf: u16, ocf: u16, params: &[u8]) -> Vec<u8> {
@@ -150,7 +177,18 @@ impl Stack {
             let (Some(addr), Ok(class)) = (parse_addr(f[0]), u32::from_str_radix(f[1], 16)) else { continue };
             let k: Vec<u8> = (0..16).filter_map(|i| f[2].get(i * 2..i * 2 + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
             let Ok(key) = <[u8; 16]>::try_from(k.as_slice()) else { continue };
-            known.push(Known { addr, name: String::from(f[3]), key, class });
+            known.push(Known { addr, name: String::from(f[3]), key, class, le: None });
+        }
+        // Low Energy devices: LE|address|class|type|LTK|EDIV|rand|name.
+        for l in saved.unwrap_or("").lines() {
+            let f: Vec<&str> = l.splitn(8, '|').collect();
+            if f.len() < 8 || f[0] != "LE" {
+                continue;
+            }
+            let hex = |s: &str, n: usize| -> Vec<u8> { (0..n).filter_map(|i| s.get(i * 2..i * 2 + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect() };
+            let (Some(addr), Ok(class), Ok(t), Ok(ediv)) = (parse_addr(f[1]), u32::from_str_radix(f[2], 16), f[3].parse::<u8>(), u16::from_str_radix(f[5], 16)) else { continue };
+            let (Ok(ltk), Ok(rand)) = (<[u8; 16]>::try_from(hex(f[4], 16).as_slice()), <[u8; 8]>::try_from(hex(f[6], 8).as_slice())) else { continue };
+            known.push(Known { addr, name: String::from(f[7]), key: [0; 16], class, le: Some(LeKey { addr_type: t, ltk, ediv, rand }) });
         }
         let mut s = Stack {
             status: Status::default(),
@@ -161,6 +199,11 @@ impl Stack {
             next_cid: 0x40,
             next_id: 1,
             pairing_with: None,
+            ours: [0; 6],
+            rng: 0x9E37_79B9_7F4A_7C15,
+            le_pair: None,
+            gatt: Vec::new(),
+            le_waiting: false,
         };
         s.refresh_known();
         s
@@ -173,7 +216,44 @@ impl Stack {
     }
 
     fn save_text(&self) -> String {
-        self.known.iter().map(|k| format!("{}|{:06X}|{}|{}\n", addr_text(&k.addr), k.class, k.key.iter().map(|b| format!("{:02X}", b)).collect::<String>(), k.name)).collect()
+        let hex = |b: &[u8]| b.iter().map(|b| format!("{:02X}", b)).collect::<String>();
+        self.known
+            .iter()
+            .map(|k| match &k.le {
+                None => format!("{}|{:06X}|{}|{}\n", addr_text(&k.addr), k.class, hex(&k.key), k.name),
+                Some(l) => format!("LE|{}|{:06X}|{}|{}|{:04X}|{}|{}\n", addr_text(&k.addr), k.class, l.addr_type, hex(&l.ltk), l.ediv, hex(&l.rand), k.name),
+            })
+            .collect()
+    }
+
+    /// Random numbers for pairing (seeded from the processor's clock by usb.rs).
+    pub fn seed(&mut self, s: u64) {
+        self.rng ^= s | 1;
+    }
+
+    fn random(&mut self) -> u64 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        self.rng
+    }
+
+    /// Have the adapter connect to a known Low Energy device as soon as one advertises (its
+    /// filter list holds them all).
+    fn le_autoconnect(&mut self) -> Vec<Action> {
+        let les: Vec<(u8, Addr)> = self.known.iter().filter_map(|k| k.le.map(|l| (l.addr_type, k.addr))).filter(|(_, a)| !self.conns.iter().any(|c| c.addr == *a)).collect();
+        if les.is_empty() || self.le_waiting || !self.status.ready || self.status.searching {
+            return Vec::new();
+        }
+        let mut out = vec![Action::Command(cmd(8, 0x10, &[]))];
+        for (t, a) in &les {
+            let mut p = vec![*t];
+            p.extend_from_slice(a);
+            out.push(Action::Command(cmd(8, 0x11, &p)));
+        }
+        out.push(Action::Command(cmd(8, 0x0D, &le_connect_params(1, 0, &[0; 6]))));
+        self.le_waiting = true;
+        out
     }
 
     fn refresh_known(&mut self) {
@@ -194,6 +274,7 @@ impl Stack {
             cmd(3, 0x24, &[0x0C, 0x01, 0x00]),                     // Class: computer, laptop
             cmd(3, 0x13, &name),                                   // Local Name
             cmd(3, 0x1A, &[2]),                                    // Scan Enable: page scan (known devices may connect)
+            cmd(8, 0x01, &[0x1F, 0x02, 0, 0, 0, 0, 0, 0]),         // LE events: connections, advertisements, keys, enhanced connections
         ];
         self.init.reverse();
         self.next_init()
@@ -209,6 +290,7 @@ impl Stack {
                 self.waiting = None;
                 if !self.status.ready {
                     self.status.ready = true;
+                    return self.le_autoconnect();
                 }
                 Vec::new()
             }
@@ -223,7 +305,16 @@ impl Stack {
         self.status.searching = true;
         self.status.found.clear();
         self.status.message = None;
-        vec![Action::Command(cmd(1, 0x01, &[0x33, 0x8B, 0x9E, 8, 0]))]
+        let mut out = Vec::new();
+        if self.le_waiting {
+            out.push(Action::Command(cmd(8, 0x0E, &[]))); // stop waiting for known ones meanwhile
+            self.le_waiting = false;
+        }
+        out.push(Action::Command(cmd(1, 0x01, &[0x33, 0x8B, 0x9E, 8, 0])));
+        // Low Energy too: active scanning, every advertisement.
+        out.push(Action::Command(cmd(8, 0x0B, &[1, 0x60, 0, 0x30, 0, 0, 0])));
+        out.push(Action::Command(cmd(8, 0x0C, &[1, 1])));
+        out
     }
 
     /// Pair with a device found by `search`.
@@ -232,11 +323,20 @@ impl Stack {
         let mut out = Vec::new();
         if self.status.searching {
             out.push(Action::Command(cmd(1, 0x02, &[]))); // Inquiry Cancel
+            out.push(Action::Command(cmd(8, 0x0C, &[0, 0]))); // LE scanning off
             self.status.searching = false;
         }
         self.pairing_with = Some(addr);
         self.status.pairing = Some((addr, None));
         self.status.message = Some(format!("Connecting to {}...", f.name));
+        if let Some(t) = f.le {
+            if self.le_waiting {
+                out.push(Action::Command(cmd(8, 0x0E, &[])));
+                self.le_waiting = false;
+            }
+            out.push(Action::Command(cmd(8, 0x0D, &le_connect_params(0, t, &addr))));
+            return out;
+        }
         let mut p = addr.to_vec();
         p.extend_from_slice(&0xCC18u16.to_le_bytes()); // DM1..DH5
         p.push(f.scan_mode);
@@ -254,9 +354,16 @@ impl Stack {
             let h = c.handle.to_le_bytes();
             out.push(Action::Command(cmd(1, 0x06, &[h[0], h[1], 0x13])));
         }
+        let was_le = self.known.iter().any(|k| k.addr == addr && k.le.is_some());
         self.known.retain(|k| k.addr != addr);
         self.refresh_known();
         out.push(Action::Save(self.save_text()));
+        if was_le && self.le_waiting {
+            // The filter list again, without it.
+            out.push(Action::Command(cmd(8, 0x0E, &[])));
+            self.le_waiting = false;
+            out.extend(self.le_autoconnect());
+        }
         out
     }
 
@@ -271,7 +378,7 @@ impl Stack {
                     f.name = n;
                 }
             }
-            None => self.status.found.push(Found { addr, name: name.unwrap_or_else(|| addr_text(&addr)), class, scan_mode, clock }),
+            None => self.status.found.push(Found { addr, name: name.unwrap_or_else(|| addr_text(&addr)), class, scan_mode, clock, le: None }),
         }
     }
 
@@ -296,6 +403,20 @@ impl Stack {
                         10 => "CSR",
                         _ => "",
                     });
+                }
+                if op == 0x1009 && status == 0 && p.len() >= 10 {
+                    self.ours.copy_from_slice(&p[4..10]);
+                }
+                // LE Create Connection refused: not waiting any more.
+                if op == 0x200D && status != 0 {
+                    self.le_waiting = false;
+                    if let Some(a) = self.pairing_with {
+                        if self.status.found.iter().any(|f| f.addr == a && f.le.is_some()) {
+                            self.pairing_with = None;
+                            self.status.pairing = None;
+                            self.status.message = Some(format!("Couldn't connect ({:#x})", status));
+                        }
+                    }
                 }
                 if op == 0x0401 && status != 0 {
                     self.status.searching = false;
@@ -352,9 +473,13 @@ impl Stack {
                     }
                 }
             }
-            // Inquiry Complete.
+            // Inquiry Complete: the Low Energy scan stops with it.
             0x01 => {
                 self.status.searching = false;
+                out.push(Action::Command(cmd(8, 0x0C, &[0, 0])));
+                if self.pairing_with.is_none() {
+                    out.extend(self.le_autoconnect());
+                }
                 if self.status.found.is_empty() {
                     self.status.message = Some(String::from("Nothing found: put the keyboard or mouse in pairing mode and search again"));
                 }
@@ -392,7 +517,7 @@ impl Stack {
                 }
                 let handle = le16(p, 1) & 0xFFF;
                 self.conns.retain(|c| c.addr != addr);
-                self.conns.push(Conn { handle, addr, chans: Vec::new(), partial: Vec::new(), booted: false });
+                self.conns.push(Conn { handle, addr, chans: Vec::new(), partial: Vec::new(), booted: false, le: false });
                 // We asked for it: pair (or use the key we have). A device that connected to
                 // us does that itself.
                 if self.pairing_with == Some(addr) {
@@ -434,7 +559,7 @@ impl Stack {
                 let name = self.name_of(&addr);
                 let class = self.status.found.iter().find(|f| f.addr == addr).map(|f| f.class).or(self.known.iter().find(|k| k.addr == addr).map(|k| k.class)).unwrap_or(0);
                 self.known.retain(|k| k.addr != addr);
-                self.known.push(Known { addr, name, key, class });
+                self.known.push(Known { addr, name, key, class, le: None });
                 self.refresh_known();
                 out.push(Action::Save(self.save_text()));
             }
@@ -452,10 +577,23 @@ impl Stack {
                 let h = handle.to_le_bytes();
                 out.push(Action::Command(cmd(1, 0x13, &[h[0], h[1], 1])));
             }
+            // Low Energy events.
+            0x3E if !p.is_empty() => out.extend(self.on_le_event(p)),
             // Encryption Change: on; we asked for the connection, so we open the channels.
             0x08 if p.len() >= 4 => {
                 let handle = le16(p, 1) & 0xFFF;
                 let Some(c) = self.conns.iter().find(|c| c.handle == handle) else { return out };
+                if c.le {
+                    let (addr, pairing) = (c.addr, self.le_pair.as_ref().is_some_and(|lp| lp.0 == handle));
+                    if p[0] != 0 || p[3] == 0 {
+                        self.status.message = Some(format!("{} couldn't be connected securely ({:#x}): remove it and pair it again", self.name_of(&addr), p[0]));
+                        let h = handle.to_le_bytes();
+                        out.push(Action::Command(cmd(1, 0x06, &[h[0], h[1], 0x05])));
+                    } else if !pairing {
+                        out.extend(self.gatt_start(handle)); // a known device: its keys worked
+                    }
+                    return out;
+                }
                 if p[0] == 0 && p[3] != 0 && self.pairing_with == Some(c.addr) {
                     out.extend(self.open_channel(handle, 0x11));
                 }
@@ -463,6 +601,19 @@ impl Stack {
             // Disconnection Complete.
             0x05 if p.len() >= 3 => {
                 let handle = le16(p, 1) & 0xFFF;
+                let le = self.conns.iter().any(|c| c.handle == handle && c.le);
+                self.gatt.retain(|g| g.0 != handle);
+                if self.le_pair.as_ref().is_some_and(|lp| lp.0 == handle) {
+                    self.le_pair = None;
+                }
+                if le {
+                    self.conns.retain(|c| c.handle != handle);
+                    self.pairing_with = None;
+                    self.status.pairing = None;
+                    self.refresh_known();
+                    out.extend(self.le_autoconnect());
+                    return out;
+                }
                 if let Some(c) = self.conns.iter().find(|c| c.handle == handle) {
                     if self.pairing_with == Some(c.addr) {
                         self.pairing_with = None;
@@ -526,9 +677,17 @@ impl Stack {
         if c.partial.len() < 4 || c.partial.len() < 4 + le16(&c.partial, 0) as usize {
             return Vec::new();
         }
+        let le = c.le;
         let frame = core::mem::take(&mut c.partial);
         let cid = le16(&frame, 2);
         let payload = &frame[4..4 + le16(&frame, 0) as usize];
+        if le {
+            return match cid {
+                4 => self.on_att(handle, payload),
+                6 => self.on_smp(handle, payload),
+                _ => Vec::new(),
+            };
+        }
         if cid == 1 {
             return self.on_signal(handle, payload);
         }
@@ -672,6 +831,211 @@ impl Stack {
             }
             _ => Vec::new(),
         }
+    }
+}
+
+/// LE Create Connection's parameters: from the filter list (`filter` 1) or this device; 30 to
+/// 50 ms between connection events, 5 seconds before giving up a silent one.
+fn le_connect_params(filter: u8, addr_type: u8, addr: &Addr) -> Vec<u8> {
+    let mut p = vec![0x60, 0, 0x30, 0, filter, addr_type];
+    p.extend_from_slice(addr);
+    p.extend_from_slice(&[0, 0x18, 0, 0x28, 0, 0, 0, 0xF4, 0x01, 0, 0, 0, 0]);
+    p
+}
+
+/// An L2CAP frame on a Low Energy connection's fixed channel `cid` (no flushing: PB 00).
+fn le_acl(handle: u16, cid: u16, d: &[u8]) -> Action {
+    let mut v = handle.to_le_bytes().to_vec();
+    v.extend_from_slice(&((d.len() + 4) as u16).to_le_bytes());
+    v.extend_from_slice(&(d.len() as u16).to_le_bytes());
+    v.extend_from_slice(&cid.to_le_bytes());
+    v.extend_from_slice(d);
+    Action::Acl(v)
+}
+
+impl Stack {
+    /// An LE meta event: advertisements while searching, connections made.
+    fn on_le_event(&mut self, p: &[u8]) -> Vec<Action> {
+        let mut out = Vec::new();
+        match p[0] {
+            0x02 if p.len() >= 2 && self.status.searching => {
+                let mut q = 2;
+                for _ in 0..p[1] {
+                    if q + 9 > p.len() {
+                        break;
+                    }
+                    let (t, addr): (u8, Addr) = (p[q + 1], p[q + 2..q + 8].try_into().unwrap());
+                    let len = p[q + 8] as usize;
+                    let data = &p[(q + 9).min(p.len())..(q + 9 + len).min(p.len())];
+                    let (name, look, hid) = crate::btle::parse_adv(data);
+                    let input = look.is_some_and(|a| (0x03C0..=0x03CF).contains(&a));
+                    let known_here = self.status.found.iter().any(|f| f.addr == addr);
+                    if hid || input || known_here {
+                        let class = match crate::btle::kind(look.unwrap_or(0)) {
+                            "Keyboard" => 0x0540,
+                            "Mouse" => 0x0580,
+                            _ => 0x0500,
+                        };
+                        match self.status.found.iter_mut().find(|f| f.addr == addr) {
+                            Some(f) => {
+                                if let Some(n) = name {
+                                    f.name = n;
+                                }
+                            }
+                            None => self.status.found.push(Found { addr, name: name.unwrap_or_else(|| addr_text(&addr)), class, scan_mode: 0, clock: 0, le: Some(t) }),
+                        }
+                    }
+                    q += 9 + len + 1;
+                }
+            }
+            // LE Connection Complete (and the enhanced one, same start).
+            0x01 | 0x0A if p.len() >= 12 => {
+                self.le_waiting = false;
+                let addr: Addr = p[6..12].try_into().unwrap();
+                let (status, handle, t) = (p[1], le16(p, 2) & 0xFFF, p[5]);
+                if status != 0 {
+                    if self.pairing_with == Some(addr) {
+                        self.pairing_with = None;
+                        self.status.pairing = None;
+                        self.status.message = Some(format!("Couldn't connect to {} ({:#x})", self.name_of(&addr), status));
+                    }
+                    return out;
+                }
+                self.conns.retain(|c| c.addr != addr);
+                self.conns.push(Conn { handle, addr, chans: Vec::new(), partial: Vec::new(), booted: false, le: true });
+                let key = self.known.iter().find(|k| k.addr == addr).and_then(|k| k.le);
+                match key {
+                    Some(k) if self.pairing_with != Some(addr) => {
+                        // A known device: encrypt with its long-term key.
+                        let mut q = handle.to_le_bytes().to_vec();
+                        q.extend_from_slice(&k.rand);
+                        q.extend_from_slice(&k.ediv.to_le_bytes());
+                        q.extend_from_slice(&k.ltk);
+                        out.push(Action::Command(cmd(8, 0x19, &q)));
+                    }
+                    _ if self.pairing_with == Some(addr) => {
+                        let ours = self.ours;
+                        let mut seed = self.random();
+                        let mut rnd = move || {
+                            seed ^= seed << 13;
+                            seed ^= seed >> 7;
+                            seed ^= seed << 17;
+                            seed
+                        };
+                        let (pairing, req) = crate::btle::Pairing::new(ours, t, addr, &mut rnd);
+                        self.le_pair = Some((handle, pairing));
+                        out.push(le_acl(handle, 6, &req));
+                    }
+                    // Not asked for: let it go.
+                    _ => {
+                        let h = handle.to_le_bytes();
+                        out.push(Action::Command(cmd(1, 0x06, &[h[0], h[1], 0x13])));
+                    }
+                }
+                self.refresh_known();
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// Pairing messages from a Low Energy device.
+    fn on_smp(&mut self, handle: u16, d: &[u8]) -> Vec<Action> {
+        use crate::btle::SmpOut;
+        let mut out = Vec::new();
+        let Some(addr) = self.conns.iter().find(|c| c.handle == handle).map(|c| c.addr) else { return out };
+        // A device asking to be paired (Security Request) that we didn't ask for: ignored.
+        let Some((h, mut pairing)) = self.le_pair.take() else { return out };
+        if h != handle {
+            self.le_pair = Some((h, pairing));
+            return out;
+        }
+        let mut seed = self.random();
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let results = pairing.on_smp(d, &mut rnd);
+        self.le_pair = Some((h, pairing));
+        for r in results {
+            match r {
+                SmpOut::Send(pdu) => out.push(le_acl(handle, 6, &pdu)),
+                SmpOut::Passkey(n) => {
+                    self.status.pairing = Some((addr, Some(n)));
+                    self.status.message = Some(format!("On {}, type {:06} and press Enter", self.name_of(&addr), n));
+                }
+                SmpOut::Encrypt(stk) => {
+                    let mut q = handle.to_le_bytes().to_vec();
+                    q.extend_from_slice(&[0; 10]);
+                    q.extend_from_slice(&stk);
+                    out.push(Action::Command(cmd(8, 0x19, &q)));
+                }
+                SmpOut::Keys(ltk, ediv, rand) => {
+                    let name = self.name_of(&addr);
+                    let found = self.status.found.iter().find(|f| f.addr == addr).cloned();
+                    let (class, t) = found.map_or((0x0500, 0), |f| (f.class, f.le.unwrap_or(0)));
+                    self.known.retain(|k| k.addr != addr);
+                    self.known.push(Known { addr, name, key: [0; 16], class, le: Some(LeKey { addr_type: t, ltk, ediv, rand }) });
+                    self.le_pair = None;
+                    out.push(Action::Save(self.save_text()));
+                    out.extend(self.gatt_start(handle));
+                }
+                SmpOut::Failed(reason) => {
+                    self.le_pair = None;
+                    self.pairing_with = None;
+                    self.status.pairing = None;
+                    self.status.message = Some(format!("Pairing with {} didn't work ({:#x})", self.name_of(&addr), reason));
+                    let hb = handle.to_le_bytes();
+                    out.push(Action::Command(cmd(1, 0x06, &[hb[0], hb[1], 0x05])));
+                }
+            }
+        }
+        out
+    }
+
+    /// Set up a Low Energy device's HID service (boot reports).
+    fn gatt_start(&mut self, handle: u16) -> Vec<Action> {
+        let (g, first) = crate::btle::Gatt::new();
+        self.gatt.retain(|x| x.0 != handle);
+        self.gatt.push((handle, g));
+        vec![le_acl(handle, 4, &first)]
+    }
+
+    /// Attribute protocol messages from a Low Energy device: its reports.
+    fn on_att(&mut self, handle: u16, d: &[u8]) -> Vec<Action> {
+        use crate::btle::GattOut;
+        let mut out = Vec::new();
+        let Some(g) = self.gatt.iter_mut().find(|g| g.0 == handle) else { return out };
+        let results = g.1.on_att(d);
+        for r in results {
+            match r {
+                GattOut::Send(pdu) => out.push(le_acl(handle, 4, &pdu)),
+                GattOut::Keys(k) => out.push(Action::Keys(k)),
+                GattOut::Mouse(b, dx, dy, w) => out.push(Action::Mouse(b, dx, dy, -w)),
+                GattOut::Ready => {
+                    let addr = self.conns.iter().find(|c| c.handle == handle).map(|c| c.addr);
+                    if let Some(c) = self.conns.iter_mut().find(|c| c.handle == handle) {
+                        c.booted = true;
+                    }
+                    if let Some(a) = addr {
+                        if self.pairing_with == Some(a) {
+                            self.pairing_with = None;
+                            self.status.pairing = None;
+                            self.status.message = Some(format!("{} is ready", self.name_of(&a)));
+                        }
+                    }
+                    self.refresh_known();
+                }
+                GattOut::Failed => {
+                    self.status.message = Some(String::from("That device has no keyboard or mouse service Solon can use"));
+                    let h = handle.to_le_bytes();
+                    out.push(Action::Command(cmd(1, 0x06, &[h[0], h[1], 0x13])));
+                }
+            }
+        }
+        out
     }
 }
 

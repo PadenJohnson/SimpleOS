@@ -104,6 +104,9 @@ struct BtAdapter {
     /// An event arriving in pieces (the endpoint's packets are small).
     event: Vec<u8>,
     stack: crate::bt::Stack,
+    /// Firmware being loaded first (Intel's, Realtek's), and the file it's waiting for.
+    fw: Option<crate::btfw::Loader>,
+    want_file: Option<String>,
 }
 
 /// Where a device sits in the USB tree.
@@ -774,13 +777,24 @@ impl Usb {
                 cmd_buf: dma_buf(260),
                 event: Vec::new(),
                 stack: crate::bt::Stack::new(self.bt_saved.as_deref()),
+                fw: crate::btfw::wanted(vid, pid).then(|| crate::btfw::Loader::new(vid)),
+                want_file: None,
             };
+            a.stack.seed(crate::cpu::timestamp());
             hc.queue(slot, a.ev_dci, a.ev_buf.phys(), a.ev_mps)?;
             hc.queue(slot, a.in_dci, a.in_buf.phys(), 1024)?;
-            kprintln!("usb:   Bluetooth adapter \"{}\" {:04x}:{:04x}", product, vid, pid);
-            let acts = a.stack.start();
+            kprintln!("usb:   Bluetooth adapter \"{}\" {:04x}:{:04x}{}", product, vid, pid, if a.fw.is_some() { " (its firmware is looked at first)" } else { "" });
             let mut adapters = core::mem::take(&mut self.bt);
-            Self::bt_do(hc, &mut a, acts, &mut self.bt_save);
+            match a.fw.as_mut() {
+                Some(l) => {
+                    let fa = l.start();
+                    Self::fw_do(hc, &mut a, fa, &mut self.bt_save);
+                }
+                None => {
+                    let acts = a.stack.start();
+                    Self::bt_do(hc, &mut a, acts, &mut self.bt_save);
+                }
+            }
             adapters.push(a);
             self.bt = adapters;
         }
@@ -1181,7 +1195,9 @@ impl Usb {
                     crate::bt::Request::Forget(addr) => a.stack.forget(addr),
                 });
             }
-            // Events, a packet at a time, put back together by their length.
+            // Events, a packet at a time, put back together by their length (to the firmware
+            // loader while it's at work).
+            let mut fw_acts = Vec::new();
             while let Some(c) = hc.take_completion(a.slot, a.ev_dci) {
                 if c.code == CC_SUCCESS || c.code == CC_SHORT {
                     let got = a.ev_mps.saturating_sub(c.residual as usize);
@@ -1189,7 +1205,10 @@ impl Usb {
                     while a.event.len() >= 2 && a.event.len() >= 2 + a.event[1] as usize {
                         let n = 2 + a.event[1] as usize;
                         let e: Vec<u8> = a.event.drain(..n).collect();
-                        acts.extend(a.stack.on_event(&e));
+                        match a.fw.as_mut() {
+                            Some(l) => fw_acts.extend(l.on_event(&e)),
+                            None => acts.extend(a.stack.on_event(&e)),
+                        }
                     }
                 } else {
                     a.event.clear();
@@ -1201,15 +1220,122 @@ impl Usb {
                 if c.code == CC_SUCCESS || c.code == CC_SHORT {
                     let got = 1024usize.saturating_sub(c.residual as usize);
                     let d = a.in_buf.bytes()[..got].to_vec();
-                    acts.extend(a.stack.on_acl(&d));
+                    // Intel's bootloader sends its events on the bulk endpoint.
+                    match a.fw.as_mut() {
+                        Some(l) if l.bulk_events() => {
+                            let mut p = 0;
+                            while p + 2 <= d.len() && p + 2 + d[p + 1] as usize <= d.len() {
+                                let n = 2 + d[p + 1] as usize;
+                                fw_acts.extend(l.on_event(&d[p..p + n]));
+                                p += n;
+                            }
+                        }
+                        Some(_) => {}
+                        None => acts.extend(a.stack.on_acl(&d)),
+                    }
                 } else {
                     let _ = hc.recover_endpoint(a.slot, a.in_dci);
                 }
                 let _ = hc.queue(a.slot, a.in_dci, a.in_buf.phys(), 1024);
             }
+            if let Some(l) = a.fw.as_mut() {
+                fw_acts.extend(l.tick(10));
+            }
+            Self::fw_do(hc, a, fw_acts, bt_save);
             Self::bt_do(hc, a, acts, bt_save);
             *crate::bt::STATUS.lock() = Some(a.stack.status.clone());
         }
+        // Firmware files asked for: from the Solon stick (or another drive), "firmware" folder.
+        for k in 0..self.bt.len() {
+            let Some(name) = self.bt[k].want_file.take() else { continue };
+            let data = self.firmware_file(&name);
+            kprintln!("bt: firmware file {}: {}", name, data.as_ref().map_or(String::from("not found"), |d| format!("{} bytes", d.len())));
+            let Usb { hcs, bt, bt_save, .. } = self;
+            let a = &mut bt[k];
+            let hc = &mut hcs[a.ctrl];
+            if let Some(l) = a.fw.as_mut() {
+                let fa = l.on_file(&name, data);
+                Self::fw_do(hc, a, fa, bt_save);
+            }
+        }
+    }
+
+    /// The firmware loader's requests: commands (the bootloader's on the bulk endpoint),
+    /// files, and when it's finished, the usual start-up.
+    fn fw_do(hc: &mut Hc, a: &mut BtAdapter, acts: Vec<crate::btfw::FwAction>, save: &mut Option<String>) {
+        use crate::btfw::FwAction;
+        for act in acts {
+            match act {
+                FwAction::Command(c) => {
+                    let n = c.len().min(260);
+                    a.cmd_buf.bytes_mut()[..n].copy_from_slice(&c[..n]);
+                    if let Err(e) = hc.control(a.slot, 0x20, 0, 0, a.iface as u16, Some((&a.cmd_buf, n))) {
+                        kprintln!("bt: firmware command {:02x}{:02x} not sent: {:?}", c[1], c[0], e);
+                    }
+                }
+                FwAction::BulkCommand(c) => {
+                    let n = c.len().min(1024);
+                    a.out_buf.bytes_mut()[..n].copy_from_slice(&c[..n]);
+                    if let Err(e) = hc.bulk(a.slot, a.out_dci, a.out_buf.phys(), n, 1000) {
+                        kprintln!("bt: firmware piece not sent: {:?}", e);
+                    }
+                }
+                FwAction::NeedFile(name) => a.want_file = Some(name),
+                FwAction::Done(_) | FwAction::Failed(_) => {
+                    let log = a.fw.take().map(|l| l.log).unwrap_or_default();
+                    for l in &log {
+                        kprintln!("bt: firmware: {}", l);
+                    }
+                    // Started either way (an adapter that kept its firmware may still work);
+                    // Settings says what went wrong.
+                    let acts = a.stack.start();
+                    if let FwAction::Failed(why) = &act {
+                        a.stack.status.problem = Some(format!("Its firmware couldn't be loaded: {}", why));
+                    }
+                    Self::bt_do(hc, a, acts, save);
+                }
+            }
+        }
+    }
+
+    /// A firmware file by its linux-firmware path ("intel/ibt-17-16-1.sfi"): in the "firmware"
+    /// folder of the Solon stick (or of another drive), following links.txt there.
+    fn firmware_file(&mut self, name: &str) -> Option<Vec<u8>> {
+        let ids: Vec<u32> = {
+            let mut v: Vec<(bool, u32)> = self.drives.iter().map(|d| (!d.is_boot, d.id)).collect();
+            v.sort();
+            v.into_iter().map(|x| x.1).collect()
+        };
+        for id in ids {
+            if let Some(d) = self.file_at(id, &format!("firmware/{}", name)) {
+                return Some(d);
+            }
+            // A name that's a link to another file.
+            if let Some(links) = self.file_at(id, "firmware/links.txt") {
+                let text = String::from_utf8_lossy(&links).into_owned();
+                if let Some(target) = text.lines().find_map(|l| l.strip_prefix(name).and_then(|r| r.strip_prefix(' '))) {
+                    if let Some(d) = self.file_at(id, &format!("firmware/{}", target.trim())) {
+                        return Some(d);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// A file on a drive's first volume by its path.
+    fn file_at(&mut self, drive: u32, path: &str) -> Option<Vec<u8>> {
+        let root = self.drives.iter().find(|d| d.id == drive)?.volumes.first()?.root();
+        let mut dir = root;
+        let parts: Vec<&str> = path.split('/').collect();
+        for (i, part) in parts.iter().enumerate() {
+            let e = self.list(drive, 0, &dir).ok()?.into_iter().find(|e| e.name.eq_ignore_ascii_case(part))?;
+            if i + 1 == parts.len() {
+                return if e.is_dir { None } else { self.read_file(drive, 0, &e).ok() };
+            }
+            dir = e;
+        }
+        None
     }
 
     fn bt_do(hc: &mut Hc, a: &mut BtAdapter, acts: Vec<crate::bt::Action>, save: &mut Option<String>) {
