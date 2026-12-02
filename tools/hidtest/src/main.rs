@@ -8,6 +8,9 @@ extern crate alloc;
 #[path = "../../../src/hid.rs"]
 #[allow(dead_code)]
 mod hid;
+#[path = "../../../src/pstouch.rs"]
+#[allow(dead_code)]
+mod pstouch;
 
 use hid::{Media, Out};
 
@@ -157,6 +160,56 @@ fn main() {
     check("touchpad: pressing the pad clicks", d.report(&rep(Some((6, 300, 300)), None, 9000, true)), &[Out::Move { dx: 0, dy: 0, buttons: 1, wheel: 0 }], &mut bad);
     check("touchpad: and letting go", d.report(&rep(Some((6, 300, 300)), None, 9080, false)), &[Out::Move { dx: 0, dy: 0, buttons: 0, wheel: 0 }], &mut bad);
     check("touchpad: no tap after a press", d.report(&rep(None, None, 9500, false)), &[], &mut bad);
+
+    // Laptops' PS/2 touchpads in their own mode (src/pstouch.rs).
+    use pstouch::{alps_count, alps_position, alps_stick, Decoder, Kind};
+    let mv = |dx, dy, buttons, wheel| Out::Move { dx, dy, buttons, wheel };
+    assert_eq!(Decoder::starts(Kind::Alps, 0x8f), Some(6));
+    assert_eq!(Decoder::starts(Kind::Alps, 0x09), Some(3));
+    assert_eq!(Decoder::starts(Kind::Alps, 0x00), None);
+    assert!(!Decoder::fits(Kind::Alps, 0x8f, 2, 0x80));
+    assert!(!Decoder::fits(Kind::Synaptics, 0x80, 3, 0x80));
+    let mut a = Decoder::new(Kind::Alps);
+    check("ALPS: a finger lands", a.packet(&alps_position(1000, 700, 40, 0, false), 0), &[], &mut bad);
+    check("ALPS: and moves right", a.packet(&alps_position(1100, 700, 40, 0, false), 10), &[mv(82, 0, 0, 0)], &mut bad);
+    check("ALPS: no tap after moving", a.packet(&alps_position(0, 0, 0, 0, false), 20), &[], &mut bad);
+    a.packet(&alps_position(800, 500, 30, 0, false), 1000);
+    check("ALPS: a tap is a click", a.packet(&alps_position(0, 0, 0, 0, false), 1100), &[mv(0, 0, 1, 0), mv(0, 0, 0, 0)], &mut bad);
+    check("ALPS: two fingers land (position, then count)", a.packet(&alps_position(1000, 700, 50, 0, true), 2000), &[], &mut bad);
+    check("ALPS: ...the count packet", a.packet(&alps_count(2), 2000), &[], &mut bad);
+    a.packet(&alps_position(1000, 560, 50, 0, true), 2010);
+    check("ALPS: two fingers up scroll down", a.packet(&alps_count(2), 2010), &[mv(0, 0, 0, 1)], &mut bad);
+    a.packet(&alps_position(1000, 700, 50, 0, true), 2020);
+    check("ALPS: and down scroll up", a.packet(&alps_count(2), 2020), &[mv(0, 0, 0, -1)], &mut bad);
+    check("ALPS: no tap after scrolling", a.packet(&alps_position(0, 0, 0, 0, false), 2030), &[], &mut bad);
+    a.packet(&alps_position(700, 700, 50, 0, true), 3000);
+    a.packet(&alps_count(2), 3000);
+    check("ALPS: a two-finger tap is a right click", a.packet(&alps_position(0, 0, 0, 0, false), 3100), &[mv(0, 0, 2, 0), mv(0, 0, 0, 0)], &mut bad);
+    check("ALPS: a stray packet with no pressure is ignored", a.packet(&alps_position(900, 600, 0, 0, false), 4000), &[], &mut bad);
+    check("ALPS: the left button", a.packet(&alps_position(0, 0, 0, 1, false), 4010), &[mv(0, 0, 1, 0)], &mut bad);
+    check("ALPS: let go", a.packet(&alps_position(0, 0, 0, 0, false), 4020), &[mv(0, 0, 0, 0)], &mut bad);
+    check("ALPS: the pointing stick (right and up, an eighth)", a.packet(&alps_stick(40, 16, 0), 4030), &[mv(5, -2, 0, 0)], &mut bad);
+    check("ALPS: the stick's right button", a.packet(&alps_stick(0, 0, 2), 4040), &[mv(0, 0, 2, 0)], &mut bad);
+    check("ALPS: a plain mouse packet passed through", a.packet(&[0x28, 10, 0xfb], 4050), &[mv(10, 5, 0, 0)], &mut bad);
+
+    // Synaptics absolute packets: x, y (up), z, w (0 two fingers, 4+ one), buttons.
+    let syn = |x: i32, y: i32, z: u8, w: u8, b: u8| -> [u8; 6] {
+        [
+            0x80 | ((w >> 2) & 3) << 4 | ((w >> 1) & 1) << 2 | (b & 3),
+            (((y >> 8) & 0xf) << 4) as u8 | ((x >> 8) & 0xf) as u8,
+            z,
+            0xc0 | (((x >> 12) & 1) << 4) as u8 | (((y >> 12) & 1) << 5) as u8 | (w & 1) << 2,
+            x as u8,
+            y as u8,
+        ]
+    };
+    let mut s = Decoder::new(Kind::Synaptics);
+    check("Synaptics: a finger lands", s.packet(&syn(3000, 3000, 60, 4, 0), 0), &[], &mut bad);
+    check("Synaptics: and moves left and up", s.packet(&syn(2900, 3100, 60, 4, 0), 12), &[mv(-41, -41, 0, 0)], &mut bad);
+    s.packet(&syn(1, 1, 0, 4, 0), 24);
+    s.packet(&syn(3000, 3000, 60, 0, 0), 1000);
+    check("Synaptics: two fingers up scroll down", s.packet(&syn(3000, 3300, 60, 0, 0), 1012), &[mv(0, 0, 0, 1)], &mut bad);
+    check("Synaptics: the left button", s.packet(&syn(1, 1, 0, 4, 1), 2000), &[mv(0, 0, 1, 0)], &mut bad);
 
     println!("{}", if bad == 0 { String::from("all passed") } else { format!("{bad} failed") });
     std::process::exit(if bad == 0 { 0 } else { 1 });
