@@ -542,8 +542,9 @@ click.
   and the monitors' names (EDID over the chip's I2C), shown in Settings > Display. On Sandy
   and Ivy Bridge (2011-2012: Dell Latitude E6x20 and E6x30, ThinkPad T420 and T430 and
   alike) it lights a monitor plugged into the HDMI or VGA socket, or a docking station's DVI,
-  at start or the moment it's plugged in, and the desktop extends onto it (new: not yet tried
-  on the laptop).
+  at start or the moment it's plugged in, and the desktop extends onto it, with its sound over
+  HDMI (Settings > Sound lists it). On Skylake to Comet Lake (2015-2020) an HDMI or DVI
+  monitor is lit too (no sound there yet). New: not yet tried on a real laptop.
 - **Brightness**: the brightness keys (with a notice) and Settings > Display. On Intel
   graphics Solon sets the backlight itself, as Linux's Intel driver does; elsewhere through
   the firmware's methods.

@@ -182,6 +182,27 @@ sound yet) or its VGA DAC on pipe B, following i915's `ironlake_crtc_enable`:
    Pipe B's frame counter must then move; underruns are logged.
 4. **Deep sleep**: after the panel is lit again, pipe B is lit again with the same picture.
 
+**HDMI sound** (Sandy and Ivy Bridge, new): a monitor whose EDID (now read with its first
+extension block, over GMBUS) describes sound is driven in HDMI mode (not DVI) with audio on,
+with an AVI infoframe (transcoder B's data island packets: RGB, the CEA mode number for the usual
+TV modes), and its ELD (built from the EDID as for NVIDIA's monitors) goes into the chipset's
+audio buffer for transcoder B, marked valid for its port, with the pixel clock for the audio
+timestamps (i915's ilk_audio_codec_enable). The chipset's HDMI codec (on the same HD Audio
+controller as the speakers) then plays to that port's pin (B 5, C 6, D 7), which Settings >
+Sound lists as the monitor.
+
+**Skylake to Comet Lake** (new, gen 9: DDI ports): a monitor that answers over GMBUS on a DDI
+port the board has (SFUSE_STRAP) and the firmware left dark is lit on pipe B in DVI mode (no
+sound there yet): power well 2 and the port's I/O power, a free display PLL (DPLL1-3) in HDMI
+mode with the WRPLL dividers worked out as i915's skl_ddi_hdmi_pll_dividers does (DCO 8.4, 9.0
+or 9.6 GHz, the AFE clock five times the pixel clock), the port's clock from it (DPLL_CTRL2),
+HDMI's voltage swing in its translation entry 9, transcoder B's timings, TRANS_CLK_SEL and
+TRANS_DDI_FUNC_CTL, the pipe, the port's buffer, and plane 1 of pipe B (linear X8R8G8B8, the
+picture's pages in the 8-byte GTT entries). The display FIFO (896 DDB blocks) is split: pipe A
+keeps the first half (its watermark level 0 trimmed to fit, the others off; armed by rewriting
+its surface), pipe B gets the second. DisplayPort monitors (which need link training over AUX)
+and Haswell, Broadwell and Ice Lake and later aren't done yet.
+
 If any step fails, everything lit so far is switched off again and the low-power watermarks
 are put back; the log (`intel:` lines) says which step and what the registers held. F12 then
 L tries again. Not yet tried on a real laptop (QEMU has no Intel graphics); the Latitude E6530
