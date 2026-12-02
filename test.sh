@@ -37,7 +37,9 @@
 #                       "hot:<id>=<image>" (ready to plug in later with "plug:<id>")
 #   --internal D...     internal disks, used in place: "nvme:<image>", "sata:<image>", "ide:<image>"
 #                       and CD/DVD drives with a disc in: "cd:<file.iso>" (SATA), "ide-cd:<file.iso>"
-#                       (an old IDE controller, as a laptop's SATA set to "ATA" mode looks)
+#                       (an old IDE controller, as a laptop's SATA set to "ATA" mode looks),
+#                       and an SD card in a laptop's card slot: "sd:<image>" (QEMU's SD host
+#                       controller; the image's size must be a power of two)
 #   --no-boot-photos    boot drive without sample photos
 #   --boot-stick IMG    boot like a real PC from this image as the only USB stick (writable, in place)
 #   --legacy-bios       boot with SeaBIOS instead of UEFI
@@ -251,12 +253,13 @@ fi
 i=0 pata=0 pata_n=0
 for d in "${internal[@]}"; do
   kind=${d%%:*} file=${d#*:}
-  [ $arm = 1 ] && [ "$kind" != nvme ] && die "--arm: internal disks can only be nvme: (QEMU's ARM machine has no IDE or SATA)"
+  [ $arm = 1 ] && [ "$kind" != nvme ] && [ "$kind" != sd ] && die "--arm: internal disks can only be nvme: or sd: (QEMU's ARM machine has no IDE or SATA)"
   case "$kind" in
     cd|ide-cd) args+=(-drive "if=none,id=int$i,format=raw,media=cdrom,readonly=on,file=$(q "$file")") ;;
     *) args+=(-drive "if=none,id=int$i,format=raw,file=$(q "$file")") ;;
   esac
   if [ "$kind" = nvme ]; then args+=(-device "nvme,serial=SOLONTEST$i,drive=int$i")
+  elif [ "$kind" = sd ]; then args+=(-device "sdhci-pci,id=sdhci$i" -device "sd-card,drive=int$i")
   elif [ "$kind" = ide ] || [ "$kind" = ide-cd ]; then
     [ $pata = 1 ] || args+=(-device piix3-ide,id=pata)
     dev=ide-hd; [ "$kind" = ide-cd ] && dev=ide-cd
