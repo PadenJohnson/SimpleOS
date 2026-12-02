@@ -261,6 +261,8 @@ impl Import {
                 c.round_rect(gx + 5, gy, 18, 30, 4, rgb(60, 64, 72));
                 c.fill_rect(gx + 8, gy + 4, 12, 20, rgb(150, 190, 240));
                 c.fill_rect(gx + 12, gy + 26, 4, 2, rgb(200, 204, 210));
+            } else if usb.is_card(row.drive) {
+                sd_card(c, gx + 4, gy + 1, 20, 26);
             } else {
                 c.round_rect(gx, gy, 28, 28, 7, icons::tile_color(App::Import));
                 c.round_rect(gx + 9, gy + 9, 10, 15, 2, rgb(255, 255, 255));
@@ -705,4 +707,17 @@ impl Import {
             _ => Some(Action::None),
         }
     }
+}
+
+/// An SD card: a dark blue card with its corner cut off and its gold contacts.
+pub fn sd_card(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
+    let body = rgb(40, 70, 140);
+    let cut = w / 3;
+    c.round_rect(x, y + cut, w, h - cut, 3, body);
+    c.round_rect(x + cut, y, w - cut, h - cut, 3, body);
+    c.triangle([(x, y + cut), (x + cut, y), (x + cut, y + cut + 1)], body);
+    for k in 0..4 {
+        c.fill_rect(x + cut + 1 + k * (w - cut - 3) / 4, y + 2, ((w - cut - 3) / 4 - 1).max(1), h / 4, rgb(230, 190, 80));
+    }
+    c.fill_rect(x + 3, y + h / 2, w - 6, h / 3, rgb(235, 238, 245));
 }

@@ -111,6 +111,7 @@ mod printers;
 mod printlang;
 mod printui;
 mod ps2;
+mod sdhci;
 mod pstouch;
 mod rtc;
 mod screen;
@@ -710,6 +711,14 @@ extern "C" fn kernel_main() -> ! {
     // Boot option "testscanner": a pretend scanner in Printers.
     if cmdline.split_whitespace().any(|w| w == "testscanner") {
         desktop.set_test_scanner();
+    }
+    // Boot option "selftest=card": write a file to the SD card in the slot and read it back.
+    if cmdline.split_whitespace().any(|w| w == "selftest=card") {
+        let r = desktop.usb_mut().self_test_card();
+        kprintln!("selftest: card {}", if r.is_ok() { "PASSED" } else { "FAILED" });
+        if let Err(e) = r {
+            kprintln!("selftest: {}", e);
+        }
     }
     // Boot option "selftest=originals": check edited-photo originals survive rename/move/bin.
     if cmdline.split_whitespace().any(|w| w == "selftest=originals") {

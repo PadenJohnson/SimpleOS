@@ -2532,6 +2532,11 @@ impl Desktop {
 
     /// Test hook (boot option "selftest=originals"): replace a library photo, then rename,
     /// move, recycle and restore it, checking its original stays linked; then revert.
+    /// The USB side (drives, SD cards), for the boot options' self tests.
+    pub fn usb_mut(&mut self) -> &mut Usb {
+        &mut self.usb
+    }
+
     pub fn self_test_kids(&mut self) {
         let r = self.storage.self_test_kids(&mut self.usb);
         kprintln!("selftest: kids {}", if r.is_ok() { "PASSED" } else { "FAILED" });

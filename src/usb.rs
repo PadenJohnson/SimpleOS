@@ -37,6 +37,8 @@ pub struct Drive {
 pub enum Media {
     Usb { ctrl: usize, slot: u8, ms: MassStorage },
     Disc(usize),
+    /// An SD card in a slot built into the computer (an index into `Usb::cards`).
+    Card(usize),
 }
 
 impl Drive {
@@ -154,6 +156,8 @@ pub struct Usb {
     next_hub_poll: u64,
     /// CD/DVD drives inside the PC; the disc in one shows up in `drives` while it's in.
     pub optical: Vec<crate::optical::Optical>,
+    /// SD card slots built into the computer; the card in one shows up in `drives`.
+    pub cards: Vec<crate::sdhci::Slot>,
     boot_disk: Option<[u8; 16]>,
 }
 
@@ -161,14 +165,58 @@ pub struct Usb {
 enum Disk<'a> {
     Usb { hc: &'a mut Hc, ms: &'a mut MassStorage },
     Disc(&'a mut crate::optical::Optical),
+    Card(&'a mut crate::sdhci::Slot),
 }
 
 impl<'a> Disk<'a> {
-    fn of(hcs: &'a mut [Hc], optical: &'a mut [crate::optical::Optical], media: &'a mut Media) -> Disk<'a> {
+    fn of(hcs: &'a mut [Hc], optical: &'a mut [crate::optical::Optical], cards: &'a mut [crate::sdhci::Slot], media: &'a mut Media) -> Disk<'a> {
         match media {
             Media::Usb { ctrl, ms, .. } => Disk::Usb { hc: &mut hcs[*ctrl], ms },
             Media::Disc(k) => Disk::Disc(&mut optical[*k]),
+            Media::Card(k) => Disk::Card(&mut cards[*k]),
         }
+    }
+}
+
+/// Another drive as a *writable* block device (Files' "Copy to", Disks' erase): a USB drive
+/// (never the boot stick: the callers check) or an SD card.
+enum Writable<'a> {
+    Usb(BootDisk<'a>),
+    Card(&'a mut crate::sdhci::Slot),
+}
+
+impl BlockDev for Writable<'_> {
+    fn block_size(&self) -> usize {
+        match self {
+            Writable::Usb(d) => d.block_size(),
+            Writable::Card(c) => c.block_size(),
+        }
+    }
+    fn read_blocks(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), FsError> {
+        match self {
+            Writable::Usb(d) => d.read_blocks(lba, buf),
+            Writable::Card(c) => c.read_blocks(lba, buf),
+        }
+    }
+    fn write_blocks(&mut self, lba: u64, buf: &[u8]) -> Result<(), FsError> {
+        match self {
+            Writable::Usb(d) => d.write_blocks(lba, buf),
+            Writable::Card(c) => c.write_blocks(lba, buf),
+        }
+    }
+    fn flush(&mut self) -> Result<(), FsError> {
+        match self {
+            Writable::Usb(d) => d.flush(),
+            Writable::Card(c) => c.flush(),
+        }
+    }
+}
+
+fn writable<'a>(hcs: &'a mut [Hc], cards: &'a mut [crate::sdhci::Slot], media: &'a mut Media) -> Result<Writable<'a>, FsError> {
+    match media {
+        Media::Usb { ctrl, ms, .. } => Ok(Writable::Usb(BootDisk { hc: &mut hcs[*ctrl], ms })),
+        Media::Card(k) => Ok(Writable::Card(&mut cards[*k])),
+        Media::Disc(_) => Err(FsError::ReadOnly),
     }
 }
 
@@ -177,6 +225,7 @@ impl BlockDev for Disk<'_> {
         match self {
             Disk::Usb { ms, .. } => ms.block_size as usize,
             Disk::Disc(o) => o.block_size(),
+            Disk::Card(c) => c.block_size(),
         }
     }
     fn read_blocks(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), FsError> {
@@ -186,12 +235,13 @@ impl BlockDev for Disk<'_> {
                 FsError::Io
             }),
             Disk::Disc(o) => o.read_blocks(lba, buf),
+            Disk::Card(c) => c.read_blocks(lba, buf),
         }
     }
     fn read_audio(&mut self, lba: u64, count: usize, buf: &mut [u8]) -> Result<(), FsError> {
         match self {
             Disk::Disc(o) => o.read_audio(lba, count, buf),
-            Disk::Usb { .. } => Err(FsError::Io),
+            Disk::Usb { .. } | Disk::Card(_) => Err(FsError::Io),
         }
     }
 }
@@ -352,11 +402,13 @@ impl Usb {
             next_id: 1,
             next_hub_poll: 0,
             optical: crate::optical::take(),
+            cards: crate::sdhci::take(),
             boot_disk,
         };
         usb.poll();
         // A disc already in: read it now, not a second after the desktop appears.
         usb.poll_discs(true);
+        usb.poll_cards(true);
         // Devices behind hubs need a few rounds of hub polling to appear.
         for _ in 0..3 {
             if usb.hubs.is_empty() {
@@ -401,6 +453,7 @@ impl Usb {
         self.poll_hid();
         self.poll_bt();
         changed |= self.poll_discs(false);
+        changed |= self.poll_cards(false);
         // Sound to USB devices: keep their packets coming.
         for k in 0..self.audio.len() {
             let ci = self.audio[k].ctrl;
@@ -908,10 +961,10 @@ impl Usb {
         if let Some(p) = self.phones.iter_mut().find(|p| p.id == drive) {
             return p.list(&mut self.hcs, vol, dir);
         }
-        let Usb { hcs, drives, optical, .. } = self;
+        let Usb { hcs, drives, optical, cards, .. } = self;
         let d = drives.iter_mut().find(|d| d.id == drive).ok_or(FsError::Io)?;
         let v = d.volumes.get_mut(vol).ok_or(FsError::Io)?;
-        let mut disk = Disk::of(hcs, optical, &mut d.media);
+        let mut disk = Disk::of(hcs, optical, cards, &mut d.media);
         v.list(&mut disk, dir)
     }
 
@@ -919,10 +972,10 @@ impl Usb {
         let data = if let Some(p) = self.phones.iter_mut().find(|p| p.id == drive) {
             p.read_file(&mut self.hcs, file)?
         } else {
-            let Usb { hcs, drives, optical, .. } = self;
+            let Usb { hcs, drives, optical, cards, .. } = self;
             let d = drives.iter_mut().find(|d| d.id == drive).ok_or(FsError::Io)?;
             let v = d.volumes.get_mut(vol).ok_or(FsError::Io)?;
-            let mut disk = Disk::of(hcs, optical, &mut d.media);
+            let mut disk = Disk::of(hcs, optical, cards, &mut d.media);
             v.read_file(&mut disk, file)?
         };
         // Checksum in the log lets tests verify every byte came through intact.
@@ -966,14 +1019,13 @@ impl Usb {
     /// Add a file (`data` = Some) or folder to another USB drive ("Copy to USB"). Only ever
     /// adds: nothing existing is changed or deleted. Solon's own boot stick is refused.
     pub fn usb_create(&mut self, drive: u32, vol: usize, dir: &DirEntry, name: &str, data: Option<&[u8]>) -> Result<DirEntry, FsError> {
-        let Usb { hcs, drives, .. } = self;
+        let Usb { hcs, drives, cards, .. } = self;
         let d = drives.iter_mut().find(|d| d.id == drive).ok_or(FsError::Io)?;
         if d.is_boot {
             return Err(FsError::ReadOnly);
         }
         let v = d.volumes.get_mut(vol).ok_or(FsError::Io)?;
-        let Media::Usb { ctrl, ms, .. } = &mut d.media else { return Err(FsError::ReadOnly) };
-        let mut dev = BootDisk { hc: &mut hcs[*ctrl], ms };
+        let mut dev = writable(hcs, cards, &mut d.media)?;
         if !v.writes_ready {
             v.enable_writes(&mut dev)?;
         }
@@ -987,14 +1039,13 @@ impl Usb {
 
     /// Run `f` on a writable volume of another USB drive (never the boot stick).
     fn with_writable<R>(&mut self, drive: u32, vol: usize, f: impl FnOnce(&mut Volume, &mut dyn BlockDev) -> Result<R, FsError>) -> Result<R, FsError> {
-        let Usb { hcs, drives, .. } = self;
+        let Usb { hcs, drives, cards, .. } = self;
         let d = drives.iter_mut().find(|d| d.id == drive).ok_or(FsError::Io)?;
         if d.is_boot {
             return Err(FsError::ReadOnly);
         }
         let v = d.volumes.get_mut(vol).ok_or(FsError::Io)?;
-        let Media::Usb { ctrl, ms, .. } = &mut d.media else { return Err(FsError::ReadOnly) };
-        let mut dev = BootDisk { hc: &mut hcs[*ctrl], ms };
+        let mut dev = writable(hcs, cards, &mut d.media)?;
         if !v.writes_ready {
             v.enable_writes(&mut dev)?;
         }
@@ -1020,10 +1071,10 @@ impl Usb {
 
     /// Part of a file on a USB drive (exFAT reads just that part).
     pub fn drive_read_part(&mut self, drive: u32, vol: usize, file: &DirEntry, offset: u64, len: usize) -> Result<Vec<u8>, FsError> {
-        let Usb { hcs, drives, optical, .. } = self;
+        let Usb { hcs, drives, optical, cards, .. } = self;
         let d = drives.iter_mut().find(|d| d.id == drive).ok_or(FsError::Io)?;
         let v = d.volumes.get_mut(vol).ok_or(FsError::Io)?;
-        let mut disk = Disk::of(hcs, optical, &mut d.media);
+        let mut disk = Disk::of(hcs, optical, cards, &mut d.media);
         v.read_part(&mut disk, file, offset, len)
     }
 
@@ -1034,31 +1085,29 @@ impl Usb {
 
     /// Erase a USB drive and format it as one exFAT volume. Never the boot stick.
     pub fn format_drive(&mut self, drive: u32, label: &str) -> Result<(), FsError> {
-        let Usb { hcs, drives, .. } = self;
+        let Usb { hcs, drives, cards, .. } = self;
         let d = drives.iter_mut().find(|d| d.id == drive).ok_or(FsError::Io)?;
         if d.is_boot {
             return Err(FsError::ReadOnly);
         }
         let blocks = d.blocks;
-        let Media::Usb { ctrl, ms, .. } = &mut d.media else { return Err(FsError::ReadOnly) };
         {
-            let mut dev = BootDisk { hc: &mut hcs[*ctrl], ms };
+            let mut dev = writable(hcs, cards, &mut d.media)?;
             let (start, len) = fs::part::write_single_mbr(&mut dev, blocks, 0x07)?;
             let serial = crate::rtc::fat_timestamp() ^ blocks as u32;
             fs::exfat::format(&mut dev, start, len, label, serial)?;
+            d.volumes = fs::probe(&mut dev, blocks);
         }
-        let mut disk = Disk::Usb { hc: &mut hcs[*ctrl], ms };
-        d.volumes = fs::probe(&mut disk, blocks);
         kprintln!("usb: drive {} erased and formatted, {} volume(s)", drive, d.volumes.len());
         Ok(())
     }
 
     /// Free space on a USB drive volume.
     pub fn volume_free(&mut self, drive: u32, vol: usize) -> Option<u64> {
-        let Usb { hcs, drives, optical, .. } = self;
+        let Usb { hcs, drives, optical, cards, .. } = self;
         let d = drives.iter_mut().find(|d| d.id == drive)?;
         let v = d.volumes.get_mut(vol)?;
-        let mut disk = Disk::of(hcs, optical, &mut d.media);
+        let mut disk = Disk::of(hcs, optical, cards, &mut d.media);
         v.count_free(&mut disk).ok()
     }
 
@@ -1193,11 +1242,73 @@ impl Usb {
         changed
     }
 
+    /// Look for SD cards going in and coming out of the computer's own slots (about twice a
+    /// second). True if that changed the drives.
+    fn poll_cards(&mut self, now_too: bool) -> bool {
+        let now = TICKS.load(Relaxed);
+        let mut changed = false;
+        for k in 0..self.cards.len() {
+            if !now_too && now < self.cards[k].next_check {
+                continue;
+            }
+            self.cards[k].next_check = now + HZ / 2;
+            let present = self.cards[k].present();
+            let known = self.drives.iter().any(|d| matches!(d.media, Media::Card(j) if j == k));
+            let had = self.cards[k].has_card;
+            // Nothing new: a card that's shown, an empty slot, or a card that wouldn't start
+            // (tried again when it's put in again).
+            if (present && known) || (!present && !known && !had) || (present && !known && had && self.cards[k].card.is_none()) {
+                continue;
+            }
+            self.cards[k].has_card = present;
+            changed = true;
+            self.drives.retain(|d| !matches!(d.media, Media::Card(j) if j == k));
+            if !present {
+                kprintln!("sdhci: the card was taken out of {}", self.cards[k].name);
+                self.cards[k].forget();
+                continue;
+            }
+            if self.cards[k].card.is_none() {
+                if let Err(e) = self.cards[k].start_card() {
+                    kprintln!("sdhci: the card didn't start: {}", e);
+                    continue;
+                }
+            }
+            let Some(c) = self.cards[k].card.clone() else { continue };
+            let volumes = fs::probe(&mut self.cards[k], c.blocks);
+            let name = volumes.first().map(|v| v.label.clone()).filter(|l| !l.is_empty()).unwrap_or_else(|| String::from("SD card"));
+            kprintln!("sdhci: card \"{}\" ready, {} volume(s)", name, volumes.len());
+            let id = self.next_id;
+            self.next_id += 1;
+            self.drives.push(Drive { id, is_boot: false, name, media: Media::Card(k), block_size: 512, blocks: c.blocks, volumes });
+        }
+        changed
+    }
+
     /// Open a CD/DVD drive's tray (the disc's drive id).
     pub fn eject(&mut self, drive: u32) {
         let Some(Media::Disc(k)) = self.drives.iter().find(|d| d.id == drive).map(|d| &d.media) else { return };
         let k = *k;
         self.optical[k].eject();
+    }
+
+    /// Boot option "selftest=card": add a file to the SD card in the computer's slot, read it
+    /// back and compare.
+    pub fn self_test_card(&mut self) -> Result<(), String> {
+        let d = self.drives.iter().find(|d| matches!(d.media, Media::Card(_))).ok_or("no SD card")?;
+        let (id, root) = (d.id, d.volumes.first().ok_or("no volume on the card")?.root());
+        let data: Vec<u8> = (0..300_000u32).map(|k| (k * 7 + k / 513) as u8).collect();
+        let e = self.usb_create(id, 0, &root, "Solon card test.bin", Some(&data)).map_err(|e| format!("write: {:?}", e))?;
+        let back = self.read_file(id, 0, &e).map_err(|e| format!("read: {:?}", e))?;
+        if back != data {
+            return Err(String::from("what was read back differs"));
+        }
+        Ok(())
+    }
+
+    /// An SD card in one of the computer's own slots.
+    pub fn is_card(&self, drive: u32) -> bool {
+        self.drives.iter().any(|d| d.id == drive && matches!(d.media, Media::Card(_)))
     }
 
     pub fn is_disc(&self, drive: u32) -> bool {

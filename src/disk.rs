@@ -20,6 +20,7 @@ pub enum Driver {
     Nvme(Nvme),
     Ahci(AhciPort),
     Ide(IdeDisk),
+    Mmc(crate::sdhci::Slot),
 }
 
 pub struct InternalDisk {
@@ -41,7 +42,7 @@ impl InternalDisk {
         let r = match &mut self.driver {
             Driver::Ahci(a) => a.standby(),
             Driver::Ide(d) => d.standby(),
-            Driver::Nvme(_) => Ok(()),
+            Driver::Nvme(_) | Driver::Mmc(_) => Ok(()),
         };
         if r.is_err() {
             kprintln!("disk: {} didn't go to standby", self.name);
@@ -61,6 +62,7 @@ impl BlockDev for InternalDisk {
             Driver::Nvme(n) => n.read(lba, buf).map_err(|e| e as u32),
             Driver::Ahci(a) => a.read(lba, buf),
             Driver::Ide(d) => d.read(lba, buf),
+            Driver::Mmc(m) => m.read_blocks(lba, buf).map_err(|_| 1),
         };
         r.map_err(|e| {
             kprintln!("disk: {} read error {:#x} at block {}", self.name, e, lba);
@@ -75,6 +77,7 @@ impl BlockDev for InternalDisk {
             Driver::Nvme(n) => n.write(lba, buf).map_err(|e| e as u32),
             Driver::Ahci(a) => a.write(lba, buf),
             Driver::Ide(d) => d.write(lba, buf),
+            Driver::Mmc(m) => m.write_blocks(lba, buf).map_err(|_| 1),
         };
         r.map_err(|e| {
             kprintln!("disk: {} write error {:#x} at block {}", self.name, e, lba);
@@ -86,6 +89,7 @@ impl BlockDev for InternalDisk {
             Driver::Nvme(n) => n.flush().map_err(|e| e as u32),
             Driver::Ahci(a) => a.flush(),
             Driver::Ide(d) => d.flush(),
+            Driver::Mmc(_) => Ok(()),
         };
         r.map_err(|_| FsError::Io)
     }
@@ -95,6 +99,15 @@ impl BlockDev for InternalDisk {
 pub fn scan() -> Vec<InternalDisk> {
     let mut out = Vec::new();
     for d in pci::scan() {
+        // SD host controllers: eMMC chips are internal disks; card slots go to `usb.rs`.
+        if d.class == 0x08 && d.subclass == 0x05 {
+            for s in crate::sdhci::init(&d) {
+                let Some(c) = s.card.clone() else { continue };
+                let name = if c.name.is_empty() { String::from("eMMC storage") } else { format!("eMMC {}", c.name) };
+                out.push(InternalDisk { name, kind: "eMMC", block_size: 512, blocks: c.blocks, driver: Driver::Mmc(s) });
+            }
+            continue;
+        }
         if d.class != 0x01 {
             continue;
         }

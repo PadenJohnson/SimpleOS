@@ -303,6 +303,7 @@ impl Files {
                     c.round_rect(gx + 4, gy, 13, 21, 3, rgb(60, 64, 72));
                     c.fill_rect(gx + 6, gy + 3, 9, 13, rgb(150, 190, 240));
                 }
+                Place::Usb { drive, .. } if usb.is_card(*drive) => crate::import::sd_card(c, gx + 4, gy, 13, 18),
                 Place::Usb { drive, .. } if usb.is_disc(*drive) => {
                     // A disc: silver, with its hole.
                     c.circle(gx + 10, gy + 10, 10, rgb(150, 156, 166));
