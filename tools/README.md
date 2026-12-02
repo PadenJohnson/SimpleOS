@@ -12,6 +12,7 @@ computer. The Rust tools are separate crates, built for the computer you work on
 | `make-esp.sh`, `make-esp.ps1` | Assemble the boot folder for QEMU (`esp/`) with the kernel, test photos and (optionally) songs |
 | `make-samples.ps1` | Generate the synthetic test photos in `samples/` |
 | `secureboot.ps1` | Give Limine the ".sbat" section shim needs for Secure Boot, and test it (see `secureboot/`) |
+| `get-bt-firmware.sh` | Download the Bluetooth firmware Intel's and Realtek's adapters need (from linux-firmware, with its licences and a list of its links), once, for the USB image's "firmware" folder |
 | `get-demo-books.sh` | Download the ten public-domain e-books (EPUB, from Standard Ebooks) the USB image carries for Books, once, with their credits; `--kids`: fifteen children's classics instead (for a "Children's books" folder) |
 | `get-steamboat-willie.sh` | Download Steamboat Willie (1928) and copy it onto a Solon stick, for testing Videos |
 | `make-demo-music.sh` | Make the seven public-domain demo songs the USB image carries for Music (downloaded once from Wikimedia Commons, checked, turned into MP3, M4A, Ogg, Opus and FLAC with tags and a cover) |
@@ -23,7 +24,7 @@ computer. The Rust tools are separate crates, built for the computer you work on
 | `printtest/` | Each printer language, encoded and decoded again, checking every pixel survives |
 | `spell/` | Builds the spelling dictionary from SCOWL's word lists |
 | `hidtest/` | The USB input parser (`src/hid.rs`) against descriptors of tablets, mice, media keys, gamepads, keyboards and an Xbox 360 controller |
-| `bttest/` | The Bluetooth stack (`src/bt.rs`) against a pretend adapter and keyboard: search, pairing with a passkey, the HID channels, reconnecting |
+| `bttest/` | The Bluetooth stack (`src/bt.rs`, `btle.rs`, `btfw.rs`) against pretend adapters and devices: search, pairing with a passkey, the HID channels, reconnecting; Low Energy pairing (AES, c1 and s1 against the specification's examples), GATT and reconnecting; Intel and Realtek firmware loads |
 | `cdtest/` | The audio CD reader (`src/fs/audiocd.rs`) with a pretend disc: every sample compared, CD-Text read, WAV files for ffprobe |
 | `speechtest/` | Solon's reading-aloud voice (`src/speech`) on the host PC: text to a WAV file and its sounds (`--sounds`); `check.py` has an offline speech recogniser (Vosk) write down 40 test sentences as a measure of how understandable it is, `hear.py` does the same for one WAV (QEMU's `--sound` capture too), `spectro.py` draws a spectrogram |
 | `zimtest/` | Checks the Encyclopedia's ZIM reader and xz decoder against real Kiwix files on the host PC (`src/zim.rs`, `src/xz.rs`) |

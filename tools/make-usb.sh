@@ -41,6 +41,12 @@ demo_files() {
   else
     echo "   (demo books left out: tools/get-demo-books.sh needs curl, once)"
   fi
+  # Bluetooth adapters' firmware (Intel's and Realtek's need it first; from linux-firmware).
+  if command -v curl >/dev/null && quiet tools/get-bt-firmware.sh; then
+    cp -r "${SOLON_FIRMWARE:-$HOME/.cache/solon-firmware}" "$1/firmware"
+  else
+    echo "   (Bluetooth firmware left out: tools/get-bt-firmware.sh needs curl, once)"
+  fi
 }
 
 # tools/ would otherwise inherit the kernel's bare-metal target from .cargo/config.toml.
@@ -118,7 +124,7 @@ demo_files "$stage"
 sed 's/$/\r/' > "$stage/SOLON-README.txt" <<'EOF'
 Solon - bootable USB files
 ==========================
-Copy everything in this folder (EFI, boot, music and books) onto a USB stick formatted as FAT32,
+Copy everything in this folder (EFI, boot, music, books and firmware) onto a USB stick formatted as FAT32,
 keeping the folder structure. Then boot the PC from the stick.
 
 Secure Boot can stay on. The first time, a blue screen says "Verification failed":
