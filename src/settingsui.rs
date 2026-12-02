@@ -865,14 +865,17 @@ impl SettingsApp {
                 on.join(", ")
             }
         });
+        let monitors = monitors.or_else(crate::intel::monitors_line);
         let help = if crate::display::second().is_some() {
             String::from("Solon shows the desktop on two of them (Screens, below)")
-        } else if crate::nvidia::light::waiting().is_some() && s.screens == 2 {
+        } else if crate::display::waiting_monitor().is_some() && s.screens == 2 {
             String::from("Solon leaves the second one off: Screens, below, says to use the main screen only")
-        } else if crate::nvidia::light::waiting().is_some() {
+        } else if crate::display::waiting_monitor().is_some() {
             String::from("Solon couldn't light the second one (F12 shows why)")
         } else if n > 1 {
             String::from("Solon uses the first; using more is being worked on")
+        } else if crate::intel::drives_second() {
+            String::from("Plug a monitor into the HDMI or VGA socket (or a docking station's): Solon lights it")
         } else if monitors.is_some() {
             String::from("Plug a second monitor into a DisplayPort and restart: Solon lights it at start")
         } else {
@@ -931,8 +934,13 @@ impl SettingsApp {
     fn screens(&self, ui: &mut Ui, s: &Settings, info: &crate::display::DisplayInfo) {
         ui.card("Screens");
         let first = info.monitor.clone().unwrap_or_else(|| String::from("Screen 1"));
-        let Some((second, res2)) = crate::display::second().or_else(crate::nvidia::light::waiting) else {
-            ui.row("One screen", "With a second monitor on the graphics card (RTX 30 series), the desktop spreads onto it", ROW + 8);
+        let Some((second, res2)) = crate::display::second().or_else(crate::display::waiting_monitor) else {
+            let how = if crate::intel::drives_second() {
+                "Plug a monitor into the HDMI or VGA socket and the desktop spreads onto it"
+            } else {
+                "With a second monitor on the graphics card (RTX 30 series), the desktop spreads onto it"
+            };
+            ui.row("One screen", how, ROW + 8);
             ui.end_card();
             return;
         };

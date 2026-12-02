@@ -7,6 +7,7 @@ use core::sync::atomic::{AtomicI32, AtomicU8, Ordering::*};
 use spin::Mutex;
 use crate::interrupts::without_interrupts;
 use crate::port::Port;
+use alloc::vec::Vec;
 
 const DATA: u16 = 0x60;
 const CMD: u16 = 0x64; // status register when read, command register when written
@@ -20,6 +21,9 @@ pub enum Event {
     Mouse { x: i32, y: i32, buttons: u8, wheel: i8 },
     /// A keyboard's volume or play key (USB keyboards).
     Media(crate::hid::Media),
+    /// A laptop touchpad's packet in its own mode (`pstouch.rs`), and when it came (ms):
+    /// turned into `Mouse` events by `pop`, outside the interrupt handler.
+    Pad { bytes: [u8; 6], len: u8, ms: u32 },
 }
 
 const QLEN: usize = 256;
@@ -71,16 +75,30 @@ pub fn inject_mouse(dx: i32, dy: i32, buttons: u8, wheel: i8) {
 
 /// Called from the main loop.
 pub fn pop() -> Option<Event> {
-    without_interrupts(|| {
-        let mut q = QUEUE.lock();
-        if q.len == 0 {
-            return None;
+    loop {
+        let e = without_interrupts(|| {
+            let mut q = QUEUE.lock();
+            if q.len == 0 {
+                return None;
+            }
+            let e = q.buf[q.head];
+            q.head = (q.head + 1) % QLEN;
+            q.len -= 1;
+            Some(e)
+        })?;
+        match e {
+            // A touchpad's packet: its movement, clicks and scrolling join the queue.
+            Event::Pad { bytes, len, ms } => {
+                let outs = PAD.lock().as_mut().map(|d| d.packet(&bytes[..len as usize], ms)).unwrap_or_default();
+                for o in outs {
+                    if let crate::hid::Out::Move { dx, dy, buttons, wheel } = o {
+                        inject_mouse(dx, dy, buttons, wheel);
+                    }
+                }
+            }
+            e => return Some(e),
         }
-        let e = q.buf[q.head];
-        q.head = (q.head + 1) % QLEN;
-        q.len -= 1;
-        Some(e)
-    })
+    }
 }
 
 /// Must be called with interrupts disabled (used right before `hlt`).
@@ -104,6 +122,31 @@ static PKT_IDX: AtomicU8 = AtomicU8::new(0);
 static START_CFG: AtomicU8 = AtomicU8::new(0);
 /// 3 for a plain mouse, 4 once the scroll wheel (IntelliMouse mode) is enabled.
 static PKT_LEN: AtomicU8 = AtomicU8::new(3);
+
+/// A laptop's touchpad in its own mode (`pstouch.rs`): which kind (0: none, a plain mouse;
+/// 1 ALPS; 2 Synaptics), the packet being gathered by the interrupt handler, and the decoder
+/// the main loop turns the packets into pointer movement with.
+static PAD_KIND: AtomicU8 = AtomicU8::new(0);
+static PAD_BUF: [AtomicU8; 6] = [const { AtomicU8::new(0) }; 6];
+static PAD_IDX: AtomicU8 = AtomicU8::new(0);
+static PAD_LEN: AtomicU8 = AtomicU8::new(6);
+static PAD: Mutex<Option<crate::pstouch::Decoder>> = Mutex::new(None);
+
+fn pad_kind() -> Option<crate::pstouch::Kind> {
+    match PAD_KIND.load(Relaxed) {
+        1 => Some(crate::pstouch::Kind::Alps),
+        2 => Some(crate::pstouch::Kind::Synaptics),
+        _ => None,
+    }
+}
+
+/// The touchpad in its own mode, for the log and Settings (None: a plain mouse, or none).
+pub fn touchpad() -> Option<&'static str> {
+    match pad_kind()? {
+        crate::pstouch::Kind::Alps => Some("ALPS touchpad"),
+        crate::pstouch::Kind::Synaptics => Some("Synaptics touchpad"),
+    }
+}
 
 /// One screen, w x h: the pointer goes to its middle.
 pub fn set_bounds(w: usize, h: usize) {
@@ -251,6 +294,9 @@ unsafe fn mouse_write(b: u8) -> bool {
 /// Call before interrupts are enabled, so the ACK bytes aren't eaten by the IRQ handlers.
 pub fn init() -> bool {
     PKT_IDX.store(0, Relaxed);
+    PAD_IDX.store(0, Relaxed);
+    PAD_KIND.store(0, Relaxed);
+    *PAD.lock() = None;
     unsafe {
         // Drain anything stale in the output buffer.
         for _ in 0..16 {
@@ -282,19 +328,30 @@ pub fn init() -> bool {
 
         let mut ok = mouse_write(0xF6); // defaults
 
-        // Unlock the scroll wheel: the magic sample-rate sequence 200, 100, 80,
-        // after which a wheel mouse reports device ID 3 and sends 4-byte packets.
-        for rate in [200u8, 100, 80] {
-            ok &= mouse_write(0xF3) && mouse_write(rate);
-        }
-        if mouse_write(0xF2) && read_data() == Some(3) {
-            PKT_LEN.store(4, Relaxed);
-        }
+        // A laptop's touchpad that can be switched to its own mode (two-finger scrolling,
+        // taps) is; anything else is a mouse.
+        let pad = if ok { find_touchpad() } else { None };
+        if let Some(kind) = pad {
+            *PAD.lock() = Some(crate::pstouch::Decoder::new(kind));
+            PAD_KIND.store(kind as u8 + 1, Relaxed);
+            PKT_LEN.store(3, Relaxed);
+        } else {
+            // Back to the defaults after the touchpad questions.
+            ok &= mouse_write(0xF6);
+            // Unlock the scroll wheel: the magic sample-rate sequence 200, 100, 80,
+            // after which a wheel mouse reports device ID 3 and sends 4-byte packets.
+            for rate in [200u8, 100, 80] {
+                ok &= mouse_write(0xF3) && mouse_write(rate);
+            }
+            if mouse_write(0xF2) && read_data() == Some(3) {
+                PKT_LEN.store(4, Relaxed);
+            }
 
-        // 8 counts per millimetre and 1:1 scaling, as Linux sets (the firmware may have left
-        // other values at start, and after deep sleep the mouse is back at its defaults).
-        ok &= mouse_write(0xE8) && mouse_write(3);
-        ok &= mouse_write(0xE6);
+            // 8 counts per millimetre and 1:1 scaling, as Linux sets (the firmware may have
+            // left other values at start, and after deep sleep the mouse is back at its defaults).
+            ok &= mouse_write(0xE8) && mouse_write(3);
+            ok &= mouse_write(0xE6);
+        }
         ok &= mouse_write(0xF4); // start streaming packets
 
         // Drop any late replies so the first IRQ starts on a packet boundary.
@@ -351,6 +408,9 @@ pub fn on_key_byte(scancode: u8) {
 
 /// Called from the IRQ12 handler with one byte; every 3 bytes make a packet.
 pub fn on_mouse_byte(b: u8) {
+    if let Some(kind) = pad_kind() {
+        return on_pad_byte(kind, b);
+    }
     let i = PKT_IDX.load(Relaxed) as usize;
     // Bit 3 is always set in byte 0. Both overflow bits set is really a late
     // ACK (0xFA) or similar reply, not a packet start; skip it to stay in sync.
@@ -384,4 +444,280 @@ pub fn on_mouse_byte(b: u8) {
     // Wheel is the low 4 bits of byte 3, as a signed nibble.
     let wheel = if PKT_LEN.load(Relaxed) == 4 { ((PKT[3].load(Relaxed) << 4) as i8) >> 4 } else { 0 };
     push(Event::Mouse { x, y, buttons: flags & 0b111, wheel });
+}
+
+/// A touchpad's byte (in the interrupt handler): whole packets go into the queue as they are.
+fn on_pad_byte(kind: crate::pstouch::Kind, b: u8) {
+    use crate::pstouch::Decoder;
+    let i = PAD_IDX.load(Relaxed) as usize;
+    let begin = |b: u8| {
+        if let Some(n) = Decoder::starts(kind, b) {
+            PAD_LEN.store(n as u8, Relaxed);
+            PAD_BUF[0].store(b, Relaxed);
+            PAD_IDX.store(1, Relaxed);
+        }
+    };
+    if i == 0 {
+        return begin(b);
+    }
+    if !Decoder::fits(kind, PAD_BUF[0].load(Relaxed), i, b) {
+        // Out of step (a byte lost): this one may begin the next packet.
+        PAD_IDX.store(0, Relaxed);
+        return begin(b);
+    }
+    PAD_BUF[i].store(b, Relaxed);
+    let len = PAD_LEN.load(Relaxed) as usize;
+    if i + 1 < len {
+        PAD_IDX.store(i as u8 + 1, Relaxed);
+        return;
+    }
+    PAD_IDX.store(0, Relaxed);
+    let mut bytes = [0u8; 6];
+    for (k, v) in bytes.iter_mut().enumerate().take(len) {
+        *v = PAD_BUF[k].load(Relaxed);
+    }
+    let ms = (crate::interrupts::TICKS.load(Relaxed) * 1000 / crate::interrupts::HZ) as u32;
+    push(Event::Pad { bytes, len: len as u8, ms });
+}
+
+/// Send a command to the mouse and read the three bytes it answers with (after the ACK).
+unsafe fn mouse_query(cmd: u8) -> Option<[u8; 3]> {
+    if !mouse_write(cmd) {
+        return None;
+    }
+    let mut r = [0u8; 3];
+    for b in &mut r {
+        *b = read_data()?;
+    }
+    Some(r)
+}
+
+/// Which touchpad is on the mouse port, switched to its own mode (with interrupts off, from
+/// `init`). Each one's answers go in the log, whatever they are, so a touchpad Solon doesn't
+/// know yet can be added from a log.
+unsafe fn find_touchpad() -> Option<crate::pstouch::Kind> {
+    use crate::pstouch::Kind;
+    // Synaptics: "identify" answers 0x47 in the middle.
+    let id = synaptics_query(0);
+    if let Some(id) = id.filter(|id| id[1] == 0x47) {
+        let caps = synaptics_query(2).unwrap_or([0; 3]);
+        kprintln!(
+            "touchpad: Synaptics, version {}.{}, model {:02x}, capabilities {:02x} {:02x} {:02x}",
+            id[2] & 0x0f,
+            id[0],
+            id[2] >> 4,
+            caps[0],
+            caps[1],
+            caps[2]
+        );
+        // Absolute mode, 80 packets a second, and W (how many fingers) when it can say so.
+        let extended = caps[0] & 0x80 != 0;
+        if extended && synaptics_special(0xC1) && mouse_write(0xF3) && mouse_write(0x14) {
+            kprintln!("touchpad: Synaptics in its own mode (two fingers scroll{})", if caps[2] & 2 != 0 { "" } else { ": if it can count them" });
+            return Some(Kind::Synaptics);
+        }
+        kprintln!("touchpad: Synaptics couldn't be switched to its own mode; it works as a mouse");
+        return None;
+    }
+    // ALPS: the "E6 report" says whether it's one, the "E7" and "EC" reports which kind.
+    let e6 = alps_report(true, 0xE6);
+    let e7 = alps_report(true, 0xE7);
+    let ec = alps_report(false, 0xEC);
+    mouse_write(0xEA); // out of "command mode", which the EC report enters
+    let b = |r: Option<[u8; 3]>| r.unwrap_or([0xff; 3]);
+    let (e6, e7, ec) = (b(e6), b(e7), b(ec));
+    kprintln!(
+        "touchpad: id {:02x} {:02x} {:02x}, E6 {:02x} {:02x} {:02x}, E7 {:02x} {:02x} {:02x}, EC {:02x} {:02x} {:02x}",
+        id.map_or(0xff, |i| i[0]), id.map_or(0xff, |i| i[1]), id.map_or(0xff, |i| i[2]),
+        e6[0], e6[1], e6[2], e7[0], e7[1], e7[2], ec[0], ec[1], ec[2]
+    );
+    let alps = e6[0] & 0xf8 == 0 && e6[1] == 0 && (e6[2] == 10 || e6[2] == 100);
+    // (A plain mouse answers the E6 report the same; the E7 report tells them apart.)
+    let pinnacle = e7 == [0x73, 0x02, 0x64] && ec[0] == 0x88 && ec[1] == 0x07 && (0x90..=0x9d).contains(&ec[2]);
+    if !alps || !pinnacle {
+        if alps && e7[0] == 0x73 {
+            kprintln!("touchpad: an ALPS touchpad of a kind Solon doesn't know yet; it works as a mouse");
+        }
+        return None;
+    }
+    match alps_v3_start() {
+        Some(stick) => {
+            kprintln!("touchpad: ALPS (version 3, Pinnacle) in its own mode, two fingers scroll{}", if stick { "; the pointing stick works too" } else { "" });
+            Some(Kind::Alps)
+        }
+        None => {
+            mouse_write(0xEA);
+            kprintln!("touchpad: ALPS couldn't be switched to its own mode; it works as a mouse");
+            None
+        }
+    }
+}
+
+/// Synaptics' way of giving a number with a command: 1:1 scaling, then its four 2-bit pieces
+/// as "set resolution" commands.
+unsafe fn synaptics_special(arg: u8) -> bool {
+    mouse_write(0xE6) && (0..4).rev().all(|i| mouse_write(0xE8) && mouse_write((arg >> (2 * i)) & 3))
+}
+
+unsafe fn synaptics_query(arg: u8) -> Option<[u8; 3]> {
+    if !synaptics_special(arg) {
+        return None;
+    }
+    mouse_query(0xE9)
+}
+
+/// An ALPS "report": (set resolution 0,) a command three times, then status.
+unsafe fn alps_report(set_res: bool, cmd: u8) -> Option<[u8; 3]> {
+    if set_res && !(mouse_write(0xE8) && mouse_write(0)) {
+        return None;
+    }
+    for _ in 0..3 {
+        if !mouse_write(cmd) {
+            return None;
+        }
+    }
+    mouse_query(0xE9)
+}
+
+/// ALPS v3's "command mode": numbers are sent a nibble at a time, each as a mouse command.
+const ALPS_NIBBLES: [(u8, Option<u8>); 16] = [
+    (0xF0, None),
+    (0xF6, None),
+    (0xE7, None),
+    (0xF3, Some(0x0A)),
+    (0xF3, Some(0x14)),
+    (0xF3, Some(0x28)),
+    (0xF3, Some(0x3C)),
+    (0xF3, Some(0x50)),
+    (0xF3, Some(0x64)),
+    (0xF3, Some(0xC8)),
+    (0xF2, None),
+    (0xE9, None),
+    (0xE8, Some(0)),
+    (0xE8, Some(1)),
+    (0xE8, Some(2)),
+    (0xE8, Some(3)),
+];
+
+unsafe fn alps_nibble(n: u8) -> bool {
+    let (cmd, arg) = ALPS_NIBBLES[n as usize & 15];
+    if !mouse_write(cmd) {
+        return false;
+    }
+    match (cmd, arg) {
+        (_, Some(a)) => mouse_write(a),
+        (0xE9, _) => (0..3).all(|_| read_data().is_some()),
+        (0xF2, _) => read_data().is_some(),
+        _ => true,
+    }
+}
+
+unsafe fn alps_enter() -> bool {
+    alps_report(false, 0xEC).is_some_and(|r| r[0] == 0x88 && (r[1] == 0x07 || r[1] == 0x08))
+}
+
+/// Read a register (in command mode); a write straight after goes to the same register.
+unsafe fn alps_read(addr: u16) -> Option<u8> {
+    if !(mouse_write(0xEC) && (0..4).rev().all(|i| alps_nibble((addr >> (4 * i)) as u8 & 15))) {
+        return None;
+    }
+    let r = mouse_query(0xE9)?;
+    ((r[0] as u16) << 8 | r[1] as u16 == addr).then_some(r[2])
+}
+
+/// Write the register just read.
+unsafe fn alps_write(v: u8) -> bool {
+    alps_nibble(v >> 4) && alps_nibble(v & 15)
+}
+
+/// Set a register's bits (in command mode).
+unsafe fn alps_set(addr: u16, bits: u8) -> bool {
+    alps_read(addr).is_some_and(|v| alps_write(v | bits))
+}
+
+/// Passing commands through to the pointing stick, on or off.
+unsafe fn alps_passthrough(on: bool) -> bool {
+    let ok = alps_enter() && alps_read(0x0008).is_some_and(|v| alps_write(if on { v | 1 } else { v & !1 }));
+    mouse_write(0xEA) && ok
+}
+
+/// Switch an ALPS v3 Pinnacle touchpad to absolute mode with finger counts, as Linux does
+/// (alps_hw_init_v3), and its pointing stick, if there is one, to the packets that go with it.
+/// Some(whether there's a stick), or None if the touchpad didn't answer as it should.
+unsafe fn alps_v3_start() -> Option<bool> {
+    let stick = alps_enter() && alps_read(0x0008).is_some_and(|v| v & 0x80 != 0);
+    if !mouse_write(0xEA) {
+        return None;
+    }
+    if stick {
+        if !alps_passthrough(true) {
+            return None;
+        }
+        // To the stick: its E7 report, then a sequence without which the touchpad doesn't
+        // work at all (Linux's words) and the stick sends plain mouse packets.
+        let fine = alps_report(false, 0xE7).is_some()
+            && (0..3).all(|_| mouse_write(0xE6))
+            && alps_nibble(9)
+            && alps_nibble(4)
+            && alps_enter()
+            && alps_read(0x0008).is_some()
+            && alps_write(0x82);
+        mouse_write(0xEA);
+        if !alps_passthrough(false) || !fine {
+            kprintln!("touchpad: the ALPS pointing stick didn't take its settings");
+        }
+    }
+    let fine = alps_enter()
+        && alps_set(0x0004, 0x06) // absolute mode
+        && alps_set(0x0006, 0x01)
+        && alps_set(0x0007, 0x01)
+        && alps_read(0x0144).is_some()
+        && alps_write(0x04)
+        && alps_read(0x0159).is_some()
+        && alps_write(0x03)
+        && alps_read(0x0163).is_some()
+        && alps_write(0x03)
+        && alps_read(0x0162).is_some()
+        && alps_write(0x04);
+    mouse_write(0xEA);
+    // 100 packets a second.
+    (fine && mouse_write(0xF3) && mouse_write(0x64)).then_some(stick)
+}
+
+/// Boot option "testtouchpad" (QEMU has no PS/2 touchpad): a pretend ALPS touchpad's packets
+/// go through the same queue and decoder as a real one's. One finger moves the pointer 300
+/// pixels or so right, a tap clicks, then two fingers scroll down five notches and the pointing stick nudges it right. QEMU's mouse
+/// stays a mouse: only the queued packets are decoded.
+pub fn test_touchpad() {
+    use crate::pstouch::{alps_count, alps_position, alps_stick, Decoder, Kind};
+    let mut pad = PAD.lock();
+    if pad.is_none() {
+        *pad = Some(Decoder::new(Kind::Alps));
+    }
+    drop(pad);
+    let mut ms = (crate::interrupts::TICKS.load(Relaxed) * 1000 / crate::interrupts::HZ) as u32;
+    let mut q: Vec<[u8; 6]> = Vec::new();
+    for k in 0..8 {
+        q.push(alps_position(600 + k * 70, 700, 40, 0, false));
+    }
+    q.push(alps_position(0, 0, 0, 0, false));
+    for k in 0..6 {
+        q.push(alps_position(1000, 900 - k * 140, 50, 0, true));
+        q.push(alps_count(2));
+    }
+    q.push(alps_position(0, 0, 0, 0, false));
+    // The pointing stick: a little further right.
+    q.push(alps_stick(64, 0, 0));
+    q.push(alps_stick(64, 0, 0));
+    let n = q.len();
+    without_interrupts(|| {
+        for p in q {
+            // (Each finger-count packet comes with its position packet, at the same time.)
+            if p[0] & 0x40 == 0 {
+                ms += 12;
+            }
+            push(Event::Pad { bytes: p, len: 6, ms });
+        }
+    });
+    kprintln!("testtouchpad: {} pretend ALPS packets queued (move right, two fingers scroll down, the stick)", n);
 }

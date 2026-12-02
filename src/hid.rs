@@ -296,12 +296,12 @@ pub struct Device {
     media: Vec<u16>,
     pad: Vec<u8>,
     buttons: u8,
-    touch: Touch,
+    touch: Gestures,
 }
 
 /// A touchpad's gesture in progress.
 #[derive(Default)]
-struct Touch {
+pub struct Gestures {
     /// The fingers in the last report: (contact ID, x, y).
     fingers: Vec<(i32, i32, i32)>,
     /// Milliseconds, counted from the reports' scan times (or 8 ms a report).
@@ -318,6 +318,83 @@ struct Touch {
     rest: (i32, i32),
     /// The pad's own button (bit 0 left, 1 right).
     button: u8,
+}
+
+impl Gestures {
+    /// One report of the fingers on the pad: (contact ID, x, y) each, in the pad's own units
+    /// (`xr` across), y growing downward; whether the pad itself is pressed down (a clickpad's
+    /// click); and how many milliseconds since the last report. One finger moves the pointer,
+    /// two scroll, a quick tap clicks (two fingers: a right click). The pointer movement,
+    /// buttons and scrolling go into `out`. (I2C touchpads and the laptops' PS/2 ones, `pstouch.rs`.)
+    pub fn feed(&mut self, fingers: Vec<(i32, i32, i32)>, button: u8, dt: u32, xr: i32, out: &mut Vec<Out>) {
+        let t = self;
+        let xr = xr.max(1);
+        t.time = t.time.wrapping_add(dt);
+        let n = fingers.len();
+        // Pixels per logical unit: the pad's width is about 1100 pixels of pointer travel.
+        let scale = |d: i32| d * 1100;
+        let mut dx = 0;
+        let mut dy = 0;
+        let mut wheel = 0i32;
+        if n > 0 && t.fingers.is_empty() {
+            t.since = t.time;
+            t.most = n;
+            t.moved = 0;
+            t.clicked = false;
+            t.scroll = 0;
+            t.rest = (0, 0);
+        }
+        t.most = t.most.max(n);
+        // How the matching fingers moved since the last report.
+        let moves: Vec<(i32, i32)> = fingers.iter().filter_map(|(id, x, y)| t.fingers.iter().find(|p| p.0 == *id).map(|p| (x - p.1, y - p.2))).collect();
+        if !moves.is_empty() && n == t.fingers.len() {
+            let (mx, my) = (moves.iter().map(|m| m.0).sum::<i32>() / moves.len() as i32, moves.iter().map(|m| m.1).sum::<i32>() / moves.len() as i32);
+            t.moved += mx.abs() + my.abs();
+            match n {
+                1 => {
+                    // Quicker movements go further (simple acceleration).
+                    let fast = if mx.abs() + my.abs() > xr / 60 { 3 } else { 2 };
+                    let (ax, ay) = (scale(mx) * fast / 2 + t.rest.0, scale(my) * fast / 2 + t.rest.1);
+                    dx = ax / xr;
+                    dy = ay / xr;
+                    t.rest = (ax % xr, ay % xr);
+                }
+                2 => {
+                    // The page follows the fingers: up scrolls down. A notch every 1/15 of the pad.
+                    t.scroll += my;
+                    let notch = (xr / 15).max(1);
+                    while t.scroll <= -notch {
+                        wheel += 1;
+                        t.scroll += notch;
+                    }
+                    while t.scroll >= notch {
+                        wheel -= 1;
+                        t.scroll -= notch;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // The pad pressed down: a right click with two fingers on it.
+        let pressed = if button != 0 { if n >= 2 { 2 } else { 1 } } else { 0 };
+        if pressed != 0 {
+            t.clicked = true;
+        }
+        if dx != 0 || dy != 0 || wheel != 0 || pressed != t.button {
+            out.push(Out::Move { dx, dy, buttons: pressed, wheel: wheel.clamp(-127, 127) as i8 });
+            t.button = pressed;
+        }
+        // All fingers up: a short touch that didn't move is a tap.
+        if n == 0 && !t.fingers.is_empty() {
+            let quick = t.time.wrapping_sub(t.since) < 250;
+            if quick && t.moved < xr / 40 && !t.clicked && t.most <= 2 {
+                let b = if t.most == 2 { 2 } else { 1 };
+                out.push(Out::Move { dx: 0, dy: 0, buttons: b, wheel: 0 });
+                out.push(Out::Move { dx: 0, dy: 0, buttons: 0, wheel: 0 });
+            }
+        }
+        t.fingers = fingers;
+    }
 }
 
 /// What a descriptor makes a device, for the log.
@@ -635,71 +712,7 @@ impl Device {
             _ => 8,
         };
         t.last_scan = scan.map(|s| s.0);
-        t.time = t.time.wrapping_add(dt);
-        let n = fingers.len();
-        // Pixels per logical unit: the pad's width is about 1100 pixels of pointer travel.
-        let scale = |d: i32| d * 1100;
-        let mut dx = 0;
-        let mut dy = 0;
-        let mut wheel = 0i32;
-        if n > 0 && t.fingers.is_empty() {
-            t.since = t.time;
-            t.most = n;
-            t.moved = 0;
-            t.clicked = false;
-            t.scroll = 0;
-            t.rest = (0, 0);
-        }
-        t.most = t.most.max(n);
-        // How the matching fingers moved since the last report.
-        let moves: Vec<(i32, i32)> = fingers.iter().filter_map(|(id, x, y)| t.fingers.iter().find(|p| p.0 == *id).map(|p| (x - p.1, y - p.2))).collect();
-        if !moves.is_empty() && n == t.fingers.len() {
-            let (mx, my) = (moves.iter().map(|m| m.0).sum::<i32>() / moves.len() as i32, moves.iter().map(|m| m.1).sum::<i32>() / moves.len() as i32);
-            t.moved += mx.abs() + my.abs();
-            match n {
-                1 => {
-                    // Quicker movements go further (simple acceleration).
-                    let fast = if mx.abs() + my.abs() > xr / 60 { 3 } else { 2 };
-                    let (ax, ay) = (scale(mx) * fast / 2 + t.rest.0, scale(my) * fast / 2 + t.rest.1);
-                    dx = ax / xr;
-                    dy = ay / xr;
-                    t.rest = (ax % xr, ay % xr);
-                }
-                2 => {
-                    // The page follows the fingers: up scrolls down. A notch every 1/15 of the pad.
-                    t.scroll += my;
-                    let notch = (xr / 15).max(1);
-                    while t.scroll <= -notch {
-                        wheel += 1;
-                        t.scroll += notch;
-                    }
-                    while t.scroll >= notch {
-                        wheel -= 1;
-                        t.scroll -= notch;
-                    }
-                }
-                _ => {}
-            }
-        }
-        // The pad pressed down: a right click with two fingers on it.
-        let pressed = if button != 0 { if n >= 2 { 2 } else { 1 } } else { 0 };
-        if pressed != 0 {
-            t.clicked = true;
-        }
-        if dx != 0 || dy != 0 || wheel != 0 || pressed != t.button {
-            out.push(Out::Move { dx, dy, buttons: pressed, wheel: wheel.clamp(-127, 127) as i8 });
-            t.button = pressed;
-        }
-        // All fingers up: a short touch that didn't move is a tap.
-        if n == 0 && !t.fingers.is_empty() {
-            let quick = t.time.wrapping_sub(t.since) < 250;
-            if quick && t.moved < xr / 40 && !t.clicked && t.most <= 2 {
-                let b = if t.most == 2 { 2 } else { 1 };
-                out.push(Out::Move { dx: 0, dy: 0, buttons: b, wheel: 0 });
-                out.push(Out::Move { dx: 0, dy: 0, buttons: 0, wheel: 0 });
-            }
-        }
-        t.fingers = fingers;
+        self.touch.feed(fingers, button, dt, xr, out);
     }
 
     /// Key presses and releases for a gamepad's new set of held keys.

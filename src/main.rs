@@ -111,6 +111,7 @@ mod printers;
 mod printlang;
 mod printui;
 mod ps2;
+mod pstouch;
 mod rtc;
 mod screen;
 mod scrollbar;
@@ -431,7 +432,11 @@ extern "C" fn kernel_main() -> ! {
         kprintln!(
             "solon: ps2 mouse init {}{}",
             if mouse_ok { "ok" } else { "FAILED" },
-            if ps2::has_wheel() { " (scroll wheel)" } else { "" }
+            match ps2::touchpad() {
+                Some(_) => " (touchpad in its own mode)",
+                None if ps2::has_wheel() => " (scroll wheel)",
+                None => "",
+            }
         );
     }
     // Boot option "floodtest": the same line 500 times; the log keeps the first 40 and every
@@ -637,11 +642,11 @@ extern "C" fn kernel_main() -> ! {
     let mut second_lit_at: Option<u64> = None;
     // Tries so far (a monitor that doesn't answer gets one more, when Settings change).
     let mut light_tries = 0;
-    if !no_light && settings.screens != 2 && nvidia::light::waiting().is_some() {
+    if !no_light && settings.screens != 2 && display::waiting_monitor().is_some() {
         bootscreen::step(&screen, 88, 96, "Switching on the second monitor...");
         light_tries += 1;
-        kprintln!("solon: {}", nvidia::light::light_second());
-        second = nvidia::light::second_screen().map(|found| use_second(found, false));
+        kprintln!("solon: {}", display::light_waiting());
+        second = display::lit_monitor().map(|found| use_second(found, false));
         // Its sound may be the one chosen.
         hda::choose(settings.sound_out);
     }
@@ -710,6 +715,10 @@ extern "C" fn kernel_main() -> ! {
     if cmdline.split_whitespace().any(|w| w == "selftest=originals") {
         desktop.self_test_originals();
     }
+    // Boot option "testtouchpad": a pretend PS/2 touchpad's packets (moving, scrolling).
+    if cmdline.split_whitespace().any(|w| w == "testtouchpad") {
+        ps2::test_touchpad();
+    }
     // Boot option "screentimetest": kids mode's screen time counts seconds, not minutes.
     if cmdline.split_whitespace().any(|w| w == "screentimetest") {
         desktop.fast_minutes = true;
@@ -754,6 +763,7 @@ extern "C" fn kernel_main() -> ! {
                 }
                 Event::Key(sc) => redraw |= desktop.on_key(sc),
                 Event::Media(m) => redraw |= desktop.on_media(m),
+                Event::Pad { .. } => {} // (turned into Mouse events by pop)
             }
         }
 
@@ -811,10 +821,10 @@ extern "C" fn kernel_main() -> ! {
                 (lw, lh) = view.logical(scale);
                 desktop.set_screen(view.res);
                 // Both screens wanted, and a monitor waiting that wasn't lit at start.
-                if second.is_none() && s.screens != 2 && !no_light && light_tries < 2 && nvidia::light::waiting().is_some() {
+                if second.is_none() && s.screens != 2 && !no_light && light_tries < 2 && display::waiting_monitor().is_some() {
                     light_tries += 1;
-                    kprintln!("solon: {}", nvidia::light::light_second());
-                    second = nvidia::light::second_screen().map(|found| use_second(found, false));
+                    kprintln!("solon: {}", display::light_waiting());
+                    second = display::lit_monitor().map(|found| use_second(found, false));
                     hda::choose(s.sound_out);
                 }
                 let (old, at) = (lay, ps2::mouse_pos());
@@ -882,9 +892,14 @@ extern "C" fn kernel_main() -> ! {
         }
 
         if second.is_none() {
-            // A monitor lit from the diagnostics (or the test one): the desktop spreads onto it
-            // once its test picture has shown for 3 seconds.
-            if let Some(found) = second_test.or_else(nvidia::light::second_screen) {
+            // A monitor plugged into the Intel graphics' HDMI or VGA socket since start: lit
+            // straight away (unless Settings say to use the main screen only).
+            if intel::plugged_in(cpu::now_us()) && !no_light && desktop.settings().screens != 2 {
+                kprintln!("solon: a monitor was plugged in; {}", intel::light_second());
+            }
+            // A monitor lit from the diagnostics, or just now (or the test one): the desktop
+            // spreads onto it once its test picture has shown for 3 seconds.
+            if let Some(found) = second_test.or_else(display::lit_monitor) {
                 let lit = *second_lit_at.get_or_insert(now);
                 if now >= lit + 3 * HZ {
                     cursor.hide(&screen);
@@ -1042,7 +1057,7 @@ fn use_second(found: (u64, u32, u32, u32), test: bool) -> Screen {
     let (virt, w2, h2, pitch2) = found;
     let s2 = Screen::raw(virt as *mut u8, w2 as usize, h2 as usize, pitch2 as usize, (16, 8, 0));
     s2.clear();
-    let name = if test { String::from("Test screen") } else { nvidia::light::second_name().unwrap_or_else(|| String::from("Second monitor")) };
+    let name = if test { String::from("Test screen") } else { display::lit_name().unwrap_or_else(|| String::from("Second monitor")) };
     kprintln!("solon: second monitor \"{}\" ({}x{}): showing the desktop", name, w2, h2);
     display::set_second(name, (w2, h2));
     s2

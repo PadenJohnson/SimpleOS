@@ -183,6 +183,30 @@ pub fn second() -> Option<(String, (u32, u32))> {
     SECOND.lock().clone()
 }
 
+/// A monitor plugged in that nothing shows a picture on yet, which Solon's NVIDIA driver (RTX
+/// 30 series) or Intel driver (Sandy and Ivy Bridge) can light: its name and resolution.
+pub fn waiting_monitor() -> Option<(String, (u32, u32))> {
+    crate::nvidia::light::waiting().or_else(crate::intel::waiting)
+}
+
+/// Light the waiting monitor; what happened, for the log.
+pub fn light_waiting() -> String {
+    if crate::nvidia::light::waiting().is_some() {
+        crate::nvidia::light::light_second()
+    } else {
+        crate::intel::light_second()
+    }
+}
+
+/// The second monitor a driver lit: (CPU address, width, height, bytes a row) of its picture.
+pub fn lit_monitor() -> Option<(u64, u32, u32, u32)> {
+    crate::nvidia::light::second_screen().or_else(crate::intel::second_screen)
+}
+
+pub fn lit_name() -> Option<String> {
+    crate::nvidia::light::second_name().or_else(crate::intel::second_name)
+}
+
 pub fn init(modes: &[(u32, u32, u16)], current: (u32, u32), edid: Option<&[u8]>) {
     let mut m: Vec<(u32, u32)> = modes.iter().filter(|x| x.2 == 32 && x.0 >= 640 && x.1 >= 480).map(|x| (x.0, x.1)).collect();
     m.push(current);

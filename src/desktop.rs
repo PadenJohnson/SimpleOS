@@ -5184,9 +5184,9 @@ impl Desktop {
                     kprintln!("diagnostics: {}", msg);
                     self.toast = Some((msg, Self::now() + 10 * HZ));
                 }
-                0x26 if crate::nvidia::present() => {
-                    // L: light the second monitor with the NVIDIA driver (stage 3c).
-                    let msg = crate::nvidia::light::light_second();
+                0x26 if crate::nvidia::present() || crate::intel::waiting().is_some() => {
+                    // L: light the second monitor (the NVIDIA driver's stage 3c, or Intel's).
+                    let msg = crate::display::light_waiting();
                     kprintln!("diagnostics: {}", msg);
                     self.toast = Some((msg, Self::now() + 15 * HZ));
                 }

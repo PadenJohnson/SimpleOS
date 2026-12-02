@@ -97,6 +97,10 @@ struct Gpu {
     /// The panel: which transcoder (eDP's own, or A/B/C), pipe and port.
     panel: Option<Panel>,
     saved: Vec<(u32, u32)>,
+    /// BAR 0 (registers, then the graphics translation table in its upper half) and BAR 2
+    /// (the aperture: memory as the GPU's addresses map it), physical address and size.
+    bar0: (u64, u64),
+    aperture: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -249,6 +253,25 @@ fn gmbus_pin(g: &Gpu, o: &Output) -> Option<u32> {
     }
 }
 
+/// Wait for GMBUS to be ready for the next 4 bytes (HW_RDY); false on a NAK (nothing at that
+/// address: no monitor) or after `ms`.
+fn gmbus_ready(g: &Gpu, ms: u64) -> bool {
+    let end = crate::cpu::now_us() + ms * 1000;
+    loop {
+        let s = r(g, 0xC5108);
+        if s & (1 << 10) != 0 {
+            return false;
+        }
+        if s & (1 << 11) != 0 {
+            return true;
+        }
+        if crate::cpu::now_us() > end {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+}
+
 /// 128 bytes of EDID from address 0x50 on a GMBUS pin.
 fn gmbus_edid(g: &Gpu, pin: u32) -> Option<Vec<u8>> {
     let base = 0xC5100u32; // PCH GMBUS (all these generations)
@@ -259,15 +282,16 @@ fn gmbus_edid(g: &Gpu, pin: u32) -> Option<Vec<u8>> {
     w(g, g1, 0);
     w(g, g3, 0);
     w(g, g1, 1 << 30 | 1 << 25 | 1 << 16 | 0x50 << 1); // SW_RDY, cycle WAIT, 1 byte, write
-    if !wait_for(g, g2, 1 << 11 | 1 << 10, 1 << 11, 20) {
+    if !gmbus_ready(g, 20) {
         w(g, g1, 1 << 31);
         w(g, g1, 0);
+        w(g, g0, 0);
         return None; // no answer (no monitor here)
     }
     w(g, g1, 1 << 30 | 1 << 27 | 1 << 25 | 128 << 16 | 0x50 << 1 | 1); // SW_RDY, STOP, WAIT, 128, read
     let mut out = Vec::with_capacity(128);
     while out.len() < 128 {
-        if !wait_for(g, g2, 1 << 11 | 1 << 10, 1 << 11, 20) {
+        if !gmbus_ready(g, 20) {
             break;
         }
         let v = r(g, g3);
@@ -303,7 +327,8 @@ pub fn init(devices: &[crate::pci::Device]) {
     }
     d.enable();
     let mmio = crate::memory::map_mmio(bar, size.min(0x20_0000));
-    let mut g = Gpu { mmio, gen, device: d.device, panel: None, saved: Vec::new() };
+    let aperture = d.bar(2).filter(|a| a.0 != 0);
+    let mut g = Gpu { mmio, gen, device: d.device, panel: None, saved: Vec::new(), bar0: (bar, size), aperture };
     let mut outs = read_state(&mut g);
     for o in outs.iter_mut() {
         if let Some(pin) = gmbus_pin(&g, o) {
@@ -319,6 +344,12 @@ pub fn init(devices: &[crate::pci::Device]) {
     }
     kprintln!("intel: {}; panel {:?}; brings the panel back after deep sleep: {}", chip, g.panel, if restorable { "yes" } else { "not on this kind yet" });
     *REPORT.lock() = Some(Report { chip, outputs: outs, restorable });
+    // Monitors on outputs the firmware left dark (Sandy and Ivy Bridge: lit by `light_second`).
+    if matches!(gen, Gen::Snb | Gen::Ivb) {
+        hotplug_on(&g);
+        let found = find_monitors(&g, true);
+        *FOUND.lock() = found;
+    }
     *GPU.lock() = Some(g);
 }
 
@@ -421,6 +452,12 @@ pub fn after_sleep() -> bool {
     wait_us(60_000);
     let running = r(g, fc) != before;
     kprintln!("intel: panel {} after deep sleep ({} ms; frame counter {} -> {})", if ok && running { "back" } else { "NOT back" }, (crate::cpu::now_us() - t0) / 1000, before, r(g, fc));
+    // The second monitor, if one was lit.
+    if ok && running {
+        if let Some(lit) = LIT.lock().as_ref() {
+            relight(g, lit);
+        }
+    }
     ok && running
 }
 
@@ -656,4 +693,735 @@ pub fn summary() -> Option<String> {
 #[allow(dead_code)]
 fn device(g: &Gpu) -> u16 {
     g.device
+}
+
+// ---- a second monitor (Sandy and Ivy Bridge) ----------------------------------------------------
+//
+// The firmware lights the laptop's panel (or one monitor) on pipe A and leaves the other outputs
+// dark. A monitor plugged into the HDMI or VGA socket (or a docking station's DVI) is lit here on
+// pipe B, as i915 does it (ironlake_crtc_enable): the CPU pipe's timings come from the monitor's
+// EDID, its pixels cross to the chipset over the FDI link (trained by hand), the chipset's
+// transcoder B and one of its two PLLs make the signal, and the HDMI port (in DVI mode: no sound)
+// or the VGA DAC sends it. Its picture is Solon's own memory, put into the GPU's address space
+// through the graphics translation table. Pipe A isn't touched, but for the low-power
+// watermarks, which only work with one pipe running. Every step goes to the log; if a step
+// fails, everything lit so far is switched off again.
+
+/// A monitor on an output the firmware left dark.
+#[derive(Clone, Debug)]
+pub struct Monitor {
+    pub name: String,
+    /// HDMI (DVI too) on port 'B', 'C' or 'D', or VGA ('V').
+    pub port: char,
+    pub mode: Mode,
+}
+
+/// A monitor's picture timing (from its EDID).
+#[derive(Clone, Copy, Debug)]
+pub struct Mode {
+    pub clock_khz: u32,
+    pub hact: u32,
+    pub hss: u32,
+    pub hse: u32,
+    pub htot: u32,
+    pub vact: u32,
+    pub vss: u32,
+    pub vse: u32,
+    pub vtot: u32,
+    pub hpos: bool,
+    pub vpos: bool,
+}
+
+impl Mode {
+    pub fn hz(&self) -> u32 {
+        (self.clock_khz as u64 * 1000 / (self.htot as u64 * self.vtot as u64).max(1)) as u32
+    }
+}
+
+/// The second monitor's picture: Solon's memory, where the GPU sees it (its address in the
+/// graphics translation table) and where the processor writes it.
+struct Picture {
+    mem: crate::memory::Dma,
+    gtt_off: u32,
+    w: u32,
+    h: u32,
+    pitch: u32,
+    virt: u64,
+}
+
+/// The monitor Solon lit, and its picture (kept for good once the desktop draws on it).
+struct Lit {
+    name: String,
+    port: char,
+    monitor: Monitor,
+    pic: Picture,
+    w: u32,
+    h: u32,
+}
+
+static FOUND: Mutex<Vec<Monitor>> = Mutex::new(Vec::new());
+static LIT: Mutex<Option<Lit>> = Mutex::new(None);
+/// Lighting was tried for this monitor (its name and port): not again, unless it's plugged in
+/// again.
+static TRIED: Mutex<Option<(String, char)>> = Mutex::new(None);
+/// When the sockets were last looked at (µs), the hotplug status then, and whether a monitor
+/// plugged in since start is waiting to be lit.
+static POLL: Mutex<(u64, u32, bool)> = Mutex::new((0, 0, false));
+
+/// HDMI and DisplayPort sockets' hotplug detection on (as i915 does: the firmware may not have).
+fn hotplug_on(g: &Gpu) {
+    let v = r(g, 0xC4030);
+    w(g, 0xC4030, v | 1 << 4 | 1 << 12 | 1 << 20);
+}
+
+/// The ports' plugged-in status (CPT/PPT SDEISR: B 21, C 22, D 23, VGA 19).
+fn plugged_bits(g: &Gpu) -> u32 {
+    r(g, 0xC4000) & (1 << 19 | 1 << 21 | 1 << 22 | 1 << 23)
+}
+
+/// The best timing a monitor's EDID offers that this output can send: its detailed timings in
+/// order (the first is its preferred one), else a standard mode it lists.
+fn edid_mode(e: &[u8], max_khz: u32) -> Option<Mode> {
+    let fits = |m: &Mode| m.clock_khz <= max_khz && m.hact <= 4096 && m.vact <= 4096 && m.hact >= 640 && fdi_lanes(m.clock_khz) <= 4;
+    for k in 0..4 {
+        let d = &e[54 + k * 18..72 + k * 18];
+        let clock = (d[0] as u32 | (d[1] as u32) << 8) * 10;
+        if clock == 0 || d[17] & 0x80 != 0 {
+            continue; // a descriptor (name, ranges), or interlaced
+        }
+        let hact = d[2] as u32 | (d[4] as u32 & 0xF0) << 4;
+        let hbl = d[3] as u32 | (d[4] as u32 & 0x0F) << 8;
+        let vact = d[5] as u32 | (d[7] as u32 & 0xF0) << 4;
+        let vbl = d[6] as u32 | (d[7] as u32 & 0x0F) << 8;
+        let hso = d[8] as u32 | (d[11] as u32 & 0xC0) << 2;
+        let hsw = d[9] as u32 | (d[11] as u32 & 0x30) << 4;
+        let vso = (d[10] as u32) >> 4 | (d[11] as u32 & 0x0C) << 2;
+        let vsw = (d[10] as u32 & 0x0F) | (d[11] as u32 & 0x03) << 4;
+        let digital = d[17] & 0x18 == 0x18;
+        let m = Mode {
+            clock_khz: clock,
+            hact,
+            hss: hact + hso,
+            hse: hact + hso + hsw,
+            htot: hact + hbl,
+            vact,
+            vss: vact + vso,
+            vse: vact + vso + vsw,
+            vtot: vact + vbl,
+            hpos: digital && d[17] & 2 != 0,
+            vpos: digital && d[17] & 4 != 0,
+        };
+        if m.hse <= m.htot && m.vse <= m.vtot && fits(&m) {
+            return Some(m);
+        }
+    }
+    // The established timings: 1024 x 768 or 800 x 600 at 60 Hz (VESA), else 640 x 480.
+    let dmt = |c, ha, hs, he, ht, va, vs, ve, vt, p| Mode { clock_khz: c, hact: ha, hss: hs, hse: he, htot: ht, vact: va, vss: vs, vse: ve, vtot: vt, hpos: p, vpos: p };
+    Some(if e[36] & 0x08 != 0 {
+        dmt(65000, 1024, 1048, 1184, 1344, 768, 771, 777, 806, false)
+    } else if e[35] & 0x01 != 0 {
+        dmt(40000, 800, 840, 968, 1056, 600, 601, 605, 628, true)
+    } else {
+        dmt(25175, 640, 656, 752, 800, 480, 490, 492, 525, false)
+    })
+}
+
+/// FDI lanes a pixel clock needs (24 bits a pixel, 5% to spare, 2.7 GHz lanes), as i915 works it.
+fn fdi_lanes(clock_khz: u32) -> u32 {
+    let bps = clock_khz as u64 * 24 * 21 / 20;
+    bps.div_ceil(270_000 * 8) as u32
+}
+
+/// Monitors on the outputs the firmware left dark: HDMI ports the board has (their "detected"
+/// strap), and VGA, each asked for its EDID on its GMBUS pin.
+fn find_monitors(g: &Gpu, log: bool) -> Vec<Monitor> {
+    let mut found = Vec::new();
+    let mut have = Vec::new();
+    for (port, reg, pin) in [('B', 0xE1140u32, 5u32), ('C', 0xE1150, 4), ('D', 0xE1160, 6)] {
+        let v = r(g, reg);
+        if v & (1 << 2) == 0 || v & (1 << 31) != 0 {
+            continue; // not on this board, or lit by the firmware
+        }
+        have.push(format!("HDMI {}", port));
+        if let Some(e) = gmbus_edid(g, pin) {
+            let name = edid_name(&e).unwrap_or_else(|| format!("The monitor on HDMI {}", port));
+            match edid_mode(&e, 225_000) {
+                Some(mode) => found.push(Monitor { name, port, mode }),
+                None => kprintln!("intel: \"{}\" on HDMI {} has no mode Solon can send", name, port),
+            }
+        }
+    }
+    if r(g, 0xE1100) & (1 << 31) == 0 {
+        have.push(String::from("VGA"));
+        if let Some(e) = gmbus_edid(g, 2) {
+            let name = edid_name(&e).unwrap_or_else(|| String::from("The monitor on VGA"));
+            if let Some(mode) = edid_mode(&e, 350_000) {
+                found.push(Monitor { name, port: 'V', mode });
+            }
+        }
+    }
+    if log {
+        let dp: Vec<String> = [('B', 0xE4100u32), ('C', 0xE4200), ('D', 0xE4300)].iter().filter(|p| r(g, p.1) & (1 << 2) != 0).map(|p| format!("{}", p.0)).collect();
+        kprintln!(
+            "intel: dark outputs {}; DisplayPort straps {}; plugged-in status {:#x} (SDEISR {:#010x}, hotplug {:#010x}, FDI C {:#x})",
+            if have.is_empty() { String::from("none") } else { have.join(", ") },
+            if dp.is_empty() { String::from("none") } else { dp.join(" ") },
+            plugged_bits(g),
+            r(g, 0xC4000),
+            r(g, 0xC4030),
+            r(g, 0xF200C)
+        );
+        for m in &found {
+            kprintln!(
+                "intel: second monitor \"{}\" on {}: {}x{} at {} Hz ({} MHz)",
+                m.name,
+                if m.port == 'V' { String::from("VGA") } else { format!("HDMI {}", m.port) },
+                m.mode.hact,
+                m.mode.vact,
+                m.mode.hz(),
+                m.mode.clock_khz / 1000
+            );
+        }
+    }
+    found
+}
+
+/// A monitor plugged in that nothing shows a picture on yet: its name and resolution.
+pub fn waiting() -> Option<(String, (u32, u32))> {
+    if LIT.lock().is_some() {
+        return None;
+    }
+    FOUND.lock().first().map(|m| (m.name.clone(), (m.mode.hact, m.mode.vact)))
+}
+
+/// The second monitor's picture, once lit: (CPU address, width, height, bytes a row), pixels
+/// X8R8G8B8.
+pub fn second_screen() -> Option<(u64, u32, u32, u32)> {
+    LIT.lock().as_ref().map(|l| (l.pic.virt, l.w, l.h, l.pic.pitch))
+}
+
+pub fn second_name() -> Option<String> {
+    LIT.lock().as_ref().map(|l| l.name.clone())
+}
+
+/// Called about every second from the main loop while there's one screen: a monitor plugged
+/// in since the last look (the HDMI sockets' hotplug status changed; VGA has none, so its EDID
+/// is asked for every few seconds). True once when there's a new one to light.
+pub fn plugged_in(now_us: u64) -> bool {
+    let gl = GPU.lock();
+    let Some(g) = gl.as_ref() else { return false };
+    if !matches!(g.gen, Gen::Snb | Gen::Ivb) || LIT.lock().is_some() {
+        return false;
+    }
+    let mut p = POLL.lock();
+    if now_us < p.0 + 1_000_000 {
+        return false;
+    }
+    let first = p.0 == 0;
+    // (Not while a monitor waits: reading its EDID again takes a moment.)
+    let ask_vga = (now_us / 1_000_000) % 4 == 0 && FOUND.lock().is_empty();
+    p.0 = now_us;
+    let bits = plugged_bits(g);
+    let changed = bits != p.1;
+    p.1 = bits;
+    if first || !(changed || ask_vga) {
+        return core::mem::take(&mut p.2);
+    }
+    let found = find_monitors(g, changed);
+    let tried = TRIED.lock().clone();
+    let new = found.first().is_some_and(|m| tried.as_ref() != Some(&(m.name.clone(), m.port)));
+    if found.is_empty() {
+        *TRIED.lock() = None; // unplugged: a monitor plugged in again gets another try
+    }
+    *FOUND.lock() = found;
+    new
+}
+
+/// Light the waiting monitor (pipe B). Says what happened, for the log and the diagnostics.
+pub fn light_second() -> String {
+    let gl = GPU.lock();
+    let Some(g) = gl.as_ref() else { return String::from("no Intel graphics") };
+    if !matches!(g.gen, Gen::Snb | Gen::Ivb) {
+        return String::from("Solon lights a second monitor on Sandy and Ivy Bridge graphics only (so far)");
+    }
+    if LIT.lock().is_some() {
+        return String::from("the second monitor is already lit");
+    }
+    let Some(m) = FOUND.lock().first().cloned() else { return String::from("no second monitor found on the HDMI or VGA socket") };
+    *TRIED.lock() = Some((m.name.clone(), m.port));
+    let t0 = crate::cpu::now_us();
+    match light(g, &m) {
+        Ok(lit) => {
+            let msg = format!("lit \"{}\" on {} at {}x{}, {} Hz ({} ms)", m.name, port_name(m.port), lit.w, lit.h, m.mode.hz(), (crate::cpu::now_us() - t0) / 1000);
+            *LIT.lock() = Some(lit);
+            format!("intel: {}", msg)
+        }
+        Err(e) => format!("intel: couldn't light \"{}\" on {}: {}", m.name, port_name(m.port), e),
+    }
+}
+
+fn port_name(port: char) -> String {
+    if port == 'V' { String::from("VGA") } else { format!("HDMI {}", port) }
+}
+
+/// The PCH PLL's dividers for a pixel clock (i915's ilk_limits_dac, 120 MHz reference):
+/// (n, m1, m2, p1, p2) nearest the clock.
+fn pch_dividers(clock_khz: u32) -> Option<(u32, u32, u32, u32, u32)> {
+    let p2 = if clock_khz < 225_000 { 10 } else { 5 };
+    let mut best: Option<((u32, u32, u32, u32, u32), u64)> = None;
+    for m1 in 12..=22u32 {
+        for m2 in 5..=9u32 {
+            for n in 1..=5u32 {
+                for p1 in 1..=8u32 {
+                    let m = 5 * (m1 + 2) + (m2 + 2);
+                    let p = p1 * p2;
+                    if !(79..=127).contains(&m) || !(5..=80).contains(&p) {
+                        continue;
+                    }
+                    let vco = 120_000u64 * m as u64 / (n + 2) as u64;
+                    if !(1_760_000..=3_510_000).contains(&vco) {
+                        continue;
+                    }
+                    let dot = vco / p as u64;
+                    if !(25_000..=350_000).contains(&dot) {
+                        continue;
+                    }
+                    let err = dot.abs_diff(clock_khz as u64);
+                    if best.is_none_or(|b| err < b.1) {
+                        best = Some(((n, m1, m2, p1, p2), err));
+                    }
+                }
+            }
+        }
+    }
+    best.filter(|b| b.1 * 200 < clock_khz as u64).map(|b| b.0) // within 0.5%
+}
+
+/// A data or link M/N pair as i915 reduces it (N a power of two up to 2^23, both 24 bits).
+fn m_n(m: u64, n: u64) -> (u32, u32) {
+    let mut nn = n.next_power_of_two().min(0x80_0000);
+    let mut mm = m * nn / n;
+    while mm > 0xFF_FFFF || nn > 0xFF_FFFF {
+        mm >>= 1;
+        nn >>= 1;
+    }
+    (mm as u32, nn as u32)
+}
+
+/// Write back what the processor's caches hold of a range (the display engine doesn't look in
+/// them).
+fn flush_cache(addr: u64, len: usize) {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        let mut a = addr & !63;
+        while a < addr + len as u64 {
+            core::arch::x86_64::_mm_clflush(a as *const u8);
+            a += 64;
+        }
+        core::arch::x86_64::_mm_mfence();
+    }
+    #[cfg(target_arch = "aarch64")]
+    crate::cpu::flush_range(addr, len);
+}
+
+/// What `light` switched on so far, to switch it off again if a later step fails.
+#[derive(Default)]
+struct Steps {
+    lp_wm: Option<[u32; 3]>,
+    fdi_pll: bool,
+    pipe: bool,
+    fdi: bool,
+    dpll: Option<u32>,
+    trans: bool,
+    port: Option<u32>,
+    plane: bool,
+}
+
+fn light(g: &Gpu, m: &Monitor) -> Result<Lit, String> {
+    let pic = make_picture(g, &m.mode)?;
+    let mut st = Steps::default();
+    if let Err(e) = light_steps(g, m, &mut st, &pic) {
+        undo(g, &st);
+        return Err(e);
+    }
+    Ok(Lit { name: m.name.clone(), port: m.port, monitor: m.clone(), w: pic.w, h: pic.h, pic })
+}
+
+/// After deep sleep (the display engine was reset): pipe B lit again, showing the same picture.
+fn relight(g: &Gpu, lit: &Lit) {
+    map_picture(g, &lit.pic);
+    let mut st = Steps::default();
+    match light_steps(g, &lit.monitor, &mut st, &lit.pic) {
+        Ok(()) => kprintln!("intel: \"{}\" lit again after deep sleep", lit.name),
+        Err(e) => {
+            undo(g, &st);
+            kprintln!("intel: \"{}\" not lit again after deep sleep: {}", lit.name, e);
+        }
+    }
+}
+
+/// Memory for the picture, in the GPU's address space after the firmware's own picture.
+fn make_picture(g: &Gpu, md: &Mode) -> Result<Picture, String> {
+    let pitch = (md.hact * 4).next_multiple_of(64);
+    let bytes = pitch as usize * md.vact as usize;
+    // (8 MiB to spare: the firmware's picture may have been set up bigger than it's shown.)
+    let fw_pipe = g.panel.map_or(0, |p| p.pipe) * 0x1000;
+    let fw_surf = r(g, 0x7019C + fw_pipe) & !0xFFF;
+    let fw_size = r(g, 0x70188 + fw_pipe) as u64 * ((r(g, 0x6001C + fw_pipe) & 0xFFF) + 1) as u64;
+    let gtt_off = ((fw_surf as u64 + fw_size).next_multiple_of(0x10_0000) + 0x80_0000) as u32;
+    let ggms = (crate::pci::read16(0, 2, 0, 0x50) >> 8) & 3;
+    let gtt_bytes = match ggms {
+        1 => 1u64 << 20,
+        2 => 2 << 20,
+        _ => 0,
+    };
+    let pages = bytes.div_ceil(4096);
+    if gtt_off as u64 / 4096 * 4 + pages as u64 * 4 > gtt_bytes {
+        return Err(format!("no room in the graphics translation table ({} KiB, GGC {:#x})", gtt_bytes / 1024, crate::pci::read16(0, 2, 0, 0x50)));
+    }
+    let mem = crate::memory::Dma::new(pages * 4096, 0x4_0000);
+    flush_cache(mem.ptr::<u8>() as u64, pages * 4096);
+    let mut pic = Picture { mem, gtt_off, w: md.hact, h: md.vact, pitch, virt: 0 };
+    map_picture(g, &pic);
+    // The processor writes the picture through the aperture (write-combined), or else
+    // straight to the memory.
+    let virt = match g.aperture {
+        Some((ap, size)) if gtt_off as u64 + bytes as u64 <= size => crate::memory::map_wc(ap + gtt_off as u64, bytes as u64),
+        _ => crate::memory::map_wc(pic.mem.phys(), bytes as u64),
+    };
+    unsafe { core::ptr::write_bytes(virt as *mut u8, 0, bytes) };
+    kprintln!("intel: picture {}x{} ({} bytes a row) at GPU address {:#x}, memory {:#x}, GTT {} KiB, aperture {:?}", md.hact, md.vact, pitch, gtt_off, pic.mem.phys(), gtt_bytes / 1024, g.aperture.map(|a| a.1 >> 20));
+    pic.virt = virt;
+    Ok(pic)
+}
+
+/// The picture's pages in the graphics translation table (uncached: the display engine doesn't
+/// look in the processor's caches).
+fn map_picture(g: &Gpu, pic: &Picture) {
+    let pages = (pic.pitch as usize * pic.h as usize).div_ceil(4096);
+    let first = pic.gtt_off as u64 / 4096;
+    let gtt = crate::memory::map_mmio(g.bar0.0 + g.bar0.1 / 2, (first + pages as u64) * 4 + 0x1000);
+    for k in 0..pages as u64 {
+        let pa = pic.mem.phys() + k * 4096;
+        let pte = (pa as u32 & 0xFFFF_F000) | ((pa >> 28) as u32 & 0xFF0) | 1 << 1 | 1; // uncached, valid
+        unsafe { write_volatile((gtt + (first + k) * 4) as *mut u32, pte) };
+    }
+    let _ = unsafe { read_volatile((gtt + (first + pages as u64 - 1) * 4) as *const u32) };
+    w(g, 0x101008, 1); // GFX_FLSH_CNTL: the GPU forgets old translations
+    let _ = r(g, 0x101008);
+}
+
+/// Switch off what was lit, last first.
+fn undo(g: &Gpu, st: &Steps) {
+    if st.plane {
+        w(g, 0x71180, 0);
+        w(g, 0x7119C, 0);
+    }
+    if let Some(reg) = st.port {
+        w(g, reg, r(g, reg) & !(1 << 31));
+    }
+    if st.trans {
+        w(g, 0xF1008, r(g, 0xF1008) & !(1 << 31));
+        wait_for(g, 0xF1008, 1 << 30, 0, 50);
+    }
+    if st.fdi || st.fdi_pll {
+        w(g, 0x61100, r(g, 0x61100) & !(1 << 31 | 1 << 14));
+        w(g, 0xF100C, r(g, 0xF100C) & !(1 << 31 | 1 << 13 | 1 << 4));
+    }
+    if st.pipe {
+        w(g, 0x71008, r(g, 0x71008) & !(1 << 31));
+        wait_for(g, 0x71008, 1 << 30, 0, 50);
+    }
+    if let Some(pll) = st.dpll {
+        w(g, 0xC7000, r(g, 0xC7000) & !(1 << 7 | 1 << 4));
+        w(g, 0xC6014 + pll * 4, r(g, 0xC6014 + pll * 4) & !(1 << 31));
+    }
+    if let Some(lp) = st.lp_wm {
+        for (k, reg) in [0x45108u32, 0x4510C, 0x45110].iter().enumerate() {
+            w(g, *reg, lp[k]);
+        }
+    }
+    kprintln!("intel: pipe B switched off again");
+}
+
+fn light_steps(g: &Gpu, m: &Monitor, st: &mut Steps, pic: &Picture) -> Result<(), String> {
+    let md = m.mode;
+    let (pitch, gtt_off) = (pic.pitch, pic.gtt_off);
+    let hdmi = m.port != 'V';
+    let ivb = g.gen == Gen::Ivb;
+    kprintln!(
+        "intel: lighting \"{}\" on {}: {} MHz, h {} {} {} {}, v {} {} {} {}, sync {}{}",
+        m.name,
+        port_name(m.port),
+        md.clock_khz / 1000,
+        md.hact,
+        md.hss,
+        md.hse,
+        md.htot,
+        md.vact,
+        md.vss,
+        md.vse,
+        md.vtot,
+        if md.hpos { "+h" } else { "-h" },
+        if md.vpos { "+v" } else { "-v" }
+    );
+    // Pipe B and transcoder B must be free.
+    if r(g, 0x71008) & (1 << 31) != 0 || r(g, 0xF1008) & (1 << 31) != 0 {
+        return Err(String::from("pipe B is already in use"));
+    }
+    // The chipset's reference clock (120 MHz, not spread) that the PLL needs.
+    let dref = r(g, 0xC6200);
+    kprintln!("intel: reference clocks {:#06x}, PLL select {:#010x}, PLLs {:#010x} {:#010x}", dref, r(g, 0xC7000), r(g, 0xC6014), r(g, 0xC6018));
+    if dref & (3 << 9) == 0 {
+        w(g, 0xC6200, dref | 2 << 9);
+        let _ = r(g, 0xC6200);
+        wait_us(200);
+        kprintln!("intel: the non-spread reference clock switched on");
+    }
+    // FDI lanes: Ivy Bridge shares pipe B's four with pipe C (more than two need C's off).
+    let lanes = fdi_lanes(md.clock_khz).max(1);
+    if ivb {
+        let chicken = r(g, 0xC2000);
+        if lanes > 2 && chicken & (1 << 12) != 0 {
+            if r(g, 0xF200C) & (1 << 31) != 0 {
+                return Err(format!("{} FDI lanes needed, but pipe C has two of them", lanes));
+            }
+            w(g, 0xC2000, chicken & !(1 << 12));
+            let _ = r(g, 0xC2000);
+        }
+    }
+    // A free PCH PLL: the one transcoder A doesn't use.
+    let sel = r(g, 0xC7000);
+    let a_uses = (sel & (1 << 3) != 0).then_some(sel & 1);
+    let pll = match a_uses {
+        Some(1) => 0,
+        Some(_) => 1,
+        None if r(g, 0xC6014) & (1 << 31) == 0 => 0,
+        None => 1,
+    };
+    // (Transcoder C on it would be a third monitor; after deep sleep it's on for pipe B already.)
+    if sel & (1 << 11) != 0 && (sel >> 8) & 1 == pll {
+        return Err(format!("PCH PLL {} is in use", if pll == 0 { 'A' } else { 'B' }));
+    }
+    let (n, m1, m2, p1, p2) = pch_dividers(md.clock_khz).ok_or_else(|| format!("no PLL setting for {} kHz", md.clock_khz))?;
+    let mtot = 5 * (m1 + 2) + (m2 + 2);
+    let mut fp = n << 16 | m1 << 8 | m2;
+    if mtot < 21 * n {
+        fp |= 3 << 22;
+    }
+    let dpll = 1 << 31 | if hdmi { 1 << 30 } else { 0 } | 1 << 26 | (1 << (p1 - 1)) << 16 | (1 << (p1 - 1)) | if p2 == 5 { 1 << 24 } else { 0 };
+    kprintln!("intel: PLL {}: n {} m1 {} m2 {} p1 {} p2 {} ({} kHz), FP {:#x}, DPLL {:#x}; {} FDI lanes", if pll == 0 { 'A' } else { 'B' }, n, m1, m2, p1, p2, 120_000 * mtot / (n + 2) / (p1 * p2), fp, dpll, lanes);
+    w(g, 0xC6040 + pll * 8, fp);
+    w(g, 0xC6044 + pll * 8, fp);
+
+    // CPU transcoder B: timings, source size, FDI M/N; the pipe set up (8 bits a colour).
+    let tim = [
+        (md.hact - 1) | (md.htot - 1) << 16,
+        (md.hact - 1) | (md.htot - 1) << 16,
+        (md.hss - 1) | (md.hse - 1) << 16,
+        (md.vact - 1) | (md.vtot - 1) << 16,
+        (md.vact - 1) | (md.vtot - 1) << 16,
+        (md.vss - 1) | (md.vse - 1) << 16,
+    ];
+    for (k, v) in tim.iter().enumerate() {
+        w(g, 0x61000 + k as u32 * 4, *v);
+    }
+    w(g, 0x61028, 0);
+    w(g, 0x6101C, (md.hact - 1) << 16 | (md.vact - 1));
+    let (dm, dn) = m_n(24 * md.clock_khz as u64, 270_000 * lanes as u64 * 8);
+    let (lm, ln) = m_n(md.clock_khz as u64, 270_000);
+    w(g, 0x61030, 63 << 25 | dm);
+    w(g, 0x61034, dn);
+    w(g, 0x61040, lm);
+    w(g, 0x61044, ln);
+    w(g, 0x71008, 0);
+    // The port set up (not on yet): HDMI in DVI mode, or VGA; pipe B; the sync polarities.
+    let sync = if md.hpos { 1 << 3 } else { 0 } | if md.vpos { 1 << 4 } else { 0 };
+    let port_reg = match m.port {
+        'B' => 0xE1140,
+        'C' => 0xE1150,
+        'D' => 0xE1160,
+        _ => 0xE1100,
+    };
+    let port_val = if hdmi { 2 << 10 | 1 << 29 | sync } else { (r(g, 0xE1100) & 0x0FFE_0000) | 1 << 29 | sync };
+    w(g, port_reg, port_val);
+    st.port = Some(port_reg);
+
+    // FDI PLLs: the chipset's receiver (lanes, from the raw clock to the pixel clock), then the
+    // CPU's transmitter.
+    let rx = 0xF100Cu32;
+    let tx = 0x61100u32;
+    let v = r(g, rx) & !(7 << 19 | 7 << 16);
+    w(g, rx, v | (lanes - 1) << 19 | 1 << 13);
+    let _ = r(g, rx);
+    wait_us(200);
+    w(g, rx, r(g, rx) | 1 << 4);
+    let _ = r(g, rx);
+    wait_us(200);
+    if r(g, tx) & (1 << 14) == 0 {
+        w(g, tx, r(g, tx) | 1 << 14);
+        let _ = r(g, tx);
+        wait_us(100);
+    }
+    st.fdi_pll = true;
+
+    // Pipe B's colours straight through (a ramp in its palette), and watermarks for two pipes:
+    // the low-power ones off (they need a single pipe), pipe B's own set.
+    for i in 0..256u32 {
+        w(g, 0x4A800 + i * 4, i << 16 | i << 8 | i);
+    }
+    let lp = [r(g, 0x45108), r(g, 0x45110 - 4), r(g, 0x45110)];
+    st.lp_wm = Some(lp);
+    for reg in [0x45110u32, 0x4510C, 0x45108] {
+        w(g, reg, r(g, reg) & !(1 << 31));
+    }
+    // The plane's FIFO level to fetch at: i915's first method, with a generous 2 µs latency.
+    let plane_wm = ((md.clock_khz as u64 * 4 * 20).div_ceil(64 * 10_000) as u32 + 2).clamp(8, 127);
+    w(g, 0x45104, plane_wm << 16 | 8);
+    kprintln!("intel: watermarks: low-power ones off (were {:#x} {:#x} {:#x}), pipe B's plane {}", lp[0], lp[1], lp[2], plane_wm);
+
+    // The pipe on.
+    w(g, 0x71008, 1 << 31);
+    st.pipe = true;
+    if !wait_for(g, 0x71008, 1 << 30, 1 << 30, 50) {
+        return Err(String::from("pipe B didn't start"));
+    }
+
+    // The chipset side (ironlake_pch_enable): FDI trained, the PLL, transcoder B.
+    w(g, 0xF1030, r(g, 0x61030) & (0x3F << 25));
+    if !fdi_train(g, lanes) {
+        return Err(String::from("the FDI link to the chipset didn't train"));
+    }
+    st.fdi = true;
+    w(g, 0xC7000, (r(g, 0xC7000) | 1 << 7) & !(1 << 4) | if pll == 1 { 1 << 4 } else { 0 });
+    w(g, 0xC6014 + pll * 4, dpll);
+    let _ = r(g, 0xC6014 + pll * 4);
+    wait_us(150);
+    w(g, 0xC6014 + pll * 4, dpll);
+    let _ = r(g, 0xC6014 + pll * 4);
+    wait_us(200);
+    st.dpll = Some(pll);
+    for (k, v) in tim.iter().enumerate() {
+        w(g, 0xE1000 + k as u32 * 4, *v);
+    }
+    w(g, 0xE1028, 0);
+    // Normal pixels over FDI (enhanced framing; Ivy Bridge: error correction too).
+    let tsh = if ivb { 8 } else { 28 };
+    w(g, tx, (r(g, tx) & !(3 << tsh)) | 3 << tsh | 1 << 18);
+    w(g, rx, (r(g, rx) & !(3 << 8)) | 3 << 8 | 1 << 6);
+    let _ = r(g, rx);
+    wait_us(1000);
+    if ivb {
+        w(g, rx, r(g, rx) | 1 << 27 | 1 << 26);
+    }
+    w(g, 0xF1064, r(g, 0xF1064) | 1 << 31); // timing override, before the transcoder (CPT)
+    w(g, 0xF1008, r(g, 0xF1008) & !(3 << 21) | 1 << 31);
+    st.trans = true;
+    if !wait_for(g, 0xF1008, 1 << 30, 1 << 30, 100) {
+        return Err(String::from("the chipset's transcoder B didn't start"));
+    }
+
+    // The port on, then the plane: 32-bit X8R8G8B8, linear, its memory last (that arms it).
+    w(g, port_reg, port_val | 1 << 31);
+    let _ = r(g, port_reg);
+    w(g, 0x71180, 1 << 31 | 6 << 26 | 1 << 14);
+    w(g, 0x71188, pitch);
+    w(g, 0x71184, 0);
+    w(g, 0x711A4, 0);
+    w(g, 0x7119C, gtt_off);
+    st.plane = true;
+
+    // Running? Pipe B's frame counter must move; underruns are logged.
+    if ivb {
+        w(g, 0x44040, 1 << 3);
+    }
+    w(g, 0xC4040, 1 << 3);
+    let before = r(g, 0x71040);
+    wait_us(80_000);
+    let after = r(g, 0x71040);
+    kprintln!(
+        "intel: pipe B frame counter {} -> {}; FDI RX {:#010x} (IIR {:#x}), transcoder B {:#010x}, port {:#010x}, underruns: pipe {:#x}, transcoder {:#x}",
+        before,
+        after,
+        r(g, rx),
+        r(g, 0xF1014),
+        r(g, 0xF1008),
+        r(g, port_reg),
+        if ivb { r(g, 0x44040) } else { 0 },
+        r(g, 0xC4040)
+    );
+    if after == before {
+        return Err(String::from("pipe B's frame counter doesn't move"));
+    }
+    Ok(())
+}
+
+/// FDI link training for pipe B, Ivy Bridge's way (ivb_manual_fdi_link_train) or Sandy
+/// Bridge's (gen6_fdi_link_train), the chipset being Cougar or Panther Point: pattern 1 until
+/// the receiver has bit lock, pattern 2 until symbol lock, trying each voltage swing twice.
+fn fdi_train(g: &Gpu, lanes: u32) -> bool {
+    let (tx, rx, iir, imr) = (0x61100u32, 0xF100Cu32, 0xF1014u32, 0xF1018u32);
+    let ivb = g.gen == Gen::Ivb;
+    let tsh = if ivb { 8 } else { 28 };
+    w(g, imr, r(g, imr) & !(1 << 9 | 1 << 8));
+    let _ = r(g, imr);
+    wait_us(150);
+    let swings = [0x00u32, 0x3A, 0x39, 0x38];
+    for j in 0..swings.len() * 2 {
+        // Off first, in case of a retry.
+        let auto = if ivb { 1 << 10 } else { 0 };
+        w(g, tx, r(g, tx) & !(auto | 3 << tsh | 1 << 31));
+        w(g, rx, r(g, rx) & !(1 << 10 | 3 << 8 | 1 << 31));
+        // Transmitter: lanes, pattern 1, the swing, composite sync; receiver likewise.
+        let v = r(g, tx) & !(7 << 19 | 0x3F << 22);
+        w(g, tx, v | (lanes - 1) << 19 | swings[j / 2] << 22 | 1 << 11 | 1 << 31);
+        w(g, 0xF1010, 2 << 20 | 0x90); // FDI_RX_MISC: TP1 to TP2 48, delay 90
+        w(g, rx, r(g, rx) | 1 << 11 | 1 << 31);
+        let _ = r(g, rx);
+        wait_us(1);
+        let mut bit = false;
+        for _ in 0..4 {
+            let v = r(g, iir);
+            if v & (1 << 8) != 0 || r(g, iir) & (1 << 8) != 0 {
+                w(g, iir, v | 1 << 8);
+                bit = true;
+                break;
+            }
+            wait_us(1);
+        }
+        if !bit {
+            continue;
+        }
+        // Pattern 2.
+        w(g, tx, (r(g, tx) & !(3 << tsh)) | 1 << tsh);
+        w(g, rx, (r(g, rx) & !(3 << 8)) | 1 << 8);
+        let _ = r(g, rx);
+        wait_us(2);
+        for _ in 0..4 {
+            let v = r(g, iir);
+            if v & (1 << 9) != 0 || r(g, iir) & (1 << 9) != 0 {
+                w(g, iir, v | 1 << 9);
+                kprintln!("intel: FDI trained (swing setting {})", j / 2);
+                return true;
+            }
+            wait_us(2);
+        }
+    }
+    kprintln!("intel: FDI didn't train (IIR {:#x}, TX {:#010x}, RX {:#010x})", r(g, iir), r(g, tx), r(g, rx));
+    false
+}
+
+/// Whether this Intel graphics can light a second monitor (Sandy and Ivy Bridge).
+pub fn drives_second() -> bool {
+    GPU.lock().as_ref().is_some_and(|g| matches!(g.gen, Gen::Snb | Gen::Ivb))
+}
+
+/// For Settings: the monitor on the HDMI or VGA socket, lit or waiting.
+pub fn monitors_line() -> Option<String> {
+    if let Some(l) = LIT.lock().as_ref() {
+        return Some(format!("{} on {} ({}x{})", l.name, port_name(l.port), l.w, l.h));
+    }
+    let f = FOUND.lock();
+    let m = f.first()?;
+    Some(format!("{} on {} ({}x{}, {} Hz)", m.name, port_name(m.port), m.mode.hact, m.mode.vact, m.mode.hz()))
 }
