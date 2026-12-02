@@ -26,6 +26,12 @@ pub struct AudioMonitor {
     eld: Vec<u8>,
 }
 
+/// A monitor that takes sound through another driver (Intel's HDMI): its name and whether it
+/// has speakers; head and output 0.
+pub fn other_monitor(name: String, speakers: bool) -> AudioMonitor {
+    AudioMonitor { name, sor: 0, head: 0, speakers, eld: Vec::new() }
+}
+
 /// The monitors on the card that take sound (RTX 20 series and newer).
 pub fn monitors() -> Vec<AudioMonitor> {
     let card = CARD.lock();
@@ -130,7 +136,7 @@ fn audio_symbols(r: &Bar0, m: &AudioMonitor) -> Result<String, String> {
 /// The monitor's description for the sound function (ELD, version 2), from its EDID's CEA
 /// extension: its name, maker and product codes, the sound it takes and its speakers.
 /// None if it takes no sound. Also says whether it has speakers.
-fn eld_from_edid(e: &[u8]) -> Option<(Vec<u8>, bool)> {
+pub(crate) fn eld_from_edid(e: &[u8]) -> Option<(Vec<u8>, bool)> {
     if e.len() < 256 || e[128] != 2 {
         return None;
     }

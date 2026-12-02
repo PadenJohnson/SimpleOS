@@ -975,6 +975,19 @@ impl Sound {
                 }
             }
         }
+        // The second monitor on Intel graphics (HDMI), through the chipset's HDMI codec.
+        if let Some((name, speakers, pin)) = crate::intel::audio_monitor() {
+            for (ci, c) in self.ctls.iter().enumerate() {
+                if c.vendor != 0x8086 {
+                    continue;
+                }
+                if let Some(di) = c.digi.iter().position(|d| d.pin == pin) {
+                    let key = MONITOR | key_of(c.bdf, c.digi[di].codec, c.digi[di].pin);
+                    v.push((key, ci, di, crate::nvidia::audio::other_monitor(name.clone(), speakers)));
+                    break;
+                }
+            }
+        }
         v
     }
 
@@ -1191,9 +1204,10 @@ pub fn outputs() -> Vec<OutputInfo> {
             v.push(OutputInfo { key: o.key, name: o.name.clone(), place: String::from(o.place), plugged, monitor: false, usb: false });
         }
     }
-    for (key, _, _, m) in s.monitors() {
-        let place = if m.speakers { "Its speakers, through the DisplayPort cable" } else { "Its headphone jack, through the DisplayPort cable" };
-        v.push(OutputInfo { key, name: m.name, place: String::from(place), plugged: None, monitor: true, usb: false });
+    for (key, ci, _, m) in s.monitors() {
+        let cable = if s.ctls[ci].vendor == 0x8086 { "HDMI" } else { "DisplayPort" };
+        let place = format!("Its {}, through the {} cable", if m.speakers { "speakers" } else { "headphone jack" }, cable);
+        v.push(OutputInfo { key, name: m.name, place, plugged: None, monitor: true, usb: false });
     }
     v
 }

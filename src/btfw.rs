@@ -142,6 +142,7 @@ impl Loader {
         matches!(self.step, Step::IntelSending | Step::IntelDownloaded | Step::IntelBootParams | Step::IntelSfi)
     }
 
+    #[allow(dead_code)] // (tools/bttest)
     pub fn finished(&self) -> bool {
         self.step == Step::Finished
     }
