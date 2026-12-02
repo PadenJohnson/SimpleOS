@@ -2,17 +2,19 @@
 
 Compared with the apps Windows, macOS, ChromeOS and Linux desktops come with, these are what
 SimpleOS doesn't have yet, judged by what it's for: an offline family computer, easy at any age.
-Clock, Contacts and Notes came first (December 2026); the rest are below in the order they're
-planned. Each says whether it's worth doing, what it would be, and what it needs.
+Clock, Contacts and Notes came first (December 2026), then Screenshot; the rest are below in
+the order they're planned. Each says whether it's worth doing, what it would be, and what it needs.
 
 ## Next: small, and used every day
 
 | App | Worth it? | What it would be | What it needs |
 |---|---|---|---|
-| **Screenshot** | Yes: handy when asking someone for help, and for keeping a picture of anything on screen. | Print Screen saves the whole screen, Alt+Print Screen the window in front, as a PNG in Photos ("Screenshots"), with a notice saying where. | Little: the desktop's picture is already in memory; the PNG writer exists. |
 | **Spider Solitaire and Mahjong** | Yes: the two most-played solitaire games after Klondike. | Spider with one, two or four suits; Mahjong solitaire (matching pairs of free tiles) with the classic turtle layout, hints and shuffle. | Spider reuses Solitaire's cards. Mahjong's tiles are drawn by Solon (dots, bamboo, numbers, winds and dragons as pictures: the fonts have no Chinese characters). |
 | **Calculator: converter and scientific** | Yes, for cooking and for homework. | A converter tab (cups, tablespoons and millilitres; ounces, pounds and grams; Fahrenheit and Celsius; inches, feet, miles, centimetres and kilometres), and scientific keys (powers, roots, sine and cosine, pi, brackets). | Small: the Calculator already has big buttons and a history. |
 | **Contacts: bring in, take out, print** | Yes: nobody wants to type a phone's address book again. | "Add from a USB drive or phone": the .vcf file a phone or email program exports (Contacts already reads the format); save the address book to a USB drive; print address labels (Avery 5160 and alike) and envelopes. | Small: vCard reading is done; printing is done. |
+
+Done: **Screenshot** (2026-12-02): Print Screen saves the whole desktop, Alt+Print Screen the
+window in front, as a PNG in Photos > Screenshots, with a notice saying where.
 
 ## Then: a little more work
 

@@ -318,6 +318,10 @@ click.
   each note's first line and when it was changed), the note on the right in one of six
   colours, word wrap, New note, Delete (asked first, unless it's empty), Read aloud. Notes save
   themselves a moment after you stop typing ("Notes.txt" in Solon storage).
+- **Screenshots**: Print Screen saves a picture of the whole desktop, Alt+Print Screen of the
+  window in front, as a PNG in Photos, in a "Screenshots" folder ("Screenshot 2026-12-02
+  06.05.51.png"), with a notice saying where; handy when asking someone for help. (USB and
+  PS/2 keyboards; the pointer isn't in the picture.)
 - **Applications menu**: every app with its full name under its icon (long names on two
   lines). The icons are rounded tiles with a gentle gradient, each in its own colour (no two
   side by side alike) with its own picture: Settings is a gear, the Games and Documents folders
