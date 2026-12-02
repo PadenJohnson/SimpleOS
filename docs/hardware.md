@@ -452,6 +452,43 @@ touchpad: it counted turns on both axes together and any stroke of 40 pixels. No
 only after a stroke of at most a quarter of a second, and it takes four on one axis within 1.2
 seconds.
 
+## PS/2 touchpads and the E6530's second monitor (2026-12-02)
+
+The E6530's log showed its touchpad as a plain PS/2 mouse (no wheel), so it couldn't scroll,
+and nothing about the HDMI and VGA sockets.
+
+**PS/2 touchpads** (`ps2.rs` finds and starts them, `pstouch.rs` decodes): before the wheel
+mouse's magic sequence, `ps2::init` asks what's on the mouse port and logs every answer
+(`touchpad: id ..., E6 ..., E7 ..., EC ...`). Synaptics answers "identify" (the special
+sequence: E6 then four E8s carrying 2 bits each, then E9) with 0x47 in the middle; it's put in
+absolute mode with W reports (mode 0xC1) when its capabilities say it has the extended ones.
+ALPS answers the "E6 report" (E8 00, three E6, E9) with 00 00 64 or 0a (as plain mice do too)
+and tells its kind in the E7 and EC reports: E7 73 02 64 with EC 88 07 90-9d is version 3,
+"Pinnacle", the E6530's DualPoint. That one is started as Linux's `alps_hw_init_v3` does: in
+"command mode" (EC three times, numbers sent a nibble at a time as mouse commands) register
+0x0008 bit 7 says a pointing stick is there, which is given its packet format (passthrough
+on, its E7 report, E6 three times, nibbles 9 and 4, register 0x0008 = 0x82, passthrough off);
+then absolute mode (register 0x0004 |= 6), registers 0x0006 and 0x0007 bit 0, 0x0144 = 4,
+0x0159 = 3, 0x0163 = 3, 0x0162 = 4, 100 packets a second. If anything doesn't answer as it
+should, the touchpad is left a mouse.
+
+The interrupt handler only gathers bytes into whole packets (ALPS: 6 bytes, first byte
+xxxx1111 and the rest with bit 7 clear, or a plain 3-byte mouse packet from the stick or an
+external mouse; Synaptics: 6 bytes, checked at bytes 0 and 3) and queues them with the time;
+`ps2::pop` decodes them in the main loop. ALPS position packets give x 0-2047, y and pressure;
+one with bit 6 of byte 4 set is followed by a finger-count packet (bit 6 of byte 0), so two
+fingers are known; stick packets end in 0x3f (movement an eighth, as Linux scales it).
+Synaptics gives x, y (upward), pressure and W (0 two fingers, 1 three, 4 and up one; 3 a
+stick's packet passed through). The fingers then go through the same gesture code as I2C and
+USB touchpads (`hid::Gestures`): one finger moves, two scroll (the page follows the fingers),
+a quick tap clicks, a two-finger tap right-clicks; the physical buttons (the pad's and the
+stick's) are added. `tools/hidtest` checks the decoding with made-up packets, and boot option
+`testtouchpad` sends a pretend ALPS touchpad's packets through the kernel's queue in QEMU. Deep
+sleep's wake runs `ps2::init` again, so the touchpad is set up again.
+
+**Second monitor** on the E6530's Intel HD 4000: see [graphics.md](graphics.md) (Intel driver).
+Lit on pipe B through FDI and the chipset's transcoder B, from the HDMI port (DVI mode) or VGA.
+
 ## Deep sleep (S3) and the Intel driver (2026-12-01)
 
 **Deep sleep** (`sleep.rs`, `power.rs`, `smp.rs`): the firmware's `\_S3_` gives the sleep types;

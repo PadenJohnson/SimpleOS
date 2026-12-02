@@ -108,7 +108,11 @@ release notes will say. With Secure Boot off, none of this appears.
 
 - **Laptop touchpads** on I2C (most laptops since about 2016) are new and not yet tried on a
   real laptop; if yours doesn't move the pointer, plug in a USB mouse. Laptop keyboards
-  usually work.
+  usually work. Older laptops' ALPS and Synaptics PS/2 touchpads scroll with two fingers (new);
+  any other works as a mouse.
+- **A second monitor on Intel graphics** is lit on Sandy and Ivy Bridge laptops (HDMI, VGA, a
+  dock's DVI) and is new; if it stays dark, F12 then S saves the log (lines starting
+  `intel:`) to the stick.
 - **Very high-resolution screens** (4K): choose Large or Extra large text in Settings.
 - **USB keyboards and mice on USB 2-only ports** (PCs from before about 2012) don't work yet;
   drives, phones and printers do.

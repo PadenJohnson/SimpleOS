@@ -501,15 +501,22 @@ click.
   just before sleeping is in SLEEPLOG.TXT on the stick, and the keyboard lights tell how far
   waking got (see the real PC guide).
 - **Intel graphics**: Solon's own driver knows the chip (2011 onward), what each output shows
-  and the monitors' names (EDID over the chip's I2C), shown in Settings > Display.
+  and the monitors' names (EDID over the chip's I2C), shown in Settings > Display. On Sandy
+  and Ivy Bridge (2011-2012: Dell Latitude E6x20 and E6x30, ThinkPad T420 and T430 and
+  alike) it lights a monitor plugged into the HDMI or VGA socket, or a docking station's DVI,
+  at start or the moment it's plugged in, and the desktop extends onto it (new: not yet tried
+  on the laptop).
 - **Brightness**: the brightness keys (with a notice) and Settings > Display. On Intel
   graphics Solon sets the backlight itself, as Linux's Intel driver does; elsewhere through
   the firmware's methods.
 - **Touchpads and touch screens on I2C**, as nearly every laptop since about 2016 has them
   (HID over I2C, on Intel's and AMD's I2C controllers): the firmware's tables say where they
   are. Precision touchpads get tap to click, two-finger scrolling, a two-finger tap or click
-  for the right button, and clicking the pad; others work as a mouse. Older laptops' PS/2
-  touchpads work as a mouse.
+  for the right button, and clicking the pad; others work as a mouse.
+- **Older laptops' PS/2 touchpads** get the same: ALPS (Dell Latitude E-series, with the
+  pointing stick in the keyboard working too) and Synaptics touchpads are switched to their
+  own mode, where they count fingers, so two fingers scroll and a tap clicks (a two-finger tap
+  is a right click). Other PS/2 touchpads work as a mouse.
 - The battery is read the way Windows and Linux read it, by running the laptop firmware's own
   ACPI code for it (an AML interpreter, on a core of its own), so it works on laptops of any
   make; checked against 90 laptops' firmware tables. See [hardware.md](hardware.md).

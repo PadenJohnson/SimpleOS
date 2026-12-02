@@ -155,6 +155,38 @@ without NVIDIA's signed firmware, so screen modes and several monitors are possi
 
 Each stage is tried on a real card before it's switched on by default.
 
+## Intel driver (src/intel.rs): a second monitor on Sandy and Ivy Bridge
+
+The firmware lights the laptop's panel (or one monitor) on pipe A and leaves the other outputs
+dark. Since 2026-12-02 Solon lights a monitor on the chipset's HDMI ports (in DVI mode: no
+sound yet) or its VGA DAC on pipe B, following i915's `ironlake_crtc_enable`:
+
+1. **Finding it**: the HDMI ports the board has (the "detected" strap in each port register),
+   each asked for its EDID over GMBUS (pins 5, 4, 6 for ports B, C, D; 2 for VGA). The mode is
+   the EDID's first detailed timing that fits (HDMI up to 225 MHz, VGA 350 MHz, at most four
+   FDI lanes), else 1024x768 or 800x600 from its established timings. Hotplug detection is
+   switched on, and while there's one screen the main loop looks at the sockets' status (SDEISR)
+   every second and asks VGA for an EDID every 4 seconds: a monitor plugged in later is lit
+   straight away.
+2. **Its picture**: Solon's own memory, put into the GPU's address space through the graphics
+   translation table (BAR 0's upper half; uncached entries, after the firmware's picture with
+   8 MiB to spare) and written by the processor through the aperture (BAR 2), write-combined.
+3. **Lighting**: CPU transcoder B's timings and FDI M/N; the port set up; the FDI PLLs (the
+   chipset's receiver from raw clock to pixel clock, then the CPU's transmitter); pipe B's
+   palette as a ramp; watermarks for two pipes (the low-power LP1-3 ones off, as i915 does when
+   more than one pipe runs on Ivy Bridge; pipe B's WM0 from i915's first method with 2 µs);
+   pipe B on; FDI trained by hand (pattern 1 to bit lock, pattern 2 to symbol lock, four swing
+   settings tried twice each); the PCH PLL transcoder A doesn't use (dividers searched over
+   i915's `ilk_limits_dac` with the 120 MHz reference); transcoder B with the same timings;
+   FDI to normal pixels; the port on; plane B (X8R8G8B8, linear) pointed at the picture.
+   Pipe B's frame counter must then move; underruns are logged.
+4. **Deep sleep**: after the panel is lit again, pipe B is lit again with the same picture.
+
+If any step fails, everything lit so far is switched off again and the low-power watermarks
+are put back; the log (`intel:` lines) says which step and what the registers held. F12 then
+L tries again. Not yet tried on a real laptop (QEMU has no Intel graphics); the Latitude E6530
+(HD 4000, LVDS panel on pipe A) is the first to try it.
+
 ## Tested PCs
 
 - **GeForce RTX 3080 Founders Edition 10 GB (GA102, Ampere, 2020)**, 1920x1080: recognised
