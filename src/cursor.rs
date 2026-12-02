@@ -374,11 +374,12 @@ impl Cursor {
 /// about a second) makes it big for a moment.
 pub struct Shake {
     last: Option<(i32, i32)>,
-    /// Per axis: the direction moving in (-1, 0, 1) and how far so far.
+    /// Per axis: the direction moving in (-1, 0, 1), how far so far, and since when (ticks).
     dir: [i32; 2],
     run: [i32; 2],
-    /// When the last turns happened (ticks), newest last.
-    turns: Vec<u64>,
+    since: [u64; 2],
+    /// Per axis: when the last quick turns happened (ticks), newest last.
+    turns: [Vec<u64>; 2],
     /// Big until then (ticks).
     until: u64,
 }
@@ -389,10 +390,15 @@ const SHRINK: u64 = 30;
 
 impl Shake {
     pub const fn new() -> Self {
-        Shake { last: None, dir: [0; 2], run: [0; 2], turns: Vec::new(), until: 0 }
+        Shake { last: None, dir: [0; 2], run: [0; 2], since: [0; 2], turns: [Vec::new(), Vec::new()], until: 0 }
     }
 
-    /// The pointer moved to (x, y) at `now` (ticks, 100 a second). True if that was a shake.
+    /// The pointer moved to (x, y) at `now` (ticks, 100 a second). True if that was a shake:
+    /// four quick turns back and forth along one direction within a little over a second.
+    /// A turn counts after a real stroke (at least 40 pixels, not a wobble) that took at most
+    /// a quarter of a second: moving across the screen and back to click something, however
+    /// often, isn't a shake (on a laptop's touchpad, from the menu on the left to the switches
+    /// on the right and back, it was taken for one).
     pub fn feed(&mut self, x: i32, y: i32, now: u64) -> bool {
         let Some((lx, ly)) = self.last.replace((x, y)) else { return false };
         let mut shook = false;
@@ -402,18 +408,20 @@ impl Shake {
             }
             let sign = d.signum();
             if sign != self.dir[a] {
-                // A turn counts after a real stroke (not a wobble).
-                if self.dir[a] != 0 && self.run[a] >= 40 {
-                    self.turns.push(now);
+                if self.dir[a] != 0 && self.run[a] >= 40 && now.saturating_sub(self.since[a]) <= 25 {
+                    self.turns[a].push(now);
                 }
                 self.dir[a] = sign;
                 self.run[a] = 0;
+                self.since[a] = now;
             }
             self.run[a] += d.abs();
         }
-        self.turns.retain(|&t| now.saturating_sub(t) <= 110);
-        if self.turns.len() >= 4 {
-            self.turns.clear();
+        for t in &mut self.turns {
+            t.retain(|&at| now.saturating_sub(at) <= 120);
+        }
+        if self.turns.iter().any(|t| t.len() >= 4) {
+            self.turns = [Vec::new(), Vec::new()];
             shook = true;
             self.until = now + SHOW;
         }

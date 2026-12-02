@@ -143,6 +143,9 @@ pub struct Usb {
     /// USB sound devices (headsets, speakers, headphones).
     audio: Vec<crate::usbaudio::Device>,
     bt: Vec<BtAdapter>,
+    /// Hub ports whose device couldn't be set up: (controller, hub slot, port, tries). After
+    /// three, the port is left alone until something is plugged in there again.
+    failed: Vec<(usize, u8, u8, u8)>,
     /// The paired Bluetooth devices, as saved (handed to an adapter when it appears).
     pub bt_saved: Option<String>,
     /// Paired devices changed: the desktop saves this.
@@ -343,6 +346,7 @@ impl Usb {
             phones: Vec::new(),
             audio: Vec::new(),
             bt: Vec::new(),
+            failed: Vec::new(),
             bt_saved: None,
             bt_save: None,
             next_id: 1,
@@ -421,11 +425,17 @@ impl Usb {
                 if change & 1 != 0 {
                     hub_clear(&mut self.hcs[ci], hslot, port, C_PORT_CONNECTION);
                 }
+                // A device that couldn't be set up gets tried again only after it's unplugged
+                // (or plugged in afresh).
+                if !connected || change & 1 != 0 {
+                    self.failed.retain(|&(c, h, p, _)| !(c == ci && h == hslot && p == port));
+                }
                 if present && (!connected || change & 1 != 0) {
                     changed |= self.detach_where(ci, |p| p.parent == Some((hslot, port)));
                 }
                 let present = self.devs.iter().any(|d| d.ctrl == ci && d.place.parent == Some((hslot, port)));
-                if connected && !present {
+                let tries = self.failed.iter().find(|&&(c, h, p, _)| c == ci && h == hslot && p == port).map_or(0, |f| f.3);
+                if connected && !present && tries < 3 {
                     let Some(speed) = self.reset_hub_port(ci, hslot, port, hspeed) else { continue };
                     let tt = if hspeed == Speed::High && matches!(speed, Speed::Low | Speed::Full) {
                         Some((hslot, port, false))
@@ -440,6 +450,15 @@ impl Usb {
                         parent: Some((hslot, port)),
                     };
                     changed |= self.attach(ci, place, speed);
+                    if !self.devs.iter().any(|d| d.ctrl == ci && d.place.parent == Some((hslot, port))) {
+                        match self.failed.iter_mut().find(|f| f.0 == ci && f.1 == hslot && f.2 == port) {
+                            Some(f) => f.3 += 1,
+                            None => self.failed.push((ci, hslot, port, 1)),
+                        }
+                        if tries + 1 == 3 {
+                            kprintln!("usb: hub {} port {}: the device there couldn't be set up; left alone until it's plugged in again", hslot, port);
+                        }
+                    }
                 }
             }
         }

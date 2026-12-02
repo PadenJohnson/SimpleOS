@@ -434,6 +434,13 @@ extern "C" fn kernel_main() -> ! {
             if ps2::has_wheel() { " (scroll wheel)" } else { "" }
         );
     }
+    // Boot option "floodtest": the same line 500 times; the log keeps the first 40 and every
+    // 100th after (a device failing over and over can't push everything else out).
+    if boot_option("floodtest") {
+        for _ in 0..500 {
+            kprintln!("floodtest: the same line again");
+        }
+    }
     kprintln!("solon: stack {}", if STACK_SIZE_REQUEST.get_response().is_some() { "1 MiB" } else { "default (64 KiB)" });
     cpu_irq::enable(); // the timer drives timeouts from here on
     // Boot option "straytest": fire the interrupts real PCs send unasked (spurious IRQ 7/15,

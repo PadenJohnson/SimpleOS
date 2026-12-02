@@ -196,11 +196,62 @@ impl Write for Line {
 /// too: the battery). Waited for only briefly: the panic handler must always get through.
 static PRINTING: AtomicBool = AtomicBool::new(false);
 
+/// Lines that keep coming: (their shape, how many in this minute, when the minute started).
+static FLOOD: Mutex<[(u32, u32, u64); 8]> = Mutex::new([(0, 0, 0); 8]);
+const FLOOD_FREE: u32 = 40;
+const FLOOD_EVERY: u32 = 100;
+
+/// Exactly the same line over and over, as a device that keeps failing sends: after 40 in a
+/// minute, only every 100th goes out, saying so, so one stuck device can't push everything else
+/// out of the log. (Lines that differ, if only in a number, all go out: a driver's table dump,
+/// the clicks.) None: leave this one out.
+fn flood_check(text: &[u8]) -> Option<u32> {
+    let shape = text.iter().fold(0x811c_9dc5u32, |h, &b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+    let now = crate::interrupts::TICKS.load(Relaxed);
+    let minute = 60 * crate::interrupts::HZ;
+    // (Another core is checking a line: let this one through.)
+    let Some(mut f) = FLOOD.try_lock() else { return Some(0) };
+    let k = match f.iter().position(|e| e.0 == shape) {
+        Some(k) => k,
+        None => {
+            // A new shape takes the place of the one seen least recently.
+            let k = (0..f.len()).min_by_key(|&i| f[i].2).unwrap_or(0);
+            f[k] = (shape, 0, now);
+            k
+        }
+    };
+    if now.saturating_sub(f[k].2) > minute {
+        f[k] = (shape, 0, now);
+    }
+    f[k].1 += 1;
+    let n = f[k].1;
+    if n <= FLOOD_FREE {
+        Some(0)
+    } else if (n - FLOOD_FREE) % FLOOD_EVERY == 0 {
+        Some(FLOOD_EVERY - 1)
+    } else {
+        None
+    }
+}
+
 pub fn _print(args: fmt::Arguments) {
     let mut line = Line { buf: [0; 2048], n: 0 };
     let _ = line.write_fmt(args);
     if line.n == line.buf.len() {
         line.buf[line.n - 1] = b'\n'; // cut short: still a whole line
+    }
+    match flood_check(&line.buf[..line.n]) {
+        None => return,
+        Some(0) => {}
+        Some(left_out) => {
+            // "(and 99 more like it)" before the line's end.
+            let note = alloc::format!(" (and {} more like it, left out of the log)\n", left_out);
+            if line.n > 0 && line.buf[line.n - 1] == b'\n' && line.n + note.len() < line.buf.len() {
+                line.n -= 1;
+                line.buf[line.n..line.n + note.len()].copy_from_slice(note.as_bytes());
+                line.n += note.len();
+            }
+        }
     }
     let text = &line.buf[..line.n];
     without_interrupts(|| {

@@ -714,10 +714,26 @@ impl Ehci {
         self.run(q, chunks, 0, &lens, timeout_ms, true)
     }
 
-    /// Start an interrupt IN transfer (a keyboard's or mouse's next report); it finishes
-    /// whenever the device has something, and `take_completion` collects it.
+    /// Start an interrupt IN transfer (a keyboard's or mouse's next report), or a bulk IN one
+    /// left waiting (a Bluetooth adapter's incoming data); it finishes whenever the device has
+    /// something, and `take_completion` collects it.
     pub fn queue(&mut self, slot: u8, dci: u8, buf: u64, len: usize) -> Result<(), UsbError> {
-        let k = self.ints.iter().position(|e| e.slot == slot && e.dci == dci).ok_or(UsbError::NoDevice)?;
+        let k = match self.ints.iter().position(|e| e.slot == slot && e.dci == dci) {
+            Some(k) => k,
+            None => {
+                // A bulk IN endpoint: the first time, its queue head (on the asynchronous
+                // schedule) gets a qTD of its own, as an interrupt endpoint's has.
+                let q = self.devs.get(slot as usize).and_then(|d| d.as_ref()).and_then(|d| d.qh[dci as usize]).ok_or(UsbError::NoDevice)?;
+                if dci & 1 == 0 || self.periodic[q] {
+                    return Err(UsbError::NoDevice);
+                }
+                let qtd = (INT_QTD0..N_QTD).find(|&t| !self.ints.iter().any(|e| e.qtd == t)).ok_or(UsbError::Failed(9))?;
+                self.tw(qtd, 2, 0);
+                let low = if self.ext64 { None } else { Dma::below_4g(1024, 64) };
+                self.ints.push(IntEp { slot, dci, qh: q, qtd, len: 0, pending: false, buf: 0, low });
+                self.ints.len() - 1
+            }
+        };
         let (q, t) = (self.ints[k].qh, self.ints[k].qtd);
         // The data toggle stays in the queue head (DTC is 0), so only clear a halt.
         let tok = self.qr(q, 6);
