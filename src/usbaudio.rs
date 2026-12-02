@@ -47,6 +47,8 @@ pub struct Format {
     pub burst: u8,
     /// Sample rates offered (Audio Class 1; empty: a range, or Audio Class 2).
     pub rates: Vec<u32>,
+    /// A recording format (its endpoint is IN).
+    pub input: bool,
 }
 
 /// What a USB sound device offers, from its configuration descriptor.
@@ -61,7 +63,9 @@ pub struct Info {
     pub mute: Vec<u8>,
     /// What plays the sound: "headset", "headphones", "speakers"...
     pub kind: &'static str,
-    pub format: Format,
+    /// The playback format, and the recording one (a microphone).
+    pub format: Option<Format>,
+    pub capture: Option<Format>,
     /// Every interface of the audio function (so usb.rs doesn't look for other drivers).
     pub ifaces: Vec<u8>,
 }
@@ -103,7 +107,7 @@ pub fn parse(cfg: &[u8]) -> Option<Info> {
                         ac_iface = Some(num);
                     }
                     if sub == 2 && alt != 0 {
-                        fmt = Some(Format { iface: num, alt, channels: 0, bytes: 0, bits: 0, ep: 0, attr: 0, max_packet: 0, interval: 1, burst: 0, rates: Vec::new() });
+                        fmt = Some(Format { iface: num, alt, channels: 0, bytes: 0, bits: 0, ep: 0, attr: 0, max_packet: 0, interval: 1, burst: 0, rates: Vec::new(), input: false });
                     }
                 }
             }
@@ -163,13 +167,14 @@ pub fn parse(cfg: &[u8]) -> Option<Info> {
                 }
                 _ => {}
             },
-            // The streaming endpoint: isochronous, OUT, data (not feedback).
+            // The streaming endpoint: isochronous, data (not feedback): OUT plays, IN records.
             5 if len >= 7 => {
                 if let Some(f) = fmt.as_mut() {
                     let (addr, attr) = (b[2], b[3]);
-                    if addr & 0x80 == 0 && attr & 3 == 1 && (attr >> 4) & 3 != 1 {
+                    if f.ep == 0 && attr & 3 == 1 && (attr >> 4) & 3 != 1 {
                         let mp = le16(b, 4);
                         (f.ep, f.attr, f.max_packet, f.interval, f.burst) = (addr, attr, mp & 0x7FF, b[6].max(1), ((mp >> 11) & 3) as u8);
+                        f.input = addr & 0x80 != 0;
                     }
                 }
             }
@@ -185,8 +190,16 @@ pub fn parse(cfg: &[u8]) -> Option<Info> {
     // Usable: 48 kHz (listed, or not listed at all), 1 or more channels, 16, 24 or 32-bit.
     let usable = |f: &&Format| f.channels >= 1 && matches!(f.bytes, 2 | 3 | 4) && (f.rates.is_empty() || f.rates.contains(&RATE));
     let score = |f: &&Format| (f.channels == 2) as u32 * 8 + (f.channels == 1) as u32 * 2 + (f.bytes == 2) as u32 * 4 + (f.bytes == 4) as u32;
-    let format = formats.iter().filter(usable).max_by_key(score)?.clone();
-    Some(Info { ac_iface: ac_iface?, v2, clock, mute, kind, format, ifaces })
+    let format = formats.iter().filter(|f| !f.input).filter(usable).max_by_key(score).cloned();
+    // Recording: mono or stereo 16-bit is what microphones offer; anything usable will do.
+    let capture = formats.iter().filter(|f| f.input).filter(usable).max_by_key(|f| (f.bytes == 2) as u32 * 4 + (f.channels <= 2) as u32 * 2).cloned();
+    if format.is_none() && capture.is_none() {
+        return None;
+    }
+    if format.is_none() && kind == "sound device" {
+        kind = "microphone";
+    }
+    Some(Info { ac_iface: ac_iface?, v2, clock, mute, kind, format, capture, ifaces })
 }
 
 /// Sound on its way to the chosen USB device: written by the player (via hda.rs), read by
@@ -239,7 +252,47 @@ impl Stream {
     }
 }
 
-/// A plugged-in USB sound device (owned by usb.rs).
+/// What's been recorded from the chosen USB microphone: written by `Device::pump`, taken by
+/// `record_take` (interleaved stereo 16-bit frames, at most about two seconds kept).
+pub struct Rec {
+    pub chosen: Option<u32>,
+    frames: VecDeque<i16>,
+}
+
+pub static REC: Mutex<Rec> = Mutex::new(Rec { chosen: None, frames: VecDeque::new() });
+
+/// The USB microphones plugged in: (id, name).
+pub static INPUTS: Mutex<Vec<(u32, String)>> = Mutex::new(Vec::new());
+
+pub fn inputs() -> Vec<(u32, String)> {
+    INPUTS.lock().clone()
+}
+
+/// Record from USB microphone `id` (from usb.rs's next poll on).
+pub fn record_start(id: u32) -> bool {
+    if !INPUTS.lock().iter().any(|i| i.0 == id) {
+        return false;
+    }
+    let mut r = REC.lock();
+    r.chosen = Some(id);
+    r.frames.clear();
+    true
+}
+
+pub fn record_take() -> Vec<i16> {
+    REC.lock().frames.drain(..).collect()
+}
+
+pub fn record_stop() {
+    let mut r = REC.lock();
+    r.chosen = None;
+    r.frames.clear();
+}
+
+/// Recording packets kept queued (each 1 ms or less): about 40 ms.
+const CAP_PACKETS: usize = 40;
+
+/// A plugged-in USB sound device (owned by usb.rs): it plays, records, or both.
 pub struct Device {
     pub id: u32,
     pub ctrl: usize,
@@ -262,72 +315,115 @@ pub struct Device {
     target_groups: usize,
     /// When a group last finished (ticks): a quiet ring for long means it ran dry.
     last_done: u64,
+    /// Recording: its endpoint, set up or not, packet buffers, and packets queued (TRB,
+    /// buffer slot).
+    cap_dci: u8,
+    cap_on: bool,
+    cap_bufs: Option<Dma>,
+    cap_slot: usize,
+    cap_next: usize,
+    cap_queue: VecDeque<(u64, usize)>,
+    cap_last: u64,
 }
 
 impl Device {
     pub fn new(id: u32, ctrl: usize, slot: u8, name: String, info: Info, full_speed: bool) -> Device {
-        let f = &info.format;
-        // One packet per service interval: 2^(bInterval-1) frames (1 ms) or microframes.
-        let period_us = (1usize << (f.interval.clamp(1, 16) - 1)) * if full_speed { 1000 } else { 125 };
-        let frames_per_packet = (RATE as usize * period_us / 1_000_000).max(1);
-        let packets_per_group = (GROUP_MS * 1000 / period_us).max(1);
-        let target_groups = (QUEUED_MS / GROUP_MS).min(MAX_PACKETS / packets_per_group).max(2);
-        let frame_bytes = f.channels as usize * f.bytes as usize;
-        let slot_bytes = (frames_per_packet * frame_bytes).next_multiple_of(64);
-        let slots = packets_per_group * (target_groups + 2);
-        kprintln!(
-            "usb audio: \"{}\": Audio Class {}, {} channel(s) of {} bits, endpoint {:#x} every {} us ({} frames a packet, max {} bytes)",
-            name, if info.v2 { 2 } else { 1 }, f.channels, f.bits, f.ep, period_us, frames_per_packet, f.max_packet
-        );
-        Device {
+        let mut d = Device {
             id,
             ctrl,
             slot,
-            dci: (f.ep & 0xF) * 2,
+            dci: 0,
             name,
             full_speed,
             on: false,
-            bufs: Dma::new(slots * slot_bytes, 4096),
-            slot_bytes,
-            slots,
+            bufs: Dma::new(64, 64),
+            slot_bytes: 0,
+            slots: 0,
             next: 0,
             groups: VecDeque::new(),
-            frames_per_packet,
-            packets_per_group,
-            target_groups,
+            frames_per_packet: 0,
+            packets_per_group: 1,
+            target_groups: 2,
             last_done: 0,
+            cap_dci: 0,
+            cap_on: false,
+            cap_bufs: None,
+            cap_slot: 0,
+            cap_next: 0,
+            cap_queue: VecDeque::new(),
+            cap_last: 0,
             info,
+        };
+        if let Some(f) = d.info.format.clone() {
+            // One packet per service interval: 2^(bInterval-1) frames (1 ms) or microframes.
+            let period_us = (1usize << (f.interval.clamp(1, 16) - 1)) * if full_speed { 1000 } else { 125 };
+            d.frames_per_packet = (RATE as usize * period_us / 1_000_000).max(1);
+            d.packets_per_group = (GROUP_MS * 1000 / period_us).max(1);
+            d.target_groups = (QUEUED_MS / GROUP_MS).min(MAX_PACKETS / d.packets_per_group).max(2);
+            let frame_bytes = f.channels as usize * f.bytes as usize;
+            d.slot_bytes = (d.frames_per_packet * frame_bytes).next_multiple_of(64);
+            d.slots = d.packets_per_group * (d.target_groups + 2);
+            d.bufs = Dma::new(d.slots * d.slot_bytes, 4096);
+            d.dci = (f.ep & 0xF) * 2;
+            kprintln!(
+                "usb audio: \"{}\": Audio Class {}, {} channel(s) of {} bits, endpoint {:#x} every {} us ({} frames a packet, max {} bytes)",
+                d.name, if d.info.v2 { 2 } else { 1 }, f.channels, f.bits, f.ep, period_us, d.frames_per_packet, f.max_packet
+            );
         }
+        if let Some(c) = d.info.capture.clone() {
+            d.cap_dci = (c.ep & 0xF) * 2 + 1;
+            d.cap_slot = (c.max_packet as usize * (c.burst as usize + 1)).max(64).next_multiple_of(64);
+            d.cap_bufs = Some(Dma::new(d.cap_slot * (CAP_PACKETS + 8), 4096));
+            kprintln!("usb audio: \"{}\" records: {} channel(s) of {} bits, endpoint {:#x}, max {} bytes", d.name, c.channels, c.bits, c.ep, c.max_packet);
+        }
+        d
     }
 
-    /// What the device is ("headset", "speakers"...).
+    /// What the device is ("headset", "speakers", "microphone"...).
     pub fn info_kind(&self) -> &'static str {
         self.info.kind
     }
 
-    /// The endpoint to set up when the device is configured.
-    pub fn endpoint(&self) -> crate::xhci::EpConfig {
-        let f = &self.info.format;
-        crate::xhci::EpConfig { dci: self.dci, kind: crate::xhci::EpType::IsochOut, max_packet: f.max_packet, interval: f.interval, max_burst: f.burst }
+    pub fn plays(&self) -> bool {
+        self.info.format.is_some()
     }
 
-    /// Choose the streaming setting, set the rate and unmute (Linux: snd_usb_init_sample_rate,
-    /// and the mixer's master mute).
-    fn switch_on(&mut self, hc: &mut Hc) {
-        let f = self.info.format.clone();
-        let _ = hc.control(self.slot, 0x01, 0x0B, f.alt as u16, f.iface as u16, None); // SET_INTERFACE
+    pub fn records(&self) -> bool {
+        self.info.capture.is_some()
+    }
+
+    /// The endpoints to set up when the device is configured.
+    pub fn endpoints(&self) -> Vec<crate::xhci::EpConfig> {
+        let mut v = Vec::new();
+        if let Some(f) = &self.info.format {
+            v.push(crate::xhci::EpConfig { dci: self.dci, kind: crate::xhci::EpType::IsochOut, max_packet: f.max_packet, interval: f.interval, max_burst: f.burst });
+        }
+        if let Some(c) = &self.info.capture {
+            v.push(crate::xhci::EpConfig { dci: self.cap_dci, kind: crate::xhci::EpType::IsochIn, max_packet: c.max_packet, interval: c.interval, max_burst: c.burst });
+        }
+        v
+    }
+
+    /// Set a streaming format's rate (Audio Class 1: on its endpoint; 2: on the clock source).
+    fn set_rate(&self, hc: &mut Hc, f: &Format) -> bool {
         let mut buf = dma_buf(4);
         buf.bytes_mut()[..4].copy_from_slice(&RATE.to_le_bytes());
-        let rate = if self.info.v2 {
-            // Audio Class 2: the clock source's frequency (CUR, CS_SAM_FREQ_CONTROL).
+        if self.info.v2 {
             match self.info.clock {
                 Some(clk) => hc.control(self.slot, 0x21, 0x01, 0x0100, (clk as u16) << 8 | self.info.ac_iface as u16, Some((&buf, 4))).is_ok(),
                 None => false,
             }
         } else {
-            // Audio Class 1: on the endpoint (SET_CUR, SAMPLING_FREQ_CONTROL), 3 bytes.
             hc.control(self.slot, 0x22, 0x01, 0x0100, f.ep as u16, Some((&buf, 3))).is_ok()
-        };
+        }
+    }
+
+    /// Choose the streaming setting, set the rate and unmute (Linux: snd_usb_init_sample_rate,
+    /// and the mixer's master mute).
+    fn switch_on(&mut self, hc: &mut Hc) {
+        let Some(f) = self.info.format.clone() else { return };
+        let _ = hc.control(self.slot, 0x01, 0x0B, f.alt as u16, f.iface as u16, None); // SET_INTERFACE
+        let rate = self.set_rate(hc, &f);
         let mut off = dma_buf(1);
         off.bytes_mut()[0] = 0;
         for &unit in &self.info.mute.clone() {
@@ -340,7 +436,7 @@ impl Device {
     }
 
     fn switch_off(&mut self, hc: &mut Hc) {
-        let f = &self.info.format;
+        let Some(f) = &self.info.format else { return };
         let _ = hc.control(self.slot, 0x01, 0x0B, 0, f.iface as u16, None);
         self.on = false;
         self.groups.clear();
@@ -348,9 +444,10 @@ impl Device {
     }
 
     /// Called from usb.rs's poll: follow the choice in Settings, count the packets the device
-    /// has played, and keep about QUEUED_MS of sound (or silence) queued.
+    /// has played, and keep about QUEUED_MS of sound (or silence) queued; and record.
     pub fn pump(&mut self, hc: &mut Hc) {
-        let want = STREAM.lock().chosen == Some(self.id);
+        self.pump_capture(hc);
+        let want = self.info.format.is_some() && STREAM.lock().chosen == Some(self.id);
         if want != self.on {
             if want {
                 self.switch_on(hc);
@@ -381,7 +478,7 @@ impl Device {
             }
             self.last_done = now;
         }
-        let f = &self.info.format;
+        let Some(f) = &self.info.format else { return };
         let (ch, bytes) = (f.channels as usize, f.bytes as usize);
         while self.groups.len() < self.target_groups {
             let mut packets = Vec::with_capacity(self.packets_per_group);
@@ -426,6 +523,86 @@ impl Device {
             }
         }
         let _ = self.full_speed;
+    }
+
+    /// Recording: switch the microphone's streaming setting on when it's chosen, turn the
+    /// packets that came back into frames, and keep packets queued.
+    fn pump_capture(&mut self, hc: &mut Hc) {
+        let Some(c) = self.info.capture.clone() else { return };
+        let want = REC.lock().chosen == Some(self.id);
+        if want != self.cap_on {
+            if want {
+                let _ = hc.control(self.slot, 0x01, 0x0B, c.alt as u16, c.iface as u16, None);
+                let rate = self.set_rate(hc, &c);
+                self.cap_queue.clear();
+                self.cap_on = true;
+                self.cap_last = crate::interrupts::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+                kprintln!("usb audio: recording from \"{}\" (setting {}, rate {}{})", self.name, c.alt, RATE, if rate { "" } else { " assumed" });
+            } else {
+                let _ = hc.control(self.slot, 0x01, 0x0B, 0, c.iface as u16, None);
+                self.cap_on = false;
+                self.cap_queue.clear();
+                let _ = hc.take_completions(self.slot, self.cap_dci);
+                kprintln!("usb audio: \"{}\" stopped recording", self.name);
+            }
+        }
+        if !self.cap_on {
+            return;
+        }
+        let Some(bufs) = self.cap_bufs.as_ref() else { return };
+        let now = crate::interrupts::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+        let (ch, bytes) = (c.channels as usize, c.bytes as usize);
+        let frame = (ch * bytes).max(1);
+        let mut rec = REC.lock();
+        for done in hc.take_completions(self.slot, self.cap_dci) {
+            let Some(k) = self.cap_queue.iter().position(|q| q.0 == done.trb) else { continue };
+            for (i, (_, slot)) in self.cap_queue.drain(..=k).enumerate() {
+                if i < k {
+                    continue; // (an earlier packet whose event was lost)
+                }
+                let asked = c.max_packet as usize * (c.burst as usize + 1);
+                let len = asked.saturating_sub(done.residual as usize).min(self.cap_slot);
+                let off = slot * self.cap_slot;
+                let data = &bufs.bytes()[off..off + len];
+                for fr in data.chunks_exact(frame) {
+                    let sample = |c: usize| -> i16 {
+                        let o = c * bytes;
+                        match bytes {
+                            2 => i16::from_le_bytes([fr[o], fr[o + 1]]),
+                            3 => i16::from_le_bytes([fr[o + 1], fr[o + 2]]),
+                            _ => i16::from_le_bytes([fr[o + 2], fr[o + 3]]),
+                        }
+                    };
+                    let l = sample(0);
+                    let r = if ch > 1 { sample(1) } else { l };
+                    rec.frames.push_back(l);
+                    rec.frames.push_back(r);
+                }
+            }
+            self.cap_last = now;
+        }
+        // At most about two seconds waiting (nobody's taking them).
+        while rec.frames.len() > RATE as usize * 4 {
+            rec.frames.pop_front();
+            rec.frames.pop_front();
+        }
+        drop(rec);
+        // Nothing back for a fifth of a second: start the queue afresh.
+        if !self.cap_queue.is_empty() && now > self.cap_last + crate::interrupts::HZ / 5 {
+            self.cap_queue.clear();
+            self.cap_last = now;
+        }
+        let total = CAP_PACKETS + 8;
+        while self.cap_queue.len() < CAP_PACKETS {
+            let slot = self.cap_next;
+            self.cap_next = (self.cap_next + 1) % total;
+            let addr = bufs.phys() + (slot * self.cap_slot) as u64;
+            let len = c.max_packet as u32 * (c.burst as u32 + 1);
+            match hc.isoch_trbs(self.slot, self.cap_dci, &[(addr, len)], true, c.max_packet) {
+                Ok(trbs) => self.cap_queue.push_back((trbs[0], slot)),
+                Err(_) => break,
+            }
+        }
     }
 }
 

@@ -17,6 +17,8 @@ mod bootscreen;
 mod calculator;
 mod calendar;
 mod clock;
+mod camera;
+mod recorder;
 mod contacts;
 mod notes;
 mod textarea;
@@ -146,6 +148,7 @@ mod wiki;
 mod update;
 mod usbaudio;
 mod usbprint;
+mod uvc;
 mod videos;
 mod wallpaper;
 mod writer;
@@ -723,6 +726,10 @@ extern "C" fn kernel_main() -> ! {
     // Boot option "selftest=originals": check edited-photo originals survive rename/move/bin.
     if cmdline.split_whitespace().any(|w| w == "selftest=originals") {
         desktop.self_test_originals();
+    }
+    // Boot option "testcamera": a pretend USB camera for the Camera app.
+    if cmdline.split_whitespace().any(|w| w == "testcamera") {
+        uvc::add_test_camera();
     }
     // Boot option "testtouchpad": a pretend PS/2 touchpad's packets (moving, scrolling).
     if cmdline.split_whitespace().any(|w| w == "testtouchpad") {

@@ -421,7 +421,7 @@ impl Ohci {
                     let Some(td) = (XFER_TDS..N_TD - 1).step_by(2).find(|&t| !self.ints.iter().any(|e| e.td == t)) else { continue };
                     (List::Periodic, td + 1)
                 }
-                EpType::IsochOut => continue, // USB sound: USB 3 controllers only
+                EpType::IsochOut | EpType::IsochIn => continue, // USB sound: USB 3 controllers only
             };
             let e = self.new_ed(list, slot, ep.dci / 2, speed, ep.max_packet, tail).ok_or(UsbError::Failed(9))?;
             if let Some(Some(d)) = self.devs.get_mut(slot as usize) {

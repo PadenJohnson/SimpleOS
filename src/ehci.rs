@@ -513,7 +513,7 @@ impl Ehci {
                 self.ints.push(IntEp { slot, dci: ep.dci, qh: q, qtd, len: 0, pending: false, buf: 0, low });
                 continue;
             }
-            if matches!(ep.kind, EpType::IsochOut) {
+            if matches!(ep.kind, EpType::IsochOut | EpType::IsochIn) {
                 continue; // USB sound: USB 3 controllers only
             }
             let q = self.new_qh(slot, ep.dci / 2, speed, ep.max_packet, false, tt).ok_or(UsbError::Failed(9))?;

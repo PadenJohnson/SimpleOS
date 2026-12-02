@@ -27,6 +27,8 @@ const ROW: i32 = 60;
 
 pub enum SettingsAction {
     None,
+    /// Open the Voice Recorder.
+    Recorder,
     Redraw,
     Change(Settings),
     SetClock { y: u16, mo: u8, d: u8, h: u8, mi: u8 },
@@ -124,6 +126,7 @@ enum Act {
     SetClock,
     ResetClock,
     FrameApp,
+    RecorderApp,
     Mouse(usize),
     PointerSize(usize),
     PointerDark(bool),
@@ -545,6 +548,23 @@ impl SettingsApp {
         let row = ui.row("How loud", "For everything Solon plays", ROW + 8);
         let opts: Vec<(&str, bool, bool, Act)> = VOLUMES.iter().map(|&(l, v)| (l, s.volume == v, true, Act::Volume(v))).collect();
         ui.seg(row, &opts);
+        ui.end_card();
+        // Microphones (and line in): what the Voice Recorder records from.
+        let ins = crate::hda::inputs();
+        ui.card("Microphones");
+        if ins.is_empty() {
+            ui.row("No microphone found", "A laptop's built-in one, one plugged into the microphone jack, or a USB one", ROW + 8);
+        }
+        for i in &ins {
+            let help = match i.plugged {
+                Some(true) => format!("{}, plugged in", i.place),
+                Some(false) => format!("{}, nothing plugged in", i.place),
+                None => i.place.clone(),
+            };
+            ui.row(&i.name, &help, ROW + 8);
+        }
+        let row = ui.row("Record something", "The Voice Recorder records from the microphone", ROW + 8);
+        ui.button(Rect::new(row.x + row.w - 220, row.y + (row.h - 38) / 2, 220, 38), "Open Voice Recorder", false, Act::RecorderApp);
         ui.end_card();
         ui.card("Reading aloud");
         let row = ui.row("Voice", "Books, the Encyclopedia and documents have a Read aloud button", ROW + 8);
@@ -1369,6 +1389,7 @@ impl SettingsApp {
                 return SettingsAction::Redraw;
             }
             Act::FrameApp => return SettingsAction::Screensaver,
+            Act::RecorderApp => return SettingsAction::Recorder,
             Act::Mouse(i) => n.mouse = i,
             Act::PointerSize(i) => n.pointer = i,
             Act::PointerDark(v) => n.pointer_dark = v,

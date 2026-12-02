@@ -134,6 +134,13 @@ impl Hc {
             _ => Err(UsbError::Failed(0)),
         }
     }
+    /// Isochronous packets with an event each (USB 3 controllers only): their TRBs.
+    pub fn isoch_trbs(&mut self, slot: u8, dci: u8, packets: &[(u64, u32)], each: bool, maxp: u16) -> Result<Vec<u64>, UsbError> {
+        match self {
+            Hc::X(h) => h.isoch_trbs(slot, dci, packets, each, maxp),
+            _ => Err(UsbError::Failed(0)),
+        }
+    }
     pub fn take_completions(&mut self, slot: u8, dci: u8) -> Vec<Completion> {
         match self {
             Hc::X(h) => h.take_completions(slot, dci),

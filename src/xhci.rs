@@ -195,6 +195,8 @@ pub enum EpType {
     InterruptIn,
     /// Sound to a USB audio device: a packet every service interval.
     IsochOut,
+    /// Sound from a USB microphone, and pictures from a USB camera: the same, the other way.
+    IsochIn,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -684,7 +686,7 @@ impl Xhci {
         let mut max_dci = 1;
         let mut rings = Vec::new();
         for ep in eps {
-            let isoch = matches!(ep.kind, EpType::IsochOut);
+            let isoch = matches!(ep.kind, EpType::IsochOut | EpType::IsochIn);
             let ring = if isoch { Ring::with_size(ISOCH_RING_TRBS) } else { Ring::new() };
             let dq = ring.dequeue_ptr();
             let (ty, avg) = match ep.kind {
@@ -692,6 +694,7 @@ impl Xhci {
                 EpType::BulkIn => (6, 3072),
                 EpType::InterruptIn => (7, ep.max_packet as u32),
                 EpType::IsochOut => (1, ep.max_packet as u32),
+                EpType::IsochIn => (5, ep.max_packet as u32),
             };
             let interval = match (ep.kind, speed) {
                 (EpType::InterruptIn, Speed::Low | Speed::Full) => {
@@ -701,11 +704,11 @@ impl Xhci {
                 }
                 (EpType::InterruptIn, _) => (ep.interval.clamp(1, 16) - 1) as u32,
                 // Isochronous: every 2^(bInterval-1) frames (full speed) or microframes.
-                (EpType::IsochOut, Speed::Low | Speed::Full) => (ep.interval.clamp(1, 16) - 1) as u32 + 3,
-                (EpType::IsochOut, _) => (ep.interval.clamp(1, 16) - 1) as u32,
+                (EpType::IsochOut | EpType::IsochIn, Speed::Low | Speed::Full) => (ep.interval.clamp(1, 16) - 1) as u32 + 3,
+                (EpType::IsochOut | EpType::IsochIn, _) => (ep.interval.clamp(1, 16) - 1) as u32,
                 _ => 0,
             };
-            let esit = if matches!(ep.kind, EpType::InterruptIn | EpType::IsochOut) {
+            let esit = if matches!(ep.kind, EpType::InterruptIn | EpType::IsochOut | EpType::IsochIn) {
                 ep.max_packet as u32 * (ep.max_burst as u32 + 1)
             } else {
                 0
@@ -814,15 +817,24 @@ impl Xhci {
     /// one queued (each starts "as soon as possible" after the one before). Only the last asks
     /// for an event; returns that TRB's address, which its completion will carry.
     pub fn isoch(&mut self, slot: u8, dci: u8, packets: &[(u64, u32)]) -> Result<u64, UsbError> {
+        self.isoch_trbs(slot, dci, packets, false, 0).map(|v| v.last().copied().unwrap_or(0))
+    }
+
+    /// Isochronous packets, each with its own completion event when `each` (an IN endpoint
+    /// needs every packet's length): the TRBs' addresses.
+    /// `maxp`: the endpoint's packet size, for packets of several transactions (a camera's
+    /// high-bandwidth endpoint: the TRB says how many, "TLBPC"); 0 for one each.
+    pub fn isoch_trbs(&mut self, slot: u8, dci: u8, packets: &[(u64, u32)], each: bool, maxp: u16) -> Result<Vec<u64>, UsbError> {
         let ring = self.slots.get_mut(slot as usize).and_then(|s| s.as_mut()).and_then(|s| s.rings[dci as usize].as_mut());
         let ring = ring.ok_or(UsbError::NoDevice)?;
-        let mut last = 0;
+        let mut trbs = Vec::with_capacity(packets.len());
         for (i, &(buf, len)) in packets.iter().enumerate() {
-            let ioc = if i + 1 == packets.len() { IOC } else { 0 };
-            last = ring.push([buf as u32, (buf >> 32) as u32, len & 0x1_FFFF, TRB_ISOCH << 10 | SIA | ioc]);
+            let ioc = if each || i + 1 == packets.len() { IOC } else { 0 };
+            let tlbpc = if maxp > 0 { (len.div_ceil(maxp as u32).max(1) - 1).min(15) } else { 0 };
+            trbs.push(ring.push([buf as u32, (buf >> 32) as u32, len & 0x1_FFFF, TRB_ISOCH << 10 | SIA | ioc | tlbpc << 16]));
         }
         self.ring_doorbell(slot, dci as u32);
-        Ok(last)
+        Ok(trbs)
     }
 
     /// Every finished transfer on an endpoint, oldest first.

@@ -26,7 +26,7 @@ pub fn tile_colors(app: App) -> (u32, u32) {
         App::Calculator => (rgb(255, 175, 60), rgb(240, 110, 10)),
         App::Printers => (rgb(200, 120, 230), rgb(130, 55, 170)),
         App::Backup => (rgb(70, 130, 245), rgb(25, 60, 180)),
-        App::Disks => (rgb(100, 110, 128), rgb(45, 52, 64)),
+        App::Disks => (rgb(160, 178, 90), rgb(92, 112, 42)),
         App::Settings => (rgb(172, 180, 194), rgb(104, 113, 130)),
         App::Books => (rgb(210, 130, 70), rgb(150, 75, 35)),
         App::Encyclopedia => (rgb(255, 255, 255), rgb(234, 236, 242)),
@@ -41,6 +41,8 @@ pub fn tile_colors(app: App) -> (u32, u32) {
         App::Sudoku => (rgb(235, 185, 75), rgb(190, 128, 30)),
         App::Pinball => (rgb(245, 85, 95), rgb(180, 30, 50)),
         App::Shooter => (rgb(195, 85, 55), rgb(120, 40, 20)),
+        App::Recorder => (rgb(255, 110, 100), rgb(205, 40, 70)),
+        App::Camera => (rgb(86, 92, 108), rgb(32, 34, 42)),
     }
 }
 
@@ -372,6 +374,31 @@ pub fn draw(c: &mut Canvas, app: App, x: i32, y: i32) {
             c.fill_rect(x + 33, y + 13, 3, 4, bg);
             c.triangle([(x + 26, y + 34), (x + 38, y + 34), (x + 32, y + 42)], bg); // arrow
             c.fill_rect(x + 30, y + 27, 4, 8, bg);
+        }
+        App::Recorder => {
+            // A microphone on its stand.
+            c.round_rect(x + 24, y + 10, 16, 28, 8, WHITE);
+            for k in 0..3 {
+                c.fill_rect(x + 27, y + 17 + k * 6, 10, 2, bg);
+            }
+            c.circle(x + 32, y + 33, 14, WHITE);
+            c.circle(x + 32, y + 33, 11, bg);
+            c.fill_rect(x + 17, y + 20, 30, 13, bg);
+            c.round_rect(x + 24, y + 10, 16, 28, 8, WHITE);
+            for k in 0..3 {
+                c.fill_rect(x + 27, y + 17 + k * 6, 10, 2, bg);
+            }
+            c.fill_rect(x + 30, y + 46, 4, 7, WHITE);
+            c.round_rect(x + 22, y + 52, 20, 4, 2, WHITE);
+        }
+        App::Camera => {
+            // A camera: its body, the bump on top, the lens and the flash.
+            c.round_rect(x + 10, y + 20, 44, 30, 6, WHITE);
+            c.round_rect(x + 24, y + 14, 16, 8, 3, WHITE);
+            c.circle(x + 32, y + 35, 11, bg);
+            c.circle(x + 32, y + 35, 8, rgb(120, 180, 240));
+            c.circle(x + 29, y + 32, 2, WHITE);
+            c.fill_rect(x + 45, y + 24, 5, 3, bg);
         }
         App::Guide => {}
     }

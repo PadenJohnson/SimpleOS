@@ -76,6 +76,28 @@ struct Out {
     rank: u32,
 }
 
+/// One input of a codec: a microphone (built in or a jack) or line in, with its route to a
+/// recording converter (ADC).
+#[derive(Clone)]
+struct Input {
+    key: u32,
+    codec: u32,
+    pin: u32,
+    name: String,
+    place: &'static str,
+    /// ADC, ..., pin: each widget and the connection it takes (the pin: None).
+    path: Vec<(u32, Option<u32>)>,
+    mic: bool,
+    builtin: bool,
+    /// The pin's control value for its microphone bias voltage (0: none).
+    vref: u32,
+    detect: bool,
+    trigger: bool,
+}
+
+/// Our recording stream's tag (output uses TAG).
+const IN_TAG: u32 = 2;
+
 /// A digital pin of a graphics card's codec (HDMI or DisplayPort), for its monitors.
 struct DigiPin {
     codec: u32,
@@ -112,6 +134,14 @@ struct Ctl {
     codecs: Vec<Codec>,
     outs: Vec<Out>,
     digi: Vec<DigiPin>,
+    ins: Vec<Input>,
+    /// The first input stream descriptor's registers (None: the controller has none), its
+    /// buffer list and ring, and what's been taken from it: the ring position last read.
+    isd: Option<u64>,
+    in_bdl: Dma,
+    in_ring: Dma,
+    recording: bool,
+    in_pos: u32,
 }
 
 /// Every controller, and what plays where.
@@ -213,6 +243,12 @@ impl Ctl {
             codecs: Vec::new(),
             outs: Vec::new(),
             digi: Vec::new(),
+            ins: Vec::new(),
+            isd: None,
+            in_bdl: Dma::new(256, 128),
+            in_ring: Dma::new(RING_BYTES, 4096),
+            recording: false,
+            in_pos: 0,
         };
         let gcap = h.r16(0x00);
         let iss = ((gcap >> 8) & 0xF) as u64;
@@ -243,8 +279,9 @@ impl Ctl {
             return None;
         }
         h.setup_rings();
-        // Our stream: the first output stream descriptor.
+        // Our stream: the first output stream descriptor; recording: the first input one.
         h.sd = 0x80 + 0x20 * iss;
+        h.isd = (iss > 0).then_some(0x80);
         for addr in 0..15u32 {
             if codecs & (1 << addr) != 0 {
                 h.setup_codec(addr);
@@ -256,7 +293,8 @@ impl Ctl {
         }
         h.setup_stream();
         let names: Vec<String> = h.outs.iter().map(|o| format!("{} (pin {})", o.name, o.pin)).collect();
-        kprintln!("hda: {:04x}:{:04x} ready: {} jack(s) {:?}, {} monitor pin(s)", dev.vendor, dev.device, h.outs.len(), names, h.digi.len());
+        let ins: Vec<String> = h.ins.iter().map(|i| format!("{} (pin {})", i.name, i.pin)).collect();
+        kprintln!("hda: {:04x}:{:04x} ready: {} jack(s) {:?}, {} monitor pin(s), {} input(s) {:?}", dev.vendor, dev.device, h.outs.len(), names, h.digi.len(), h.ins.len(), ins);
         Some(h)
     }
 
@@ -400,6 +438,7 @@ impl Ctl {
             for nid in first..first + count {
                 types.push((nid, (self.param(codec, nid, 0x09) >> 20) & 0xF));
             }
+            self.find_inputs(codec, &types);
             for &(nid, kind) in &types {
                 if kind != 4 {
                     continue;
@@ -447,6 +486,182 @@ impl Ctl {
             }
             self.codecs.push(Codec { addr: codec, afg_caps, types });
         }
+    }
+
+    /// The codec's microphones and line inputs, each with a route from a recording converter.
+    fn find_inputs(&mut self, codec: u32, types: &[(u32, u32)]) {
+        let adcs: Vec<u32> = types.iter().filter(|t| t.1 == 1).map(|t| t.0).collect();
+        for &(nid, kind) in types {
+            if kind != 4 {
+                continue;
+            }
+            let pincap = self.param(codec, nid, 0x0C);
+            if pincap & (1 << 5) == 0 {
+                continue; // can't take input
+            }
+            let config = self.cmd(codec, nid, 0xF1C << 8).unwrap_or(0);
+            let connectivity = config >> 30;
+            let device = (config >> 20) & 0xF;
+            if connectivity == 1 || !matches!(device, 0x8 | 0xA) {
+                continue;
+            }
+            let mic = device == 0xA;
+            let builtin = connectivity == 2;
+            let place = describe(config & !(0xF << 20)).map(|d| d.1).unwrap_or("On the computer");
+            let name = match (mic, builtin) {
+                (true, true) => String::from("Built-in microphone"),
+                (true, false) => String::from("Microphone jack"),
+                (false, _) => String::from("Line in"),
+            };
+            let mut path = Vec::new();
+            let found = adcs.iter().any(|&adc| {
+                path.clear();
+                self.find_pin(codec, adc, nid, types, &mut path, 0)
+            });
+            if !found {
+                kprintln!("hda: no route from {} (pin {}) to a recording converter", name, nid);
+                continue;
+            }
+            // Microphone bias: 80 % if offered, else 50 %, else 100 %.
+            let vref = if !mic {
+                0
+            } else if pincap & (1 << 12) != 0 {
+                4
+            } else if pincap & (1 << 9) != 0 {
+                1
+            } else if pincap & (1 << 13) != 0 {
+                5
+            } else {
+                0
+            };
+            let detect = pincap & (1 << 2) != 0 && (config >> 8) & 1 == 0;
+            kprintln!("hda:   {} ({}) on pin {} via {:?}", name, place, nid, path);
+            self.ins.push(Input { key: key_of(self.bdf, codec, nid), codec, pin: nid, name, place, path, mic, builtin, vref, detect, trigger: pincap & (1 << 1) != 0 });
+        }
+    }
+
+    /// Route from widget `nid` (a converter or what follows it) to pin `pin`.
+    fn find_pin(&mut self, codec: u32, nid: u32, pin: u32, types: &[(u32, u32)], path: &mut Vec<(u32, Option<u32>)>, depth: u32) -> bool {
+        if nid == pin {
+            path.push((nid, None));
+            return true;
+        }
+        let kind = types.iter().find(|t| t.0 == nid).map(|t| t.1);
+        // Through converters' own lists, mixers and selectors only (not other pins).
+        if depth > 4 || !matches!(kind, Some(1) | Some(2) | Some(3)) || path.iter().any(|p| p.0 == nid) {
+            return false;
+        }
+        let conns = self.connections(codec, nid);
+        for (i, c) in conns.into_iter().enumerate() {
+            path.push((nid, Some(i as u32)));
+            if self.find_pin(codec, c, pin, types, path, depth + 1) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+
+    /// Something plugged into an input jack (None: it can't tell).
+    fn in_plugged(&mut self, i: usize) -> Option<bool> {
+        let (codec, pin, detect, trigger) = (self.ins[i].codec, self.ins[i].pin, self.ins[i].detect, self.ins[i].trigger);
+        if !detect {
+            return None;
+        }
+        if trigger {
+            self.cmd(codec, pin, 0x709 << 8);
+        }
+        self.cmd(codec, pin, 0xF09 << 8).map(|v| v & 0x8000_0000 != 0)
+    }
+
+    /// Start recording from input `i`: its route switched on, the microphone's bias and
+    /// boost, the converter on our recording stream, and the stream running.
+    fn record_on(&mut self, i: usize) -> bool {
+        let Some(isd) = self.isd else { return false };
+        let inp = self.ins[i].clone();
+        let Some(c) = self.codecs.iter().find(|c| c.addr == inp.codec) else { return false };
+        let (afg_caps, types) = (c.afg_caps, c.types.clone());
+        let codec = inp.codec;
+        for &(w, sel) in &inp.path {
+            self.cmd(codec, w, 0x705 << 8);
+            let kind = types.iter().find(|t| t.0 == w).map(|t| t.1).unwrap_or(0);
+            if let Some(idx) = sel {
+                if kind != 2 {
+                    self.cmd(codec, w, 0x701 << 8 | idx);
+                }
+                self.unmute(codec, w, false, idx, afg_caps);
+            }
+            self.unmute(codec, w, true, 0, afg_caps);
+        }
+        let adc = inp.path[0].0;
+        self.cmd(codec, adc, 0x706 << 8 | IN_TAG << 4);
+        self.cmd(codec, adc, 0x2 << 16 | FORMAT as u32);
+        // The pin: input on, the microphone's bias; its own amplifier (the "boost") at about
+        // +20 dB for a microphone, 0 dB for line in.
+        self.cmd(codec, inp.pin, 0x707 << 8 | 0x20 | inp.vref);
+        let wcaps = self.param(codec, inp.pin, 0x09);
+        if wcaps & (1 << 1) != 0 {
+            let caps = if wcaps & (1 << 3) != 0 { self.param(codec, inp.pin, 0x0D) } else { afg_caps.0 };
+            let steps = (caps >> 8) & 0x7F;
+            let zero = (caps & 0x7F).min(steps);
+            let step_q = ((caps >> 16) & 0x7F) + 1; // quarter dB per step
+            let gain = if inp.mic { (zero + 80 / step_q).min(steps) } else { zero };
+            self.cmd(codec, inp.pin, 0x3 << 16 | 0x7000 | gain);
+        }
+        // The stream: reset, two halves of the ring, the format and tag, running.
+        self.w8(isd, self.r8(isd) | 1);
+        self.wait(10, |h| h.r8(isd) & 1 != 0);
+        self.w8(isd, self.r8(isd) & !1);
+        self.wait(10, |h| h.r8(isd) & 1 == 0);
+        let half = (RING_BYTES / 2) as u64;
+        let p = self.in_ring.phys();
+        let bdl = self.in_bdl.ptr::<u32>();
+        for k in 0..2u64 {
+            let a = p + k * half;
+            unsafe {
+                write_volatile(bdl.add(k as usize * 4), a as u32);
+                write_volatile(bdl.add(k as usize * 4 + 1), (a >> 32) as u32);
+                write_volatile(bdl.add(k as usize * 4 + 2), half as u32);
+                write_volatile(bdl.add(k as usize * 4 + 3), 0);
+            }
+        }
+        flush_line(bdl as usize);
+        fence();
+        let b = self.in_bdl.phys();
+        self.w32(isd + 0x18, b as u32);
+        self.w32(isd + 0x1C, (b >> 32) as u32);
+        self.w32(isd + 0x08, RING_BYTES as u32);
+        self.w16(isd + 0x0C, 1);
+        self.w16(isd + 0x12, FORMAT);
+        self.w8(isd + 2, (IN_TAG << 4) as u8);
+        self.w8(isd + 3, 0x1C);
+        self.w8(isd, self.r8(isd) | 2);
+        self.recording = true;
+        self.in_pos = self.r32(isd + 0x04);
+        kprintln!("hda: recording from {} (pin {}, converter {})", inp.name, inp.pin, adc);
+        true
+    }
+
+    /// What's been recorded since the last look: interleaved stereo frames.
+    fn record_take(&mut self) -> Vec<i16> {
+        let Some(isd) = self.isd.filter(|_| self.recording) else { return Vec::new() };
+        let now = self.r32(isd + 0x04) % RING_BYTES as u32;
+        let n = (now + RING_BYTES as u32 - self.in_pos) % RING_BYTES as u32 & !3;
+        let ring = self.in_ring.ptr::<i16>();
+        let mut out = Vec::with_capacity(n as usize / 2);
+        for k in 0..n / 2 {
+            let at = ((self.in_pos / 2 + k) as usize) % (RING_BYTES / 2);
+            out.push(unsafe { read_volatile(ring.add(at)) });
+        }
+        self.in_pos = (self.in_pos + n) % RING_BYTES as u32;
+        out
+    }
+
+    fn record_off(&mut self) {
+        if let Some(isd) = self.isd {
+            self.w8(isd, self.r8(isd) & !2);
+        }
+        self.recording = false;
     }
 
     /// What Linux's Realtek driver does after a reset (realtek.c alc_fill_eapd_coef, alc882.c
@@ -1074,6 +1289,7 @@ pub const VIDEO_EDITOR: u32 = 3;
 pub const SOUND_EDITOR: u32 = 4;
 pub const GAMES: u32 = 5;
 pub const SPEECH: u32 = 6;
+pub const RECORDER: u32 = 7;
 static OWNER: AtomicU32 = AtomicU32::new(0);
 
 /// The app playing now (or that played last).
@@ -1222,6 +1438,102 @@ pub fn self_test(pump: &mut dyn FnMut()) {
     let p = played();
     stop(0);
     kprintln!("hda: sound test played {} frames", p);
+}
+
+// ---- recording ----------------------------------------------------------------------
+
+/// An input, as the recorder shows it.
+#[derive(Clone)]
+pub struct InputInfo {
+    pub key: u32,
+    pub name: String,
+    pub place: String,
+    pub plugged: Option<bool>,
+}
+
+/// Every microphone and line input (built-in microphones, jacks, USB microphones).
+pub fn inputs() -> Vec<InputInfo> {
+    let mut v = Vec::new();
+    for (key, name) in crate::usbaudio::inputs() {
+        v.push(InputInfo { key: USB | key, name, place: String::from("USB"), plugged: None });
+    }
+    let mut g = SOUND.lock();
+    let Some(s) = g.as_mut() else { return v };
+    for c in s.ctls.iter_mut() {
+        for i in 0..c.ins.len() {
+            let plugged = c.in_plugged(i);
+            let inp = &c.ins[i];
+            v.push(InputInfo { key: inp.key, name: inp.name.clone(), place: String::from(inp.place), plugged });
+        }
+    }
+    v
+}
+
+/// Where recording comes from now (USB or a controller), so `record_take` knows.
+static RECORDING: Mutex<Option<(bool, usize)>> = Mutex::new(None);
+
+/// Start recording from `key` (AUTO: a USB microphone, else a microphone plugged into a
+/// jack, else the built-in one, else line in). The input's name, or why not.
+pub fn record_start(key: u32) -> Result<String, &'static str> {
+    record_stop();
+    // A USB microphone.
+    let usb = crate::usbaudio::inputs();
+    let want_usb = if key == AUTO { usb.first().map(|u| u.0) } else if key & USB != 0 { Some(key & !USB) } else { None };
+    if let Some(id) = want_usb {
+        if crate::usbaudio::record_start(id) {
+            *RECORDING.lock() = Some((true, 0));
+            return Ok(usb.iter().find(|u| u.0 == id).map(|u| u.1.clone()).unwrap_or_else(|| String::from("USB microphone")));
+        }
+    }
+    let mut g = SOUND.lock();
+    let s = g.as_mut().ok_or("no sound card")?;
+    let mut best: Option<(u32, usize, usize)> = None;
+    for (ci, c) in s.ctls.iter_mut().enumerate() {
+        for i in 0..c.ins.len() {
+            let rank = if key != AUTO {
+                if c.ins[i].key == key { 0 } else { continue }
+            } else {
+                let plugged = c.in_plugged(i);
+                match (c.ins[i].mic, c.ins[i].builtin, plugged) {
+                    (true, false, Some(true)) => 0,
+                    (true, true, _) => 1,
+                    (true, false, None) => 2,
+                    (false, _, Some(true)) => 3,
+                    _ => 4,
+                }
+            };
+            if best.is_none_or(|b| rank < b.0) {
+                best = Some((rank, ci, i));
+            }
+        }
+    }
+    let (_, ci, i) = best.ok_or("no microphone found")?;
+    if !s.ctls[ci].record_on(i) {
+        return Err("this sound card can't record");
+    }
+    *RECORDING.lock() = Some((false, ci));
+    Ok(s.ctls[ci].ins[i].name.clone())
+}
+
+/// What's been recorded since the last call: interleaved 48 kHz 16-bit stereo frames.
+pub fn record_take() -> Vec<i16> {
+    let Some((usb, ci)) = *RECORDING.lock() else { return Vec::new() };
+    if usb {
+        return crate::usbaudio::record_take();
+    }
+    let mut g = SOUND.lock();
+    g.as_mut().and_then(|s| s.ctls.get_mut(ci)).map(|c| c.record_take()).unwrap_or_default()
+}
+
+pub fn record_stop() {
+    let Some((usb, ci)) = RECORDING.lock().take() else { return };
+    if usb {
+        crate::usbaudio::record_stop();
+        return;
+    }
+    if let Some(c) = SOUND.lock().as_mut().and_then(|s| s.ctls.get_mut(ci)) {
+        c.record_off();
+    }
 }
 
 /// Before deep sleep: every controller stopped (reset, so no stream or command ring reads

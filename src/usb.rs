@@ -144,6 +144,8 @@ pub struct Usb {
     pub phones: Vec<Phone>,
     /// USB sound devices (headsets, speakers, headphones).
     audio: Vec<crate::usbaudio::Device>,
+    /// USB cameras (on USB 3 controllers).
+    cameras: Vec<crate::uvc::Device>,
     bt: Vec<BtAdapter>,
     /// Hub ports whose device couldn't be set up: (controller, hub slot, port, tries). After
     /// three, the port is left alone until something is plugged in there again.
@@ -395,6 +397,7 @@ impl Usb {
             printers: Vec::new(),
             phones: Vec::new(),
             audio: Vec::new(),
+            cameras: Vec::new(),
             bt: Vec::new(),
             failed: Vec::new(),
             bt_saved: None,
@@ -459,6 +462,12 @@ impl Usb {
             let ci = self.audio[k].ctrl;
             let (audio, hcs) = (&mut self.audio, &mut self.hcs);
             audio[k].pump(&mut hcs[ci]);
+        }
+        // Cameras: pictures while the Camera app is open.
+        for k in 0..self.cameras.len() {
+            let ci = self.cameras[k].ctrl;
+            let (cams, hcs) = (&mut self.cameras, &mut self.hcs);
+            cams[k].pump(&mut hcs[ci]);
         }
         changed
     }
@@ -623,7 +632,18 @@ impl Usb {
             crate::usbaudio::Device::new(id, ci, slot, name, info, matches!(speed, Speed::Full | Speed::Low))
         });
         if let Some(d) = &audio_dev {
-            eps.push(d.endpoint());
+            eps.extend(d.endpoints());
+        }
+        // Cameras (USB Video Class), on USB 3 controllers.
+        let camera = if self.hcs[ci].is_usb3() { crate::uvc::parse(cfg) } else { None }.map(|info| {
+            let id = self.next_id;
+            self.next_id += 1;
+            let name = if product.is_empty() { String::from("USB camera") } else { product.clone() };
+            crate::uvc::Device::new(id, ci, slot, name, info)
+        });
+        let camera_ifaces: Vec<u8> = camera.as_ref().map(|c| c.ifaces()).unwrap_or_default();
+        if let Some(c) = &camera {
+            eps.push(c.endpoint());
         }
         // Printers: prefer IPP over USB (protocol 4), then bidirectional (2), then plain (1).
         let printer_iface = [4u8, 2, 1].iter().find_map(|&p| {
@@ -673,7 +693,7 @@ impl Usb {
             }
         }
         for f in &ifaces {
-            if phone_plan.is_some_and(|(n, _, _)| n == f.num) || audio_ifaces.contains(&f.num) {
+            if phone_plan.is_some_and(|(n, _, _)| n == f.num) || audio_ifaces.contains(&f.num) || camera_ifaces.contains(&f.num) {
                 continue;
             }
             let int_in = f.eps.iter().find(|e| e.0 & 0x80 != 0 && e.1 & 3 == 3).copied();
@@ -724,9 +744,19 @@ impl Usb {
         hc.configure_endpoints(slot, &eps, None)?;
 
         if let Some(d) = audio_dev {
-            crate::usbaudio::DEVICES.lock().push((d.id, d.name.clone(), d.info_kind()));
+            if d.plays() {
+                crate::usbaudio::DEVICES.lock().push((d.id, d.name.clone(), d.info_kind()));
+            }
+            if d.records() {
+                crate::usbaudio::INPUTS.lock().push((d.id, d.name.clone()));
+            }
             kprintln!("usb:   sound device \"{}\" ready", d.name);
             self.audio.push(d);
+        }
+        if let Some(c) = camera {
+            crate::uvc::CAMERA.lock().cameras.push((c.id, c.name.clone()));
+            kprintln!("usb:   camera \"{}\" ready", c.name);
+            self.cameras.push(c);
         }
 
         if let Some((iface, ev_dci, ev_mps, in_dci, out_dci)) = bt_plan {
@@ -908,7 +938,11 @@ impl Usb {
         self.audio.retain(|a| !(a.ctrl == ci && gone.contains(&a.slot)));
         let ids: Vec<u32> = self.audio.iter().map(|a| a.id).collect();
         crate::usbaudio::DEVICES.lock().retain(|d| ids.contains(&d.0));
+        crate::usbaudio::INPUTS.lock().retain(|d| ids.contains(&d.0));
         let audio_gone = self.audio.len() != audio_before;
+        self.cameras.retain(|c| !(c.ctrl == ci && gone.contains(&c.slot)));
+        let cams: Vec<u32> = self.cameras.iter().map(|c| c.id).collect();
+        crate::uvc::CAMERA.lock().cameras.retain(|c| cams.contains(&c.0));
         self.drives.len() != before || printer_gone || phone_gone || audio_gone
     }
 

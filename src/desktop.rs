@@ -61,6 +61,8 @@ pub enum App {
     Clock,
     Notes,
     Contacts,
+    Recorder,
+    Camera,
 }
 
 impl App {
@@ -97,6 +99,8 @@ impl App {
             App::Clock => "Clock",
             App::Notes => "Notes",
             App::Contacts => "Contacts",
+            App::Recorder => "Voice Recorder",
+            App::Camera => "Camera",
         }
     }
 
@@ -136,6 +140,8 @@ impl App {
             App::Clock => ("Alarms, timers and a stopwatch", "alarm timer stopwatch time"),
             App::Notes => ("Quick notes and lists", "note list reminder"),
             App::Contacts => ("Names, phone numbers, addresses and birthdays", "address book phone people"),
+            App::Recorder => ("Record your voice, a message or a song, from the microphone", "voice record microphone mic memo"),
+            App::Camera => ("Take photos with a webcam or the laptop's camera", "webcam photo selfie picture"),
         }
     }
 
@@ -173,6 +179,8 @@ impl App {
             App::Clock => (640, 520),
             App::Notes => (640, 440),
             App::Contacts => (680, 520),
+            App::Recorder => (600, 440),
+            App::Camera => (640, 520),
             App::PhotoFrame | App::Backup | App::Import | App::Disks | App::Files => (640, 440),
             _ => (600, 400),
         }
@@ -214,15 +222,17 @@ const INK_DIM: u32 = rgb(96, 104, 116);
 const WIN_BG: u32 = rgb(251, 251, 253);
 
 /// The Applications menu, in order (folders open in place).
-const APPS: [MenuEntry; 23] = [
+const APPS: [MenuEntry; 25] = [
     MenuEntry::App(App::Photos),
     MenuEntry::App(App::PhotoFrame),
+    MenuEntry::App(App::Camera),
     MenuEntry::Folder(Folder::Documents),
     MenuEntry::App(App::Files),
     MenuEntry::App(App::Import),
     MenuEntry::App(App::Videos),
     MenuEntry::App(App::Music),
     MenuEntry::App(App::SoundEditor),
+    MenuEntry::App(App::Recorder),
     MenuEntry::App(App::Movie),
     MenuEntry::App(App::Paint),
     MenuEntry::Folder(Folder::Games),
@@ -310,6 +320,26 @@ const MENU_HEAD: i32 = 64;
 const MENU_COL: i32 = 124;
 const MENU_ROW: i32 = 110;
 const MENU_FOOT: i32 = 44;
+
+/// How well an app is what's typed in the Applications menu (lower is better; None: not at
+/// all): its name begins with it, a word of its name does, or a word of what it's for or is
+/// known as does (any case).
+fn app_rank(a: App, find: &str) -> Option<u8> {
+    let f = find.trim().to_ascii_lowercase();
+    if f.is_empty() {
+        return Some(0);
+    }
+    let name = a.name().to_ascii_lowercase();
+    if name.starts_with(&f) {
+        Some(0)
+    } else if name.split(' ').any(|w| w.starts_with(&f)) {
+        Some(1)
+    } else if app_matches(a, find) {
+        Some(2)
+    } else {
+        None
+    }
+}
 
 /// Whether an app is what's typed in the Applications menu: its name, or a word of what it's
 /// for or is known as, begins with it (any case).
@@ -630,6 +660,8 @@ pub struct Desktop {
     pointer: (i32, i32),
     calendar: crate::calendar::CalendarApp,
     clock_app: crate::clock::ClockApp,
+    recorder: crate::recorder::Recorder,
+    camera: crate::camera::Camera,
     notes: crate::notes::NotesApp,
     contacts: crate::contacts::ContactsApp,
     /// An alarm or a timer is ringing: chime again every few seconds until this tick (or until
@@ -837,6 +869,8 @@ impl Desktop {
             pointer: (-1, -1),
             calendar: crate::calendar::CalendarApp::new(),
             clock_app: crate::clock::ClockApp::new(),
+            recorder: crate::recorder::Recorder::new(),
+            camera: crate::camera::Camera::new(),
             notes: crate::notes::NotesApp::new(),
             contacts: crate::contacts::ContactsApp::new(),
             ring_until: 0,
@@ -2833,6 +2867,88 @@ impl Desktop {
         }
     }
 
+    /// A file into a folder of Photos (made if it isn't there): its name, or why not.
+    fn save_in_photos(&mut self, folder: &str, name: &str, data: &[u8]) -> Result<String, String> {
+        if self.storage.library.is_none() {
+            return Err(String::from("there's no Solon storage (set it up in Disks)"));
+        }
+        let usb = &mut self.usb;
+        let r = (|| {
+            let photos = self.storage.photos_dir(usb)?;
+            let dir = match self.storage.list(usb, &photos)?.into_iter().find(|e| e.is_dir && e.name == folder) {
+                Some(e) => e,
+                None => self.storage.mkdir_in(usb, &photos, folder)?,
+            };
+            let names = self.storage.names_in(usb, &dir)?;
+            let stem = crate::library::stem(name);
+            let ext = &name[stem.len()..];
+            let name = crate::library::unique_name(&names, name, data.len() as u64).unwrap_or_else(|| format!("{} (2){}", stem, ext));
+            self.storage.create_in(usb, &dir, &name, data)
+        })();
+        match r {
+            Ok(e) => {
+                self.library_changed();
+                Ok(e.name)
+            }
+            Err(e) => Err(String::from(e.message())),
+        }
+    }
+
+    /// What the Camera asks: keep a photo in Photos > Camera.
+    fn camera_action(&mut self, a: crate::camera::CameraAction) -> bool {
+        use crate::camera::CameraAction;
+        match a {
+            CameraAction::None => false,
+            CameraAction::Redraw => true,
+            CameraAction::Save(name, jpeg) => {
+                let r = self.save_in_photos("Camera", &name, &jpeg);
+                if let Ok(n) = &r {
+                    kprintln!("camera: photo saved as Photos/Camera/{} ({} KB)", n, jpeg.len() / 1024);
+                }
+                self.camera.saved(r, Self::now());
+                true
+            }
+        }
+    }
+
+    /// What the Voice Recorder asks: keep a recording in Music > Recordings.
+    fn recorder_action(&mut self, a: crate::recorder::RecorderAction) -> bool {
+        use crate::recorder::RecorderAction;
+        match a {
+            RecorderAction::None => false,
+            RecorderAction::Redraw => true,
+            RecorderAction::Save(name, data) => {
+                let now = Self::now();
+                if self.storage.library.is_none() {
+                    self.recorder.saved(Err(String::from("there's no Solon storage (set it up in Disks)")), now);
+                    return true;
+                }
+                let usb = &mut self.usb;
+                let r = (|| {
+                    let root = self.storage.root(usb)?;
+                    let music = match self.storage.list(usb, &root)?.into_iter().find(|e| e.is_dir && e.name.eq_ignore_ascii_case("Music")) {
+                        Some(e) => e,
+                        None => self.storage.mkdir_in(usb, &root, "Music")?,
+                    };
+                    let dir = match self.storage.list(usb, &music)?.into_iter().find(|e| e.is_dir && e.name == "Recordings") {
+                        Some(e) => e,
+                        None => self.storage.mkdir_in(usb, &music, "Recordings")?,
+                    };
+                    let names = self.storage.names_in(usb, &dir)?;
+                    let name = crate::library::unique_name(&names, &name, data.len() as u64).unwrap_or_else(|| name.replace(".flac", " (2).flac"));
+                    self.storage.save_file(usb, &dir, None, &name, &data)?;
+                    Ok::<String, crate::fs::FsError>(name)
+                })();
+                if let Ok(n) = &r {
+                    kprintln!("recorder: kept Music/Recordings/{} ({} KB)", n, data.len() / 1024);
+                }
+                self.recorder.saved(r.map_err(|e| String::from(e.message())), now);
+                self.refresh_storage_view();
+                true
+            }
+        }
+    }
+
     fn contacts_action(&mut self, a: crate::contacts::ContactsAction) -> bool {
         match a {
             crate::contacts::ContactsAction::None => false,
@@ -2861,6 +2977,12 @@ impl Desktop {
     fn tick_everyday(&mut self, now: u64) -> bool {
         let showing = self.windows.iter().any(|w| w.app == App::Clock && !w.minimized);
         let (mut redraw, done) = self.clock_app.tick(now, showing);
+        redraw |= self.recorder.tick(now) && self.is_open(App::Recorder);
+        if self.is_open(App::Camera) {
+            if let Some(a) = self.camera.tick(now) {
+                redraw |= self.camera_action(a);
+            }
+        }
         if let Some(t) = done {
             self.ring(t);
             redraw = true;
@@ -3686,6 +3808,12 @@ impl Desktop {
         let y = work.y + ((work.h - h) / 2 + (n % 6) * 28 - 50).clamp(0, (work.h - h).max(0));
         self.windows.push(Window { app, x, y, w, h, minimized: false, restore: None });
         self.order.push(app);
+        if app == App::Recorder {
+            self.recorder.opened();
+        }
+        if app == App::Camera {
+            self.camera.opened();
+        }
         // The editors want all the room they can get.
         if matches!(app, App::Photos | App::Documents | App::Movie | App::Videos | App::Music | App::SoundEditor | App::Pinball | App::Shooter | App::Writer | App::Pdf | App::TextEdit | App::Calendar | App::Paint | App::Books | App::Encyclopedia) {
             self.set_maximized(app, true);
@@ -3770,6 +3898,12 @@ impl Desktop {
     }
 
     fn close_app(&mut self, app: App) {
+        if app == App::Recorder {
+            self.recorder.closed();
+        }
+        if app == App::Camera {
+            self.camera.closed();
+        }
         if app == App::Movie {
             if self.movie.exporting() {
                 self.toast = Some((String::from("Still making your video - wait for it to finish"), Self::now() + 4 * HZ));
@@ -4004,7 +4138,9 @@ impl Desktop {
                         MenuEntry::Back => {}
                     }
                 }
-                all.into_iter().filter(|&a| s.kids_allow(a) && app_matches(a, &self.menu_find)).map(MenuEntry::App).collect()
+                let mut found: Vec<(u8, usize, App)> = all.into_iter().enumerate().filter(|&(_, a)| s.kids_allow(a)).filter_map(|(i, a)| app_rank(a, &self.menu_find).map(|r| (r, i, a))).collect();
+                found.sort_by_key(|&(r, i, _)| (r, i));
+                found.into_iter().map(|(_, _, a)| MenuEntry::App(a)).collect()
             }
             None => self.top_entries(),
         }
@@ -4032,7 +4168,7 @@ impl Desktop {
         let rows = self.menu_entries_count().div_ceil(cols as usize) as i32;
         let (dock, _) = self.dock_layout();
         let m = self.dock_screen();
-        let (w, mut h) = (cols * MENU_COL + 40, MENU_HEAD + rows * MENU_ROW + 12);
+        let (w, mut h) = (cols * MENU_COL + 40, MENU_HEAD + rows * self.menu_row() + 12);
         // The line saying what the app is for, where there's room for it.
         if h + MENU_FOOT <= dock.y - 14 - m.y - 4 {
             h += MENU_FOOT;
@@ -4040,15 +4176,30 @@ impl Desktop {
         Rect::new(m.x + (m.w - w) / 2, (dock.y - 14 - h).max(m.y + 4), w, h)
     }
 
+    /// Each row's height: MENU_ROW, or less on a short screen so every app still fits (names
+    /// then stay on one line).
+    fn menu_row(&self) -> i32 {
+        let m = self.dock_screen();
+        let (dock, _) = self.dock_layout();
+        let room = dock.y - 14 - m.y - 4;
+        let rows = self.menu_entries_count().div_ceil(self.menu_cols()).max(1) as i32;
+        if MENU_HEAD + rows * MENU_ROW + 12 <= room {
+            MENU_ROW
+        } else {
+            ((room - MENU_HEAD - 12) / rows).clamp(86, MENU_ROW)
+        }
+    }
+
     fn menu_has_foot(&self) -> bool {
         let rows = self.menu_entries_count().div_ceil(self.menu_cols()) as i32;
-        self.menu_box().h > MENU_HEAD + rows * MENU_ROW + 12
+        self.menu_box().h > MENU_HEAD + rows * self.menu_row() + 12
     }
 
     fn menu_item(&self, i: usize) -> Rect {
         let b = self.menu_box();
         let cols = self.menu_cols();
-        Rect::new(b.x + 20 + (i % cols) as i32 * MENU_COL, b.y + MENU_HEAD - 4 + (i / cols) as i32 * MENU_ROW, MENU_COL - 4, MENU_ROW - 4)
+        let row = self.menu_row();
+        Rect::new(b.x + 20 + (i % cols) as i32 * MENU_COL, b.y + MENU_HEAD - 4 + (i / cols) as i32 * row, MENU_COL - 4, row - 4)
     }
 
     fn icon_img(list: &[(icons::Icon, crate::image::Image)], icon: icons::Icon) -> Option<&crate::image::Image> {
@@ -4209,16 +4360,18 @@ impl Desktop {
             if i == sel {
                 c.round_rect(r.x, r.y, r.w, r.h, 16, rgb(222, 232, 250));
             }
-            icons::draw_icon(c, e.icon(), r.x + (r.w - 64) / 2, r.y + 8);
-            // The whole name: on two lines if it's long.
+            let compact = r.h < MENU_ROW - 4;
+            let top = if compact { 3 } else { 8 };
+            icons::draw_icon(c, e.icon(), r.x + (r.w - 64) / 2, r.y + top);
+            // The whole name: on two lines if it's long (one on a short screen).
             let bold = i == sel;
             let full = e.name();
-            let (first, second) = match full.rfind(' ').filter(|_| text_width(full, Size::Small, bold) > r.w - 6) {
+            let (first, second) = match full.rfind(' ').filter(|_| !compact && text_width(full, Size::Small, bold) > r.w - 6) {
                 Some(k) => (&full[..k], Some(&full[k + 1..])),
                 None => (full, None),
             };
             let first = crate::photos::ellipsize(first, r.w - 6, Size::Small, bold);
-            c.text_centered(r.x + r.w / 2, r.y + 76, &first, Size::Small, bold, INK);
+            c.text_centered(r.x + r.w / 2, r.y + top + 68, &first, Size::Small, bold, INK);
             if let Some(s) = second {
                 let s = crate::photos::ellipsize(s, r.w - 6, Size::Small, bold);
                 c.text_centered(r.x + r.w / 2, r.y + 92, &s, Size::Small, bold, INK);
@@ -4375,6 +4528,8 @@ impl Desktop {
                 App::Clock => self.clock_app.draw(c, body, &self.settings, Self::now()),
                 App::Notes => self.notes.draw(c, body, &self.settings),
                 App::Contacts => self.contacts.draw(c, body),
+                App::Recorder => self.recorder.draw(c, body),
+                App::Camera => self.camera.draw(c, body),
                 App::Backup => self.backup.draw(c, body, &self.settings, self.date),
                 App::PhotoFrame => self.frame_app.draw(c, body, &self.settings),
                 app if app.game().is_some() => self.games.draw(app.game().unwrap(), c, body),
@@ -4688,6 +4843,14 @@ impl Desktop {
                     redraw = true;
                 }
             },
+            App::Recorder => {
+                let a = self.recorder.on_press(x, y, body, now);
+                redraw |= self.recorder_action(a);
+            }
+            App::Camera => {
+                let a = self.camera.on_press(x, y, body, now);
+                redraw |= self.camera_action(a);
+            }
             App::Contacts => {
                 let a = self.contacts.on_press(x, y, body);
                 redraw |= self.contacts_action(a);
@@ -4733,6 +4896,10 @@ impl Desktop {
                     }
                     SettingsAction::Screensaver => {
                         self.open(App::PhotoFrame);
+                        redraw = true;
+                    }
+                    SettingsAction::Recorder => {
+                        self.open(App::Recorder);
                         redraw = true;
                     }
                     SettingsAction::Brightness(p) => {
@@ -4827,6 +4994,8 @@ impl Desktop {
             App::Clock => self.clock_app.on_key(sc, Self::now()).map(|a| self.clock_action(a)),
             App::Notes => self.notes.on_key(sc, body, Self::now()),
             App::Contacts => self.contacts.on_key(sc, body).map(|a| self.contacts_action(a)),
+            App::Recorder => self.recorder.on_key(sc, Self::now()).map(|a| self.recorder_action(a)),
+            App::Camera => self.camera.on_key(sc, Self::now()).map(|a| self.camera_action(a)),
             App::Settings if self.settings_app.on_key(sc) => Some(true),
             App::Backup => self.backup.on_key(sc, &mut self.storage, &mut self.usb).map(|a| self.backup_action(a, Self::now())),
             app if app.game().is_some() => self.games.key(app.game().unwrap(), sc, Self::now()),
