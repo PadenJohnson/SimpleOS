@@ -547,8 +547,11 @@ Disks through the same path as other USB drives. Checked in QEMU (`test.sh --int
 sd:<image>`, QEMU's sdhci-pci with an sd-card): a FAT32 camera card from `tools/mkimg`
 listed in Import and read file by file (every byte matching mkimg's manifest), and
 `selftest=card` writing a 300 KB file to FAT32 and exFAT cards and reading it back (mkimg's
-fatcheck finds the FAT32 card intact afterwards). eMMC isn't emulated by this QEMU, and no real
-slot has been tried yet. Not done: Realtek's PCIe card readers (rtsx: their own registers, not
+fatcheck finds the FAT32 card intact afterwards), also on the 64-bit ARM build with uncached
+DMA buffers (`--arm --tcg`, boot option `uncacheddma`, as on a Pi 4). The Raspberry Pi 4's slot
+(EMMC2, not on PCI, at 0xFE340000) goes through `init_mmio`, its base clock from the firmware's
+mailbox ("get clock rate" for clock 12); with a card in at start it's the Pi's own disk. eMMC
+isn't emulated by this QEMU, and no real slot has been tried yet. Not done: Realtek's PCIe card readers (rtsx: their own registers, not
 SDHCI), SDR50/SDR104 (1.8 V signalling), eMMC's 8-bit bus and HS200.
 
 ## PS/2 touchpads and the E6530's second monitor (2026-12-02)

@@ -46,8 +46,21 @@ firmware remembers (roughly when it last ran), so set the time in Settings after
 | Turning off and restarting | Yes (the firmware's PSCI calls) |
 | Sleep | The screen goes dark and the cores rest; no deep sleep |
 | Memory | Up to 3 GB (the firmware's limit: the Pi 4's USB controller can't reach memory above it) |
-| SD card, Wi-Fi, Bluetooth, Ethernet, GPIO | No (and no network, on purpose) |
-| Raspberry Pi 5 | Not yet |
+| SD card | New, not yet tried on a Pi: the SD card slot (EMMC2, a standard SD host controller at 0xFE340000, its clock asked of the firmware's mailbox). A card in at start is the Pi's own disk, where Solon storage can be set up; else the slot takes cards like a card reader |
+| Microphones, cameras | USB ones (headsets, USB microphones, webcams): the Voice Recorder and Camera |
+| Wi-Fi, Bluetooth, Ethernet, GPIO | No (and no network, on purpose; the Pi's own Bluetooth isn't on USB) |
+| Raspberry Pi 5 | Not yet (see below) |
+
+### The Raspberry Pi 5
+
+The Pi 5 is built differently from the Pi 4: its USB, Ethernet and GPIO are on a chip of their
+own (RP1) behind the processor's PCI Express, its SD slots are other controllers at other
+addresses, and its UEFI firmware (which Solon starts from on a Pi) is a community project
+whose ACPI tables describe the hardware differently. Before Solon can run on one it needs: RP1's
+two USB 3 controllers found through those tables (as memory-mapped devices rather than PCI
+ones), the BCM2712's SD controller and clock, and the Pi 5's serial port for the log. The screen
+(the firmware's picture) and the processor cores would work as on the Pi 4. It needs a Pi 5 to
+develop and test on.
 
 ## If it doesn't start
 
