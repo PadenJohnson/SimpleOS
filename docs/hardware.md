@@ -452,6 +452,43 @@ touchpad: it counted turns on both axes together and any stroke of 40 pixels. No
 only after a stroke of at most a quarter of a second, and it takes four on one axis within 1.2
 seconds.
 
+## Bluetooth firmware and Low Energy (2026-12-02)
+
+**Firmware** (`btfw.rs`, sent by `usb.rs`): for Intel adapters (vendor 8087) and Realtek-based
+ones (vendor 0bda and the makers that use its chips), before the usual start-up. Intel, as
+Linux's btintel.c: Read Version (0xfc05 with 0xff); the old answer (10 bytes, platform 0x37)
+gives the hardware variant, revisions and firmware variant (0x06 bootloader, 0x23 running),
+variants 0x0b/0x0c needing Read Boot Params (0xfc0d) for dev_revid; the TLV answer gives CNVi
+and CNVr top (the name ibt-XXXX-YYYY from their type and step, byte-swapped), CNVi BT (the
+variant), image type (1 bootloader, 3 running) and the secure boot engine (RSA or ECDSA). The
+.sfi goes in secure-send commands (0xfc09, on the bulk OUT endpoint while in the bootloader,
+one at a time): the CSS header, key and signature (RSA at 0, 128, 388; ECDSA at 644, 772, 868),
+then the commands from 644 (or 964) in fragments ending on 4-byte boundaries, Write Boot Params
+(0xfc0e) among them giving the boot address. The vendor event 0x06 says it arrived; Intel Reset
+(0xfc01: patch on, boot option 1, the address) starts it, vendor event 0x02 says it runs; the
+.ddc entries follow (0xfc8b). Realtek, as btrtl.c: Read Local Version (manufacturer 93, LMP
+subversion, HCI revision and version choose the files), Read ROM Version (0xfc6d), the patch
+for chip id ROM+1 from the epatch v1 file ("Realtech", its last 4 bytes replaced by the
+firmware version) or v2 ("RTBTCore": the snippet and dummy-header sections' subsections for
+that ROM version, by priority), the configuration appended, in 252-byte numbered fragments
+(0xfc20). `tools/get-bt-firmware.sh` fetches the files from linux-firmware (6 MB, with its
+licences and a links.txt for the names that are links there) and `make-usb.sh` puts them on
+the stick; `usb.rs` reads `firmware/<name>` from the stick or any drive.
+
+**Low Energy** (`btle.rs`, in `bt.rs`): LE events on at start; searching also scans (active),
+and advertisements offering the HID service (0x1812) or with a keyboard's or mouse's
+appearance are listed. Pairing a found one: LE Create Connection, then legacy pairing over SMP
+(display only, bonding with MITM: Just Works for a mouse, a passkey shown for a keyboard;
+c1/s1 from a software AES-128, checked against FIPS 197 and the core specification's
+examples), encryption with the short-term key, the long-term key, EDIV and rand kept (LE lines
+in Bluetooth.txt). Then GATT: Find By Type Value for the HID service, Read By Type for its
+characteristics, Protocol Mode set to boot (Write Without Response), Find Information for each
+boot report's CCCD, notifications on; boot keyboard and mouse reports become key presses and
+pointer movement. Known devices: the adapter's filter list holds them and LE Create Connection
+waits on it, so one connects as soon as it advertises; it's encrypted with its long-term key
+and set up again. `tools/bttest` runs the firmware loads and a whole LE pairing, report and
+reconnection against pretend devices. No real Intel, Realtek or LE device tried yet.
+
 ## Microphones and cameras (2026-12-02)
 
 **HD Audio inputs** (`hda.rs`): pins that take input (pin capability bit 5) configured as Mic

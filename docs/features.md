@@ -383,9 +383,13 @@ click.
   dongle: Settings > Bluetooth searches, pairs (showing the number to type on a keyboard) and
   remembers them (Bluetooth.txt in Solon storage); they reconnect by themselves when switched
   on. Remove forgets one.
-- Not yet: Bluetooth Low Energy devices (many newer mice and keyboards are only that), sound
-  devices, and adapters that need firmware loaded first (Intel's since about 2017 and most
-  Realtek ones); Settings says when an adapter can't start.
+- **Bluetooth Low Energy** keyboards and mice (new: many newer ones are only that): found by
+  the same search, paired (a mouse at once, a keyboard by typing the number shown), and they
+  reconnect by themselves when switched on.
+- **Adapters that need firmware first** (new): Intel's (8260, 8265, 9260, 9560, AX200, AX201,
+  AX210, AX211) and Realtek's (RTL8723, 8761, 8821, 8822, 8852) get their firmware from the
+  Solon stick's "firmware" folder (from linux-firmware) when Solon starts.
+- Not yet: Bluetooth sound devices. Settings says when an adapter can't start.
 
 ## USB, phones and printers
 
