@@ -101,6 +101,7 @@ Boot options (`--cmdline`):
 | `testphone` | A pretend phone with photos, a video and a document |
 | `testcd` | A pretend CD drive with an audio CD in it (three short tracks, with CD-Text) |
 | `secondtest` | The right part of the screen plays a second monitor (for the extended desktop) |
+| `testcamera` | A pretend USB camera (moving colour bars, as uncompressed YUY2 pictures) for the Camera app |
 | `testtouchpad` | A pretend ALPS touchpad's packets at start (QEMU's mouse stays a mouse): one finger moves the pointer about 400 pixels right, two fingers scroll down, the pointing stick nudges it on |
 | `novbe` | Leave QEMU's graphics alone, so resolution changes are scaled as on a real PC |
 | `soundtest` | Play a tone at start |

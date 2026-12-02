@@ -318,6 +318,10 @@ click.
   each note's first line and when it was changed), the note on the right in one of six
   colours, word wrap, New note, Delete (asked first, unless it's empty), Read aloud. Notes save
   themselves a moment after you stop typing ("Notes.txt" in Solon storage).
+- **Camera** (new): the picture from a USB webcam or a laptop's built-in camera (USB Video
+  Class: Motion-JPEG or uncompressed pictures, on USB 3 ports), like a mirror or not; Take
+  photo (Space or Enter), at once or after a 3-second countdown, into Photos, in a "Camera"
+  folder.
 - **Screenshots**: Print Screen saves a picture of the whole desktop, Alt+Print Screen of the
   window in front, as a PNG in Photos, in a "Screenshots" folder ("Screenshot 2026-12-02
   06.05.51.png"), with a notice saying where; handy when asking someone for help. (USB and
@@ -450,6 +454,15 @@ click.
 - USB sound devices (USB Audio Class 1 and 2: headsets, USB speakers and headphones, headphone
   DACs) on USB 3 ports. Checked with QEMU's USB sound device; *waiting for a try* with a real
   one.
+- **Microphones** (new): HD Audio's inputs (a laptop's built-in microphone, the microphone
+  jack with its bias voltage and a +20 dB boost, line in), each with its route to a
+  recording converter, and USB microphones and headsets (USB Audio Class 1 and 2, on USB 3
+  ports). Settings > Sound lists them.
+- **Voice Recorder** (new): record from the microphone (chosen by itself: a USB one, else
+  one plugged in, else the built-in one; or the one you pick), with a level meter and the
+  recording's shape as it grows; pause and carry on (Space), stop, play it back, then keep it
+  (a FLAC file in Music, in a "Recordings" folder, so Music plays it) or throw it away. Up to
+  20 minutes.
 - Settings > Sound shows what's connected (jacks with something plugged in, monitors, USB sound
   devices; "Show every output" for the rest) and chooses where sound plays: Automatic (a USB
   sound device, else headphones or speakers you plug in, else a monitor's speakers), one of

@@ -452,6 +452,41 @@ touchpad: it counted turns on both axes together and any stroke of 40 pixels. No
 only after a stroke of at most a quarter of a second, and it takes four on one axis within 1.2
 seconds.
 
+## Microphones and cameras (2026-12-02)
+
+**HD Audio inputs** (`hda.rs`): pins that take input (pin capability bit 5) configured as Mic
+In (0xA) or Line In (8), not "no connection"; a route from each recording converter (ADC,
+widget type 1) through mixers and selectors to the pin (depth first). Recording: every widget
+on the route powered (D0), its connection selected (not for mixers) and input amplifier
+unmuted, the ADC on stream tag 2 with 48 kHz 16-bit stereo, the pin's control "input" with
+the microphone bias (VRefEn 80 %, else 50 %, else 100 %) and its own amplifier at about
++20 dB for a microphone; the controller's first input stream descriptor with a one-second ring
+in two halves, read from its link position. The automatic choice: a USB microphone, a
+microphone plugged into a jack (presence detect), the built-in one, an undetectable jack, line
+in.
+
+**USB microphones** (`usbaudio.rs`): the streaming interfaces' formats are now kept by
+direction (IN endpoints record); a capture-only device (a USB microphone) is recognised too.
+Recording: SET_INTERFACE to the capture setting, the rate set (Audio Class 1: on the endpoint;
+2: on the clock source), isochronous IN packets each with their own event (`xhci.rs`'s
+`isoch_trbs`, endpoint type 5) so every packet's length is known, about 40 queued; samples (16,
+24 or 32-bit, mono or stereo) turned into 16-bit stereo for `hda::record_take`.
+
+**USB cameras** (`uvc.rs`): the video function (class 0x0E): its control interface's UVC
+version, the streaming interface's MJPEG (subtype 6/7) and uncompressed YUY2 (4/5, GUID
+YUY2) formats and frames, and its alternate settings' isochronous IN endpoints. The setting
+with the largest endpoint (max packet x extra transactions) is configured when the camera is
+plugged in. When the Camera app opens: VS_PROBE_CONTROL SET_CUR (format, frame nearest 640 x
+480, its default interval, at most 30 frames a second) and GET_CUR, VS_COMMIT_CONTROL SET_CUR,
+SET_INTERFACE; 32 packets queued (high-bandwidth packets tell the controller their transaction
+count in the TRB's TLBPC field). Payload headers: the frame ID bit and end-of-frame end a
+picture, the error bit throws it away; Motion-JPEG pictures get the standard Huffman tables if
+they left them out (`video/avi.rs`), YUY2 is turned into colours (BT.601). Only on USB 3
+(xHCI) controllers: a camera on an EHCI controller (the E6530's is) would need EHCI
+isochronous transfers. Checked: QEMU's `hda-micro` (`test.sh --sound --mic`; QEMU records
+silence) through the Voice Recorder to a kept FLAC file; the Camera app with boot option
+`testcamera`; no real microphone, USB microphone or camera tried yet.
+
 ## SD card slots and eMMC (2026-12-02)
 
 `sdhci.rs` drives SD host controllers (PCI class 08:05; each slot has its own BAR, the count

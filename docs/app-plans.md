@@ -2,8 +2,8 @@
 
 Compared with the apps Windows, macOS, ChromeOS and Linux desktops come with, these are what
 SimpleOS doesn't have yet, judged by what it's for: an offline family computer, easy at any age.
-Clock, Contacts and Notes came first (December 2026), then Screenshot; the rest are below in
-the order they're planned. Each says whether it's worth doing, what it would be, and what it needs.
+Clock, Contacts and Notes came first (December 2026), then Screenshot, the Voice Recorder and
+the Camera; the rest are below in the order they're planned. Each says whether it's worth doing, what it would be, and what it needs.
 
 ## Next: small, and used every day
 
@@ -25,12 +25,10 @@ window in front, as a PNG in Photos > Screenshots, with a notice saying where.
 | **Dictionary** | Yes: looking words up while reading or writing. | The Encyclopedia opens Wiktionary's offline dictionary (the same ZIM kind of file it reads now), and "Look up" in Books and Writer opens the word. | Small: the ZIM reader is done; the demo data would offer the dictionary file. |
 | **On-screen keyboard** | Yes, for touch screens and for anyone who finds a keyboard hard. | A big keyboard along the bottom of the screen when a text box is in use (if switched on in Settings > Easy to use), with word suggestions from the spelling dictionary. | Medium: touch screens and the spelling dictionary already work; every text box takes its keys the same way. |
 
-## Then: new hardware to drive first
+## Done: new hardware first
 
-| App | Worth it? | What it would be | What it needs |
-|---|---|---|---|
-| **Voice recorder** | Yes: a message for the grandchildren, a reminder in your own voice, the Sound Editor recording too. | Record, pause, stop, play back, keep (as an M4A or WAV in Music, "Recordings"); a level meter while recording. | Microphones: recording from HD Audio's inputs (the jack and laptops' built-in microphones) and from USB headsets and microphones (USB Audio Class), which Solon only plays to today. The AAC encoder exists. |
-| **Camera** | Yes: a photo booth for the family, and photographing a letter instead of scanning it. | A picture from a USB webcam (or a laptop's camera on USB), take a photo into Photos, a countdown, mirror. | A USB Video Class driver: the webcam's settings, its stream (MJPEG pictures, which Solon decodes already, or raw YUV). |
+**Voice Recorder** and **Camera** (2026-12-02), with the microphones (HD Audio inputs, USB
+microphones) and USB cameras they needed: see features.md.
 
 ## Last: big
 
