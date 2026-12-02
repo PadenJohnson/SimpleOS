@@ -509,6 +509,12 @@ pub struct Desktop {
     apps_menu: Option<usize>,
     /// What's typed in the Applications menu to find an app.
     menu_find: String,
+    /// Alt is held (Alt+Print Screen takes the window in front).
+    alt_held: bool,
+    /// A screenshot asked for (the part of the desktop to take), taken at the end of the next
+    /// drawing; then the picture, saved on the next tick.
+    shot_req: Option<Rect>,
+    shot_img: Option<crate::image::Image>,
     /// The right-click menu on the desktop: where it opened, and the item under the pointer.
     desk_menu: Option<(i32, i32, Option<usize>)>,
     /// "Continue working on your last document?" for a phone's newest document, and the
@@ -756,6 +762,9 @@ impl Desktop {
             fast_minutes: false,
             apps_menu: None,
             menu_find: String::new(),
+            alt_held: false,
+            shot_req: None,
+            shot_img: None,
             desk_menu: None,
             handoff: None,
             handoff_seen: Vec::new(),
@@ -1895,6 +1904,10 @@ impl Desktop {
     /// Periodic work: USB plug/unplug and input, loading the next photo. Returns true to redraw.
     pub fn tick(&mut self, now: u64) -> bool {
         let mut redraw = self.tick_power(now);
+        if let Some(img) = self.shot_img.take() {
+            self.save_screenshot(img);
+            redraw = true;
+        }
         if self.asleep {
             // Asleep: only USB (a keyboard may wake it) and the power events.
             if self.usb.poll() {
@@ -4399,6 +4412,54 @@ impl Desktop {
         if self.show_log {
             self.on_main(c, |sub| self.draw_log(sub));
         }
+        // A screenshot: what's just been drawn (the pointer isn't part of it).
+        if let Some(r) = self.shot_req.take() {
+            let (x0, y0) = (r.x.clamp(0, c.w as i32), r.y.clamp(0, c.h as i32));
+            let (x1, y1) = ((r.x + r.w).clamp(0, c.w as i32), (r.y + r.h).clamp(0, c.h as i32));
+            let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+            if w > 0 && h > 0 {
+                let mut px = Vec::with_capacity(w * h);
+                for y in y0 as usize..y1 as usize {
+                    px.extend(c.px[y * c.w + x0 as usize..y * c.w + x1 as usize].iter().map(|p| p | 0xFF00_0000));
+                }
+                self.shot_img = Some(crate::image::Image { w, h, px, opaque: true });
+            }
+        }
+    }
+
+    /// Save a screenshot taken while drawing, as a PNG in Photos > Screenshots.
+    fn save_screenshot(&mut self, img: crate::image::Image) {
+        if self.storage.library.is_none() {
+            self.toast = Some((String::from("Screenshots are kept in Photos: set up Solon storage first (in Disks)"), Self::now() + 8 * HZ));
+            return;
+        }
+        let t0 = Self::now();
+        let png = crate::image::encode_png(&img);
+        let (y, m, d) = crate::rtc::date();
+        let (hh, mm, ss) = crate::rtc::time();
+        let name = format!("Screenshot {:04}-{:02}-{:02} {:02}.{:02}.{:02}.png", y, m, d, hh, mm, ss);
+        let usb = &mut self.usb;
+        let saved = (|| {
+            let photos = self.storage.photos_dir(usb)?;
+            let dir = match self.storage.list(usb, &photos)?.into_iter().find(|e| e.is_dir && e.name == "Screenshots") {
+                Some(e) => e,
+                None => self.storage.mkdir_in(usb, &photos, "Screenshots")?,
+            };
+            let names = self.storage.names_in(usb, &dir)?;
+            let name = crate::library::unique_name(&names, &name, png.len() as u64).unwrap_or_else(|| name.replace(".png", " (2).png"));
+            self.storage.create_in(usb, &dir, &name, &png)
+        })();
+        match saved {
+            Ok(e) => {
+                kprintln!("screenshot: {}x{} saved as \"{}\" ({} KB, {} ms)", img.w, img.h, e.name, png.len() / 1024, (Self::now() - t0) * 1000 / HZ);
+                self.toast = Some((String::from("Screenshot saved in Photos, in the Screenshots folder"), Self::now() + 5 * HZ));
+                self.library_changed();
+            }
+            Err(e) => {
+                kprintln!("screenshot: not saved: {}", e.message());
+                self.toast = Some((format!("The screenshot couldn't be saved: {}", e.message()), Self::now() + 8 * HZ));
+            }
+        }
     }
 
     // ---- input --------------------------------------------------------------------------
@@ -5257,6 +5318,18 @@ impl Desktop {
         // (What was typed in the Applications menu goes when it closes.)
         if self.apps_menu.is_none() && !self.menu_find.is_empty() {
             self.menu_find.clear();
+        }
+        match sc {
+            0x38 => self.alt_held = true,
+            0xB8 => self.alt_held = false,
+            // Print Screen: a picture of the whole desktop; with Alt, of the window in front.
+            0x54 if !self.asleep && !self.screen_off => {
+                let front = self.focused().map(|i| self.windows[i].rect()).filter(|_| self.alt_held);
+                self.shot_req = Some(front.unwrap_or(Rect::new(0, 0, self.w, self.h)));
+                return true;
+            }
+            0xD4 => return false,
+            _ => {}
         }
         if self.asleep {
             if sc & 0x80 == 0 && sc != 0xE0 {

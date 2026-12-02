@@ -835,6 +835,7 @@ pub fn usage_to_set1(u: u8) -> u8 {
         0x37 => 0x34, // .
         0x38 => 0x35, // /
         0x39 => 0x3A, // Caps Lock
+        0x46 => 0x54, // Print Screen (as Solon reads it: set 1's SysRq code)
         0x49 => 0x52, // Insert
         0x54 => 0x35, // keypad /
         0x55 => 0x37, // keypad *

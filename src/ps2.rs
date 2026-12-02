@@ -396,6 +396,11 @@ pub fn on_key_byte(scancode: u8) {
             push(Event::Media(m));
             return;
         }
+        // Print Screen (E0 37; with Alt the keyboard sends 54 alone): Solon's code for it is 54.
+        if scancode & 0x7F == 0x37 {
+            push(Event::Key(0x54 | (scancode & 0x80)));
+            return;
+        }
         // Arrows, Home/End and the like (also in the keypad's places), right Ctrl and Alt,
         // keypad Enter and /, the Windows and Menu keys mean the same as without the prefix.
         let same = matches!(scancode & 0x7F, 0x1C | 0x1D | 0x35 | 0x38 | 0x47..=0x53 | 0x5B..=0x5D);
