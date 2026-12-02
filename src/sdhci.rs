@@ -156,6 +156,31 @@ pub fn init(d: &crate::pci::Device) -> Vec<Slot> {
     internal
 }
 
+/// An SD host controller that isn't on PCI (the Raspberry Pi 4's EMMC2, its SD card slot), at
+/// `phys`, its base clock in kHz if the controller doesn't say. With a card in, it's the
+/// computer's own disk (the Pi starts from it); else a slot for cards (`take`).
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+pub fn init_mmio(phys: u64, name: &str, base_khz: Option<u32>) -> Option<Slot> {
+    let regs = crate::memory::map_mmio(phys, 0x100);
+    let mut s = Slot::new(regs, String::from(name));
+    if let Some(k) = base_khz {
+        s.base_khz = k;
+    }
+    kprintln!("sdhci: {} at {:#x}: version {}, caps {:#018x}, base clock {} MHz, {}", name, phys, s.version as u32 + 1, s.caps, s.base_khz / 1000, if s.present() { "a card is in" } else { "empty" });
+    if s.present() {
+        s.has_card = true;
+        if let Err(e) = s.start_card() {
+            kprintln!("sdhci: the card didn't start: {}", e);
+        }
+    }
+    if s.card.is_some() {
+        s.removable = false;
+        return Some(s);
+    }
+    FOUND.lock().push(s);
+    None
+}
+
 impl Slot {
     fn new(regs: u64, name: String) -> Slot {
         let mut s = Slot { name, regs, version: 0, caps: 0, base_khz: 0, bounce: None, card: None, has_card: false, next_check: 0, removable: true };

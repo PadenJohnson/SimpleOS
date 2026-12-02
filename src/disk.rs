@@ -98,6 +98,16 @@ impl BlockDev for InternalDisk {
 /// Find all internal disks.
 pub fn scan() -> Vec<InternalDisk> {
     let mut out = Vec::new();
+    // The Raspberry Pi 4's SD card slot (EMMC2, not on PCI): its base clock from the firmware.
+    #[cfg(target_arch = "aarch64")]
+    if crate::firmware::raspberry_pi4() {
+        let clock = crate::cpu::pi_clock_rate(12).map(|hz| hz / 1000);
+        if let Some(s) = crate::sdhci::init_mmio(0xFE34_0000, "Raspberry Pi SD card slot", clock) {
+            let c = s.card.clone().unwrap();
+            let name = if c.name.is_empty() { String::from("SD card") } else { format!("SD card {}", c.name) };
+            out.push(InternalDisk { name, kind: "SD card", block_size: 512, blocks: c.blocks, driver: Driver::Mmc(s) });
+        }
+    }
     for d in pci::scan() {
         // SD host controllers: eMMC chips are internal disks; card slots go to `usb.rs`.
         if d.class == 0x08 && d.subclass == 0x05 {

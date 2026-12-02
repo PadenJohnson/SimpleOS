@@ -196,3 +196,48 @@ pub fn describe() -> String {
     let i = info();
     format!("{} ({} cores), counter {} MHz", i.brand, i.cores, i.tsc_mhz)
 }
+
+/// A buffer for the Raspberry Pi firmware's mailbox (16-byte aligned, in the kernel's image:
+/// low in memory, where the firmware can reach it).
+#[repr(C, align(16))]
+struct MailBuf([u32; 16]);
+static mut MAIL: MailBuf = MailBuf([0; 16]);
+
+/// A clock's rate from the Raspberry Pi 4's firmware (mailbox property channel 8, "get clock
+/// rate", tag 0x00030002): e.g. 12 for EMMC2, the SD card slot. None if it doesn't answer.
+pub fn pi_clock_rate(id: u32) -> Option<u32> {
+    let base = crate::memory::map_mmio(0xFE00_B880, 0x40);
+    let rd = |o: u64| unsafe { core::ptr::read_volatile((base + o) as *const u32) };
+    let wr = |o: u64, v: u32| unsafe { core::ptr::write_volatile((base + o) as *mut u32, v) };
+    let buf = core::ptr::addr_of_mut!(MAIL) as *mut u32;
+    let msg = [8 * 4, 0, 0x0003_0002, 8, 0, id, 0, 0];
+    for (k, v) in msg.iter().enumerate() {
+        unsafe { core::ptr::write_volatile(buf.add(k), *v) };
+    }
+    flush_range(buf as u64, 64);
+    let phys = crate::memory::phys_of(buf as *const u8);
+    if phys >= 0x4000_0000 {
+        return None; // the firmware sees only the first gigabyte
+    }
+    let bus = (phys as u32 & !0xF) | 0xC000_0000 | 8;
+    let end = crate::cpu::now_us() + 100_000;
+    while rd(0x18) & (1 << 31) != 0 {
+        if crate::cpu::now_us() > end {
+            return None;
+        }
+    }
+    wr(0x20, bus);
+    loop {
+        while rd(0x18) & (1 << 30) != 0 {
+            if crate::cpu::now_us() > end {
+                return None;
+            }
+        }
+        if rd(0x00) == bus {
+            break;
+        }
+    }
+    flush_range(buf as u64, 64);
+    let (code, rate) = unsafe { (core::ptr::read_volatile(buf.add(1)), core::ptr::read_volatile(buf.add(6))) };
+    (code == 0x8000_0000 && rate > 0).then_some(rate)
+}
