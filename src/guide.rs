@@ -340,9 +340,8 @@ fn button(c: &mut Canvas, b: Rect, label: &str, primary: bool) {
 
 /// The guides' own icon: a question mark in a ring.
 fn help_icon(c: &mut Canvas, x: i32, y: i32) {
-    let bg = rgb(52, 152, 219);
-    c.round_rect_alpha(x + 2, y + 4, 64, 64, 14, 0, 70);
-    c.round_rect(x, y, 64, 64, 14, bg);
+    let bg = crate::icons::tile_color(crate::desktop::App::Guide);
+    crate::icons::tile(c, x, y, crate::icons::tile_colors(crate::desktop::App::Guide));
     c.circle(x + 32, y + 32, 22, rgb(255, 255, 255));
     c.circle(x + 32, y + 32, 17, bg);
     c.text_centered(x + 32, y + 16, "?", Size::Large, true, rgb(255, 255, 255));

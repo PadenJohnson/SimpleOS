@@ -101,6 +101,44 @@ impl App {
     }
 
 
+    /// What the app is for, in a few words (the Applications menu shows it for the app the
+    /// pointer is on), and more words it can be found by when typing in the menu.
+    pub fn about(self) -> (&'static str, &'static str) {
+        match self {
+            App::Photos => ("Look at your photos, sort them into albums and touch them up", "pictures camera album"),
+            App::PhotoFrame => ("Your photos one after another, full screen", "slideshow slide show"),
+            App::Videos => ("Watch your videos and films", "movies watch player"),
+            App::Music => ("Play your songs and music CDs", "songs cd player audio"),
+            App::SoundEditor => ("Cut and tidy up recordings and songs", "audio recording wave"),
+            App::Movie => ("Make a film from your photos and videos", "movie film edit"),
+            App::Documents => ("Tables of figures: budgets, lists and sums (opens Excel files)", "excel sheet table budget"),
+            App::Writer => ("Letters and documents (opens Word files)", "word letter document type"),
+            App::Pdf => ("Read and print PDF files", "acrobat document"),
+            App::TextEdit => ("Plain text files", "notepad txt"),
+            App::Calculator => ("Add up sums, and work out percentages", "sums maths math add"),
+            App::Calendar => ("Birthdays, appointments and holidays", "dates diary appointment"),
+            App::Paint => ("Draw and paint pictures", "draw drawing colour color"),
+            App::Books => ("Read e-books", "ebook epub reading"),
+            App::Encyclopedia => ("Look things up in Wikipedia, without the internet", "wikipedia look up"),
+            App::Printers => ("Print, scan, and see how much ink is left", "print scan scanner ink"),
+            App::Backup => ("Keep a copy of everything on a USB drive", "copy save safe"),
+            App::Import => ("Bring in photos and videos from a camera, phone or USB drive", "camera phone usb sd card"),
+            App::Files => ("Everything on this computer and on your USB drives", "folders explorer finder documents"),
+            App::Disks => ("Your drives: how full they are, and setting them up", "drive storage space"),
+            App::Settings => ("The screen, sound, text size, mouse and everything else", "control panel preferences options"),
+            App::Mines => ("Find the hidden mines", "minesweeper game"),
+            App::Solitaire => ("The classic card game", "cards patience klondike game"),
+            App::FreeCell => ("A card game where every deal can be won", "cards patience game"),
+            App::Sudoku => ("Fill the grid with the numbers 1 to 9", "numbers puzzle game"),
+            App::Pinball => ("Pinball in a 1950s diner", "pinball game"),
+            App::Shooter => ("Fight your way through a space station", "shooter space game"),
+            App::Guide => ("Step-by-step help with anything on this computer", "help how guide"),
+            App::Clock => ("Alarms, timers and a stopwatch", "alarm timer stopwatch time"),
+            App::Notes => ("Quick notes and lists", "note list reminder"),
+            App::Contacts => ("Names, phone numbers, addresses and birthdays", "address book phone people"),
+        }
+    }
+
     /// The game this app is, if it's one.
     pub fn game(self) -> Option<crate::games::Game> {
         use crate::games::Game;
@@ -209,6 +247,12 @@ pub enum Folder {
 }
 
 impl Folder {
+    fn about(self) -> &'static str {
+        match self {
+            Folder::Games => "Solitaire, Mines, Sudoku, pinball and more",
+            Folder::Documents => "Writer, Spreadsheets, PDF and Text Editor",
+        }
+    }
     fn name(self) -> &'static str {
         match self {
             Folder::Games => "Games",
@@ -251,6 +295,32 @@ impl MenuEntry {
             MenuEntry::Back => "Back",
         }
     }
+    fn about(self) -> &'static str {
+        match self {
+            MenuEntry::App(a) => a.about().0,
+            MenuEntry::Folder(f) => f.about(),
+            MenuEntry::Back => "Back to all the apps",
+        }
+    }
+}
+
+/// The Applications menu's layout: the heading's height, each item's size and spacing, and the
+/// line along the bottom saying what the chosen app is for.
+const MENU_HEAD: i32 = 64;
+const MENU_COL: i32 = 124;
+const MENU_ROW: i32 = 110;
+const MENU_FOOT: i32 = 44;
+
+/// Whether an app is what's typed in the Applications menu: its name, or a word of what it's
+/// for or is known as, begins with it (any case).
+fn app_matches(a: App, find: &str) -> bool {
+    let f = find.trim().to_ascii_lowercase();
+    if f.is_empty() {
+        return true;
+    }
+    let (about, more) = a.about();
+    let name = a.name().to_ascii_lowercase();
+    name.starts_with(&f) || name.split(' ').any(|w| w.starts_with(&f)) || about.to_ascii_lowercase().split([' ', ',', '(', ')', ':']).chain(more.split(' ')).any(|w| w.len() > 2 && w.starts_with(&f) && f.len() >= 2)
 }
 
 /// What the taskbar's right-click menu does: switches, and ways into Settings.
@@ -437,6 +507,8 @@ pub struct Desktop {
     undo: Option<(String, String, u64)>,
     /// The Applications menu is open (and which item the keyboard is on).
     apps_menu: Option<usize>,
+    /// What's typed in the Applications menu to find an app.
+    menu_find: String,
     /// The right-click menu on the desktop: where it opened, and the item under the pointer.
     desk_menu: Option<(i32, i32, Option<usize>)>,
     /// "Continue working on your last document?" for a phone's newest document, and the
@@ -683,6 +755,7 @@ impl Desktop {
             bedtime_waived: None,
             fast_minutes: false,
             apps_menu: None,
+            menu_find: String::new(),
             desk_menu: None,
             handoff: None,
             handoff_seen: Vec::new(),
@@ -3857,8 +3930,8 @@ impl Desktop {
         let (dock, _) = self.dock_layout();
         let room = dock.y - 14 - m.y - 4;
         let n = self.menu_entries_count();
-        let fits = |cols: usize| (cols as i32) * 124 + 48 <= m.w;
-        let tall = |cols: usize| 66 + n.div_ceil(cols) as i32 * 112 + 12;
+        let fits = |cols: usize| (cols as i32) * MENU_COL + 48 <= m.w;
+        let tall = |cols: usize| MENU_HEAD + n.div_ceil(cols) as i32 * MENU_ROW + 12;
         if !fits(5) {
             4
         } else if tall(5) > room && fits(6) {
@@ -3868,8 +3941,33 @@ impl Desktop {
         }
     }
 
+    /// How many places the menu has room for: while typing to find an app, as many as all
+    /// the apps (so the menu doesn't change size with each letter).
     fn menu_entries_count(&self) -> usize {
-        self.menu_entries().len()
+        let n = self.menu_entries().len();
+        if self.searching() {
+            n.max(self.top_entries().len())
+        } else {
+            n
+        }
+    }
+
+    fn searching(&self) -> bool {
+        self.folder.is_none() && !self.menu_find.trim().is_empty()
+    }
+
+    /// The apps and folders the menu starts with (in kids mode only the apps a grown-up
+    /// allowed, and a folder if any of its apps is).
+    fn top_entries(&self) -> Vec<MenuEntry> {
+        let s = &self.settings;
+        APPS.iter()
+            .copied()
+            .filter(|e| match e {
+                MenuEntry::App(a) => s.kids_allow(*a),
+                MenuEntry::Folder(f) => f.apps().iter().any(|&a| s.kids_allow(a)),
+                MenuEntry::Back => true,
+            })
+            .collect()
     }
 
     /// What the Applications menu shows: the apps and folders, or a folder's apps.
@@ -3878,15 +3976,19 @@ impl Desktop {
         let s = &self.settings;
         match self.folder {
             Some(f) => core::iter::once(MenuEntry::Back).chain(f.apps().iter().filter(|&&a| s.kids_allow(a)).map(|&a| MenuEntry::App(a))).collect(),
-            None => APPS
-                .iter()
-                .copied()
-                .filter(|e| match e {
-                    MenuEntry::App(a) => s.kids_allow(*a),
-                    MenuEntry::Folder(f) => f.apps().iter().any(|&a| s.kids_allow(a)),
-                    MenuEntry::Back => true,
-                })
-                .collect(),
+            // Typing finds apps in the folders too.
+            None if self.searching() => {
+                let mut all = Vec::new();
+                for e in APPS {
+                    match e {
+                        MenuEntry::App(a) => all.push(a),
+                        MenuEntry::Folder(f) => all.extend_from_slice(f.apps()),
+                        MenuEntry::Back => {}
+                    }
+                }
+                all.into_iter().filter(|&a| s.kids_allow(a) && app_matches(a, &self.menu_find)).map(MenuEntry::App).collect()
+            }
+            None => self.top_entries(),
         }
     }
 
@@ -3909,17 +4011,26 @@ impl Desktop {
 
     fn menu_box(&self) -> Rect {
         let cols = self.menu_cols() as i32;
-        let rows = self.menu_entries().len().div_ceil(cols as usize) as i32;
-        let (w, h) = (cols * 124 + 40, 66 + rows * 112 + 12);
+        let rows = self.menu_entries_count().div_ceil(cols as usize) as i32;
         let (dock, _) = self.dock_layout();
         let m = self.dock_screen();
-        Rect::new(m.x + (m.w - w) / 2, dock.y - 14 - h, w, h)
+        let (w, mut h) = (cols * MENU_COL + 40, MENU_HEAD + rows * MENU_ROW + 12);
+        // The line saying what the app is for, where there's room for it.
+        if h + MENU_FOOT <= dock.y - 14 - m.y - 4 {
+            h += MENU_FOOT;
+        }
+        Rect::new(m.x + (m.w - w) / 2, (dock.y - 14 - h).max(m.y + 4), w, h)
+    }
+
+    fn menu_has_foot(&self) -> bool {
+        let rows = self.menu_entries_count().div_ceil(self.menu_cols()) as i32;
+        self.menu_box().h > MENU_HEAD + rows * MENU_ROW + 12
     }
 
     fn menu_item(&self, i: usize) -> Rect {
         let b = self.menu_box();
         let cols = self.menu_cols();
-        Rect::new(b.x + 20 + (i % cols) as i32 * 124, b.y + 60 + (i / cols) as i32 * 112, 120, 108)
+        Rect::new(b.x + 20 + (i % cols) as i32 * MENU_COL, b.y + MENU_HEAD - 4 + (i / cols) as i32 * MENU_ROW, MENU_COL - 4, MENU_ROW - 4)
     }
 
     fn icon_img(list: &[(icons::Icon, crate::image::Image)], icon: icons::Icon) -> Option<&crate::image::Image> {
@@ -4048,18 +4159,66 @@ impl Desktop {
     fn draw_apps_menu(&self, c: &mut Canvas) {
         let Some(sel) = self.apps_menu else { return };
         let b = self.menu_box();
-        c.shadow(b.x, b.y + 6, b.w, b.h, 18, 24, 90);
-        c.round_rect(b.x, b.y, b.w, b.h, 18, rgb(249, 250, 253));
+        c.shadow(b.x, b.y + 8, b.w, b.h, 24, 28, 90);
+        c.round_rect(b.x, b.y, b.w, b.h, 24, rgb(247, 248, 251));
+        // The heading, and the box to type in to find an app.
         let title = self.folder.map(|f| f.name()).unwrap_or("Applications");
-        c.text(b.x + 24, b.y + 20, title, Size::Medium, true, INK);
-        for (i, &e) in self.menu_entries().iter().enumerate() {
+        c.text(b.x + 26, b.y + 22, title, Size::Medium, true, INK);
+        if self.folder.is_none() {
+            let fw = (b.w - text_width(title, Size::Medium, true) - 90).min(300);
+            let f = Rect::new(b.x + b.w - 24 - fw, b.y + 16, fw, 36);
+            c.round_rect(f.x, f.y, f.w, f.h, 18, rgb(232, 236, 243));
+            // A magnifying glass.
+            let (gx, gy) = (f.x + 20, f.y + 16);
+            c.circle(gx, gy, 7, INK_DIM);
+            c.circle(gx, gy, 5, rgb(232, 236, 243));
+            c.line_thick(gx + 4, gy + 4, gx + 9, gy + 9, 3, INK_DIM);
+            if self.menu_find.is_empty() {
+                c.text(f.x + 38, f.y + 9, "Type to find an app", Size::Small, false, INK_DIM);
+            } else {
+                let tw = c.text(f.x + 38, f.y + 9, &self.menu_find, Size::Small, true, INK);
+                c.fill_rect(f.x + 38 + tw + 2, f.y + 9, 2, 18, rgb(46, 124, 232));
+            }
+        }
+        let entries = self.menu_entries();
+        if entries.is_empty() {
+            let msg = format!("No app called \"{}\"", self.menu_find.trim());
+            c.text_centered(b.x + b.w / 2, b.y + MENU_HEAD + 40, &msg, Size::Medium, false, INK_DIM);
+            c.text_centered(b.x + b.w / 2, b.y + MENU_HEAD + 76, "Backspace takes letters away; Esc shows all the apps", Size::Small, false, INK_DIM);
+        }
+        for (i, &e) in entries.iter().enumerate() {
             let r = self.menu_item(i);
             if i == sel {
-                c.round_rect(r.x, r.y, r.w, r.h, 14, rgb(226, 235, 250));
+                c.round_rect(r.x, r.y, r.w, r.h, 16, rgb(222, 232, 250));
             }
             icons::draw_icon(c, e.icon(), r.x + (r.w - 64) / 2, r.y + 8);
-            let name = crate::photos::ellipsize(e.name(), r.w - 8, Size::Small, false);
-            c.text_centered(r.x + r.w / 2, r.y + 80, &name, Size::Small, false, INK);
+            // The whole name: on two lines if it's long.
+            let bold = i == sel;
+            let full = e.name();
+            let (first, second) = match full.rfind(' ').filter(|_| text_width(full, Size::Small, bold) > r.w - 6) {
+                Some(k) => (&full[..k], Some(&full[k + 1..])),
+                None => (full, None),
+            };
+            let first = crate::photos::ellipsize(first, r.w - 6, Size::Small, bold);
+            c.text_centered(r.x + r.w / 2, r.y + 76, &first, Size::Small, bold, INK);
+            if let Some(s) = second {
+                let s = crate::photos::ellipsize(s, r.w - 6, Size::Small, bold);
+                c.text_centered(r.x + r.w / 2, r.y + 92, &s, Size::Small, bold, INK);
+            }
+        }
+        // What the chosen app is for.
+        if self.menu_has_foot() {
+            if let Some(&e) = entries.get(sel) {
+                let y = b.y + b.h - MENU_FOOT;
+                c.fill_rect(b.x + 24, y, b.w - 48, 1, rgb(222, 226, 234));
+                let name = e.name();
+                let nw = text_width(name, Size::Small, true);
+                let about = crate::photos::ellipsize(e.about(), b.w - 64 - nw - 16, Size::Small, false);
+                let total = nw + 12 + text_width(&about, Size::Small, false);
+                let x = b.x + (b.w - total) / 2;
+                c.text(x, y + 12, name, Size::Small, true, INK);
+                c.text(x + nw + 12, y + 12, &about, Size::Small, false, INK_DIM);
+            }
         }
     }
 
@@ -4611,6 +4770,9 @@ impl Desktop {
 
     /// Returns true if the screen needs redrawing.
     pub fn on_mouse(&mut self, x: i32, y: i32, buttons: u8, prev: u8, wheel: i8, now: u64) -> bool {
+        if self.apps_menu.is_none() && !self.menu_find.is_empty() {
+            self.menu_find.clear();
+        }
         let pressed = buttons & 1 != 0 && prev & 1 == 0;
         let released = buttons & 1 == 0 && prev & 1 != 0;
         // A wobble while the button is down isn't a drag: the click stays where it began
@@ -4653,6 +4815,16 @@ impl Desktop {
             if hover != self.dock_hover {
                 self.dock_hover = hover;
                 redraw = true;
+            }
+            // In the Applications menu, the app the pointer is on is the chosen one (its line
+            // along the bottom says what it's for).
+            if let Some(sel) = self.apps_menu {
+                if let Some(i) = (0..self.menu_entries().len()).find(|&i| self.menu_item(i).contains(x, y)) {
+                    if i != sel {
+                        self.apps_menu = Some(i);
+                        redraw = true;
+                    }
+                }
             }
         }
         if moved || buttons != prev || wheel != 0 {
@@ -5082,6 +5254,10 @@ impl Desktop {
     /// Scancode set 1. Returns true if the screen needs redrawing.
     pub fn on_key(&mut self, sc: u8) -> bool {
         self.last_input = Self::now();
+        // (What was typed in the Applications menu goes when it closes.)
+        if self.apps_menu.is_none() && !self.menu_find.is_empty() {
+            self.menu_find.clear();
+        }
         if self.asleep {
             if sc & 0x80 == 0 && sc != 0xE0 {
                 self.wake("a key");
@@ -5224,19 +5400,37 @@ impl Desktop {
             self.desk_menu = None;
             return true;
         }
-        // Applications menu: arrows move, Enter opens, Esc closes.
+        // Applications menu: arrows move, Enter opens, Esc closes; typing finds an app.
         if let Some(sel) = self.apps_menu {
             let entries = self.menu_entries();
-            let n = entries.len();
+            let n = entries.len().max(1);
+            let typed = crate::keys::Keys::default().feed(sc);
             match sc {
+                0x01 if !self.menu_find.is_empty() => {
+                    self.menu_find.clear();
+                    self.apps_menu = Some(0);
+                }
                 0x01 if self.folder.is_some() => self.activate(MenuEntry::Back),
                 0x01 => self.apps_menu = None,
-                0x1C => self.activate(entries[sel.min(n - 1)]),
+                0x1C if !entries.is_empty() => self.activate(entries[sel.min(n - 1)]),
                 0x4B => self.apps_menu = Some((sel + n - 1) % n),
                 0x4D => self.apps_menu = Some((sel + 1) % n),
-                0x48 => self.apps_menu = Some((sel + n - self.menu_cols()) % n),
+                0x48 => self.apps_menu = Some((sel + n - self.menu_cols() % n) % n),
                 0x50 => self.apps_menu = Some((sel + self.menu_cols()) % n),
-                _ => return false,
+                0x0E if !self.menu_find.is_empty() => {
+                    self.menu_find.pop();
+                    self.apps_menu = Some(0);
+                }
+                _ => match typed {
+                    Some(crate::keys::Key::Char(ch)) if (ch.is_ascii_alphanumeric() || ch == ' ') && self.menu_find.len() < 24 && !(ch == ' ' && self.menu_find.is_empty()) => {
+                        if self.folder.is_some() {
+                            self.folder = None;
+                        }
+                        self.menu_find.push(ch);
+                        self.apps_menu = Some(0);
+                    }
+                    _ => return false,
+                },
             }
             return true;
         }

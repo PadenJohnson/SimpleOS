@@ -1,61 +1,98 @@
-//! Procedurally drawn app icons: a coloured rounded tile with a white glyph.
+//! Procedurally drawn app icons: a rounded tile with a gentle gradient and a white glyph;
+//! folders show the apps in them.
 
 use crate::desktop::App;
-use crate::gfx::{rgb, Canvas};
+use crate::gfx::{mix, rgb, Canvas};
 
 const WHITE: u32 = rgb(255, 255, 255);
 
-pub fn tile_color(app: App) -> u32 {
+/// Each app's tile: the colour at its top and at its bottom (a gentle gradient). Neighbours in
+/// the Applications menu are given clearly different colours, and the glyphs differ too.
+pub fn tile_colors(app: App) -> (u32, u32) {
     match app {
-        App::Photos => rgb(46, 134, 222),
-        App::PhotoFrame => rgb(196, 120, 64),
-        App::Videos => rgb(231, 76, 60),
-        App::Music => rgb(208, 46, 106),
-        App::SoundEditor => rgb(32, 120, 210),
-        App::Movie => rgb(211, 84, 0),
-        App::Documents => rgb(39, 174, 96),
-        App::Printers => rgb(142, 68, 173),
-        App::Backup => rgb(0, 150, 170),
-        App::Import => rgb(243, 156, 18),
-        App::Files => rgb(22, 160, 133),
-        App::Disks => rgb(52, 73, 94),
-        App::Settings => rgb(96, 110, 128),
-        App::Mines => rgb(60, 90, 140),
-        App::Solitaire => rgb(30, 130, 80),
-        App::FreeCell => rgb(20, 110, 120),
-        App::Sudoku => rgb(200, 140, 40),
-        App::Pinball => rgb(200, 44, 60),
-        App::Shooter => rgb(150, 50, 30),
-        App::Writer => rgb(43, 87, 184),
-        App::Pdf => rgb(214, 48, 49),
-        App::TextEdit => rgb(90, 100, 116),
-        App::Calculator => rgb(255, 149, 0),
-        App::Calendar => rgb(240, 242, 246),
-        App::Paint => rgb(255, 255, 255),
-        App::Books => rgb(176, 98, 46),
-        App::Encyclopedia => rgb(250, 250, 250),
-        App::Guide => rgb(52, 152, 219),
-        App::Clock => rgb(40, 44, 56),
-        App::Notes => rgb(250, 200, 40),
-        App::Contacts => rgb(0, 140, 120),
+        App::Photos => (rgb(255, 170, 80), rgb(238, 80, 110)),
+        App::PhotoFrame => (rgb(205, 150, 105), rgb(150, 95, 55)),
+        App::Files => (rgb(95, 195, 255), rgb(25, 115, 225)),
+        App::Import => (rgb(255, 205, 70), rgb(242, 145, 20)),
+        App::Videos => (rgb(255, 100, 90), rgb(205, 35, 45)),
+        App::Music => (rgb(255, 95, 165), rgb(200, 30, 115)),
+        App::SoundEditor => (rgb(165, 120, 255), rgb(100, 60, 210)),
+        App::Movie => (rgb(40, 170, 160), rgb(10, 100, 105)),
+        App::Paint => (rgb(255, 255, 255), rgb(234, 237, 244)),
+        App::Calendar => (rgb(255, 255, 255), rgb(232, 235, 242)),
+        App::Clock => (rgb(70, 74, 88), rgb(22, 24, 30)),
+        App::Contacts => (rgb(150, 210, 90), rgb(60, 150, 50)),
+        App::Notes => (rgb(255, 230, 100), rgb(250, 188, 30)),
+        App::Calculator => (rgb(255, 175, 60), rgb(240, 110, 10)),
+        App::Printers => (rgb(200, 120, 230), rgb(130, 55, 170)),
+        App::Backup => (rgb(70, 130, 245), rgb(25, 60, 180)),
+        App::Disks => (rgb(100, 110, 128), rgb(45, 52, 64)),
+        App::Settings => (rgb(172, 180, 194), rgb(104, 113, 130)),
+        App::Books => (rgb(210, 130, 70), rgb(150, 75, 35)),
+        App::Encyclopedia => (rgb(255, 255, 255), rgb(234, 236, 242)),
+        App::Guide => (rgb(40, 205, 225), rgb(0, 138, 170)),
+        App::Writer => (rgb(80, 140, 245), rgb(30, 80, 190)),
+        App::Documents => (rgb(60, 200, 120), rgb(20, 140, 70)),
+        App::Pdf => (rgb(245, 85, 85), rgb(180, 30, 30)),
+        App::TextEdit => (rgb(140, 150, 165), rgb(85, 95, 110)),
+        App::Mines => (rgb(100, 130, 190), rgb(45, 70, 130)),
+        App::Solitaire => (rgb(60, 180, 105), rgb(20, 110, 60)),
+        App::FreeCell => (rgb(45, 160, 170), rgb(15, 95, 105)),
+        App::Sudoku => (rgb(235, 185, 75), rgb(190, 128, 30)),
+        App::Pinball => (rgb(245, 85, 95), rgb(180, 30, 50)),
+        App::Shooter => (rgb(195, 85, 55), rgb(120, 40, 20)),
     }
 }
 
-/// The Games folder in the Applications menu: a joystick.
-pub fn games_folder(c: &mut Canvas, x: i32, y: i32) {
-    let bg = rgb(230, 80, 140);
-    c.round_rect_alpha(x + 2, y + 4, 64, 64, 14, 0, 70);
-    c.round_rect(x, y, 64, 64, 14, bg);
-    c.round_rect(x + 12, y + 36, 40, 16, 6, WHITE);
-    c.fill_rect(x + 30, y + 18, 4, 20, WHITE);
-    c.circle(x + 32, y + 18, 8, WHITE);
-    c.circle(x + 44, y + 44, 3, bg);
+/// The colour in the middle of an app's tile (what its glyph's cut-outs and other places use).
+pub fn tile_color(app: App) -> u32 {
+    let (t, b) = tile_colors(app);
+    mix(t, b, 128)
+}
+
+/// A 64 x 64 tile with rounded corners, a top-to-bottom gradient and a soft shadow.
+pub fn tile(c: &mut Canvas, x: i32, y: i32, (top, bottom): (u32, u32)) {
+    const R: i32 = 16;
+    c.round_rect_alpha(x + 1, y + 3, 64, 64, R, 0, 40);
+    c.round_rect_alpha(x, y + 1, 64, 64, R, 0, 30);
+    for j in 0..64 {
+        let col = mix(top, bottom, (j * 255 / 63) as u32);
+        // How far in the rounded corners start on this row, with a smooth edge pixel.
+        let d = if j < R { R - j } else if j >= 64 - R { j - (63 - R) } else { 0 };
+        if d == 0 {
+            c.fill_rect(x, y + j, 64, 1, col);
+            continue;
+        }
+        for i in 0..R {
+            let (dx, dy) = (R * 16 - (i * 16 + 8), (d - 1) * 16 + 8);
+            let cov = (R * 16 - crate::gfx::isqrt(dx * dx + dy * dy) + 8).clamp(0, 16) as u32;
+            if cov == 16 {
+                c.fill_rect(x + i, y + j, 64 - 2 * i, 1, col);
+                break;
+            }
+            if cov > 0 {
+                c.blend(x + i, y + j, col, cov * 255 / 16);
+                c.blend(x + 63 - i, y + j, col, cov * 255 / 16);
+            }
+        }
+    }
+    // A faint light along the top edge.
+    c.fill_rect_alpha(x + R, y + 1, 64 - 2 * R, 1, WHITE, 60);
+}
+
+/// A folder in the Applications menu: a frosted tile with its first four apps, small.
+fn folder(c: &mut Canvas, x: i32, y: i32, apps: &[App]) {
+    tile(c, x, y, (rgb(236, 239, 246), rgb(206, 213, 226)));
+    for (k, &a) in apps.iter().take(4).enumerate() {
+        let img = image(Icon::App(a), 22);
+        let (cx, cy) = (x + 8 + (k as i32 % 2) * 26, y + 8 + (k as i32 / 2) * 26);
+        c.draw_image(&img, cx, cy);
+    }
 }
 
 /// "Back" in the Games folder.
 pub fn back(c: &mut Canvas, x: i32, y: i32) {
-    let bg = rgb(150, 158, 170);
-    c.round_rect(x, y, 64, 64, 14, bg);
+    tile(c, x, y, (rgb(165, 174, 188), rgb(110, 120, 136)));
     c.triangle([(x + 16, y + 32), (x + 34, y + 16), (x + 34, y + 48)], WHITE);
     c.fill_rect(x + 32, y + 27, 18, 10, WHITE);
 }
@@ -67,8 +104,7 @@ pub fn draw(c: &mut Canvas, app: App, x: i32, y: i32) {
         return;
     }
     let bg = tile_color(app);
-    c.round_rect_alpha(x + 2, y + 4, 64, 64, 14, 0, 70); // shadow
-    c.round_rect(x, y, 64, 64, 14, bg);
+    tile(c, x, y, tile_colors(app));
     match app {
         App::Clock => {
             // A clock face at ten past ten.
@@ -305,13 +341,15 @@ pub fn draw(c: &mut Canvas, app: App, x: i32, y: i32) {
             c.circle(x + 46, y + 29, 2, bg);
         }
         App::Settings => {
-            // Three sliders.
-            for (i, knob) in [(0, 22), (1, 40), (2, 28)] {
-                let yy = y + 20 + i * 12;
-                c.fill_rect(x + 14, yy, 36, 3, WHITE);
-                c.circle(x + knob, yy + 1, 5, WHITE);
-                c.circle(x + knob, yy + 1, 3, bg);
+            // A gear.
+            let (cx, cy) = (x + 32, y + 32);
+            for k in 0..8 {
+                let a = core::f32::consts::PI * 2.0 * k as f32 / 8.0;
+                let (tx, ty) = (cx + (libm::sinf(a) * 18.0) as i32, cy - (libm::cosf(a) * 18.0) as i32);
+                c.circle(tx, ty, 6, WHITE);
             }
+            c.circle(cx, cy, 18, WHITE);
+            c.circle(cx, cy, 8, bg);
         }
         App::Files => {
             // A folder.
@@ -339,18 +377,6 @@ pub fn draw(c: &mut Canvas, app: App, x: i32, y: i32) {
     }
 }
 
-/// The Documents folder in the Applications menu: a stack of pages.
-pub fn documents_folder(c: &mut Canvas, x: i32, y: i32) {
-    let bg = rgb(39, 174, 96);
-    c.round_rect_alpha(x + 2, y + 4, 64, 64, 14, 0, 70);
-    c.round_rect(x, y, 64, 64, 14, bg);
-    c.round_rect(x + 22, y + 10, 28, 36, 3, rgb(190, 235, 206));
-    c.round_rect(x + 14, y + 16, 30, 38, 3, WHITE);
-    for k in 0..4 {
-        c.fill_rect(x + 19, y + 24 + k * 6, if k == 3 { 12 } else { 20 }, 2, bg);
-    }
-}
-
 /// Anything the menus and the dock show an icon for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
@@ -363,8 +389,8 @@ pub enum Icon {
 pub fn draw_icon(c: &mut Canvas, icon: Icon, x: i32, y: i32) {
     match icon {
         Icon::App(a) => draw(c, a, x, y),
-        Icon::Games => games_folder(c, x, y),
-        Icon::Documents => documents_folder(c, x, y),
+        Icon::Games => folder(c, x, y, &[App::Solitaire, App::Mines, App::Sudoku, App::Pinball]),
+        Icon::Documents => folder(c, x, y, &[App::Writer, App::Documents, App::Pdf, App::TextEdit]),
         Icon::Back => back(c, x, y),
     }
 }
