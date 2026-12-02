@@ -59,6 +59,9 @@
 #   --stick-on-usb2     with --boot-stick: put the stick on a USB 2 controller
 #   --no-esp            no development boot folder: boot from an internal disk (after installing)
 #   --sound             add an Intel HD Audio card; what it plays lands in test-out/sound.wav
+#   --mic               with --sound: the card's codec has a microphone too (QEMU's hda-micro:
+#                       built-in speakers and a microphone, which records silence; nothing
+#                       played is kept)
 #   --acpi-table FILE   add an ACPI table (compiled AML, e.g. tools/acpitest/tests/qemu/battery.aml:
 #                       a laptop battery that runs down, for the battery icon)
 #   --expect-exit       the test ends with Solon turning the machine off or restarting
@@ -74,7 +77,7 @@ cd "$(dirname "$0")"
 root=$(pwd)
 
 seconds=8 wait_for="" qemu=qemu-system-x86_64 boot_stick="" cmdline="" resolution="" smp="" cpu="" music="" acpi_table="" usb_bus=xhci memory=1G rtc=""
-arm=0 tcg=0 qemu_set=0 no_boot_photos=0 legacy_bios=0 stick_on_usb2=0 no_esp=0 sound=0 expect_exit=0 secure_boot=0 reset_sb=0
+arm=0 tcg=0 mic=0 qemu_set=0 no_boot_photos=0 legacy_bios=0 stick_on_usb2=0 no_esp=0 sound=0 expect_exit=0 secure_boot=0 reset_sb=0
 expect=() events=() photos=() usb=() internal=() expect_set=0
 
 die() { echo "test.sh: $*" >&2; exit 2; }
@@ -114,6 +117,7 @@ while [ $# -gt 0 ]; do
     stickonusb2) stick_on_usb2=1 ;;
     noesp) no_esp=1 ;;
     sound) sound=1 ;;
+    mic) mic=1 ;;
     expectexit) expect_exit=1 ;;
     secureboot) secure_boot=1 ;;
     resetsecureboot) reset_sb=1 ;;
@@ -237,7 +241,12 @@ if [ -n "$acpi_table" ]; then
 fi
 if [ $sound = 1 ]; then
   rm -f test-out/sound.wav
-  args+=(-audiodev wav,id=snd0,path=test-out/sound.wav -device intel-hda -device hda-output,audiodev=snd0)
+  if [ $mic = 1 ]; then
+    # (QEMU's wav backend can't record: "none" records silence, and plays to nowhere.)
+    args+=(-audiodev none,id=snd0 -device intel-hda -device hda-micro,audiodev=snd0)
+  else
+    args+=(-audiodev wav,id=snd0,path=test-out/sound.wav -device intel-hda -device hda-output,audiodev=snd0)
+  fi
 fi
 if [ -n "$boot_stick" ] && [ $stick_on_usb2 = 1 ]; then
   # The stick on a USB 2 (EHCI) controller, which Solon doesn't drive (like some laptops' ports).
