@@ -99,7 +99,6 @@ pub struct SetupOption {
 }
 
 pub struct Storage {
-    disks: Vec<InternalDisk>,
     pub library: Option<Library>,
 }
 
@@ -151,6 +150,11 @@ fn create_on(dev: &mut dyn BlockDev, total: u64, name: &str, min_start: u64) -> 
     Ok(vol)
 }
 
+/// The PC's internal disks (shared with `usb.rs`, which reads their other partitions).
+fn disks_now() -> spin::MutexGuard<'static, Vec<InternalDisk>> {
+    disk::INTERNAL.lock()
+}
+
 impl Storage {
     /// Find the library: Solon's own boot stick first (setting it up on first boot),
     /// then internal disks.
@@ -197,13 +201,41 @@ impl Storage {
         if library.is_none() {
             kprintln!("library: none yet");
         }
-        Storage { disks, library }
+        // The disks' other partitions that hold someone's files (a Windows installed
+        // beside Solon, a data partition): offered to read from, like a USB drive that's
+        // always there. Never written.
+        for (i, d) in disks.iter_mut().enumerate() {
+            let total = d.blocks;
+            let places: Vec<(u64, u64)> = match part::layout(d, total) {
+                part::Layout::Gpt(g) => g.parts.iter().filter(|p| p.type_guid == part::BASIC_DATA).map(|p| (p.first, p.last - p.first + 1)).collect(),
+                _ => part::partitions(d, total),
+            };
+            let mut volumes = Vec::new();
+            for (start, len) in places {
+                let Some(mut v) = fs::mount(d, start, len) else { continue };
+                // Not the firmware's own partition (a small FAT one with an EFI folder),
+                // nor Windows' start-up and repair partitions.
+                let small_fat = v.kind != fs::FsKind::Ntfs && v.size < 2 << 30;
+                let efi = small_fat && v.list(d, &v.root()).is_ok_and(|l| l.iter().any(|e| e.is_dir && e.name.eq_ignore_ascii_case("EFI")));
+                let label = v.label.to_ascii_lowercase();
+                if efi || ["system reserved", "recovery", "winre", "windows re tools", "solonboot"].contains(&label.trim()) {
+                    continue;
+                }
+                kprintln!("disk: {}: {} \"{}\" ({}) can be read from", d.name, v.kind.name(), v.label, disk::human(v.size));
+                volumes.push(v);
+            }
+            if !volumes.is_empty() {
+                usb.add_internal(i, &d.name, d.block_size, d.blocks, volumes);
+            }
+        }
+        *disks_now() = disks;
+        Storage { library }
     }
 
     /// Disks where a library could be created (largest free space first).
     pub fn setup_options(&mut self) -> Vec<SetupOption> {
         let mut out = Vec::new();
-        for (i, d) in self.disks.iter_mut().enumerate() {
+        for (i, d) in disks_now().iter_mut().enumerate() {
             let (total, bs) = (d.blocks, d.block_size);
             let lay = part::layout(d, total);
             let blank = matches!(lay, part::Layout::Blank);
@@ -223,7 +255,8 @@ impl Storage {
         if self.library.is_some() {
             return Err(FsError::Exists);
         }
-        let d = self.disks.get_mut(disk).ok_or(FsError::Io)?;
+        let mut disks = disks_now();
+        let d = disks.get_mut(disk).ok_or(FsError::Io)?;
         let (total, name) = (d.blocks, d.name.clone());
         let vol = create_on(d, total, &name, 0)?;
         self.library = Some(Library { backend: Backend::Internal(disk), vol, disk_name: name });
@@ -235,7 +268,8 @@ impl Storage {
         let lib = self.library.as_mut().ok_or(FsError::ReadOnly)?;
         match lib.backend {
             Backend::Internal(i) => {
-                let d = self.disks.get_mut(i).ok_or(FsError::Io)?;
+                let mut disks = disks_now();
+                let d = disks.get_mut(i).ok_or(FsError::Io)?;
                 f(&mut lib.vol, d)
             }
             Backend::BootStick(id) => {
@@ -404,7 +438,7 @@ impl Storage {
     pub fn disk_views(&mut self) -> Vec<DiskView> {
         let lib = self.library.as_ref().map(|l| (l.backend, l.vol.start(), l.vol.free_bytes()));
         let mut out = Vec::new();
-        for (i, d) in self.disks.iter_mut().enumerate() {
+        for (i, d) in disks_now().iter_mut().enumerate() {
             let (total, bs) = (d.blocks, d.block_size);
             let solon: Vec<u64> = part::solon_partitions(d, total).iter().map(|p| p.0).collect();
             let mut parts = Vec::new();
@@ -920,11 +954,11 @@ impl Storage {
 
     /// Internal disk `i`: (name, blocks, block size).
     pub fn disk_info(&self, i: usize) -> Option<(String, u64, usize)> {
-        self.disks.get(i).map(|d| (d.name.clone(), d.blocks, d.block_size))
+        disks_now().get(i).map(|d| (d.name.clone(), d.blocks, d.block_size))
     }
 
     pub fn disk_count(&self) -> usize {
-        self.disks.len()
+        disks_now().len()
     }
 
     /// Raw access to internal disk `i` (only the installer, after the user confirmed erasing it).
@@ -932,11 +966,13 @@ impl Storage {
     /// same, in the same order), and Solon's stick found again under its new USB id.
     pub fn after_sleep(&mut self, usb: &Usb) {
         let fresh = crate::disk::scan();
-        if fresh.len() == self.disks.len() && fresh.iter().zip(&self.disks).all(|(a, b)| a.name == b.name && a.blocks == b.blocks) {
-            self.disks = fresh;
+        let mut disks = disks_now();
+        if fresh.len() == disks.len() && fresh.iter().zip(disks.iter()).all(|(a, b)| a.name == b.name && a.blocks == b.blocks) {
+            *disks = fresh;
         } else {
-            kprintln!("storage: the disks look different after sleep ({} before, {} now); kept as they were", self.disks.len(), fresh.len());
+            kprintln!("storage: the disks look different after sleep ({} before, {} now); kept as they were", disks.len(), fresh.len());
         }
+        drop(disks);
         if let Some(l) = self.library.as_mut() {
             if let Backend::BootStick(_) = l.backend {
                 if let Some(id) = usb.boot_drive() {
@@ -950,13 +986,13 @@ impl Storage {
 
     /// Going to sleep: hard disks stop spinning (they start again when next read).
     pub fn standby(&mut self) {
-        for d in &mut self.disks {
+        for d in disks_now().iter_mut() {
             d.standby();
         }
     }
 
     pub fn with_disk<R>(&mut self, i: usize, f: impl FnOnce(&mut dyn BlockDev) -> R) -> Option<R> {
-        self.disks.get_mut(i).map(|d| f(d))
+        disks_now().get_mut(i).map(|d| f(d))
     }
 
     /// Is Solon storage (the one in use) on internal disk `i`?
@@ -967,7 +1003,8 @@ impl Storage {
     /// Create Solon storage on disk `i` from block `min_start` on (installer), without
     /// switching to it.
     pub fn create_volume_on(&mut self, i: usize, min_start: u64) -> Result<Volume, FsError> {
-        let d = self.disks.get_mut(i).ok_or(FsError::Io)?;
+        let mut disks = disks_now();
+        let d = disks.get_mut(i).ok_or(FsError::Io)?;
         let (total, name) = (d.blocks, d.name.clone());
         create_on(d, total, &name, min_start)
     }
@@ -976,8 +1013,9 @@ impl Storage {
 impl Storage {
     /// The internal disk Solon started from, if it started from one.
     pub fn boot_internal(&mut self, id: [u8; 16]) -> Option<usize> {
-        (0..self.disks.len()).find(|&i| {
-            let d = &mut self.disks[i];
+        let mut disks = disks_now();
+        (0..disks.len()).find(|&i| {
+            let d = &mut disks[i];
             let total = d.blocks;
             part::disk_guid(d, total) == Some(id)
         })

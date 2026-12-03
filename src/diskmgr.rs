@@ -115,7 +115,8 @@ fn part_color(p: &PartView, i: usize) -> u32 {
 fn usb_views(storage: &Storage, usb: &mut Usb) -> Vec<DiskView> {
     let lib = storage.on_boot_stick();
     let lib_free = storage.free_bytes();
-    let ids: Vec<u32> = usb.drives.iter().map(|d| d.id).collect();
+    // (An internal disk's other partitions are in its own view already.)
+    let ids: Vec<u32> = usb.drives.iter().filter(|d| !d.is_internal()).map(|d| d.id).collect();
     let mut out = Vec::new();
     for id in ids {
         let (name, boot, bs, blocks, vols): (String, bool, usize, u64, Vec<(u64, u64, String, String)>) = {

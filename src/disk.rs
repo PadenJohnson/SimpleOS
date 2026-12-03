@@ -23,6 +23,12 @@ pub enum Driver {
     Mmc(crate::sdhci::Slot),
 }
 
+/// The PC's internal disks. Solon storage writes to its own partition on one; the other
+/// partitions' files (a Windows that's installed beside Solon) are read through the same
+/// disks by `usb.rs`, which is why they're shared here. One user at a time: Solon storage
+/// waits for the lock, a reader that finds it taken reports an error.
+pub static INTERNAL: spin::Mutex<Vec<InternalDisk>> = spin::Mutex::new(Vec::new());
+
 pub struct InternalDisk {
     pub name: String,
     pub kind: &'static str,

@@ -1137,7 +1137,8 @@ impl BackupApp {
                     if many {
                         name = format!("{} (part {})", name, i + 1);
                     }
-                    (d.id, i, name, v.size, v.kind.name(), d.is_disc())
+                    // (Read-only places: discs, and internal disks' other partitions.)
+                    (d.id, i, name, v.size, v.kind.name(), d.is_disc() || d.is_internal())
                 })
             })
             .collect();

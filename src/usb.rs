@@ -39,9 +39,16 @@ pub enum Media {
     Disc(usize),
     /// An SD card in a slot built into the computer (an index into `Usb::cards`).
     Card(usize),
+    /// Other partitions of an internal disk (an index into `disk::INTERNAL`): a Windows
+    /// that's installed beside Solon, a data partition. Read only.
+    Internal(usize),
 }
 
 impl Drive {
+    /// Part of the computer (not something plugged in), and only ever read.
+    pub fn is_internal(&self) -> bool {
+        matches!(self.media, Media::Internal(_))
+    }
     pub fn size_bytes(&self) -> u64 {
         self.blocks * self.block_size as u64
     }
@@ -171,6 +178,8 @@ enum Disk<'a> {
     Usb { hc: &'a mut Hc, ms: &'a mut MassStorage },
     Disc(crate::optical::DiscIo<'a>),
     Card(&'a mut crate::sdhci::Slot),
+    /// An internal disk (None: Solon storage is using the disks this moment).
+    Internal(Option<spin::MutexGuard<'static, Vec<crate::disk::InternalDisk>>>, usize),
 }
 
 impl<'a> Disk<'a> {
@@ -179,6 +188,7 @@ impl<'a> Disk<'a> {
             Media::Usb { ctrl, ms, .. } => Disk::Usb { hc: &mut hcs[*ctrl], ms },
             Media::Disc(k) => Disk::Disc(crate::optical::DiscIo { o: &mut optical[*k], hcs }),
             Media::Card(k) => Disk::Card(&mut cards[*k]),
+            Media::Internal(k) => Disk::Internal(crate::disk::INTERNAL.try_lock(), *k),
         }
     }
 }
@@ -221,7 +231,8 @@ fn writable<'a>(hcs: &'a mut [Hc], cards: &'a mut [crate::sdhci::Slot], media: &
     match media {
         Media::Usb { ctrl, ms, .. } => Ok(Writable::Usb(BootDisk { hc: &mut hcs[*ctrl], ms })),
         Media::Card(k) => Ok(Writable::Card(&mut cards[*k])),
-        Media::Disc(_) => Err(FsError::ReadOnly),
+        // (Never an internal disk's other partitions: those are someone else's.)
+        Media::Disc(_) | Media::Internal(_) => Err(FsError::ReadOnly),
     }
 }
 
@@ -231,6 +242,7 @@ impl BlockDev for Disk<'_> {
             Disk::Usb { ms, .. } => ms.block_size as usize,
             Disk::Disc(_) => 2048,
             Disk::Card(c) => c.block_size(),
+            Disk::Internal(g, k) => g.as_ref().and_then(|g| g.get(*k)).map_or(512, |d| d.block_size),
         }
     }
     fn read_blocks(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), FsError> {
@@ -241,12 +253,13 @@ impl BlockDev for Disk<'_> {
             }),
             Disk::Disc(o) => o.read_blocks(lba, buf),
             Disk::Card(c) => c.read_blocks(lba, buf),
+            Disk::Internal(g, k) => g.as_mut().and_then(|g| g.get_mut(*k)).ok_or(FsError::Io)?.read_blocks(lba, buf),
         }
     }
     fn read_audio(&mut self, lba: u64, count: usize, buf: &mut [u8]) -> Result<(), FsError> {
         match self {
             Disk::Disc(o) => o.read_audio(lba, count, buf),
-            Disk::Usb { .. } | Disk::Card(_) => Err(FsError::Io),
+            Disk::Usb { .. } | Disk::Card(_) | Disk::Internal(..) => Err(FsError::Io),
         }
     }
 }
@@ -1502,6 +1515,13 @@ impl Usb {
         matches!(self.drives.iter().find(|d| d.id == drive).map(|d| &d.media), Some(Media::Disc(k)) if self.optical[*k].protected)
     }
 
+    /// The other partitions of internal disk `disk` that hold files, as a drive to read from.
+    pub fn add_internal(&mut self, disk: usize, name: &str, block_size: usize, blocks: u64, volumes: Vec<Volume>) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.drives.push(Drive { id, is_boot: false, name: String::from(name), media: Media::Internal(disk), block_size, blocks, volumes });
+    }
+
     pub fn has_drive(&self, drive: u32) -> bool {
         self.drives.iter().any(|d| d.id == drive) || self.phones.iter().any(|p| p.id == drive)
     }
@@ -1567,6 +1587,8 @@ pub struct UsbSource {
     pub phone: bool,
     /// A CD or DVD (read only, like a phone).
     pub disc: bool,
+    /// Another partition of a disk inside the computer (read only, and never unplugged).
+    pub internal: bool,
 }
 
 impl Usb {
@@ -1576,13 +1598,13 @@ impl Usb {
         for d in self.drives.iter().filter(|d| !d.is_boot) {
             for (i, vol) in d.volumes.iter().enumerate() {
                 let label = if vol.label.is_empty() { d.name.clone() } else { vol.label.clone() };
-                v.push(UsbSource { drive: d.id, vol: i, label, phone: false, disc: d.is_disc() });
+                v.push(UsbSource { drive: d.id, vol: i, label, phone: false, disc: d.is_disc(), internal: d.is_internal() });
             }
         }
         for p in &self.phones {
             for (i, s) in p.storages.iter().enumerate() {
                 let label = if p.storages.len() == 1 { p.name.clone() } else { alloc::format!("{}: {}", p.name, s.label) };
-                v.push(UsbSource { drive: p.id, vol: i, label, phone: true, disc: false });
+                v.push(UsbSource { drive: p.id, vol: i, label, phone: true, disc: false, internal: false });
             }
         }
         v

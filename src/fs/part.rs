@@ -9,6 +9,8 @@ use super::{exfat, fat, le32, le64, utf16_name, BlockDev, FsError};
 
 /// GPT partition type that marks Solon's library. Solon writes to no other partition.
 pub const SOLON_TYPE: [u8; 16] = guid(0x5010A1B5, 0x2026, 0x4A4C, [0x9C, 0x4E, 0x53, 0x4F, 0x4C, 0x4F, 0x4E, 0x4C]);
+/// GPT partition type of ordinary data partitions (Windows' C: and D:, shared data).
+pub const BASIC_DATA: [u8; 16] = guid(0xEBD0A0A2, 0xB9E5, 0x4433, [0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7]);
 const ENTRY_COUNT: usize = 128;
 const ENTRY_SIZE: usize = 128;
 
