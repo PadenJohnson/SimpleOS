@@ -352,7 +352,13 @@ click.
   **Type to find an app**: just start typing while the menu is open; it finds apps by name or
   by what they're for or known as ("word" finds Writer, "excel" Spreadsheets, "alarm" Clock,
   "wikipedia" the Encyclopedia), apps inside the folders too; Backspace takes letters away, Esc
-  shows everything again, Enter opens the first. The everyday apps sit together (Calendar,
+  shows everything again, Enter opens the first. **It finds your things too**: under the apps
+  found, "Your things" lists the documents, photos, songs, videos and books in Solon storage
+  whose names have the words (songs by title, artist and album as well), the people in
+  Contacts (by name, number or address), your notes (by anything written in them), and an
+  offer to look the words up in the Encyclopedia. The arrow keys go down into the list; Enter
+  or a click opens the thing in its app: the photo in Photos, the song playing in Music, the
+  person in Contacts. The everyday apps sit together (Calendar,
   Clock, Contacts, Notes, Calculator); the menu uses six columns on small screens so
   everything still fits.
 - **Reminders**: each event can remind you at its time (all-day events: that morning), 15
