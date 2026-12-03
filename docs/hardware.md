@@ -452,6 +452,25 @@ touchpad: it counted turns on both axes together and any stroke of 40 pixels. No
 only after a stroke of at most a quarter of a second, and it takes four on one axis within 1.2
 seconds.
 
+## Touch screens (2026-12-03)
+
+`hid.rs` tells a touch screen (digitizer application usage 0x04) from a touchpad (0x05) and
+from pens and tablets: its fingers are read like a precision touchpad's (each finger
+collection's tip, confidence, contact ID, X and Y; a report with contact count 0 continues the
+one before), sorted by contact ID and scaled to 0..65535, and sent as `Out::Touch` (how many,
+the first two). `ps2.rs` queues them and, in `pop`, places them on the first screen (the
+laptop's own panel) rather than across an extended desktop, and runs `touch.rs`: a tap (lifted
+within 650 ms, moved no more than 14 pixels) is a left click where it touched; held still 650
+ms, a right click (from the main loop's tick); moving within 300 ms where the desktop says
+things scroll (`Desktop::publish_touch_areas` after each drawing: windows top down, title bars
+drag, Photos by mode) turns into wheel notches every 36 pixels, the page following the finger;
+elsewhere, or after holding first, a mouse drag; on a photo being viewed a quick sideways swipe
+is the Right or Left arrow. Two fingers: their centre's movement scrolls; lifted within 400 ms
+without moving, a right click. `tools/hidtest` has a Windows-style multi-touch screen
+descriptor and every gesture; boot option `testtouch` sends pretend touches through the queue
+in QEMU (which has no USB or I2C touch screen): the taps open Settings and the swipe scrolls it.
+Not yet tried on a real touch screen; not done: pinch to zoom, an on-screen keyboard.
+
 ## Bluetooth firmware and Low Energy (2026-12-02)
 
 **Firmware** (`btfw.rs`, sent by `usb.rs`): for Intel adapters (vendor 8087) and Realtek-based

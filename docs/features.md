@@ -548,6 +548,14 @@ click.
 - **Brightness**: the brightness keys (with a notice) and Settings > Display. On Intel
   graphics Solon sets the backlight itself, as Linux's Intel driver does; elsewhere through
   the firmware's methods.
+- **Touch screens** (new: USB ones and laptops' I2C ones, every finger): a tap clicks, a long
+  press (most of a second) right-clicks; one finger swiped in a list or page scrolls it
+  (Settings, Files, Music, Videos, Books, the Encyclopedia, Photos' grid and more), holding a
+  moment first drags instead; in Paint, the editors, games and on window titles one finger is a
+  mouse (drawing, dragging). In a photo, a swipe sideways shows the next or previous one. Two
+  fingers scroll anywhere; a two-finger tap right-clicks. With a second monitor, touches land
+  on the screen being touched (the laptop's own), not spread across both. Drawing tablets and
+  pens point and draw as before.
 - **Touchpads and touch screens on I2C**, as nearly every laptop since about 2016 has them
   (HID over I2C, on Intel's and AMD's I2C controllers): the firmware's tables say where they
   are. Precision touchpads get tap to click, two-finger scrolling, a two-finger tap or click
