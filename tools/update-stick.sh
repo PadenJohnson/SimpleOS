@@ -10,7 +10,9 @@
 # log and diagnostics Solon saves there with F12 then S) and SOLON (the user's photos, music,
 # documents and settings). Only boot/kernel on SOLONBOOT is replaced: copied in as kernel.new,
 # checked byte for byte, then renamed over the old one, so a pulled stick never ends up with
-# half a kernel. SOLON is never written. The log the stick carries is copied out first (to
+# half a kernel. (An older stick's 64 MiB SOLONBOOT may not have room for both: then the new
+# kernel is written over the old one, checked, and written again if it doesn't match.)
+# Nothing else on SOLONBOOT is touched, and SOLON is never written. The log the stick carries is copied out first (to
 # $SOLON_STICK_LOGS, default ~/.cache/solon-stick-logs) so the last test run isn't lost.
 # Both partitions are unmounted at the end, so the stick can be pulled out straight away.
 set -uo pipefail
@@ -82,13 +84,30 @@ if cmp -s "$kernel" "$mnt/boot/kernel"; then
   exit 0
 fi
 need=$(stat -c %s "$kernel")
+rm -f "$mnt/boot/kernel.new"
 free=$(( $(stat -f -c '%a * %S' "$mnt" ) ))
+old=$(stat -c %s "$mnt/boot/kernel" 2>/dev/null || echo 0)
 if [ "$free" -lt "$need" ]; then
-  say "not enough room on SOLONBOOT for the new kernel ($((need / 1048576)) MB needed, $((free / 1048576)) MB free); stick not updated"
+  if [ $((free + old)) -lt "$need" ]; then
+    say "not enough room on SOLONBOOT for the new kernel ($((need / 1048576)) MB needed, $(((free + old) / 1048576)) MB free with the old one gone); stick not updated"
+    unmount_all
+    exit 1
+  fi
+  # No room for both: over the old one (a stick pulled out right now would need this run again).
+  say "SOLONBOOT has no room for two kernels ($((free / 1048576)) MB free); writing over the old one"
+  for try in 1 2; do
+    cp "$kernel" "$mnt/boot/kernel" && sync
+    if [ "$(sha256sum < "$kernel")" = "$(sha256sum < "$mnt/boot/kernel")" ]; then
+      say "the $kind stick ($disk) now has Solon $(cat "$build" 2>/dev/null | cut -c1-7)"
+      unmount_all
+      exit 0
+    fi
+    say "the copy on the stick didn't match (try $try)"
+  done
+  say "the stick's kernel is damaged: run tools/update-stick.sh again before booting from it"
   unmount_all
   exit 1
 fi
-rm -f "$mnt/boot/kernel.new"
 cp "$kernel" "$mnt/boot/kernel.new" && sync
 if [ "$(sha256sum < "$kernel")" != "$(sha256sum < "$mnt/boot/kernel.new")" ]; then
   rm -f "$mnt/boot/kernel.new"
