@@ -11,6 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub mod ac3;
+pub mod alac;
 pub mod ac3tab;
 pub mod amr;
 pub mod audiofile;
@@ -89,6 +90,8 @@ pub enum ACodec {
     Dts,
     /// FLAC, with its STREAMINFO block (34 bytes).
     Flac { info: Vec<u8> },
+    /// Apple Lossless, with its settings (the "magic cookie").
+    Alac { cookie: Vec<u8> },
     Other(String),
 }
 
@@ -123,6 +126,7 @@ impl ACodec {
             ACodec::Amr { wide: true } => "AMR-WB",
             ACodec::Dts => "DTS",
             ACodec::Flac { .. } => "FLAC",
+            ACodec::Alac { .. } => "Apple Lossless",
             ACodec::Other(s) => return s.clone(),
         })
     }

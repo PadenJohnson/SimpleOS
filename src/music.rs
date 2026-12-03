@@ -45,7 +45,7 @@ const COVER: usize = 170;
 /// File names Solon tries as songs (what's inside decides whether they play).
 pub fn is_music(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    [".mp3", ".m4a", ".m4b", ".aac", ".flac", ".ogg", ".oga", ".opus", ".wav", ".aif", ".aiff", ".aifc", ".amr", ".mka", ".mp2", ".mpa", ".ac3", ".dts", ".wma"].iter().any(|e| n.ends_with(e))
+    [".mp3", ".m4a", ".caf", ".m4b", ".aac", ".flac", ".ogg", ".oga", ".opus", ".wav", ".aif", ".aiff", ".aifc", ".amr", ".mka", ".mp2", ".mpa", ".ac3", ".dts", ".wma"].iter().any(|e| n.ends_with(e))
 }
 
 /// A picture that serves as the cover of the songs beside it (Windows Media Player's and

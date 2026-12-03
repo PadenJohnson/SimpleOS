@@ -583,6 +583,7 @@ fn audio_codec(id: &str, private: &[u8], rate: u32, channels: u16, bits: u16) ->
         "A_PCM/FLOAT/IEEE" => ACodec::Pcm { bits, big_endian: false, float: true },
         "A_VORBIS" => ACodec::Vorbis { headers: private.to_vec() },
         "A_OPUS" => ACodec::Opus { head: private.to_vec() },
+        "A_ALAC" => ACodec::Alac { cookie: private.to_vec() },
         "A_DTS" => ACodec::Dts,
         // CodecPrivate: "fLaC" and the metadata blocks; STREAMINFO comes first.
         "A_FLAC" if private.len() >= 42 && private.starts_with(b"fLaC") => ACodec::Flac { info: private[8..42].to_vec() },

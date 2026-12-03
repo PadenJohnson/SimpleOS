@@ -1,7 +1,7 @@
 //! What a song file says about itself: title, artist, album, year, track number, genre and
 //! the cover picture. Reads ID3v2 (2.2, 2.3, 2.4) and ID3v1 tags (MP3, AAC, WAV, AIFF),
 //! Vorbis comments (FLAC, Ogg Vorbis, Opus) with their pictures, MP4 metadata (M4A, from
-//! iTunes and phones) and WAV LIST/INFO.
+//! iTunes and phones), WAV LIST/INFO and CAF's information chunk.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -86,6 +86,8 @@ pub fn read(read: &mut Read, size: u64) -> Tags {
         aiff_chunks(read, size, &mut t);
     } else if head.len() >= 8 && &head[4..8] == b"ftyp" {
         mp4_meta(read, size, &mut t);
+    } else if head.starts_with(b"caff") {
+        caf_info(read, size, &mut t);
     }
     // ID3v1 at the end (old MP3s), for whatever is still missing.
     if size >= 128 {
@@ -476,6 +478,36 @@ fn aiff_chunks(read: &mut Read, size: u64, t: &mut Tags) {
             _ => {}
         }
         pos += 8 + len + (len & 1);
+    }
+}
+
+/// A .caf file's "info" chunk: a count, then key and value strings, each ending in a zero.
+fn caf_info(read: &mut Read, size: u64, t: &mut Tags) {
+    let mut pos = 8;
+    for _ in 0..64 {
+        if pos + 12 > size {
+            return;
+        }
+        let Some(h) = read(pos, 12) else { return };
+        let len = i64::from_be_bytes(h[4..12].try_into().unwrap());
+        if len < 0 {
+            return;
+        }
+        let len = len as u64;
+        if &h[0..4] == b"info" {
+            let Some(d) = read(pos + 12, len.min(1 << 16) as usize) else { return };
+            let mut parts = d.get(4..).unwrap_or(&[]).split(|&b| b == 0).map(|s| String::from_utf8_lossy(s).into_owned());
+            while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
+                match k.as_str() {
+                    "title" | "artist" | "album" | "genre" => t.comment(&k, &v),
+                    "comments" => Tags::set(&mut t.comment, v),
+                    "track number" => Tags::number(&mut t.track, &v),
+                    "year" | "recorded date" => Tags::set(&mut t.year, String::from(v.get(..4).unwrap_or(&v))),
+                    _ => {}
+                }
+            }
+        }
+        pos += 12 + len;
     }
 }
 

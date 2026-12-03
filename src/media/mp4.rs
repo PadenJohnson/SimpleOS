@@ -110,7 +110,7 @@ impl Demux for Mp4Demux {
 }
 
 /// The ES descriptor in an esds box: (object type, decoder-specific info).
-fn esds(d: &[u8]) -> Option<(u8, Vec<u8>)> {
+pub(crate) fn esds(d: &[u8]) -> Option<(u8, Vec<u8>)> {
     let mut p = 4;
     let mut obj = 0;
     let len_at = |p: &mut usize| -> usize {
@@ -214,7 +214,12 @@ fn audio_codec(t: &Track) -> ACodec {
             Some(d) if d.len() >= 42 => ACodec::Flac { info: d[8..42].to_vec() },
             _ => ACodec::Other(String::from("FLAC")),
         },
-        b"alac" => ACodec::Other(String::from("Apple Lossless")),
+        // The settings: an "alac" box inside the sample entry (or, in older QuickTime files,
+        // inside its "wave" box), a full box holding the 24-byte ALACSpecificConfig.
+        b"alac" => match find(k, b"alac").or_else(|| find(k, b"wave").and_then(|w| find(w, b"alac"))) {
+            Some(d) if d.len() >= 28 => ACodec::Alac { cookie: d[4..28].to_vec() },
+            _ => ACodec::Other(String::from("Apple Lossless (unreadable settings)")),
+        },
         f => ACodec::Other(String::from_utf8_lossy(f).into_owned()),
     }
 }

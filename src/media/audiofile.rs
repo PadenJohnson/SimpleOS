@@ -1,5 +1,5 @@
 //! Sound-only files: MP3 (and MP2), AAC with ADTS headers, FLAC, Ogg (Vorbis, Opus and FLAC
-//! inside), WAV, AIFF and AMR. Each is a `Demux` with sound and no pictures. Tags (title,
+//! inside), WAV, AIFF, CAF (Apple's: Apple Lossless, AAC, MP3 or PCM inside) and AMR. Each is a `Demux` with sound and no pictures. Tags (title,
 //! artist, cover...) are read separately, in `tags`.
 
 use alloc::boxed::Box;
@@ -28,6 +28,9 @@ pub fn open(read: &mut Read, size: u64, strong: bool) -> Option<Result<Box<dyn D
     }
     if head.len() >= 12 && &head[0..4] == b"FORM" && (&head[8..12] == b"AIFF" || &head[8..12] == b"AIFC") {
         return boxed(PcmFile::open_aiff(read, size).map(|d| Box::new(d) as Box<dyn Demux>));
+    }
+    if head.len() >= 8 && &head[0..4] == b"caff" {
+        return boxed(CafFile::open(read, size));
     }
     if head.starts_with(b"#!AMR") {
         return boxed(AmrFile::open(read, size).map(|d| Box::new(d) as Box<dyn Demux>));
@@ -960,6 +963,137 @@ impl Demux for PcmFile {
     fn seek_audio(&mut self, _read: &mut Read, us: i64) {
         let f = us.max(0) as u64 * self.rate as u64 / 1_000_000;
         self.pos = (f * self.frame).min(self.data_len);
+    }
+}
+
+// ---- CAF (Apple's Core Audio Format) -----------------------------------------------------------
+
+/// A .caf file of packets (Apple Lossless, AAC, MP3), found through its packet table.
+struct CafFile {
+    info: Info,
+    /// Each packet's place and length.
+    packets: Vec<(u64, u32)>,
+    frames_per_packet: u32,
+    rate: u32,
+    next: usize,
+}
+
+/// A packet table number: 7 bits a byte, most significant first, the top bit saying more follow.
+fn caf_varint(d: &[u8], p: &mut usize) -> Option<u64> {
+    let mut v = 0u64;
+    for _ in 0..9 {
+        let b = *d.get(*p)?;
+        *p += 1;
+        v = v << 7 | (b & 0x7F) as u64;
+        if b & 0x80 == 0 {
+            return Some(v);
+        }
+    }
+    None
+}
+
+impl CafFile {
+    fn open(read: &mut Read, size: u64) -> Result<Box<dyn Demux>, String> {
+        let bad = || String::from("This sound file can't be read");
+        let mut pos = 8u64;
+        let (mut desc, mut cookie, mut pakt, mut data) = (None, Vec::new(), None, None);
+        while pos + 12 <= size {
+            let h = read(pos, 12).ok_or_else(bad)?;
+            let len = i64::from_be_bytes(h[4..12].try_into().unwrap());
+            // -1: the sound goes to the end of the file.
+            let len = if len < 0 { size - pos - 12 } else { (len as u64).min(size - pos - 12) };
+            match &h[0..4] {
+                b"desc" => desc = read(pos + 12, 32),
+                b"kuki" => cookie = read(pos + 12, len.min(1 << 16) as usize).unwrap_or_default(),
+                b"pakt" => pakt = Some((pos + 12, len)),
+                b"data" if len >= 4 => data = Some((pos + 16, len - 4)),
+                _ => {}
+            }
+            pos += 12 + len;
+        }
+        let d = desc.filter(|d| d.len() >= 32).ok_or_else(bad)?;
+        let rate = f64::from_bits(u64::from_be_bytes(d[0..8].try_into().unwrap())) as u32;
+        let id = [d[8], d[9], d[10], d[11]];
+        let be = |o: usize| u32::from_be_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
+        let (flags, bytes_per_packet, frames_per_packet, channels, bits) = (be(12), be(16), be(20), be(24), be(28));
+        let (start, len) = data.ok_or_else(|| String::from("This sound file has no sound in it"))?;
+        if rate == 0 || channels == 0 {
+            return Err(bad());
+        }
+        if &id == b"lpcm" {
+            let codec = ACodec::Pcm { bits: bits as u16, big_endian: flags & 2 == 0, float: flags & 1 != 0 };
+            return PcmFile::new(codec, rate, channels as u16, bits as u16, start, len).map(|f| Box::new(f) as Box<dyn Demux>);
+        }
+        let codec = match &id {
+            b"alac" => ACodec::Alac { cookie: cookie.clone() },
+            b"aac " => {
+                let mut es = vec![0u8; 4];
+                es.extend_from_slice(&cookie);
+                match super::mp4::esds(&es) {
+                    Some((0x40 | 0x66 | 0x67 | 0x68, asc)) if !asc.is_empty() => ACodec::Aac { asc },
+                    _ => return Err(String::from("This AAC sound file's settings can't be read")),
+                }
+            }
+            b".mp3" => ACodec::MpegAudio,
+            _ => return Err(format!("This CAF file's sound ({}) can't be played yet", String::from_utf8_lossy(&id).trim())),
+        };
+        // The packets: the table gives each one's length (or all are the same length).
+        let mut packets = Vec::new();
+        let mut frames = 0u64;
+        if bytes_per_packet > 0 {
+            let n = len / bytes_per_packet as u64;
+            packets.extend((0..n).map(|i| (start + i * bytes_per_packet as u64, bytes_per_packet)));
+        } else {
+            let (at, plen) = pakt.ok_or_else(bad)?;
+            let t = read(at, plen.min(64 << 20) as usize).ok_or_else(bad)?;
+            if t.len() < 24 {
+                return Err(bad());
+            }
+            let n = u64::from_be_bytes(t[0..8].try_into().unwrap());
+            frames = i64::from_be_bytes(t[8..16].try_into().unwrap()).max(0) as u64;
+            let mut p = 24;
+            let mut off = start;
+            for _ in 0..n {
+                let Some(sz) = caf_varint(&t, &mut p) else { break };
+                if frames_per_packet == 0 {
+                    caf_varint(&t, &mut p);
+                }
+                if off + sz > start + len {
+                    break;
+                }
+                packets.push((off, sz as u32));
+                off += sz;
+            }
+        }
+        let fpp = if frames_per_packet > 0 { frames_per_packet } else { 1024 };
+        if frames == 0 {
+            frames = packets.len() as u64 * fpp as u64;
+        }
+        let info = Info { duration_ms: frames * 1000 / rate as u64, video: None, audio: Some(AudioInfo { codec, rate, channels: channels.min(255) as u16 }) };
+        Ok(Box::new(CafFile { info, packets, frames_per_packet: fpp, rate, next: 0 }))
+    }
+}
+
+impl Demux for CafFile {
+    fn info(&self) -> &Info {
+        &self.info
+    }
+    fn next_video(&mut self, _read: &mut Read) -> Option<Packet> {
+        None
+    }
+    fn next_audio(&mut self, read: &mut Read) -> Option<Packet> {
+        let &(at, len) = self.packets.get(self.next)?;
+        let data = read(at, len as usize)?;
+        let pts = micros(self.next as u64 * self.frames_per_packet as u64, self.rate);
+        self.next += 1;
+        Some(Packet { pts: Some(pts), data, key: true })
+    }
+    fn seek_video(&mut self, _read: &mut Read, us: i64) -> i64 {
+        us
+    }
+    fn seek_audio(&mut self, _read: &mut Read, us: i64) {
+        let frame = us.max(0) as u64 * self.rate as u64 / 1_000_000;
+        self.next = ((frame / self.frames_per_packet as u64) as usize).min(self.packets.len());
     }
 }
 

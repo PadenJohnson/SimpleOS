@@ -84,6 +84,10 @@ pub fn audio(info: &AudioInfo) -> Result<Box<dyn AudioDec>, String> {
         &ACodec::Amr { wide } => Ok(Box::new(super::amr::AmrDec::new(wide))),
         ACodec::Dts => Ok(Box::new(super::dts::DtsDec::new())),
         ACodec::Flac { info } => Ok(Box::new(super::flac::FlacDec::new(info))),
+        ACodec::Alac { cookie } => match super::alac::AlacDec::new(cookie, info.rate) {
+            Some(d) => Ok(Box::new(d)),
+            None => Err(String::from("This Apple Lossless sound's settings can't be read")),
+        },
         &ACodec::Pcm { bits, big_endian, float } => Ok(Box::new(PcmDec { bits, big_endian, float, channels: info.channels.max(1), rate: info.rate.max(1) })),
         other => Err(format!("The sound is {}, which Solon can't play yet", other.name())),
     }
