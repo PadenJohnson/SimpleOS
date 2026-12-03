@@ -138,6 +138,13 @@ Solon's own files (its settings, albums, places in books) aren't listed.
 - A search box: type a few letters of a song's title, its artist or its album (just start
   typing; Space still plays and pauses) and the list shows only those; Enter plays them, Esc
   clears the search.
+- **Playlists**: your own lists of songs, in a fourth tab. A song's menu (the "..." at the end
+  of the selected song's row, or a right click) has "Add to a new playlist...", "Add to"
+  each playlist you have, and, inside a playlist, "Remove from this playlist"; a playlist plays
+  in its own order and can be deleted (press twice) without touching its songs. Kept in
+  Playlists.txt.
+- **Play next**, in the same menu, puts a song straight after the one playing; the player bar
+  says what's coming ("Next: Canon in D").
 - Songs by title, artist, album or length (click a heading to sort); albums with their
   covers; artists. Titles, artists, albums, years, track numbers and covers come from the
   files' own tags (ID3 in MP3s, MP4 tags in M4As from iTunes and phones, Vorbis comments in
