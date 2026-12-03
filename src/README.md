@@ -29,7 +29,7 @@ summary of what it does.
 | File | What it is |
 |---|---|
 | `screen.rs`, `display.rs` | Putting the desktop on each screen (only what changed), resolutions and monitors |
-| `gpu.rs`, `nvidia/` | Graphics cards; the NVIDIA driver that lights a second monitor and sends sound to monitors |
+| `gpu.rs`, `nvidia/` | Graphics cards; the NVIDIA driver that lights a second monitor and sends sound to monitors; a first look at a laptop's second, older NVIDIA chip and the sockets wired to it (`optimus.rs`) |
 | `gfx.rs`, `font.rs`, `raster.rs` | The drawing surface, Noto text and anti-aliased outlines |
 | `icons.rs`, `cursor.rs`, `wallpaper.rs`, `scrollbar.rs` | App icons, the pointer (the arrow, and the double arrows for resizing windows), desktop pictures, scroll bars |
 

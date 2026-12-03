@@ -652,6 +652,8 @@ fn init(rsdp: u64) -> Result<Option<Machine>, String> {
     }
     // As Linux does without an ECDT: devices first, then the EC's address space, then `_REG`.
     interp.initialize_namespace();
+    // A second graphics chip whose VBIOS the firmware keeps (`_ROM`).
+    crate::nvidia::optimus::second_look(&interp);
     let devices = battery::find(&interp);
     let laptop = laptop::find(&interp);
     if devices.batteries.is_empty() && laptop.lids.is_empty() {

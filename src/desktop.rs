@@ -2452,6 +2452,8 @@ impl Desktop {
 
     /// The log (and the NVIDIA driver's findings) to the Solon stick, under `name`.
     pub fn save_log_as(&mut self, name: &'static str) {
+        // What's plugged into the monitor sockets right now belongs in it.
+        crate::intel::log_sockets();
         let mut text = String::new();
         for line in crate::serial::LOG.lock().lines() {
             text.push_str(&String::from_utf8_lossy(&line));

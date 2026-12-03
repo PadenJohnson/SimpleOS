@@ -40,11 +40,14 @@ use spin::Mutex;
 pub mod bios;
 pub mod audio;
 pub mod light;
+pub mod optimus;
 
 /// A connector on the card, from the VBIOS, and what's plugged into it.
 pub struct Conn {
     /// "DisplayPort 2", "HDMI 1".
     pub label: String,
+    /// Its place in the VBIOS's connector table.
+    pub index: u8,
     /// A monitor on its hot-plug pin (None = can't tell).
     pub plugged: Option<bool>,
     /// Its DisplayPort AUX channel.
@@ -178,25 +181,29 @@ pub fn probe(bar0: (u64, u64), bar1: Option<(u64, u64)>, fb: u64, at: (u8, u8, u
         return;
     }
     let r = Bar0 { base: crate::memory::map_mmio(bar0.0, 0x0100_0000) };
-    let boot0 = r.rd(0x000000);
+    let mut boot0 = r.rd(0x000000);
     if boot0 == 0xFFFF_FFFF || boot0 == 0 {
-        // A laptop's second graphics chip ("Optimus") is switched off until something asks
-        // for it; its registers then read all ones. Solon draws with the built-in one.
-        kprintln!("nvidia: the chip doesn't answer (switched off, as a laptop's second graphics chip usually is); left alone");
-        return;
+        // A laptop's second graphics chip ("Optimus"): the firmware leaves its register
+        // window off, or the whole chip. Solon draws with the built-in one; the sockets
+        // wired to this one are looked at in `optimus.rs`.
+        boot0 = optimus::wake(at, &r);
+        if boot0 == 0xFFFF_FFFF || boot0 == 0 {
+            return;
+        }
     }
     let chipset = (boot0 & 0x1ff0_0000) >> 20;
     let name = chip_name(chipset);
     kprintln!("nvidia: chip {} (chipset {:#x}, revision {:#x}, PMC_BOOT_0 {:#010x})", name, chipset, boot0 & 0xff, boot0);
+    if chipset < 0x140 {
+        // The display engine before nvdisplay: its own first stage.
+        optimus::old_chip(&r, chipset);
+        return;
+    }
     // Video memory in MiB (Ampere: nouveau ga102_fb_vidmem_size).
     let vram_mb = if chipset >= 0x170 { r.rd(0x1183a4) } else { 0 };
     *CARD.lock() = Some(Card { bar0: r.base, at, fb: fb_virt, pitch, chipset, vram_mb, bar1 });
     if vram_mb != 0 {
         kprintln!("nvidia: {} MiB video memory", vram_mb);
-    }
-    if chipset < 0x140 {
-        kprintln!("nvidia: pre-Volta display engine: stage 1 covers Volta and newer only");
-        return;
     }
 
     // nvdisplay counts (nouveau gv100_head_cnt / gv100_sor_cnt / gv100_disp_wndw_cnt).
@@ -256,7 +263,9 @@ pub fn probe(bar0: (u64, u64), bar1: Option<(u64, u64)>, fb: u64, at: (u8, u8, u
     }
 
     let vbios = read_vbios(&r, chipset);
-    let mut connectors = if vbios.is_empty() { Vec::new() } else { connectors(&r, &vbios) };
+    // The hot-plug pins' levels (bit 14 of each line's register).
+    let level = |line: u8| Some(r.rd(0x021200 + line as u32 * 4) & 0x4000 != 0);
+    let mut connectors = if vbios.is_empty() { Vec::new() } else { connectors(&vbios, &level) };
     let plugged = connectors.iter().filter(|c| c.plugged == Some(true)).count();
     if !connectors.is_empty() {
         kprintln!("nvidia: {} connectors, monitors plugged into {}", connectors.len(), plugged);
@@ -374,7 +383,8 @@ fn trim_rom(mut b: Vec<u8>) -> Vec<u8> {
 
 /// The connectors from the VBIOS's DCB, connector and GPIO tables (nouveau bios/dcb.c, conn.c,
 /// gpio.c; engine/disp/conn.c), each with whether its hot-plug pin says a monitor is there.
-fn connectors(r: &Bar0, b: &[u8]) -> Vec<Conn> {
+/// `level`: what a GPIO line reads (None: the chip can't be asked).
+fn connectors(b: &[u8], level: &dyn Fn(u8) -> Option<bool>) -> Vec<Conn> {
     let rd8 = |o: usize| b.get(o).copied().unwrap_or(0);
     let rd16 = |o: usize| u16::from_le_bytes([rd8(o), rd8(o + 1)]) as usize;
     let rd32 = |o: usize| u32::from_le_bytes([rd8(o), rd8(o + 1), rd8(o + 2), rd8(o + 3)]);
@@ -473,6 +483,7 @@ fn connectors(r: &Bar0, b: &[u8]) -> Vec<Conn> {
         let kind = match ty {
             0x00 => "VGA",
             0x30 | 0x31 => "DVI",
+            0x40 | 0x41 => "LVDS",
             0x46 => "DisplayPort",
             0x47 => "eDP",
             0x48 => "Mini DisplayPort",
@@ -495,10 +506,7 @@ fn connectors(r: &Bar0, b: &[u8]) -> Vec<Conn> {
         // The hot-plug pin: lowest set bit picks the GPIO function; its line's level.
         let state = if hpd != 0 && (hpd.trailing_zeros() as usize) < HPD_FUNC.len() {
             let func = HPD_FUNC[hpd.trailing_zeros() as usize];
-            gpios.iter().find(|g| g.0 == func).map(|&(_, line, log1)| {
-                let level = r.rd(0x021200 + line as u32 * 4) & 0x4000 != 0;
-                level == (log1 & 1 == 1)
-            })
+            gpios.iter().find(|g| g.0 == func).and_then(|&(_, line, log1)| level(line).map(|l| l == (log1 & 1 == 1)))
         } else {
             None
         };
@@ -513,7 +521,7 @@ fn connectors(r: &Bar0, b: &[u8]) -> Vec<Conn> {
                 None => "can't tell",
             }
         );
-        out.push(Conn { label, plugged: state, aux, monitor: None, mode: None, link: None, edid: Vec::new() });
+        out.push(Conn { label, index: k as u8, plugged: state, aux, monitor: None, mode: None, link: None, edid: Vec::new() });
     }
     out
 }

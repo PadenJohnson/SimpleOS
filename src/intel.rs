@@ -22,6 +22,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use spin::Mutex;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -794,11 +795,29 @@ static TRIED: Mutex<Option<(String, char)>> = Mutex::new(None);
 /// plugged in since start is waiting to be lit.
 static POLL: Mutex<(u64, u32, bool)> = Mutex::new((0, 0, false));
 
-/// HDMI and DisplayPort sockets' hotplug detection on (as i915 does: the firmware may not have).
+/// HDMI and DisplayPort sockets' hotplug detection on (as i915 does: the firmware may not have),
+/// and the VGA socket's: the chipset then tests every 4 seconds whether a monitor's 75 ohm
+/// loads hang on the colour lines (i915's ADPA_HOTPLUG_BITS), and says so in two bits.
 fn hotplug_on(g: &Gpu) {
     let v = r(g, 0xC4030);
     w(g, 0xC4030, v | 1 << 4 | 1 << 12 | 1 << 20);
+    let adpa = r(g, 0xE1100);
+    let want = 1 << 23 | 1 << 22 | 1 << 21 | 1 << 20 | 1 << 18; // on, 128 ms, 10 ms warm-up, every 4 s, 50%
+    if adpa & 0x00FE_0000 != want {
+        w(g, 0xE1100, (adpa & !0x03FF_0000) | want);
+    }
 }
+
+/// What the VGA socket's load test last found: 0 nothing, 3 a colour monitor, 2 a mono one.
+fn vga_sense(g: &Gpu) -> u32 {
+    (r(g, 0xE1100) >> 24) & 3
+}
+
+/// Looks in a row at which the VGA socket had a monitor's load on it but no EDID came back
+/// (a cable or switch box without the data lines): after three, it's lit at 1024 x 768.
+static VGA_LOADED: AtomicU32 = AtomicU32::new(0);
+/// What the last look found on VGA (0 nothing, 1 a load only, 2 an EDID), to log changes.
+static VGA_STATE: AtomicU32 = AtomicU32::new(0);
 
 /// The ports' plugged-in status (CPT/PPT SDEISR: B 21, C 22, D 23, VGA 19).
 fn plugged_bits(g: &Gpu) -> u32 {
@@ -887,24 +906,52 @@ fn find_monitors(g: &Gpu, log: bool) -> Vec<Monitor> {
     }
     if r(g, 0xE1100) & (1 << 31) == 0 {
         have.push(String::from("VGA"));
-        if let Some(e) = gmbus_edid(g, 2) {
+        let sense = vga_sense(g);
+        let state = if let Some(e) = gmbus_edid(g, 2) {
+            VGA_LOADED.store(0, Relaxed);
             let name = edid_name(&e).unwrap_or_else(|| String::from("The monitor on VGA"));
             if let Some(mode) = edid_mode(&e, 350_000) {
                 found.push(Monitor { name, port: 'V', mode, eld: None });
             }
+            2
+        } else if sense != 0 {
+            // No EDID, but a monitor's load: the mode every monitor shows.
+            if VGA_LOADED.fetch_add(1, Relaxed) + 1 >= 3 {
+                let mode = Mode { clock_khz: 65000, hact: 1024, hss: 1048, hse: 1184, htot: 1344, vact: 768, vss: 771, vse: 777, vtot: 806, hpos: false, vpos: false };
+                found.push(Monitor { name: String::from("The monitor on VGA"), port: 'V', mode, eld: None });
+            }
+            1
+        } else {
+            VGA_LOADED.store(0, Relaxed);
+            0
+        };
+        if VGA_STATE.swap(state, Relaxed) != state && !log {
+            kprintln!(
+                "intel: VGA socket: {}",
+                match state {
+                    2 => "a monitor answers",
+                    1 => "a monitor's load on the colour lines, but it doesn't say what it is (no EDID)",
+                    _ => "nothing there now",
+                }
+            );
         }
     }
     if log {
         let dp: Vec<String> = [('B', 0xE4100u32), ('C', 0xE4200), ('D', 0xE4300)].iter().filter(|p| r(g, p.1) & (1 << 2) != 0).map(|p| format!("{}", p.0)).collect();
         kprintln!(
-            "intel: dark outputs {}; DisplayPort straps {}; plugged-in status {:#x} (SDEISR {:#010x}, hotplug {:#010x}, FDI C {:#x})",
+            "intel: dark outputs {}; DisplayPort straps {}; plugged-in status {:#x} (SDEISR {:#010x}, hotplug {:#010x}, FDI C {:#x}); VGA load test {} (ADPA {:#010x})",
             if have.is_empty() { String::from("none") } else { have.join(", ") },
             if dp.is_empty() { String::from("none") } else { dp.join(" ") },
             plugged_bits(g),
             r(g, 0xC4000),
             r(g, 0xC4030),
-            r(g, 0xF200C)
+            r(g, 0xF200C),
+            vga_sense(g),
+            r(g, 0xE1100)
         );
+        if found.is_empty() {
+            kprintln!("intel: no monitor answers on those sockets");
+        }
         for m in &found {
             kprintln!(
                 "intel: second monitor \"{}\" on {}: {}x{} at {} Hz ({} MHz)",
@@ -918,6 +965,21 @@ fn find_monitors(g: &Gpu, log: bool) -> Vec<Monitor> {
         }
     }
     found
+}
+
+/// For the saved diagnostics: what's on the sockets at this moment, in the log.
+pub fn log_sockets() {
+    let gl = GPU.lock();
+    let Some(g) = gl.as_ref() else { return };
+    if !g.gen.lights_second() {
+        return;
+    }
+    match LIT.lock().as_ref() {
+        Some(l) => kprintln!("intel: second monitor \"{}\" on {} is lit at {}x{}", l.name, port_name(l.port), l.w, l.h),
+        None => {
+            find_monitors(g, true);
+        }
+    }
 }
 
 /// A monitor plugged in that nothing shows a picture on yet: its name and resolution.

@@ -171,6 +171,33 @@ impl<'a> Bios<'a> {
         (ch != 0x1f).then_some(ch)
     }
 
+    /// The I2C port of an I2C/AUX table entry, and the pad it shares with a DisplayPort AUX
+    /// channel if it does (nouveau dcb_i2c_parse: version 4.1 packs both in 10 bits; before
+    /// that the entry's fourth byte says what kind it is, 5 being a port driven bit by bit).
+    pub fn i2c_port(&self, i2c_index: u8) -> Option<(u8, Option<u8>)> {
+        let dcb = self.rd16(0x36) as u32;
+        let it = self.rd16(dcb + 4) as u32;
+        if dcb == 0 || it == 0 {
+            return None;
+        }
+        let ver = self.rd8(it);
+        let (ih, ic, il) = (self.rd8(it + 1) as u32, self.rd8(it + 2) as u32, self.rd8(it + 3) as u32);
+        if ver < 0x30 || i2c_index as u32 >= ic {
+            return None;
+        }
+        let e = it + ih + i2c_index as u32 * il;
+        if ver >= 0x41 {
+            let v = self.rd16(e);
+            let (drive, aux) = ((v & 0x1f) as u8, ((v >> 5) & 0x1f) as u8);
+            return (drive != 0x1f).then_some((drive, (aux != 0x1f).then_some(aux)));
+        }
+        if self.rd8(e + 3) != 5 {
+            return None;
+        }
+        let share = self.rd8(e + 1);
+        Some((self.rd8(e) & 0x0f, (share & 1 != 0).then_some(share >> 1)))
+    }
+
     /// The connector table's type for connector `idx` (nouveau nvbios_connEp): 0x46
     /// DisplayPort, 0x47 eDP, 0x61 HDMI...
     pub fn conn_type(&self, idx: u8) -> u8 {

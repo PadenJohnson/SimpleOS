@@ -397,6 +397,11 @@ extern "C" fn kernel_main() -> ! {
         display::init(&modes, (w as u32, h as u32), fb.edid());
     }
     gpu::init(screen.base_addr().wrapping_sub(hhdm));
+    // Boot option "testoptimus": ask the firmware for a second graphics chip's VBIOS (`_ROM`)
+    // even with no such chip there (QEMU, with a table that has one).
+    if boot_option("testoptimus") {
+        nvidia::optimus::set_test();
+    }
     // NVIDIA driver, stage 1 (only reads). Boot option "nonvidia" skips it.
     if !EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).is_some_and(|c| c.split_whitespace().any(|w| w == "nonvidia")) {
         let nv = gpu::GPUS.lock().iter().find(|g| g.vendor == gpu::Vendor::Nvidia).map(|g| (g.bars.first().copied(), g.bars.get(1).copied(), g.at));
