@@ -233,6 +233,21 @@ impl WikiApp {
         }
     }
 
+    /// "Surprise me": an article picked at random.
+    fn surprise(&mut self, storage: &mut Storage, usb: &mut Usb) {
+        let Some(k) = self.open else { return };
+        let seed = crate::cpu::now_us() ^ (crate::interrupts::TICKS.load(core::sync::atomic::Ordering::Relaxed) << 20);
+        let f = &mut self.files[k];
+        let Some(z) = f.zim.as_mut() else { return };
+        let mut rd = ZimIo { io: LibIo { storage, usb }, src: &f.src };
+        match z.random_article(&mut rd, seed) {
+            Some(i) => {
+                self.show(i, 0, None, storage, usb);
+            }
+            None => self.note = Some(String::from("Couldn't find an article to show")),
+        }
+    }
+
     /// Show entry `i` (an article), scrolled to `scroll` or to an anchor.
     fn show(&mut self, i: u32, scroll: i32, anchor: Option<String>, storage: &mut Storage, usb: &mut Usb) -> bool {
         let Some(k) = self.open else { return false };
@@ -322,6 +337,9 @@ impl WikiApp {
     }
     fn home_btn(r: Rect) -> Rect {
         Rect::new(r.x + 58, r.y + 12, 70, 32)
+    }
+    fn surprise_btn(r: Rect) -> Rect {
+        Rect::new(r.x + 134, r.y + 12, 124, 32)
     }
     fn files_btn(r: Rect) -> Rect {
         Rect::new(r.x + r.w - 12 - 120, r.y + 12, 120, 32)
@@ -469,6 +487,9 @@ impl WikiApp {
         };
         btn(c, Self::back_btn(r), "<", !self.back.is_empty());
         btn(c, Self::home_btn(r), "Home", true);
+        if self.open.is_some() && Self::search_box(r).x > Self::surprise_btn(r).x + Self::surprise_btn(r).w + 8 {
+            btn(c, Self::surprise_btn(r), "Surprise me", true);
+        }
         btn(c, Self::files_btn(r), if self.files.len() > 1 { "Other files" } else { "About" }, true);
         if let Some(p) = &self.page {
             btn(c, Self::aloud_btn(r), if p.aloud.is_some() { "Stop reading" } else { "Read aloud" }, true);
@@ -605,6 +626,10 @@ impl WikiApp {
         }
         if Self::home_btn(r).contains(x, y) {
             self.go_home(storage, usb);
+            return WikiAction::Redraw;
+        }
+        if self.open.is_some() && Self::surprise_btn(r).contains(x, y) && Self::search_box(r).x > Self::surprise_btn(r).x + Self::surprise_btn(r).w + 8 {
+            self.surprise(storage, usb);
             return WikiAction::Redraw;
         }
         if Self::aloud_btn(r).contains(x, y) {

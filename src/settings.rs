@@ -378,6 +378,10 @@ pub fn set_clock24(on: bool) {
     CLOCK24.store(on, core::sync::atomic::Ordering::Relaxed);
 }
 
+pub fn clock24() -> bool {
+    CLOCK24.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// When a file was last changed, from its FAT-style time, as people say it: "Today, 3:07 PM",
 /// "Yesterday, 9:15 AM", "Mon, 9:15 AM" (this week), "Nov 28" (this year), "Nov 28, 2024";
 /// empty if the file doesn't say.

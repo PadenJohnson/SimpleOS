@@ -244,20 +244,24 @@ impl ClockApp {
 
     fn dlg(r: Rect) -> Rect {
         let w = 520.min(r.w - 30);
-        let h = 420.min(r.h - 10);
+        let h = 470.min(r.h - 10);
         Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h)
     }
-    /// Hour -/+, minute -5, -1, +1, +5; the name; the 4 repeats; Save, Delete, Cancel.
+    /// Where the hour and minutes are shown (centres) and their row.
+    fn time_cols(r: Rect) -> (i32, i32, i32) {
+        let d = Self::dlg(r);
+        (d.x + d.w / 2 - 110, d.x + d.w / 2 - 10, d.y + 98)
+    }
+    /// Hour down, hour up, minutes down, AM/PM, (unused), minutes up; the name; the 4
+    /// repeats; Save, Delete, Cancel.
     fn dlg_parts(r: Rect) -> Vec<Rect> {
         let d = Self::dlg(r);
-        let y = d.y + 76;
-        let mut v = Vec::from([Rect::new(d.x + 24, y, 44, 44), Rect::new(d.x + 150, y, 44, 44)]);
+        let (hx, mx, ty) = Self::time_cols(r);
+        let arrow = |cx: i32, y: i32| Rect::new(cx - 36, y, 72, 30);
+        let mut v = Vec::from([arrow(hx, ty + 50), arrow(hx, ty - 38), arrow(mx, ty + 50), Rect::new(mx + 70, ty - 2, 76, 40), Rect::new(0, 0, 0, 0), arrow(mx, ty - 38)]);
+        v.push(Rect::new(d.x + 24, d.y + 214, d.w - 48, 40));
         for k in 0..4 {
-            v.push(Rect::new(d.x + 230 + k as i32 * 56, y, 50, 44));
-        }
-        v.push(Rect::new(d.x + 24, d.y + 170, d.w - 48, 40));
-        for k in 0..4 {
-            v.push(Rect::new(d.x + 24 + (k % 2) as i32 * ((d.w - 56) / 2 + 8), d.y + 236 + (k / 2) as i32 * 46, (d.w - 56) / 2, 38));
+            v.push(Rect::new(d.x + 24 + (k % 2) as i32 * ((d.w - 56) / 2 + 8), d.y + 274 + (k / 2) as i32 * 46, (d.w - 56) / 2, 38));
         }
         v.push(Rect::new(d.x + d.w - 24 - 110, d.y + d.h - 60, 110, 42));
         v.push(Rect::new(d.x + 24, d.y + d.h - 60, 100, 42));
@@ -377,14 +381,27 @@ impl ClockApp {
         c.round_rect(b.x, b.y, b.w, b.h, 16, rgb(255, 255, 255));
         c.text(b.x + 24, b.y + 22, if d.editing.is_some() { "Change the alarm" } else { "New alarm" }, Size::Medium, true, INK);
         let p = Self::dlg_parts(r);
-        Self::button(c, p[0], "-", false);
-        Self::button(c, p[1], "+", false);
-        c.text_centered((p[0].x + p[0].w + p[1].x) / 2, p[0].y + 8, &s.clock_text(d.h, d.m), Size::Small, true, INK);
-        for (k, l) in ["-5", "-1", "+1", "+5"].iter().enumerate() {
-            Self::button(c, p[2 + k], l, false);
+        // The time, big, with an arrow above and below the hour and the minutes.
+        let (hx, mx, ty) = Self::time_cols(r);
+        for (k, up) in [(0usize, false), (1, true), (2, false), (5, true)] {
+            let a = p[k];
+            c.round_rect(a.x, a.y, a.w, a.h, 10, rgb(236, 238, 243));
+            let (cx, cy) = (a.x + a.w / 2, a.y + a.h / 2);
+            if up {
+                c.triangle([(cx - 9, cy + 5), (cx + 9, cy + 5), (cx, cy - 6)], INK);
+            } else {
+                c.triangle([(cx - 9, cy - 5), (cx + 9, cy - 5), (cx, cy + 6)], INK);
+            }
         }
-        c.text(b.x + 24, b.y + 128, "Hour: - and +.  Minutes: -5, -1, +1, +5.", Size::Small, false, DIM);
-        c.text(b.x + 24, b.y + 150, "Name (optional), for example \"Pills\"", Size::Small, false, DIM);
+        let shown_h = if s.clock24 { d.h } else if d.h % 12 == 0 { 12 } else { d.h % 12 };
+        let hour = if s.clock24 { format!("{:02}", shown_h) } else { format!("{}", shown_h) };
+        c.text_centered(hx, ty, &hour, Size::Large, true, INK);
+        c.text_centered((hx + mx) / 2, ty - 2, ":", Size::Large, true, INK);
+        c.text_centered(mx, ty, &format!("{:02}", d.m), Size::Large, true, INK);
+        if !s.clock24 {
+            Self::button(c, p[3], if d.h < 12 { "AM" } else { "PM" }, true);
+        }
+        c.text(b.x + 24, b.y + 192, "Name (optional), for example \"Pills\"", Size::Small, false, DIM);
         d.label.draw(c, p[6]);
         for k in 0..4 {
             Self::button(c, p[7 + k], REPEATS[k], d.repeat == k as u8);
@@ -428,8 +445,14 @@ impl ClockApp {
                 shift(d, -60);
             } else if hit(1) {
                 shift(d, 60);
-            } else if let Some(k) = (0..4).find(|&k| hit(2 + k)) {
-                shift(d, [-5, -1, 1, 5][k]);
+            } else if hit(2) {
+                // Minutes in fives (from an odd time, to the five below).
+                let back = if d.m % 5 == 0 { 5 } else { (d.m % 5) as i32 };
+                shift(d, -back);
+            } else if hit(5) {
+                shift(d, 5 - (d.m % 5) as i32);
+            } else if hit(3) && !crate::settings::clock24() {
+                shift(d, if d.h < 12 { 12 * 60 } else { -12 * 60 });
             } else if let Some(k) = (0..4).find(|&k| hit(7 + k)) {
                 d.repeat = k as u8;
             } else if hit(11) {

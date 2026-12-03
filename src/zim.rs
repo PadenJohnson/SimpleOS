@@ -284,6 +284,33 @@ impl Zim {
         self.resolve(rd, i).map(|(i, _)| i)
     }
 
+    /// An article picked at random (for "Surprise me"), from `seed`: entries are tried until
+    /// one is an article (in the content namespace, HTML, not the first page).
+    pub fn random_article(&mut self, rd: &mut dyn At, seed: u64) -> Option<u32> {
+        if self.entries == 0 {
+            return None;
+        }
+        let main = self.main_page(rd);
+        let mut x = seed | 1;
+        for _ in 0..64 {
+            // xorshift
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let i = (x % self.entries as u64) as u32;
+            let Some((i, e)) = self.resolve(rd, i) else { continue };
+            if e.ns != self.content_ns || Some(i) == main {
+                continue;
+            }
+            if let Kind::Blob { mime, .. } = e.kind {
+                if self.mime(mime).starts_with("text/html") {
+                    return Some(i);
+                }
+            }
+        }
+        None
+    }
+
     /// Metadata, such as "Title", "Description", "Language", "Date".
     pub fn meta(&mut self, rd: &mut dyn At, name: &str) -> Option<String> {
         let i = self.find(rd, b'M', name)?;
