@@ -3,15 +3,22 @@
 //! Operators: + - * / ^ & % = <> < > <= >=, references (A1, $A$1, Sheet2!A1,
 //! 'My sheet'!A1:B3), and functions SUM AVERAGE MIN MAX COUNT COUNTA IF IFERROR ROUND
 //! ROUNDUP ROUNDDOWN ABS AND OR NOT CONCATENATE CONCAT LEN UPPER LOWER TRIM LEFT RIGHT MID
-//! TODAY SUMIF COUNTIF PRODUCT INT MOD SQRT POWER. Anything else shows the value the file
-//! last saved, or #NAME?.
+//! TODAY SUMIF COUNTIF PRODUCT INT MOD SQRT POWER, and (in `more`) looking things up
+//! (VLOOKUP HLOOKUP XLOOKUP INDEX MATCH CHOOSE), dates (YEAR MONTH DAY WEEKDAY DATE DAYS
+//! EDATE EOMONTH DATEDIF HOUR MINUTE SECOND), text (TEXT FIND SEARCH SUBSTITUTE REPLACE VALUE
+//! PROPER REPT EXACT TEXTJOIN), statistics (MEDIAN LARGE SMALL RANK STDEV VAR COUNTBLANK
+//! AVERAGEIF SUMIFS COUNTIFS AVERAGEIFS MAXIFS MINIFS SUMPRODUCT), sums (PI RAND RANDBETWEEN
+//! FLOOR CEILING TRUNC SIGN EXP LN LOG LOG10 SIN COS TAN RADIANS DEGREES MROUND), tests (IFS
+//! XOR SWITCH ISBLANK ISNUMBER ISTEXT ISERROR ISNA IFNA NA) and loans (PMT FV PV). Whole
+//! columns (A:A) work as ranges. Anything else shows the value the file last saved, or
+//! #NAME?.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::sheet::{general, parse_cell, today_serial, Content, Value, Workbook};
+use super::sheet::{date_parts, date_serial, general, parse_cell, today_serial, weekday, Content, NumFmt, Value, Workbook};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
@@ -19,6 +26,8 @@ enum Tok {
     Str(String),
     /// A cell reference, maybe with a sheet: (sheet, row, col)
     Ref(Option<String>, u32, u32),
+    /// A whole column, as in A:A (sheet, column).
+    Col(Option<String>, u32),
     Ident(String),
     Op(&'static str),
     LParen,
@@ -46,6 +55,19 @@ const ERR_REF: &str = "#REF!";
 const ERR_NAME: &str = "#NAME?";
 const ERR_CYCLE: &str = "#CYCLE!";
 const ERR_NUM: &str = "#NUM!";
+const ERR_NA: &str = "#N/A";
+/// The last row a sheet can have (whole-column ranges end here).
+const LAST_ROW: u32 = 1_048_575;
+
+/// "A", "$BC": a column on its own (for A:A).
+fn col_index(word: &str) -> Option<u32> {
+    let w = word.strip_prefix('$').unwrap_or(word);
+    if w.is_empty() || w.len() > 3 || !w.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let n = w.chars().fold(0u32, |a, c| a * 26 + (c.to_ascii_uppercase() as u32 - 'A' as u32 + 1));
+    (n <= 16384).then(|| n - 1)
+}
 
 fn tokenize(s: &str) -> Result<Vec<Tok>, &'static str> {
     let b: Vec<char> = s.chars().collect();
@@ -56,6 +78,10 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, &'static str> {
         if c.is_whitespace() {
             i += 1;
             continue;
+        }
+        if c == '#' {
+            // "#REF!" is what's left of a reference to cells that were taken out.
+            return Err(if b[i..].starts_with(&['#', 'R', 'E', 'F', '!']) { ERR_REF } else { ERR_VALUE });
         }
         if c.is_ascii_digit() || (c == '.' && b.get(i + 1).is_some_and(|d| d.is_ascii_digit())) {
             let st = i;
@@ -144,10 +170,15 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, &'static str> {
                     i += 1;
                 }
                 let r: String = b[st..i].iter().collect();
-                let (row, col) = parse_cell(&r).ok_or(ERR_REF)?;
-                out.push(Tok::Ref(Some(word), row, col));
+                match (parse_cell(&r), col_index(&r)) {
+                    (Some((row, col)), _) => out.push(Tok::Ref(Some(word), row, col)),
+                    (None, Some(col)) if b.get(i) == Some(&':') => out.push(Tok::Col(Some(word), col)),
+                    _ => return Err(ERR_REF),
+                }
             } else if let (Some((row, col)), false) = (parse_cell(&word), b.get(i) == Some(&'(')) {
                 out.push(Tok::Ref(None, row, col));
+            } else if let (Some(col), true) = (col_index(&word), b.get(i) == Some(&':') || matches!(out.as_slice(), [.., Tok::Col(..), Tok::Colon])) {
+                out.push(Tok::Col(None, col));
             } else {
                 out.push(Tok::Ident(word.to_ascii_uppercase()));
             }
@@ -289,6 +320,15 @@ impl Parser {
                     Ok(Expr::Ref(sheet, r, c))
                 }
             }
+            Tok::Col(sheet, c) => {
+                if self.next() != Some(Tok::Colon) {
+                    return Err(ERR_REF);
+                }
+                match self.next() {
+                    Some(Tok::Col(_, c2)) => Ok(Expr::Range(sheet, (0, c.min(c2)), (LAST_ROW, c.max(c2)))),
+                    _ => Err(ERR_REF),
+                }
+            }
             Tok::Ident(name) => {
                 if self.peek() == Some(&Tok::LParen) {
                     self.p += 1;
@@ -336,7 +376,12 @@ fn parse(f: &str) -> Result<Expr, &'static str> {
 }
 
 /// The names of functions Solon can calculate.
-const KNOWN: [&str; 33] = [
+const KNOWN: &[&str] = &[
+    "VLOOKUP", "HLOOKUP", "XLOOKUP", "INDEX", "MATCH", "CHOOSE", "YEAR", "MONTH", "DAY", "WEEKDAY", "DATE", "DAYS", "EDATE", "EOMONTH", "DATEDIF", "HOUR", "MINUTE", "SECOND",
+    "TEXT", "FIND", "SEARCH", "SUBSTITUTE", "REPLACE", "VALUE", "PROPER", "REPT", "EXACT", "TEXTJOIN", "MEDIAN", "LARGE", "SMALL", "RANK", "RANK.EQ", "STDEV", "STDEV.S",
+    "STDEV.P", "STDEVP", "VAR", "VAR.S", "VAR.P", "VARP", "COUNTBLANK", "AVERAGEIF", "SUMIFS", "COUNTIFS", "AVERAGEIFS", "MAXIFS", "MINIFS", "SUMPRODUCT", "PI", "RAND",
+    "RANDBETWEEN", "FLOOR", "CEILING", "TRUNC", "SIGN", "EXP", "LN", "LOG", "LOG10", "SIN", "COS", "TAN", "RADIANS", "DEGREES", "MROUND", "IFS", "XOR", "SWITCH", "ISBLANK",
+    "ISNUMBER", "ISTEXT", "ISERROR", "ISERR", "ISNA", "IFNA", "NA", "PMT", "FV", "PV",
     "SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "IF", "IFERROR", "ROUND", "ROUNDUP", "ROUNDDOWN", "ABS", "AND", "OR", "NOT", "CONCATENATE", "CONCAT", "LEN", "UPPER",
     "LOWER", "TRIM", "LEFT", "RIGHT", "MID", "TODAY", "SUMIF", "COUNTIF", "PRODUCT", "INT", "MOD", "SQRT", "POWER", "NOW",
 ];
@@ -354,6 +399,8 @@ struct Eval<'a> {
     wb: &'a Workbook,
     done: BTreeMap<(usize, u32, u32), Value>,
     busy: Vec<(usize, u32, u32)>,
+    /// How far each sheet is in use (last row, last column), once asked for.
+    extents: BTreeMap<usize, (u32, u32)>,
 }
 
 /// One argument: a single value, or every value of a range (empty cells left out).
@@ -592,11 +639,12 @@ impl<'a> Eval<'a> {
             }
             "TODAY" | "NOW" if n == 0 => Ok(Value::Num(today_serial())),
             "SUMIF" | "COUNTIF" if want(2, 3) => {
-                let (Expr::Range(rn, (r0, c0), (r1, c1)), crit) = (&args[0], self.eval(s, &args[1])) else { return Err(ERR_VALUE) };
+                let (Expr::Range(rn, (r0, c0), _), crit) = (&args[0], self.eval(s, &args[1])) else { return Err(ERR_VALUE) };
                 let si = self.sheet_index(s, rn).ok_or(ERR_REF)?;
+                let (_, _, _, r1, c1) = self.rect(s, &args[0])?;
                 let (mut sum, mut count) = (0.0, 0.0);
-                for r in *r0..=*r1 {
-                    for c in *c0..=*c1 {
+                for r in *r0..=r1 {
+                    for c in *c0..=c1 {
                         if r - r0 > 100_000 {
                             break;
                         }
@@ -622,10 +670,677 @@ impl<'a> Eval<'a> {
                 }
                 Ok(Value::Num(if name == "SUMIF" { sum } else { count }))
             }
-            _ if KNOWN.contains(&name) => Err(ERR_VALUE), // wrong number of arguments
-            _ => Err(ERR_NAME),
+            _ => match self.more(s, name, args) {
+                Some(r) => r,
+                None if KNOWN.contains(&name) => Err(ERR_VALUE), // wrong number of arguments
+                None => Err(ERR_NAME),
+            },
         })();
         r.unwrap_or_else(Value::Err)
+    }
+}
+
+// ---- more functions: looking things up, dates, text, statistics, loans -------------------
+
+/// Marks a name `more` doesn't know.
+const NOT_MINE: &str = "\0";
+
+/// Where `key` is in a row or column of values. `mode` 0: the first that's the same; 1: the
+/// last that isn't greater (the values going up); -1: the last that isn't less (going down).
+fn find_in(keys: &[Value], key: &Value, mode: i8) -> Option<usize> {
+    use core::cmp::Ordering::*;
+    let class = |v: &Value| match v {
+        Value::Num(_) => 0,
+        Value::Text(_) => 1,
+        Value::Bool(_) => 2,
+        _ => 3,
+    };
+    let kc = class(key);
+    if mode == 0 {
+        return keys.iter().position(|v| class(v) == kc && cmp(v, key) == Equal);
+    }
+    let mut best = None;
+    for (i, v) in keys.iter().enumerate() {
+        if class(v) != kc {
+            continue;
+        }
+        let o = cmp(v, key);
+        if (mode > 0 && o != Greater) || (mode < 0 && o != Less) {
+            best = Some(i);
+        } else {
+            break;
+        }
+    }
+    best
+}
+
+/// A range's size as written (A:A is a million rows), or 1 by 1 for anything else.
+fn raw_size(e: &Expr) -> (u32, u32) {
+    match e {
+        Expr::Range(_, (r0, c0), (r1, c1)) => (r1 - r0 + 1, c1 - c0 + 1),
+        _ => (1, 1),
+    }
+}
+
+/// What a formula shows for a cell it fetched: an empty one counts as 0.
+fn filled(v: Value) -> Value {
+    match v {
+        Value::Empty => Value::Num(0.0),
+        v => v,
+    }
+}
+
+fn finite(x: f64) -> Result<Value, &'static str> {
+    if x.is_nan() || x.is_infinite() {
+        Err(ERR_NUM)
+    } else {
+        Ok(Value::Num(x))
+    }
+}
+
+/// A number from 0 up to (not including) 1, different each time.
+fn rand() -> f64 {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static SEED: AtomicU64 = AtomicU64::new(0);
+    let mut x = SEED.load(Ordering::Relaxed);
+    if x == 0 {
+        x = 0x9E37_79B9_7F4A_7C15 ^ (today_serial() as u64).wrapping_mul(0x2545_F491_4F6C_DD1D);
+    }
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    SEED.store(x, Ordering::Relaxed);
+    (x >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// The year and month a count of months since year 0 falls in.
+fn month_of(months: i64) -> (i64, i64) {
+    (months.div_euclid(12), months.rem_euclid(12) + 1)
+}
+
+impl<'a> Eval<'a> {
+    /// A range (or one cell) as a rectangle of its sheet: (sheet, first row, first column,
+    /// last row, last column), cut down to the part of the sheet that's in use.
+    fn rect(&mut self, s: usize, e: &Expr) -> Result<(usize, u32, u32, u32, u32), &'static str> {
+        match e {
+            Expr::Range(name, (r0, c0), (r1, c1)) => {
+                let si = self.sheet_index(s, name).ok_or(ERR_REF)?;
+                let (er, ec) = match self.extents.get(&si) {
+                    Some(x) => *x,
+                    None => {
+                        let x = self.wb.sheets[si].extent().unwrap_or((0, 0));
+                        self.extents.insert(si, x);
+                        x
+                    }
+                };
+                Ok((si, *r0, *c0, (*r1).min(er.max(*r0)), (*c1).min(ec.max(*c0))))
+            }
+            Expr::Ref(name, r, c) => Ok((self.sheet_index(s, name).ok_or(ERR_REF)?, *r, *c, *r, *c)),
+            _ => Err(ERR_VALUE),
+        }
+    }
+
+    /// The values along a range that is one row or one column; true if it's a column.
+    fn line(&mut self, s: usize, e: &Expr) -> Result<(Vec<Value>, bool), &'static str> {
+        let (si, r0, c0, r1, c1) = self.rect(s, e)?;
+        if r1 > r0 && c1 > c0 {
+            return Err(ERR_NA);
+        }
+        if c1 > c0 {
+            Ok(((c0..=c1).map(|c| self.cell(si, r0, c)).collect(), false))
+        } else {
+            Ok(((r0..=r1).map(|r| self.cell(si, r, c0)).collect(), true))
+        }
+    }
+
+    /// An argument as it is: an empty cell stays empty (for ISBLANK and friends).
+    fn raw(&mut self, s: usize, e: &Expr) -> Value {
+        match e {
+            Expr::Ref(name, r, c) => match self.sheet_index(s, name) {
+                Some(si) => self.cell(si, *r, *c),
+                None => Value::Err(ERR_REF),
+            },
+            other => self.eval(s, other),
+        }
+    }
+
+    fn num(&mut self, s: usize, e: &Expr) -> Result<f64, &'static str> {
+        self.eval(s, e).as_num()
+    }
+
+    /// A number, or `default` when the argument was left out.
+    fn opt(&mut self, s: usize, args: &[Expr], i: usize, default: f64) -> Result<f64, &'static str> {
+        match args.get(i) {
+            Some(e) => self.num(s, e),
+            None => Ok(default),
+        }
+    }
+
+    fn txt(&mut self, s: usize, e: &Expr) -> Result<String, &'static str> {
+        text(self.eval(s, e))
+    }
+
+    /// A date: a number, or text such as "3/9/1984".
+    fn date(&mut self, s: usize, e: &Expr) -> Result<f64, &'static str> {
+        match self.eval(s, e) {
+            Value::Text(t) => super::sheet::parse_date(&t).or_else(|| super::sheet::parse_number(&t).map(|(n, _)| n)).ok_or(ERR_VALUE),
+            v => v.as_num(),
+        }
+    }
+
+    /// The cells of `target` (or of the first range) whose partners in every (range,
+    /// criterion) pair pass: what SUMIFS, COUNTIFS and the like work on.
+    fn ifs(&mut self, s: usize, target: Option<&Expr>, pairs: &[Expr]) -> Result<Vec<Value>, &'static str> {
+        if pairs.is_empty() || pairs.len() % 2 != 0 {
+            return Err(ERR_VALUE);
+        }
+        let (_, r0, c0, r1, c1) = self.rect(s, &pairs[0])?;
+        let mut tests = Vec::new();
+        for p in pairs.chunks(2) {
+            let (si, pr, pc, _, _) = self.rect(s, &p[0])?;
+            match self.eval(s, &p[1]) {
+                Value::Err(e) => return Err(e),
+                crit => tests.push((si, pr, pc, crit)),
+            }
+        }
+        let (ti, tr, tc) = match target {
+            Some(t) => {
+                let (si, r, c, _, _) = self.rect(s, t)?;
+                (si, r, c)
+            }
+            None => (tests[0].0, tests[0].1, tests[0].2),
+        };
+        let mut out = Vec::new();
+        for dr in 0..=r1 - r0 {
+            for dc in 0..=c1 - c0 {
+                let mut pass = true;
+                for (si, pr, pc, crit) in &tests {
+                    let v = self.cell(*si, pr + dr, pc + dc);
+                    if matches!(v, Value::Empty) || !criterion(&v, crit) {
+                        pass = false;
+                        break;
+                    }
+                }
+                if pass {
+                    out.push(self.cell(ti, tr + dr, tc + dc));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The functions beyond the first set; None for a name that isn't one of them (or has
+    /// the wrong number of arguments).
+    fn more(&mut self, s: usize, name: &str, args: &[Expr]) -> Option<Result<Value, &'static str>> {
+        let n = args.len();
+        let want = |lo: usize, hi: usize| n >= lo && n <= hi;
+        let only_nums = |vals: Vec<Value>| -> Vec<f64> {
+            vals.into_iter()
+                .filter_map(|v| match v {
+                    Value::Num(x) => Some(x),
+                    _ => None,
+                })
+                .collect()
+        };
+        let r = (|| -> Result<Value, &'static str> {
+            match name {
+                // ---- looking things up ----
+                "VLOOKUP" | "HLOOKUP" if want(3, 4) => {
+                    let key = self.eval(s, &args[0]);
+                    if let Value::Err(e) = key {
+                        return Err(e);
+                    }
+                    let (si, r0, c0, r1, c1) = self.rect(s, &args[1])?;
+                    let k = self.num(s, &args[2])? as i64;
+                    let nearest = match args.get(3) {
+                        Some(a) => truthy(self.eval(s, a))?,
+                        None => true,
+                    };
+                    let down = name == "VLOOKUP";
+                    let (rows, cols) = raw_size(&args[1]);
+                    if k < 1 {
+                        return Err(ERR_VALUE);
+                    }
+                    if k as u64 > (if down { cols } else { rows }) as u64 {
+                        return Err(ERR_REF);
+                    }
+                    let k = k as u32 - 1;
+                    let keys: Vec<Value> = if down { (r0..=r1).map(|r| self.cell(si, r, c0)).collect() } else { (c0..=c1).map(|c| self.cell(si, r0, c)).collect() };
+                    let i = find_in(&keys, &key, nearest as i8).ok_or(ERR_NA)? as u32;
+                    Ok(filled(if down { self.cell(si, r0 + i, c0 + k) } else { self.cell(si, r0 + k, c0 + i) }))
+                }
+                "XLOOKUP" if want(3, 4) => {
+                    let key = self.eval(s, &args[0]);
+                    if let Value::Err(e) = key {
+                        return Err(e);
+                    }
+                    let (keys, down) = self.line(s, &args[1])?;
+                    let (ti, tr, tc, _, _) = self.rect(s, &args[2])?;
+                    match (find_in(&keys, &key, 0), args.get(3)) {
+                        (Some(i), _) => Ok(filled(if down { self.cell(ti, tr + i as u32, tc) } else { self.cell(ti, tr, tc + i as u32) })),
+                        (None, Some(e)) => Ok(self.eval(s, e)),
+                        (None, None) => Err(ERR_NA),
+                    }
+                }
+                "MATCH" if want(2, 3) => {
+                    let key = self.eval(s, &args[0]);
+                    if let Value::Err(e) = key {
+                        return Err(e);
+                    }
+                    let (keys, _) = self.line(s, &args[1])?;
+                    let m = self.opt(s, args, 2, 1.0)?;
+                    let mode = if m > 0.0 { 1 } else if m < 0.0 { -1 } else { 0 };
+                    Ok(Value::Num(find_in(&keys, &key, mode).ok_or(ERR_NA)? as f64 + 1.0))
+                }
+                "INDEX" if want(2, 3) => {
+                    let (si, r0, c0, _, _) = self.rect(s, &args[0])?;
+                    let (rows, cols) = raw_size(&args[0]);
+                    let a = self.num(s, &args[1])? as i64;
+                    let (r, c) = match args.get(2) {
+                        Some(e) => (a, self.num(s, e)? as i64),
+                        None if rows == 1 => (1, a),
+                        None => (a, 1),
+                    };
+                    if r < 1 || c < 1 || r > rows as i64 || c > cols as i64 {
+                        return Err(ERR_REF);
+                    }
+                    Ok(filled(self.cell(si, r0 + r as u32 - 1, c0 + c as u32 - 1)))
+                }
+                "CHOOSE" if n >= 2 => {
+                    let i = self.num(s, &args[0])? as i64;
+                    if i < 1 || i as usize >= n {
+                        return Err(ERR_VALUE);
+                    }
+                    Ok(self.eval(s, &args[i as usize]))
+                }
+                // ---- dates ----
+                "YEAR" | "MONTH" | "DAY" if n == 1 => {
+                    let (y, m, d) = date_parts(self.date(s, &args[0])?);
+                    Ok(Value::Num(match name {
+                        "YEAR" => y,
+                        "MONTH" => m,
+                        _ => d,
+                    } as f64))
+                }
+                "WEEKDAY" if want(1, 2) => {
+                    let w = weekday(self.date(s, &args[0])?) as f64;
+                    Ok(Value::Num(match self.opt(s, args, 1, 1.0)? as i64 {
+                        2 => (w + 6.0) % 7.0 + 1.0,
+                        3 => (w + 6.0) % 7.0,
+                        _ => w + 1.0,
+                    }))
+                }
+                "DATE" if n == 3 => {
+                    let (y, m, d) = (libm::floor(self.num(s, &args[0])?) as i64, libm::floor(self.num(s, &args[1])?) as i64, libm::floor(self.num(s, &args[2])?));
+                    if !(0..=9999).contains(&y) {
+                        return Err(ERR_NUM);
+                    }
+                    let (y, m) = month_of(y * 12 + m - 1);
+                    Ok(Value::Num(date_serial(y, m, 1) + d - 1.0))
+                }
+                "DAYS" if n == 2 => Ok(Value::Num(libm::floor(self.date(s, &args[0])?) - libm::floor(self.date(s, &args[1])?))),
+                "EDATE" | "EOMONTH" if n == 2 => {
+                    let (y, m, d) = date_parts(self.date(s, &args[0])?);
+                    let months = y * 12 + m - 1 + libm::trunc(self.num(s, &args[1])?) as i64;
+                    let (y1, m1) = month_of(months);
+                    let (y2, m2) = month_of(months + 1);
+                    let last = date_serial(y2, m2, 1) - 1.0;
+                    Ok(Value::Num(if name == "EOMONTH" { last } else { (date_serial(y1, m1, 1) + (d - 1) as f64).min(last) }))
+                }
+                "DATEDIF" if n == 3 => {
+                    let (a, b) = (libm::floor(self.date(s, &args[0])?), libm::floor(self.date(s, &args[1])?));
+                    if b < a {
+                        return Err(ERR_NUM);
+                    }
+                    let ((y1, m1, d1), (y2, m2, d2)) = (date_parts(a), date_parts(b));
+                    let months = (y2 - y1) * 12 + (m2 - m1) - (d2 < d1) as i64;
+                    Ok(Value::Num(match self.txt(s, &args[2])?.to_ascii_uppercase().as_str() {
+                        "Y" => (months / 12) as f64,
+                        "M" => months as f64,
+                        "D" => b - a,
+                        "YM" => (months % 12) as f64,
+                        "MD" if d2 >= d1 => (d2 - d1) as f64,
+                        "MD" => {
+                            let (py, pm) = month_of(y2 * 12 + m2 - 2);
+                            b - (date_serial(py, pm, 1) + (d1 - 1) as f64)
+                        }
+                        _ => return Err(ERR_NUM),
+                    }))
+                }
+                "HOUR" | "MINUTE" | "SECOND" if n == 1 => {
+                    let x = self.date(s, &args[0])?;
+                    let secs = libm::round((x - libm::floor(x)) * 86400.0) as i64 % 86400;
+                    Ok(Value::Num(match name {
+                        "HOUR" => secs / 3600,
+                        "MINUTE" => secs / 60 % 60,
+                        _ => secs % 60,
+                    } as f64))
+                }
+                // ---- text ----
+                "TEXT" if n == 2 => {
+                    let v = self.eval(s, &args[0]);
+                    let code = self.txt(s, &args[1])?;
+                    match v {
+                        Value::Err(e) => Err(e),
+                        Value::Num(x) => Ok(Value::Text(NumFmt::Custom(code).show(x))),
+                        v => Ok(Value::Text(v.as_text())),
+                    }
+                }
+                "FIND" | "SEARCH" if want(2, 3) => {
+                    let (mut what, mut within) = (self.txt(s, &args[0])?, self.txt(s, &args[1])?);
+                    if name == "SEARCH" {
+                        what = what.to_lowercase();
+                        within = within.to_lowercase();
+                    }
+                    let (what, within): (Vec<char>, Vec<char>) = (what.chars().collect(), within.chars().collect());
+                    let from = self.opt(s, args, 2, 1.0)? as i64;
+                    if from < 1 {
+                        return Err(ERR_VALUE);
+                    }
+                    let at = (from as usize - 1..=within.len().saturating_sub(what.len())).find(|&p| within[p..].starts_with(&what));
+                    Ok(Value::Num(at.ok_or(ERR_VALUE)? as f64 + 1.0))
+                }
+                "SUBSTITUTE" if want(3, 4) => {
+                    let (t, old, new) = (self.txt(s, &args[0])?, self.txt(s, &args[1])?, self.txt(s, &args[2])?);
+                    if old.is_empty() {
+                        return Ok(Value::Text(t));
+                    }
+                    Ok(Value::Text(match args.get(3) {
+                        None => t.replace(&old, &new),
+                        Some(e) => {
+                            let k = self.num(s, e)? as i64;
+                            if k < 1 {
+                                return Err(ERR_VALUE);
+                            }
+                            match t.match_indices(&old).nth(k as usize - 1) {
+                                Some((at, _)) => alloc::format!("{}{}{}", &t[..at], new, &t[at + old.len()..]),
+                                None => t,
+                            }
+                        }
+                    }))
+                }
+                "REPLACE" if n == 4 => {
+                    let t: Vec<char> = self.txt(s, &args[0])?.chars().collect();
+                    let (from, len) = (self.num(s, &args[1])? as i64, self.num(s, &args[2])? as i64);
+                    let new = self.txt(s, &args[3])?;
+                    if from < 1 || len < 0 {
+                        return Err(ERR_VALUE);
+                    }
+                    let a = (from as usize - 1).min(t.len());
+                    let b = (a + len as usize).min(t.len());
+                    Ok(Value::Text(t[..a].iter().collect::<String>() + &new + &t[b..].iter().collect::<String>()))
+                }
+                "VALUE" if n == 1 => Ok(Value::Num(self.date(s, &args[0])?)),
+                "PROPER" if n == 1 => {
+                    let mut out = String::new();
+                    let mut start = true;
+                    for ch in self.txt(s, &args[0])?.chars() {
+                        if start {
+                            out.extend(ch.to_uppercase());
+                        } else {
+                            out.extend(ch.to_lowercase());
+                        }
+                        start = !ch.is_alphabetic();
+                    }
+                    Ok(Value::Text(out))
+                }
+                "REPT" if n == 2 => {
+                    let t = self.txt(s, &args[0])?;
+                    let k = self.num(s, &args[1])?;
+                    if k < 0.0 || k * t.len() as f64 > 32767.0 {
+                        return Err(ERR_VALUE);
+                    }
+                    Ok(Value::Text(t.repeat(k as usize)))
+                }
+                "EXACT" if n == 2 => Ok(Value::Bool(self.txt(s, &args[0])? == self.txt(s, &args[1])?)),
+                "TEXTJOIN" if n >= 3 => {
+                    let between = self.txt(s, &args[0])?;
+                    let skip = truthy(self.eval(s, &args[1]))?;
+                    let mut parts = Vec::new();
+                    for a in &args[2..] {
+                        let vals = match self.arg(s, a) {
+                            Arg::One(v) => Vec::from([v]),
+                            Arg::Many(vs) => vs,
+                        };
+                        for v in vals {
+                            let t = text(v)?;
+                            if !(skip && t.is_empty()) {
+                                parts.push(t);
+                            }
+                        }
+                    }
+                    Ok(Value::Text(parts.join(&between)))
+                }
+                // ---- statistics ----
+                "MEDIAN" if n >= 1 => {
+                    let mut v = self.nums(s, args)?;
+                    if v.is_empty() {
+                        return Err(ERR_NUM);
+                    }
+                    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                    let m = v.len() / 2;
+                    Ok(Value::Num(if v.len() % 2 == 1 { v[m] } else { (v[m - 1] + v[m]) / 2.0 }))
+                }
+                "LARGE" | "SMALL" if n == 2 => {
+                    let mut v = self.nums(s, &args[..1])?;
+                    let k = self.num(s, &args[1])? as i64;
+                    if k < 1 || k as usize > v.len() {
+                        return Err(ERR_NUM);
+                    }
+                    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                    Ok(Value::Num(if name == "LARGE" { v[v.len() - k as usize] } else { v[k as usize - 1] }))
+                }
+                "RANK" | "RANK.EQ" if want(2, 3) => {
+                    let x = self.num(s, &args[0])?;
+                    let v = self.nums(s, &args[1..2])?;
+                    let up = self.opt(s, args, 2, 0.0)? != 0.0;
+                    if !v.contains(&x) {
+                        return Err(ERR_NA);
+                    }
+                    Ok(Value::Num(v.iter().filter(|&&y| if up { y < x } else { y > x }).count() as f64 + 1.0))
+                }
+                "STDEV" | "STDEV.S" | "STDEV.P" | "STDEVP" | "VAR" | "VAR.S" | "VAR.P" | "VARP" if n >= 1 => {
+                    let v = self.nums(s, args)?;
+                    let all = name.ends_with('P');
+                    let over = v.len() as f64 - if all { 0.0 } else { 1.0 };
+                    if over < 1.0 {
+                        return Err(ERR_DIV);
+                    }
+                    let mean = v.iter().sum::<f64>() / v.len() as f64;
+                    let var = v.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / over;
+                    Ok(Value::Num(if name.starts_with("STDEV") { libm::sqrt(var) } else { var }))
+                }
+                "COUNTBLANK" if n == 1 => {
+                    let (si, r0, c0, r1, c1) = self.rect(s, &args[0])?;
+                    let (rows, cols) = raw_size(&args[0]);
+                    let mut used = 0u64;
+                    for r in r0..=r1 {
+                        for c in c0..=c1 {
+                            used += match self.cell(si, r, c) {
+                                Value::Empty => 0,
+                                Value::Text(t) if t.is_empty() => 0,
+                                _ => 1,
+                            };
+                        }
+                    }
+                    Ok(Value::Num((rows as u64 * cols as u64 - used) as f64))
+                }
+                "AVERAGEIF" if want(2, 3) => {
+                    let v = only_nums(self.ifs(s, args.get(2), &args[..2])?);
+                    if v.is_empty() {
+                        return Err(ERR_DIV);
+                    }
+                    Ok(Value::Num(v.iter().sum::<f64>() / v.len() as f64))
+                }
+                "COUNTIFS" if n >= 2 && n % 2 == 0 => Ok(Value::Num(self.ifs(s, None, args)?.len() as f64)),
+                "SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" if n >= 3 && n % 2 == 1 => {
+                    let v = only_nums(self.ifs(s, Some(&args[0]), &args[1..])?);
+                    Ok(Value::Num(match name {
+                        "SUMIFS" => v.iter().sum(),
+                        "AVERAGEIFS" if v.is_empty() => return Err(ERR_DIV),
+                        "AVERAGEIFS" => v.iter().sum::<f64>() / v.len() as f64,
+                        "MAXIFS" => v.into_iter().reduce(f64::max).unwrap_or(0.0),
+                        _ => v.into_iter().reduce(f64::min).unwrap_or(0.0),
+                    }))
+                }
+                "SUMPRODUCT" if n >= 1 => {
+                    let size = raw_size(&args[0]);
+                    let mut rects = Vec::new();
+                    for a in args {
+                        if raw_size(a) != size {
+                            return Err(ERR_VALUE);
+                        }
+                        rects.push(self.rect(s, a)?);
+                    }
+                    let (_, r0, c0, r1, c1) = rects[0];
+                    let mut sum = 0.0;
+                    for dr in 0..=r1 - r0 {
+                        for dc in 0..=c1 - c0 {
+                            let mut p = 1.0;
+                            for &(si, rr, cc, _, _) in &rects {
+                                match self.cell(si, rr + dr, cc + dc) {
+                                    Value::Num(x) => p *= x,
+                                    Value::Err(e) => return Err(e),
+                                    _ => p = 0.0,
+                                }
+                            }
+                            sum += p;
+                        }
+                    }
+                    Ok(Value::Num(sum))
+                }
+                // ---- sums ----
+                "PI" if n == 0 => Ok(Value::Num(core::f64::consts::PI)),
+                "RAND" if n == 0 => Ok(Value::Num(rand())),
+                "RANDBETWEEN" if n == 2 => {
+                    let (lo, hi) = (libm::ceil(self.num(s, &args[0])?), libm::floor(self.num(s, &args[1])?));
+                    if hi < lo {
+                        return Err(ERR_NUM);
+                    }
+                    Ok(Value::Num(lo + libm::floor(rand() * (hi - lo + 1.0))))
+                }
+                "FLOOR" | "CEILING" if want(1, 2) => {
+                    let x = self.num(s, &args[0])?;
+                    let step = self.opt(s, args, 1, 1.0)?;
+                    if step == 0.0 {
+                        return Ok(Value::Num(0.0));
+                    }
+                    finite(if name == "FLOOR" { libm::floor(x / step) } else { libm::ceil(x / step) } * step)
+                }
+                "MROUND" if n == 2 => {
+                    let (x, step) = (self.num(s, &args[0])?, self.num(s, &args[1])?);
+                    if step == 0.0 {
+                        return Ok(Value::Num(0.0));
+                    }
+                    finite(libm::round(x / step) * step)
+                }
+                "TRUNC" if want(1, 2) => {
+                    let x = self.num(s, &args[0])?;
+                    let p = libm::pow(10.0, libm::trunc(self.opt(s, args, 1, 0.0)?));
+                    finite(libm::trunc(x * p) / p)
+                }
+                "SIGN" if n == 1 => {
+                    let x = self.num(s, &args[0])?;
+                    Ok(Value::Num(if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 }))
+                }
+                "EXP" if n == 1 => finite(libm::exp(self.num(s, &args[0])?)),
+                "LN" | "LOG10" if n == 1 => {
+                    let x = self.num(s, &args[0])?;
+                    if x <= 0.0 {
+                        return Err(ERR_NUM);
+                    }
+                    finite(if name == "LN" { libm::log(x) } else { libm::log10(x) })
+                }
+                "LOG" if want(1, 2) => {
+                    let (x, base) = (self.num(s, &args[0])?, self.opt(s, args, 1, 10.0)?);
+                    if x <= 0.0 || base <= 0.0 || base == 1.0 {
+                        return Err(ERR_NUM);
+                    }
+                    finite(libm::log(x) / libm::log(base))
+                }
+                "SIN" | "COS" | "TAN" | "RADIANS" | "DEGREES" if n == 1 => {
+                    let x = self.num(s, &args[0])?;
+                    finite(match name {
+                        "SIN" => libm::sin(x),
+                        "COS" => libm::cos(x),
+                        "TAN" => libm::tan(x),
+                        "RADIANS" => x * core::f64::consts::PI / 180.0,
+                        _ => x * 180.0 / core::f64::consts::PI,
+                    })
+                }
+                // ---- tests ----
+                "IFS" if n >= 2 && n % 2 == 0 => {
+                    for p in args.chunks(2) {
+                        if truthy(self.eval(s, &p[0]))? {
+                            return Ok(self.eval(s, &p[1]));
+                        }
+                    }
+                    Err(ERR_NA)
+                }
+                "XOR" if n >= 1 => {
+                    let mut odd = false;
+                    for a in args {
+                        let vals = match self.arg(s, a) {
+                            Arg::One(v) => Vec::from([v]),
+                            Arg::Many(vs) => vs.into_iter().filter(|v| !matches!(v, Value::Text(_))).collect(),
+                        };
+                        for v in vals {
+                            odd ^= truthy(v)?;
+                        }
+                    }
+                    Ok(Value::Bool(odd))
+                }
+                "SWITCH" if n >= 3 => {
+                    let v = self.eval(s, &args[0]);
+                    if let Value::Err(e) = v {
+                        return Err(e);
+                    }
+                    for p in args[1..].chunks(2) {
+                        if p.len() == 1 {
+                            return Ok(self.eval(s, &p[0]));
+                        }
+                        if cmp(&v, &self.eval(s, &p[0])) == core::cmp::Ordering::Equal {
+                            return Ok(self.eval(s, &p[1]));
+                        }
+                    }
+                    Err(ERR_NA)
+                }
+                "ISBLANK" if n == 1 => Ok(Value::Bool(matches!(self.raw(s, &args[0]), Value::Empty))),
+                "ISNUMBER" if n == 1 => Ok(Value::Bool(matches!(self.raw(s, &args[0]), Value::Num(_)))),
+                "ISTEXT" if n == 1 => Ok(Value::Bool(matches!(self.raw(s, &args[0]), Value::Text(_)))),
+                "ISERROR" | "ISERR" if n == 1 => Ok(Value::Bool(matches!(self.raw(s, &args[0]), Value::Err(_)))),
+                "ISNA" if n == 1 => Ok(Value::Bool(self.raw(s, &args[0]) == Value::Err(ERR_NA))),
+                "IFNA" if n == 2 => match self.eval(s, &args[0]) {
+                    Value::Err(e) if e == ERR_NA => Ok(self.eval(s, &args[1])),
+                    v => Ok(v),
+                },
+                "NA" if n == 0 => Err(ERR_NA),
+                // ---- loans and savings ----
+                "PMT" | "FV" | "PV" if want(3, 5) => {
+                    let (rate, periods, x) = (self.num(s, &args[0])?, self.num(s, &args[1])?, self.num(s, &args[2])?);
+                    let y = self.opt(s, args, 3, 0.0)?;
+                    let at_start = self.opt(s, args, 4, 0.0)? != 0.0;
+                    let grow = libm::pow(1.0 + rate, periods);
+                    let early = if at_start { 1.0 + rate } else { 1.0 };
+                    finite(match name {
+                        // x: what's borrowed, y: what should be left at the end
+                        "PMT" if rate == 0.0 => -(x + y) / periods,
+                        "PMT" => -rate * (x * grow + y) / (early * (grow - 1.0)),
+                        // x: each payment, y: what's there at the start
+                        "FV" if rate == 0.0 => -(y + x * periods),
+                        "FV" => -(y * grow + x * early * (grow - 1.0) / rate),
+                        // x: each payment, y: what should be left at the end
+                        _ if rate == 0.0 => -(y + x * periods),
+                        _ => -(y + x * early * (grow - 1.0) / rate) / grow,
+                    })
+                }
+                _ => Err(NOT_MINE),
+            }
+        })();
+        match r {
+            Err(e) if e == NOT_MINE => None,
+            r => Some(r),
+        }
     }
 }
 
@@ -746,7 +1461,7 @@ fn criterion(v: &Value, crit: &Value) -> bool {
 
 /// Values of every formula cell in the workbook.
 pub fn evaluate_all(wb: &Workbook) -> BTreeMap<(usize, u32, u32), Value> {
-    let mut ev = Eval { wb, done: BTreeMap::new(), busy: Vec::new() };
+    let mut ev = Eval { wb, done: BTreeMap::new(), busy: Vec::new(), extents: BTreeMap::new() };
     for (s, sheet) in wb.sheets.iter().enumerate() {
         let keys: Vec<(u32, u32)> = sheet.cells.iter().filter(|(_, c)| matches!(c.content, Content::Formula(..))).map(|(k, _)| *k).collect();
         for (r, c) in keys {
@@ -759,7 +1474,7 @@ pub fn evaluate_all(wb: &Workbook) -> BTreeMap<(usize, u32, u32), Value> {
 /// For tests and the log: evaluate a formula on its own sheet.
 #[allow(dead_code)]
 pub fn eval_text(wb: &Workbook, sheet: usize, f: &str) -> String {
-    let mut ev = Eval { wb, done: BTreeMap::new(), busy: Vec::new() };
+    let mut ev = Eval { wb, done: BTreeMap::new(), busy: Vec::new(), extents: BTreeMap::new() };
     match parse(f) {
         Ok(e) => match ev.eval(sheet, &e) {
             Value::Num(n) => general(n),

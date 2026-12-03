@@ -644,6 +644,17 @@ impl DocsApp {
         DocsAction::None
     }
 
+    /// The right mouse button: the cell menu of an open spreadsheet.
+    pub fn on_right_press(&mut self, x: i32, y: i32, r: Rect, storage: &mut Storage, usb: &mut Usb) -> DocsAction {
+        match &mut self.open {
+            Some(o) if matches!(self.dialog, Dialog::None) => {
+                let a = o.ed.on_right_press(x, y, r);
+                self.sheet_action(a, storage, usb)
+            }
+            _ => DocsAction::None,
+        }
+    }
+
     pub fn on_drag(&mut self, x: i32, y: i32, r: Rect) -> bool {
         match &mut self.open {
             Some(o) if matches!(self.dialog, Dialog::None) => o.ed.on_drag(x, y, r),

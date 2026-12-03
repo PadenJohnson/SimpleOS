@@ -1,5 +1,6 @@
 //! The spreadsheet editor: a grid with a formula bar, toolbar, sheet tabs, formatting,
-//! undo, copy/paste and fill down.
+//! undo, copy/paste and fill down; Sum, sorting, Find, and a menu (right-click, or "Rows")
+//! to put rows and columns in or take them out.
 
 use alloc::format;
 use alloc::string::String;
@@ -53,6 +54,11 @@ enum Tool {
     Right,
     Wider,
     Narrower,
+    Sum,
+    SortUp,
+    SortDown,
+    Find,
+    Cells,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,7 +66,39 @@ enum Menu {
     Format,
     TextColor,
     Fill,
+    /// Cut, copy, paste, rows and columns: under the "Rows" button, or where the right
+    /// button was pressed.
+    Cell,
 }
+
+/// The lines of the cell menu.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CellItem {
+    Cut,
+    Copy,
+    Paste,
+    RowAbove,
+    RowBelow,
+    ColLeft,
+    ColRight,
+    DelRows,
+    DelCols,
+    Clear,
+}
+
+const CELL_ITEMS: [CellItem; 10] = [
+    CellItem::Cut,
+    CellItem::Copy,
+    CellItem::Paste,
+    CellItem::RowAbove,
+    CellItem::RowBelow,
+    CellItem::ColLeft,
+    CellItem::ColRight,
+    CellItem::DelRows,
+    CellItem::DelCols,
+    CellItem::Clear,
+];
+const ITEM_H: i32 = 30;
 
 struct Rename {
     field: TextField,
@@ -93,6 +131,10 @@ pub struct SheetEditor {
     dragging: bool,
     /// Short message in the tab bar (e.g. "Copied").
     note: Option<String>,
+    /// Where the cell menu opens when it came from the right mouse button.
+    menu_at: Option<(i32, i32)>,
+    /// The Find box, while it's open.
+    find: Option<TextField>,
 }
 
 fn char_w() -> i32 {
@@ -130,6 +172,8 @@ impl SheetEditor {
             last_tab: None,
             dragging: false,
             note: None,
+            menu_at: None,
+            find: None,
         }
     }
 
@@ -165,7 +209,7 @@ impl SheetEditor {
             (Tool::Print, String::from("Print")),
             (Tool::Undo, String::from("Undo")),
             (Tool::Bold, String::from("B")),
-            (Tool::TextColor, String::from("Text colour")),
+            (Tool::TextColor, String::from("Colour")),
             (Tool::Fill, String::from("Fill")),
             (Tool::Format, format!("{} v", fmt.label())),
             (Tool::Left, String::from("Left")),
@@ -173,6 +217,11 @@ impl SheetEditor {
             (Tool::Right, String::from("Right")),
             (Tool::Wider, String::from("Wider")),
             (Tool::Narrower, String::from("Narrower")),
+            (Tool::Sum, String::from("Sum")),
+            (Tool::SortUp, String::from("A-Z")),
+            (Tool::SortDown, String::from("Z-A")),
+            (Tool::Find, String::from("Find")),
+            (Tool::Cells, String::from("Rows v")),
         ])
     }
 
@@ -284,6 +333,8 @@ impl SheetEditor {
                 Tool::Format => self.menu == Some(Menu::Format),
                 Tool::TextColor => self.menu == Some(Menu::TextColor),
                 Tool::Fill => self.menu == Some(Menu::Fill),
+                Tool::Cells => self.menu == Some(Menu::Cell) && self.menu_at.is_none(),
+                Tool::Find => self.find.is_some(),
                 _ => false,
             };
             let disabled = *t == Tool::Undo && self.undo.is_empty();
@@ -324,6 +375,7 @@ impl SheetEditor {
 
         self.draw_grid(c, r);
         self.draw_tabs(c, r);
+        self.draw_find(c, r);
         self.draw_menu(c, r);
         self.draw_rename(c, r);
         if let Some(f) = &self.edit {
@@ -396,10 +448,19 @@ impl SheetEditor {
                 };
                 let align = if editing_here { -1 } else { align };
                 let tw = text_width(&text, Size::Small, st.bold);
+                // A cell joined with those to its right has all their width.
+                let w = match sh.merged_from(row, col) {
+                    Some((_, last)) if last > col => {
+                        let all: i32 = cols.iter().skip(k).take_while(|(nc, _, _)| *nc <= last).map(|(_, _, nw)| *nw).sum();
+                        c.fill_rect(x, y, all - 1, RH - 1, st.fill.unwrap_or(rgb(255, 255, 255)));
+                        all
+                    }
+                    _ => w,
+                };
                 // Text spills into empty cells to the right.
                 let mut room = w;
                 if align == -1 && tw > w - 8 {
-                    for &(nc, _, nw) in cols.iter().skip(k + 1) {
+                    for &(nc, _, nw) in cols.iter().skip(k + 1).skip_while(|(_, nx, _)| *nx < x + w) {
                         if sh.cells.contains_key(&(row, nc)) || room > tw + 8 {
                             break;
                         }
@@ -502,12 +563,17 @@ impl SheetEditor {
             Menu::Format => Tool::Format,
             Menu::TextColor => Tool::TextColor,
             Menu::Fill => Tool::Fill,
+            Menu::Cell => Tool::Cells,
         };
-        let b = self.tool_rects(r).0.into_iter().find(|(t, _, _)| *t == tool)?.2;
         let (w, h) = match m {
             Menu::Format => (230, 7 * 34 + 12),
+            Menu::Cell => (250, CELL_ITEMS.len() as i32 * ITEM_H + 12),
             _ => (5 * 34 + 20, 3 * 34 + 20 + 36),
         };
+        if let (Menu::Cell, Some((mx, my))) = (m, self.menu_at) {
+            return Some((m, Rect::new(mx.min(r.x + r.w - w - 8), my.min(r.y + r.h - h - 8).max(r.y), w, h)));
+        }
+        let b = self.tool_rects(r).0.into_iter().find(|(t, _, _)| *t == tool)?.2;
         let x = b.x.min(r.x + r.w - w - 8);
         Some((m, Rect::new(x, b.y + b.h + 4, w, h)))
     }
@@ -527,6 +593,24 @@ impl SheetEditor {
                         c.fill_rect(b.x + 8, y - 2, b.w - 16, 1, GRID);
                     }
                     c.text(b.x + 14, y + 8, label, Size::Small, i < 5, INK);
+                }
+            }
+            Menu::Cell => {
+                for (i, item) in CELL_ITEMS.iter().enumerate() {
+                    let y = b.y + 6 + i as i32 * ITEM_H;
+                    if matches!(item, CellItem::RowAbove | CellItem::DelRows | CellItem::Clear) {
+                        c.fill_rect(b.x + 8, y - 1, b.w - 16, 1, GRID);
+                    }
+                    let (label, can) = self.cell_item(*item);
+                    c.text(b.x + 14, y + 6, &label, Size::Small, false, if can { INK } else { rgb(175, 180, 188) });
+                    let key = match item {
+                        CellItem::Cut => "Ctrl+X",
+                        CellItem::Copy => "Ctrl+C",
+                        CellItem::Paste => "Ctrl+V",
+                        CellItem::Clear => "Delete",
+                        _ => "",
+                    };
+                    c.text(b.x + b.w - 14 - text_width(key, Size::Small, false), y + 6, key, Size::Small, false, DIM);
                 }
             }
             _ => {
@@ -741,12 +825,292 @@ impl SheetEditor {
                 }
                 self.ensure_visible(r);
             }
+            Tool::Sum => self.auto_sum(r),
+            Tool::SortUp => self.sort(false),
+            Tool::SortDown => self.sort(true),
+            Tool::Find => self.find = if self.find.is_some() { None } else { Some(TextField::new("", 60)) },
+            Tool::Cells => {
+                self.menu_at = None;
+                toggle_menu(self, Menu::Cell);
+            }
         }
         SheetAction::Redraw
     }
 
-    fn menu_pick(&mut self, m: Menu, b: Rect, x: i32, y: i32) {
+    // ---- sums, sorting, finding, rows and columns ----------------------------------
+
+    /// How far the sheet is in use: (last row, last column).
+    fn used(&self) -> (u32, u32) {
+        self.sh().extent().unwrap_or((0, 0))
+    }
+
+    /// The rows the selection covers, as (first, how many); None when whole columns are
+    /// selected (then there's no telling which rows are meant).
+    fn row_span(&self) -> Option<(u32, u32)> {
+        let (r0, _, r1, _) = self.sel();
+        (r1 - r0 < 5000).then_some((r0, r1 - r0 + 1))
+    }
+
+    fn col_span(&self) -> Option<(u32, u32)> {
+        let (_, c0, _, c1) = self.sel();
+        (c1 - c0 < 500).then_some((c0, c1 - c0 + 1))
+    }
+
+    /// A line of the cell menu: what it says, and whether it can be used now.
+    fn cell_item(&self, item: CellItem) -> (String, bool) {
+        let many = |n: u32, one: &str, more: &str| if n == 1 { String::from(one) } else { more.replace("{}", &format!("{}", n)) };
+        let (rows, cols) = (self.row_span(), self.col_span());
+        let (rn, cn) = (rows.map_or(1, |x| x.1), cols.map_or(1, |x| x.1));
+        match item {
+            CellItem::Cut => (String::from("Cut"), true),
+            CellItem::Copy => (String::from("Copy"), true),
+            CellItem::Paste => (String::from("Paste"), self.clip.is_some()),
+            CellItem::RowAbove => (many(rn, "Insert a row above", "Insert {} rows above"), rows.is_some()),
+            CellItem::RowBelow => (many(rn, "Insert a row below", "Insert {} rows below"), rows.is_some()),
+            CellItem::ColLeft => (many(cn, "Insert a column to the left", "Insert {} columns to the left"), cols.is_some()),
+            CellItem::ColRight => (many(cn, "Insert a column to the right", "Insert {} columns to the right"), cols.is_some()),
+            CellItem::DelRows => (many(rn, "Delete this row", "Delete these {} rows"), rows.is_some()),
+            CellItem::DelCols => (many(cn, "Delete this column", "Delete these {} columns"), cols.is_some()),
+            CellItem::Clear => (String::from("Clear what's in the cells"), true),
+        }
+    }
+
+    fn pick_cell_item(&mut self, item: CellItem, r: Rect) {
+        if !self.cell_item(item).1 {
+            return;
+        }
+        let s = self.sheet;
+        let (rows, cols) = (self.row_span(), self.col_span());
+        let structure = |me: &mut Self, by_rows: bool, at: u32, n: i64| {
+            me.snapshot();
+            me.wb.restructure(s, by_rows, at, n);
+            me.changed();
+        };
+        match item {
+            CellItem::Cut => {
+                self.copy();
+                self.clear_sel();
+            }
+            CellItem::Copy => self.copy(),
+            CellItem::Paste => self.paste(),
+            CellItem::Clear => self.clear_sel(),
+            CellItem::RowAbove | CellItem::RowBelow | CellItem::DelRows => {
+                let Some((r0, n)) = rows else { return };
+                match item {
+                    CellItem::RowAbove => structure(self, true, r0, n as i64),
+                    CellItem::RowBelow => {
+                        structure(self, true, r0 + n, n as i64);
+                        self.cur.0 += n;
+                        self.anchor.0 += n;
+                    }
+                    _ => structure(self, true, r0, -(n as i64)),
+                }
+                self.note = Some(match (item, n) {
+                    (CellItem::DelRows, 1) => format!("Row {} deleted - Undo brings it back", r0 + 1),
+                    (CellItem::DelRows, _) => format!("{} rows deleted - Undo brings them back", n),
+                    (_, 1) => String::from("A row put in"),
+                    _ => format!("{} rows put in", n),
+                });
+            }
+            CellItem::ColLeft | CellItem::ColRight | CellItem::DelCols => {
+                let Some((c0, n)) = cols else { return };
+                match item {
+                    CellItem::ColLeft => structure(self, false, c0, n as i64),
+                    CellItem::ColRight => {
+                        structure(self, false, c0 + n, n as i64);
+                        self.cur.1 += n;
+                        self.anchor.1 += n;
+                    }
+                    _ => structure(self, false, c0, -(n as i64)),
+                }
+                self.note = Some(match (item, n) {
+                    (CellItem::DelCols, 1) => format!("Column {} deleted - Undo brings it back", col_name(c0)),
+                    (CellItem::DelCols, _) => format!("{} columns deleted - Undo brings them back", n),
+                    (_, 1) => String::from("A column put in"),
+                    _ => format!("{} columns put in", n),
+                });
+            }
+        }
+        self.cur = (self.cur.0.min(MAX_ROWS - 1), self.cur.1.min(MAX_COLS - 1));
+        self.anchor = (self.anchor.0.min(MAX_ROWS - 1), self.anchor.1.min(MAX_COLS - 1));
+        self.ensure_visible(r);
+    }
+
+    /// The Sum button. Several cells selected: a sum under each column (beside a single
+    /// row). One cell: the sum of the numbers right above it, or else of those to its left.
+    fn auto_sum(&mut self, r: Rect) {
+        let s = self.sheet;
+        let (r0, c0, r1, c1) = self.sel();
+        let (ur, uc) = self.used();
+        let num = |me: &Self, row: u32, col: u32| matches!(me.wb.value(s, row, col), Value::Num(_));
+        let empty = |me: &Self, row: u32, col: u32| me.wb.edit_text(s, row, col).is_empty();
+        // (where the sum goes, what it adds up, the cell whose number format it takes)
+        let mut sums: Vec<((u32, u32), String, (u32, u32))> = Vec::new();
+        if (r0, c0) != (r1, c1) {
+            let (r1, c1) = (r1.min(ur), c1.min(uc));
+            if r1 < r0 || c1 < c0 {
+                return;
+            }
+            if r0 == r1 {
+                sums.push(((r0, c1 + 1), format!("{}:{}", cell_name(r0, c0), cell_name(r0, c1)), (r0, c1)));
+            } else {
+                for col in c0..=c1 {
+                    if (r0..=r1).any(|row| num(self, row, col)) {
+                        sums.push(((r1 + 1, col), format!("{}:{}", cell_name(r0, col), cell_name(r1, col)), (r1, col)));
+                    }
+                }
+            }
+            if sums.is_empty() || sums.iter().any(|(at, _, _)| !empty(self, at.0, at.1)) {
+                self.note = Some(String::from(if sums.is_empty() { "No numbers there to add up" } else { "The cells for the sums aren't empty" }));
+                return;
+            }
+        } else {
+            let (row, col) = self.cur;
+            let mut top = row;
+            while top > 0 && num(self, top - 1, col) {
+                top -= 1;
+            }
+            let mut left = col;
+            while left > 0 && num(self, row, left - 1) {
+                left -= 1;
+            }
+            if top < row {
+                sums.push(((row, col), format!("{}:{}", cell_name(top, col), cell_name(row - 1, col)), (row - 1, col)));
+            } else if left < col {
+                sums.push(((row, col), format!("{}:{}", cell_name(row, left), cell_name(row, col - 1)), (row, col - 1)));
+            } else {
+                // Nothing to guess from: start the formula for the user to finish.
+                self.anchor = self.cur;
+                self.start_edit("=SUM(");
+                return;
+            }
+        }
+        self.snapshot();
+        let first = sums[0].0;
+        for ((row, col), range, like) in sums {
+            self.wb.set_input(s, row, col, &format!("=SUM({})", range));
+            let fmt = self.sh().style(like.0, like.1).fmt;
+            self.wb.restyle(s, row, col, row, col, &|st| st.fmt = fmt.clone());
+        }
+        self.changed();
+        self.cur = first;
+        self.anchor = first;
+        self.ensure_visible(r);
+    }
+
+    /// Sort the list the cursor is in by the cursor's column (several rows selected: those
+    /// rows). Each row stays together.
+    fn sort(&mut self, down: bool) {
+        let s = self.sheet;
+        let (r0, c0, r1, c1) = self.sel();
+        let key = self.cur.1;
+        let (ur, uc) = self.used();
+        let block = if r1 > r0 && r1 - r0 < MAX_ROWS - 1 {
+            // The chosen rows, as wide as the list they're part of.
+            let (_, lc0, _, lc1) = self.sh().region(r0, c0);
+            Some((r0, c0.min(lc0), r1.min(ur), c1.min(uc).max(lc1)))
+        } else if r1 > r0 {
+            // A whole column: the list in it.
+            (0..=ur).find_map(|row| self.wb.sort_block(s, row, key))
+        } else {
+            self.wb.sort_block(s, self.cur.0, key)
+        };
+        let Some((a, b, z, y)) = block.filter(|b| b.2 > b.0) else {
+            self.note = Some(String::from("Click a cell in the list to sort first (in the column to sort by)"));
+            return;
+        };
+        self.snapshot();
+        self.wb.sort_rows(s, a, z, b, y, key, down);
+        self.changed();
+        self.note = Some(format!("Rows {} to {} sorted by column {}, {}", a + 1, z + 1, col_name(key), if down { "largest first" } else { "smallest first" }));
+    }
+
+    fn find_rect(&self, r: Rect) -> Rect {
+        let g = self.grid(r);
+        Rect::new(g.x + g.w - 366, g.y + HH + 8, 350, 44)
+    }
+
+    fn draw_find(&self, c: &mut Canvas, r: Rect) {
+        let Some(f) = &self.find else { return };
+        let b = self.find_rect(r);
+        c.round_rect_alpha(b.x + 2, b.y + 4, b.w, b.h, 8, 0, 60);
+        c.round_rect(b.x, b.y, b.w, b.h, 8, rgb(255, 255, 255));
+        c.outline_rect(b.x, b.y, b.w, b.h, GRID);
+        f.draw(c, Rect::new(b.x + 8, b.y + 6, 210, 32));
+        if f.text.is_empty() {
+            c.text(b.x + 20, b.y + 14, "Find in this sheet", Size::Small, false, DIM);
+        }
+        button(c, Rect::new(b.x + 226, b.y + 6, 70, 32), "Next", false);
+        button(c, Rect::new(b.x + 304, b.y + 6, 38, 32), "x", false);
+    }
+
+    /// Go to the next cell after the cursor that shows (or holds) what's in the Find box.
+    fn find_next(&mut self, r: Rect) {
+        let Some(q) = self.find.as_ref().map(|f| f.text.trim().to_lowercase()).filter(|q| !q.is_empty()) else { return };
+        let s = self.sheet;
+        let keys: Vec<(u32, u32)> = self.sh().cells.keys().copied().collect();
+        let start = keys.iter().position(|k| *k > self.cur).unwrap_or(0);
+        let hit = (0..keys.len()).map(|i| keys[(start + i) % keys.len()]).find(|&(row, col)| self.wb.display(s, row, col).to_lowercase().contains(&q) || self.wb.edit_text(s, row, col).to_lowercase().contains(&q));
+        match hit {
+            Some(cell) => {
+                self.note = Some(format!("Found in {}", cell_name(cell.0, cell.1)));
+                self.cur = cell;
+                self.anchor = cell;
+                self.ensure_visible(r);
+            }
+            None => self.note = Some(format!("\"{}\" isn't in this sheet", q)),
+        }
+    }
+
+    /// The right mouse button: the cell menu, for the cell under the pointer (or for the
+    /// selection, when the pointer is inside it).
+    pub fn on_right_press(&mut self, x: i32, y: i32, r: Rect) -> SheetAction {
+        if self.rename.is_some() {
+            return SheetAction::None;
+        }
+        let g = self.grid(r);
+        if !g.contains(x, y) {
+            return SheetAction::None;
+        }
+        self.commit();
+        let (r0, c0, r1, c1) = self.sel();
+        if y < g.y + HH && x >= g.x + RW {
+            // A column's heading: that column, unless it's among the selected ones.
+            if let Some(&(col, _, _)) = self.visible_cols(g).iter().find(|(_, cx, w)| x >= *cx && x < cx + w) {
+                if !(c0..=c1).contains(&col) || r1 - r0 < MAX_ROWS - 1 {
+                    self.cur = (0, col);
+                    self.anchor = (MAX_ROWS - 1, col);
+                }
+            }
+        } else if x < g.x + RW && y >= g.y + HH {
+            let row = self.top + ((y - g.y - HH) / RH) as u32;
+            if !(r0..=r1).contains(&row) || c1 - c0 < MAX_COLS - 1 {
+                self.cur = (row, 0);
+                self.anchor = (row, MAX_COLS - 1);
+            }
+        } else if let Some(cell) = self.cell_at(g, x, y) {
+            if !((r0..=r1).contains(&cell.0) && (c0..=c1).contains(&cell.1)) {
+                self.cur = cell;
+                self.anchor = cell;
+            }
+        } else {
+            return SheetAction::None;
+        }
+        self.note = None;
+        self.menu = Some(Menu::Cell);
+        self.menu_at = Some((x, y));
+        SheetAction::Redraw
+    }
+
+    fn menu_pick(&mut self, m: Menu, b: Rect, x: i32, y: i32, r: Rect) {
         match m {
+            Menu::Cell => {
+                let i = (y - b.y - 6).max(0) / ITEM_H;
+                self.menu = None;
+                if let Some(item) = CELL_ITEMS.get(i as usize) {
+                    self.pick_cell_item(*item, r);
+                }
+            }
             Menu::Format => {
                 let i = ((y - b.y - 6) / 34) as usize;
                 let cur = self.sh().style(self.cur.0, self.cur.1).fmt;
@@ -826,11 +1190,22 @@ impl SheetEditor {
         }
         if let Some((m, b)) = self.menu_rect(r) {
             if b.contains(x, y) {
-                self.menu_pick(m, b, x, y);
+                self.menu_pick(m, b, x, y, r);
                 return SheetAction::Redraw;
             }
             self.menu = None;
             // Clicking another tool still works below.
+        }
+        if self.find.is_some() {
+            let b = self.find_rect(r);
+            if b.contains(x, y) {
+                if x >= b.x + 304 {
+                    self.find = None;
+                } else if x >= b.x + 226 {
+                    self.find_next(r);
+                }
+                return SheetAction::Redraw;
+            }
         }
         let (tools, _) = self.tool_rects(r);
         if let Some((t, _, _)) = tools.iter().find(|(_, _, b)| b.contains(x, y)) {
@@ -987,6 +1362,17 @@ impl SheetEditor {
                 TextEvent::None => SheetAction::None,
             };
         }
+        if let (Some(f), false) = (&mut self.find, self.ctrl) {
+            // Typing goes to the Find box while it's open: Enter for the next one, Esc to
+            // put it away.
+            match f.on_key(sc) {
+                TextEvent::Submit => self.find_next(r),
+                TextEvent::Cancel => self.find = None,
+                TextEvent::Changed => {}
+                TextEvent::None => return SheetAction::None,
+            }
+            return SheetAction::Redraw;
+        }
         if sc & 0x80 != 0 || matches!(sc, 0x2A | 0x36 | 0x1D) {
             if let Some(f) = &mut self.edit {
                 f.on_key(sc); // keep its shift state in step
@@ -1023,6 +1409,13 @@ impl SheetEditor {
                 }
                 0x20 => {
                     self.fill_down(); // D
+                    SheetAction::Redraw
+                }
+                0x21 => self.tool(Tool::Find, r), // F
+                0x1E => {
+                    let (ur, uc) = self.used(); // A: everything in use
+                    self.anchor = (0, 0);
+                    self.cur = (ur, uc);
                     SheetAction::Redraw
                 }
                 0x47 => {

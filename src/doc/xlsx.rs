@@ -214,6 +214,15 @@ fn parse_sheet(name: &str, data: &[u8], shared: &[String], styles: &[Style]) -> 
                     row = attr(&attrs, "r").and_then(|v| v.parse::<u32>().ok()).map(|r| r - 1).unwrap_or(row);
                     next_col = 0;
                 }
+                "mergeCell" => {
+                    if let Some((a, z)) = attr(&attrs, "ref").and_then(|v| v.split_once(':')) {
+                        if let (Some((r0, c0)), Some((r1, c1))) = (parse_cell(a), parse_cell(z)) {
+                            if sh.merges.len() < 10_000 {
+                                sh.merges.push((r0.min(r1), c0.min(c1), r0.max(r1), c0.max(c1)));
+                            }
+                        }
+                    }
+                }
                 "c" => {
                     let pos = attr(&attrs, "r").and_then(parse_cell).unwrap_or((row, next_col));
                     next_col = pos.1 + 1;
@@ -311,6 +320,171 @@ fn parse_sheet(name: &str, data: &[u8], shared: &[String], styles: &[Style]) -> 
 
 fn err_static(s: &str) -> &'static str {
     ["#DIV/0!", "#N/A", "#NAME?", "#NULL!", "#NUM!", "#REF!", "#VALUE!"].into_iter().find(|e| *e == s).unwrap_or("#VALUE!")
+}
+
+/// A cell reference starting at `i` ("B7", "$B$7"): where it ends, whether its column is
+/// fixed, its column, whether its row is fixed, its row.
+fn ref_at(b: &[char], i: usize) -> Option<(usize, bool, u32, bool, u32)> {
+    let mut j = i;
+    let abs_c = b.get(j) == Some(&'$');
+    j += abs_c as usize;
+    let ls = j;
+    while j < b.len() && b[j].is_ascii_alphabetic() {
+        j += 1;
+    }
+    let le = j;
+    let abs_r = b.get(j) == Some(&'$');
+    j += abs_r as usize;
+    let ds = j;
+    while j < b.len() && b[j].is_ascii_digit() {
+        j += 1;
+    }
+    if le == ls || le - ls > 3 || j == ds || (j < b.len() && (b[j].is_ascii_alphanumeric() || matches!(b[j], '(' | '_' | '!'))) {
+        return None;
+    }
+    let name: String = b[ls..le].iter().chain(b[ds..j].iter()).collect();
+    let (r, c) = parse_cell(&name)?;
+    Some((j, abs_c, c, abs_r, r))
+}
+
+/// The sheet name that ends just before the "!" at `bang`.
+fn sheet_before(b: &[char], bang: usize) -> String {
+    if bang > 0 && b[bang - 1] == '\'' {
+        let mut k = bang - 1;
+        while k > 0 && b[k - 1] != '\'' {
+            k -= 1;
+        }
+        return b[k..bang - 1].iter().collect();
+    }
+    let mut k = bang;
+    while k > 0 && (b[k - 1].is_ascii_alphanumeric() || b[k - 1] == '_' || b[k - 1] == '.') {
+        k -= 1;
+    }
+    b[k..bang].iter().collect()
+}
+
+/// Where row or column `k` is after `n` were put in before `at` (or, `n` negative, that
+/// many taken out from `at` on). One that was taken out: None for a cell on its own; a
+/// range's first cell (`end` false) moves to what comes after, its last to what's before.
+pub fn moved(k: u32, at: u32, n: i64, end: Option<bool>) -> Option<u32> {
+    if n >= 0 {
+        return Some(if k >= at { k.saturating_add(n as u32) } else { k });
+    }
+    let d = (-n) as u32;
+    if k < at {
+        Some(k)
+    } else if k >= at + d {
+        Some(k - d)
+    } else {
+        match end? {
+            false => Some(at),
+            true => at.checked_sub(1),
+        }
+    }
+}
+
+/// A formula after rows (or columns) were put into or taken out of the sheet called
+/// `target`: its references to that sheet follow the cells they pointed at. `in_target`:
+/// the formula is on that sheet itself, so references without a sheet name count too.
+pub fn restructure_formula(f: &str, in_target: bool, target: &str, rows: bool, at: u32, n: i64) -> String {
+    let b: Vec<char> = f.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    let put = |out: &mut String, abs_c: bool, col: u32, abs_r: bool, row: u32| {
+        out.push_str(&format!("{}{}{}{}", if abs_c { "$" } else { "" }, super::sheet::col_name(col), if abs_r { "$" } else { "" }, row + 1));
+    };
+    while i < b.len() {
+        let c = b[i];
+        if c == '"' || c == '\'' {
+            // Text in quotes and quoted sheet names are copied as they are.
+            out.push(c);
+            i += 1;
+            while i < b.len() {
+                out.push(b[i]);
+                i += 1;
+                if b[i - 1] == c {
+                    break;
+                }
+            }
+            continue;
+        }
+        let prev_ok = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == '_' || b[i - 1] == '.');
+        if prev_ok && (c == '$' || c.is_ascii_alphabetic()) {
+            if let Some((j, ac, col, ar, row)) = ref_at(&b, i) {
+                let mine = if i > 0 && b[i - 1] == '!' { sheet_before(&b, i - 1).eq_ignore_ascii_case(target) } else { in_target };
+                let second = if b.get(j) == Some(&':') { ref_at(&b, j + 1) } else { None };
+                let end = second.map_or(j, |s| s.0);
+                if !mine {
+                    out.extend(b[i..end].iter());
+                    i = end;
+                    continue;
+                }
+                let k1 = if rows { row } else { col };
+                let at_k = |k: u32, col: u32, row: u32| if rows { (col, k) } else { (k, row) };
+                match second {
+                    None => match moved(k1, at, n, None) {
+                        Some(k) => {
+                            let (col, row) = at_k(k, col, row);
+                            put(&mut out, ac, col, ar, row);
+                        }
+                        None => out.push_str("#REF!"),
+                    },
+                    Some((_, ac2, col2, ar2, row2)) => {
+                        let k2 = if rows { row2 } else { col2 };
+                        match (moved(k1.min(k2), at, n, Some(false)), moved(k1.max(k2), at, n, Some(true))) {
+                            (Some(a), Some(z)) if a <= z => {
+                                let (a, z) = if k1 <= k2 { (a, z) } else { (z, a) };
+                                let (col, row) = at_k(a, col, row);
+                                put(&mut out, ac, col, ar, row);
+                                out.push(':');
+                                let (col2, row2) = at_k(z, col2, row2);
+                                put(&mut out, ac2, col2, ar2, row2);
+                            }
+                            _ => out.push_str("#REF!"),
+                        }
+                    }
+                }
+                i = end;
+                continue;
+            }
+            // Not a reference: copy the word as is.
+            let mut k = i;
+            while k < b.len() && (b[k].is_ascii_alphanumeric() || b[k] == '$' || b[k] == '_' || b[k] == '.') {
+                out.push(b[k]);
+                k += 1;
+            }
+            i = k.max(i + 1);
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// Whether a formula in `row` points at a cell in some other row (a total under a list
+/// does; a sum along its own row doesn't).
+pub fn refers_to_other_rows(f: &str, row: u32) -> bool {
+    let b: Vec<char> = f.chars().collect();
+    let mut i = 0;
+    let mut in_str = false;
+    while i < b.len() {
+        if b[i] == '"' {
+            in_str = !in_str;
+        }
+        let prev_ok = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == '_' || b[i - 1] == '.');
+        if !in_str && prev_ok && (b[i] == '$' || b[i].is_ascii_alphabetic()) {
+            if let Some((j, _, _, _, r)) = ref_at(&b, i) {
+                if r != row {
+                    return true;
+                }
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Move the relative references of a shared formula by (dr, dc).
@@ -539,7 +713,15 @@ pub fn write(wb: &Workbook) -> Vec<u8> {
         if cur_row.is_some() {
             x += "</row>";
         }
-        x += "</sheetData></worksheet>";
+        x += "</sheetData>";
+        if !sh.merges.is_empty() {
+            x += &format!("<mergeCells count=\"{}\">", sh.merges.len());
+            for &(r0, c0, r1, c1) in &sh.merges {
+                x += &format!("<mergeCell ref=\"{}:{}\"/>", super::sheet::cell_name(r0, c0), super::sheet::cell_name(r1, c1));
+            }
+            x += "</mergeCells>";
+        }
+        x += "</worksheet>";
         sheet_xml.push(x);
     }
 

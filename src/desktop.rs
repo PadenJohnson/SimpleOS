@@ -5750,6 +5750,12 @@ impl Desktop {
                         return true | self.doc_app_action(k, a, now);
                     }
                 }
+                // Spreadsheets: the cell menu (cut, copy, paste, rows and columns).
+                if app == App::Documents && body.contains(x, y) {
+                    self.raise(app);
+                    let a = self.docs.on_right_press(x, y, body, &mut self.storage, &mut self.usb);
+                    return true | self.docs_action(a, now);
+                }
                 // Music: a song's menu (Play next, Add to a playlist).
                 if app == App::Music && body.contains(x, y) {
                     self.raise(app);

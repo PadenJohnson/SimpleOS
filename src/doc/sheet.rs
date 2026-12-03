@@ -168,6 +168,8 @@ impl NumFmt {
                 let lower = code.to_ascii_lowercase();
                 let first = lower.split(';').next().unwrap_or("");
                 let no_quotes: String = first.split('"').step_by(2).collect();
+                // ([Red], [$-409] and the like say nothing about what kind of number it is.)
+                let no_quotes: String = no_quotes.split('[').map(|p| p.split_once(']').map_or(if p.contains(']') { "" } else { p }, |(_, rest)| rest)).collect();
                 if no_quotes.contains('y') || no_quotes.contains('d') || (no_quotes.contains('m') && !no_quotes.contains('0')) {
                     return NumFmt::Date;
                 }
@@ -192,6 +194,11 @@ impl NumFmt {
     }
 
     pub fn show(&self, n: f64) -> String {
+        if let NumFmt::Custom(code) = self {
+            if self.is_date() {
+                return date_format(code, n);
+            }
+        }
         match self.effective() {
             NumFmt::General | NumFmt::Custom(_) => general(n),
             NumFmt::Number { decimals, thousands } => fixed(n, decimals, thousands),
@@ -237,6 +244,8 @@ pub struct Sheet {
     pub widths: BTreeMap<u32, f32>,
     /// Styles of empty cells that were formatted (kept so a later value shows formatted).
     pub styles: BTreeMap<(u32, u32), Style>,
+    /// Cells joined into one, as (first row, first column, last row, last column).
+    pub merges: Vec<(u32, u32, u32, u32)>,
 }
 
 impl Sheet {
@@ -249,6 +258,35 @@ impl Sheet {
     pub fn style(&self, r: u32, c: u32) -> Style {
         self.cells.get(&(r, c)).map(|x| x.style.clone()).or_else(|| self.styles.get(&(r, c)).cloned()).unwrap_or_default()
     }
+    /// The join a cell is the first (top left) cell of, if any: (last row, last column).
+    pub fn merged_from(&self, r: u32, c: u32) -> Option<(u32, u32)> {
+        self.merges.iter().find(|m| (m.0, m.1) == (r, c)).map(|m| (m.2, m.3))
+    }
+
+    /// The block of filled cells around (r, c): grown until empty cells surround it.
+    pub fn region(&self, r: u32, c: u32) -> (u32, u32, u32, u32) {
+        let filled = |ra: u32, ca: u32, rb: u32, cb: u32| self.cells.range((ra, 0)..=(rb, u32::MAX)).any(|((_, cc), cell)| (ca..=cb).contains(cc) && !matches!(&cell.content, Content::Text(t) if t.is_empty()));
+        let (mut r0, mut c0, mut r1, mut c1) = (r, c, r, c);
+        loop {
+            let before = (r0, c0, r1, c1);
+            if r0 > 0 && filled(r0 - 1, c0.saturating_sub(1), r0 - 1, c1 + 1) {
+                r0 -= 1;
+            }
+            if r1 + 1 < MAX_ROWS && filled(r1 + 1, c0.saturating_sub(1), r1 + 1, c1 + 1) {
+                r1 += 1;
+            }
+            if c0 > 0 && filled(r0.saturating_sub(1), c0 - 1, r1 + 1, c0 - 1) {
+                c0 -= 1;
+            }
+            if c1 + 1 < MAX_COLS && filled(r0.saturating_sub(1), c1 + 1, r1 + 1, c1 + 1) {
+                c1 += 1;
+            }
+            if before == (r0, c0, r1, c1) {
+                return before;
+            }
+        }
+    }
+
     /// (last row, last col) used, or None if empty.
     pub fn extent(&self) -> Option<(u32, u32)> {
         let mut out: Option<(u32, u32)> = None;
@@ -382,6 +420,130 @@ impl Workbook {
                 }
             }
         }
+    }
+
+    /// Put `n` empty rows (or columns) in before `at` on sheet `s`; with `n` negative, take
+    /// that many out from `at` on. Formulas on every sheet keep pointing at the same cells
+    /// (one that pointed at a cell taken out shows #REF!).
+    pub fn restructure(&mut self, s: usize, rows: bool, at: u32, n: i64) {
+        let Some(target) = self.sheets.get(s).map(|sh| sh.name.clone()) else { return };
+        if n == 0 {
+            return;
+        }
+        let limit = if rows { MAX_ROWS } else { MAX_COLS };
+        // Where a cell goes (None: it's taken out, or pushed off the end of the sheet).
+        let place = |k: u32| -> Option<u32> { super::xlsx::moved(k, at, n, None).filter(|v| *v < limit) };
+        let mv = |(r, c): (u32, u32)| if rows { place(r).map(|r| (r, c)) } else { place(c).map(|c| (r, c)) };
+        let sh = &mut self.sheets[s];
+        sh.cells = core::mem::take(&mut sh.cells).into_iter().filter_map(|(k, v)| mv(k).map(|k| (k, v))).collect();
+        sh.styles = core::mem::take(&mut sh.styles).into_iter().filter_map(|(k, v)| mv(k).map(|k| (k, v))).collect();
+        if !rows {
+            sh.widths = core::mem::take(&mut sh.widths).into_iter().filter_map(|(c, w)| place(c).map(|c| (c, w))).collect();
+        }
+        sh.merges = core::mem::take(&mut sh.merges)
+            .into_iter()
+            .filter_map(|(r0, c0, r1, c1)| {
+                let (a, z) = if rows { (r0, r1) } else { (c0, c1) };
+                let (a, z) = (super::xlsx::moved(a, at, n, Some(false))?, super::xlsx::moved(z, at, n, Some(true))?.min(limit - 1));
+                let m = if rows { (a, c0, z, c1) } else { (r0, a, r1, z) };
+                (a <= z && (m.0, m.1) != (m.2, m.3)).then_some(m)
+            })
+            .collect();
+        for (i, sh) in self.sheets.iter_mut().enumerate() {
+            for cell in sh.cells.values_mut() {
+                if let Content::Formula(f, cached) = &mut cell.content {
+                    let nf = super::xlsx::restructure_formula(f, i == s, &target, rows, at, n);
+                    if nf != *f {
+                        *f = nf;
+                        *cached = None;
+                    }
+                }
+            }
+        }
+        self.recalc();
+    }
+
+    /// The rows to sort when one cell is picked in a list: the block of filled cells
+    /// around it, without a title and headings above (rows of words over the first row
+    /// that has a number) and without totals below (rows whose formulas point at other
+    /// rows). None if that leaves fewer than two rows.
+    pub fn sort_block(&self, s: usize, r: u32, c: u32) -> Option<(u32, u32, u32, u32)> {
+        let sh = self.sheets.get(s)?;
+        let (mut r0, c0, mut r1, c1) = sh.region(r, c);
+        let row_cells = |row: u32| sh.cells.range((row, c0)..=(row, c1)).map(|(_, cell)| cell);
+        while r1 > r0 && row_cells(r1).any(|cell| matches!(&cell.content, Content::Formula(f, _) if super::xlsx::refers_to_other_rows(f, r1))) {
+            r1 -= 1;
+        }
+        let has_number = |row: u32| (c0..=c1).any(|col| matches!(self.value(s, row, col), Value::Num(_)));
+        if let Some(first) = (r0..=r1).find(|&row| has_number(row)) {
+            // Everything above the first row with a number is a title or headings; with no
+            // numbers at all, only the first row is taken for headings.
+            r0 = first;
+        } else if r1 > r0 {
+            r0 += 1;
+        }
+        (r1 > r0 && (r0..=r1).contains(&r)).then_some((r0, c0, r1, c1))
+    }
+
+    /// Sort rows r0 to r1 (their cells in columns c0 to c1) by what column `key` shows:
+    /// numbers, then words (capitals don't matter), then the rest; `down` turns that
+    /// round. Empty cells always come last. Formulas move with their rows.
+    pub fn sort_rows(&mut self, s: usize, r0: u32, r1: u32, c0: u32, c1: u32, key: u32, down: bool) {
+        use core::cmp::Ordering;
+        if s >= self.sheets.len() || r1 <= r0 {
+            return;
+        }
+        let keys: BTreeMap<u32, Value> = (r0..=r1).map(|r| (r, self.value(s, r, key))).collect();
+        let class = |v: &Value| match v {
+            Value::Num(_) => 0,
+            Value::Text(t) if t.is_empty() => 9,
+            Value::Text(_) => 1,
+            Value::Empty => 9,
+            _ => 2,
+        };
+        let mut order: Vec<u32> = (r0..=r1).collect();
+        order.sort_by(|a, b| {
+            let (va, vb) = (&keys[a], &keys[b]);
+            let (ca, cb) = (class(va), class(vb));
+            if ca == 9 || cb == 9 {
+                return ca.cmp(&cb);
+            }
+            let o = match (va, vb) {
+                (Value::Num(x), Value::Num(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+                (Value::Text(x), Value::Text(y)) => x.to_lowercase().cmp(&y.to_lowercase()),
+                _ => ca.cmp(&cb),
+            };
+            if down { o.reverse() } else { o }
+        });
+        let sh = &mut self.sheets[s];
+        let inside = |(_, c): &(u32, u32)| (c0..=c1).contains(c);
+        let cell_keys: Vec<(u32, u32)> = sh.cells.range((r0, 0)..=(r1, u32::MAX)).map(|(k, _)| *k).filter(inside).collect();
+        let style_keys: Vec<(u32, u32)> = sh.styles.range((r0, 0)..=(r1, u32::MAX)).map(|(k, _)| *k).filter(inside).collect();
+        let mut cells: BTreeMap<u32, Vec<(u32, Cell)>> = BTreeMap::new();
+        let mut styles: BTreeMap<u32, Vec<(u32, Style)>> = BTreeMap::new();
+        for k in cell_keys {
+            if let Some(cell) = sh.cells.remove(&k) {
+                cells.entry(k.0).or_default().push((k.1, cell));
+            }
+        }
+        for k in style_keys {
+            if let Some(st) = sh.styles.remove(&k) {
+                styles.entry(k.0).or_default().push((k.1, st));
+            }
+        }
+        for (i, old) in order.into_iter().enumerate() {
+            let new = r0 + i as u32;
+            for (c, mut cell) in cells.remove(&old).unwrap_or_default() {
+                if let (Content::Formula(f, _), true) = (&cell.content, new != old) {
+                    cell.content = Content::Formula(super::xlsx::shift_formula(f, new as i64 - old as i64, 0), None);
+                }
+                sh.cells.insert((new, c), cell);
+            }
+            for (c, st) in styles.remove(&old).unwrap_or_default() {
+                sh.styles.insert((new, c), st);
+            }
+        }
+        self.recalc();
     }
 
     /// A sheet name not used yet ("Sheet2", ...).
@@ -588,6 +750,110 @@ pub fn date_text(serial: f64) -> String {
     }
     let (y, m, d) = date_parts(serial);
     format!("{}/{}/{}", m, d, y)
+}
+
+/// The day of the week of a date: 0 Sunday to 6 Saturday.
+pub fn weekday(serial: f64) -> u32 {
+    (libm::floor(serial) as i64 + EXCEL_EPOCH + 4).rem_euclid(7) as u32
+}
+
+pub const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+pub const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/// A date or time shown the way a format code asks: "d mmmm yyyy" gives 9 March 1984,
+/// "ddd" Fri, "mm/dd/yy" 03/09/84, "h:mm AM/PM" 2:05 PM.
+pub fn date_format(code: &str, serial: f64) -> String {
+    if !(0.0..2_958_466.0).contains(&serial) {
+        return general(serial);
+    }
+    let first = code.split(';').next().unwrap_or(code);
+    let (y, mo, d) = date_parts(serial);
+    let secs = (libm::round((serial - libm::floor(serial)) * 86400.0) as i64).clamp(0, 86399);
+    let (h, mi, sec) = (secs / 3600, secs / 60 % 60, secs % 60);
+    let ch: Vec<char> = first.chars().collect();
+    let lower: Vec<char> = first.to_ascii_lowercase().chars().collect();
+    let has = |at: usize, what: &str| lower[at..].iter().take(what.len()).copied().eq(what.chars());
+    let twelve = (0..lower.len()).any(|i| has(i, "am/pm") || has(i, "a/p"));
+    let two = |v: i64, n: usize| if n >= 2 { format!("{:02}", v) } else { format!("{}", v) };
+    let mut out = String::new();
+    let mut after_hour = false;
+    let mut i = 0;
+    while i < ch.len() {
+        let c = lower[i];
+        match c {
+            '"' => {
+                i += 1;
+                while i < ch.len() && ch[i] != '"' {
+                    out.push(ch[i]);
+                    i += 1;
+                }
+                i += 1;
+            }
+            '\\' => {
+                if let Some(&q) = ch.get(i + 1) {
+                    out.push(q);
+                }
+                i += 2;
+            }
+            '[' => {
+                while i < ch.len() && ch[i] != ']' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            '_' => {
+                out.push(' ');
+                i += 2;
+            }
+            '*' => i += 2,
+            'a' if has(i, "am/pm") => {
+                out.push_str(if h < 12 { "AM" } else { "PM" });
+                i += 5;
+            }
+            'a' if has(i, "a/p") => {
+                out.push(if h < 12 { 'A' } else { 'P' });
+                i += 3;
+            }
+            'y' | 'm' | 'd' | 'h' | 's' => {
+                let st = i;
+                while i < ch.len() && lower[i] == c {
+                    i += 1;
+                }
+                let n = i - st;
+                match c {
+                    'y' => out.push_str(&if n <= 2 { format!("{:02}", y % 100) } else { format!("{}", y) }),
+                    'd' => match n {
+                        1 | 2 => out.push_str(&two(d, n)),
+                        3 => out.push_str(&WEEKDAYS[weekday(serial) as usize][..3]),
+                        _ => out.push_str(WEEKDAYS[weekday(serial) as usize]),
+                    },
+                    'h' => out.push_str(&two(if twelve { (h + 11) % 12 + 1 } else { h }, n)),
+                    's' => out.push_str(&two(sec, n)),
+                    _ => {
+                        // "m" is minutes right after hours or right before seconds, else the month.
+                        let before_s = lower[i..].iter().find(|x| x.is_ascii_alphabetic()) == Some(&'s');
+                        if after_hour || before_s {
+                            out.push_str(&two(mi, n));
+                        } else {
+                            let name = MONTHS[(mo - 1).clamp(0, 11) as usize];
+                            match n {
+                                1 | 2 => out.push_str(&two(mo, n)),
+                                3 => out.push_str(&name[..3]),
+                                4 => out.push_str(name),
+                                _ => out.push_str(&name[..1]),
+                            }
+                        }
+                    }
+                }
+                after_hour = c == 'h';
+            }
+            _ => {
+                out.push(ch[i]);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// "11/20/2026" or "2026-11-20" -> serial.
