@@ -84,7 +84,7 @@ impl Page {
             Page::Display => "Screens, resolution",
             Page::Sound => "Speakers, reading aloud",
             Page::Mouse => "Pointer, clicks",
-            Page::Bluetooth => "Keyboards, mice",
+            Page::Bluetooth => "Keyboards, mice, sound",
             Page::Spelling => "Language, your words",
             Page::Kids => "Kids mode, grown-up PIN",
             Page::ThisPc if crate::aml::latest().is_some_and(|p| p.has_battery()) => "Battery, CPU, memory",
@@ -601,13 +601,14 @@ impl SettingsApp {
         if !st.known.is_empty() {
             ui.card("Your devices");
             for (addr, name, connected) in &st.known {
-                let help = if *connected { "Connected" } else { "Not connected: switch it on, or press a key, to reconnect" };
+                let sound = st.audio.iter().any(|a| a.0 == *addr);
+                let help = if sound { "Connected: sound plays through it (Settings > Sound chooses)" } else if *connected { "Connected" } else { "Not connected: switch it on, or press a key, to reconnect" };
                 let row = ui.row(name, help, ROW + 8);
                 ui.button(Rect::new(row.x + row.w - 120, row.y + (row.h - 38) / 2, 120, 38), "Remove", false, Act::BtForget(*addr));
             }
             ui.end_card();
         }
-        ui.card("Add a keyboard or mouse");
+        ui.card("Add a keyboard, mouse, headphones or speaker");
         let row = ui.row("Put it in pairing mode, then search", "Usually by holding its Bluetooth or Connect button until a light blinks", ROW + 8);
         let label = if st.searching { "Searching..." } else { "Search" };
         ui.button(Rect::new(row.x + row.w - 150, row.y + (row.h - 38) / 2, 150, 38), label, !st.searching, if st.ready && !st.searching { Act::BtSearch } else { Act::None });
@@ -618,7 +619,7 @@ impl SettingsApp {
         }
         ui.end_card();
         ui.card("Not yet");
-        ui.row("Bluetooth Low Energy devices", "Many newer mice and keyboards use only this kind; sound devices aren't supported yet either", ROW + 8);
+        ui.row("Headphones' own buttons and microphones", "Sound plays through Bluetooth headphones and speakers; their play and volume buttons and their microphones don't work yet", ROW + 8);
         ui.end_card();
     }
 

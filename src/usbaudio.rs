@@ -221,6 +221,10 @@ const RING_FRAMES: usize = RATE as usize;
 
 pub static STREAM: Mutex<Stream> = Mutex::new(Stream { chosen: None, running: false, ring: Vec::new(), written: 0, sent: 0, played: 0 });
 
+/// The id under which the Bluetooth speaker or headphones that are connected are listed
+/// among the sound devices (their sound goes out through usb.rs's Bluetooth polling).
+pub const BLUETOOTH: u32 = 0x00B7_0000;
+
 /// The USB sound devices plugged in: (id, name, kind), for Settings > Sound.
 pub static DEVICES: Mutex<Vec<(u32, String, &'static str)>> = Mutex::new(Vec::new());
 
@@ -237,6 +241,31 @@ impl Stream {
         self.written = written.max(played);
         self.sent = self.written;
         self.running = true;
+    }
+
+    /// The next `n` frames to play, for an output that isn't a USB device (Bluetooth):
+    /// what's queued, then silence. Counts them as sent; the caller says when they've
+    /// been heard (`played`).
+    pub fn take(&mut self, n: usize) -> Vec<i16> {
+        let mut out = alloc::vec![0i16; n * 2];
+        if !self.running || self.ring.len() != RING_FRAMES * 2 {
+            return out;
+        }
+        for f in out.chunks_exact_mut(2) {
+            if self.sent >= self.written {
+                break;
+            }
+            let at = (self.sent as usize % RING_FRAMES) * 2;
+            f[0] = self.ring[at];
+            f[1] = self.ring[at + 1];
+            self.sent += 1;
+        }
+        out
+    }
+
+    /// Frames handed out so far (by `take`, or to a USB device).
+    pub fn sent(&self) -> u64 {
+        self.sent
     }
 
     /// Add frames after those queued; `vol` 0..=256.

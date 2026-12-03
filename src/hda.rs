@@ -1199,7 +1199,8 @@ pub fn outputs() -> Vec<OutputInfo> {
     let Some(s) = g.as_mut() else { return Vec::new() };
     let mut v = Vec::new();
     for (key, name, kind) in s.usb_devices() {
-        v.push(OutputInfo { key, name, place: format!("USB {}", kind), plugged: None, monitor: false, usb: true });
+        let place = if kind == "Bluetooth" { String::from("Bluetooth") } else { format!("USB {}", kind) };
+        v.push(OutputInfo { key, name, place, plugged: None, monitor: false, usb: true });
     }
     for ci in 0..s.ctls.len() {
         let mut order: Vec<usize> = (0..s.ctls[ci].outs.len()).collect();

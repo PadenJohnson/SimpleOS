@@ -44,6 +44,8 @@ mod mmio;
 mod firmware;
 mod intel;
 mod bt;
+mod bta2dp;
+mod sbc;
 mod btfw;
 mod btle;
 mod i2c;

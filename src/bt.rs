@@ -18,7 +18,10 @@
 //! paired with legacy pairing (btle.rs), encrypted, and their HID service switched to boot
 //! reports over GATT; known ones reconnect by themselves (the adapter connects as soon as one
 //! advertises). Adapters that need firmware first (Intel's, Realtek's) get it from btfw.rs.
-//! Not yet: sound.
+//!
+//! Sound: headphones and speakers pair the same way ("just works": they have no keys), and
+//! then, in place of the HID channels, the channels of bta2dp.rs are opened (PSM 25). A
+//! device set up to play is listed in `Status::audio`; `audio_packet` wraps sound for it.
 
 use alloc::format;
 use alloc::string::String;
@@ -81,6 +84,8 @@ struct Chan {
     /// Both sides configured.
     we_done: bool,
     they_done: bool,
+    /// The most bytes the device takes in one frame on this channel (0: not said, 672).
+    mtu: u16,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +112,8 @@ pub struct Status {
     /// Pairing: with whom, and a number to type on the keyboard (then Enter).
     pub pairing: Option<(Addr, Option<u32>)>,
     pub message: Option<String>,
+    /// Headphones and speakers set up to play through: (address, name).
+    pub audio: Vec<(Addr, String)>,
 }
 
 pub struct Stack {
@@ -128,6 +135,17 @@ pub struct Stack {
     le_pair: Option<(u16, crate::btle::Pairing)>,
     gatt: Vec<(u16, crate::btle::Gatt)>,
     le_waiting: bool,
+    /// Headphones and speakers (by connection), and the adapter's room for data packets:
+    /// the longest it takes, and how many more it has room for (sound is dropped rather
+    /// than queued when it's full, so it never falls behind).
+    sinks: Vec<(u16, crate::bta2dp::Sink)>,
+    acl_len: usize,
+    acl_room: u16,
+}
+
+/// A headphone, headset or speaker, by its class of device.
+pub fn is_audio(class: u32) -> bool {
+    (class >> 8) & 0x1F == 0x04
 }
 
 fn cmd(ogf: u16, ocf: u16, params: &[u8]) -> Vec<u8> {
@@ -203,7 +221,7 @@ impl Stack {
             rng: 0x9E37_79B9_7F4A_7C15,
             le_pair: None,
             gatt: Vec::new(),
-            le_waiting: false,
+            le_waiting: false, sinks: Vec::new(), acl_len: 339, acl_room: 4,
         };
         s.refresh_known();
         s
@@ -257,7 +275,8 @@ impl Stack {
     }
 
     fn refresh_known(&mut self) {
-        self.status.known = self.known.iter().map(|k| (k.addr, k.name.clone(), self.conns.iter().any(|c| c.addr == k.addr && c.booted))).collect();
+        // (Connected: a keyboard or mouse giving reports, a speaker set up to play.)
+        self.status.known = self.known.iter().map(|k| (k.addr, k.name.clone(), self.conns.iter().any(|c| c.addr == k.addr && (c.booted || self.sinks.iter().any(|s| s.0 == c.handle && s.1.ready()))))).collect();
     }
 
     /// Start: reset the adapter and set it up. Returns the first command.
@@ -268,6 +287,7 @@ impl Stack {
             cmd(3, 0x03, &[]),                                     // Reset
             cmd(4, 0x01, &[]),                                     // Read Local Version
             cmd(4, 0x09, &[]),                                     // Read BD_ADDR
+            cmd(4, 0x05, &[]),                                     // Read Buffer Size
             cmd(3, 0x01, &[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F]), // Set Event Mask: all classic events
             cmd(3, 0x56, &[1]),                                    // Simple Pairing Mode: on
             cmd(3, 0x45, &[2]),                                    // Inquiry Mode: extended
@@ -406,6 +426,11 @@ impl Stack {
                 }
                 if op == 0x1009 && status == 0 && p.len() >= 10 {
                     self.ours.copy_from_slice(&p[4..10]);
+                }
+                // Read Buffer Size: the longest data packet, and how many it holds.
+                if op == 0x1005 && status == 0 && p.len() >= 9 {
+                    self.acl_len = (le16(p, 4) as usize).max(27);
+                    self.acl_room = le16(p, 7);
                 }
                 // LE Create Connection refused: not waiting any more.
                 if op == 0x200D && status != 0 {
@@ -595,7 +620,17 @@ impl Stack {
                     return out;
                 }
                 if p[0] == 0 && p[3] != 0 && self.pairing_with == Some(c.addr) {
-                    out.extend(self.open_channel(handle, 0x11));
+                    // A keyboard or mouse: its two HID channels. Headphones or a speaker:
+                    // the channel on which sound is arranged.
+                    let addr = c.addr;
+                    let class = self.status.found.iter().find(|f| f.addr == addr).map(|f| f.class).or(self.known.iter().find(|k| k.addr == addr).map(|k| k.class)).unwrap_or(0);
+                    out.extend(self.open_channel(handle, if is_audio(class) { 0x19 } else { 0x11 }));
+                }
+            }
+            // Number Of Completed Packets: the adapter has room again.
+            0x13 if !p.is_empty() => {
+                for k in 0..p[0] as usize {
+                    self.acl_room = self.acl_room.saturating_add(le16(p, 1 + k * 4 + 2));
                 }
             }
             // Disconnection Complete.
@@ -603,6 +638,8 @@ impl Stack {
                 let handle = le16(p, 1) & 0xFFF;
                 let le = self.conns.iter().any(|c| c.handle == handle && c.le);
                 self.gatt.retain(|g| g.0 != handle);
+                self.sinks.retain(|s| s.0 != handle);
+                self.refresh_audio();
                 if self.le_pair.as_ref().is_some_and(|lp| lp.0 == handle) {
                     self.le_pair = None;
                 }
@@ -703,12 +740,18 @@ impl Stack {
                 // Connection Request: the device opens a channel to us (it reconnected).
                 0x02 if d.len() >= 4 => {
                     let (psm, theirs) = (le16(d, 0), le16(d, 2));
-                    let ok = psm == 0x11 || psm == 0x13;
+                    // (PSM 25, sound: up to two channels, the arranging one and the sound's.)
+                    let ok = psm == 0x11 || psm == 0x13 || psm == 0x19;
                     let ours = self.next_cid;
                     self.next_cid += 1;
                     if ok {
                         if let Some(c) = self.conns.iter_mut().find(|c| c.handle == handle) {
-                            c.chans.retain(|ch| ch.psm != psm);
+                            if psm != 0x19 {
+                                c.chans.retain(|ch| ch.psm != psm);
+                            } else if c.chans.iter().filter(|ch| ch.psm == 0x19).count() >= 2 {
+                                c.chans.retain(|ch| ch.psm != 0x19);
+                                self.sinks.retain(|s| s.0 != handle);
+                            }
                             c.chans.push(Chan { ours, theirs, psm, ..Chan::default() });
                         }
                     }
@@ -737,8 +780,19 @@ impl Stack {
                 0x04 if d.len() >= 4 => {
                     let ours = le16(d, 0);
                     let mut theirs = 0;
+                    // Its options: the most it takes in one frame (option 1), if it says.
+                    let mut mtu = 0;
+                    let mut o = 4;
+                    while o + 2 <= d.len() {
+                        let (kind, olen) = (d[o] & 0x7F, d[o + 1] as usize);
+                        if kind == 1 && olen == 2 && o + 4 <= d.len() {
+                            mtu = le16(d, o + 2);
+                        }
+                        o += 2 + olen;
+                    }
                     if let Some(ch) = self.conns.iter_mut().find(|c| c.handle == handle).and_then(|c| c.chans.iter_mut().find(|ch| ch.ours == ours)) {
                         ch.they_done = true;
+                        ch.mtu = mtu;
                         theirs = ch.theirs;
                     }
                     let mut r = theirs.to_le_bytes().to_vec();
@@ -758,8 +812,19 @@ impl Stack {
                 0x06 if d.len() >= 4 => {
                     let (ours, theirs) = (le16(d, 0), le16(d, 2));
                     if let Some(c) = self.conns.iter_mut().find(|c| c.handle == handle) {
+                        // The sound's channel going leaves the device paired but not playing;
+                        // the arranging channel going ends the arrangement.
+                        let audio: Vec<u16> = c.chans.iter().filter(|ch| ch.psm == 0x19).map(|ch| ch.ours).collect();
+                        if audio.first() == Some(&ours) {
+                            self.sinks.retain(|s| s.0 != handle);
+                        } else if audio.get(1) == Some(&ours) {
+                            if let Some(s) = self.sinks.iter_mut().find(|s| s.0 == handle) {
+                                s.1.media_gone();
+                            }
+                        }
                         c.chans.retain(|ch| ch.ours != ours);
                     }
+                    self.refresh_audio();
                     let mut r = ours.to_le_bytes().to_vec();
                     r.extend_from_slice(&theirs.to_le_bytes());
                     out.push(self.sig(handle, 0x07, id, &r));
@@ -785,6 +850,27 @@ impl Stack {
         let Some(ch) = c.chans.iter().find(|ch| ch.ours == ours) else { return out };
         if !(ch.we_done && ch.they_done) {
             return out;
+        }
+        if ch.psm == 0x19 {
+            // Sound: the first channel arranges it, the second carries it.
+            let first = c.chans.iter().find(|x| x.psm == 0x19).map(|x| x.ours) == Some(ours);
+            let (addr, mtu) = (c.addr, if ch.mtu == 0 { 672 } else { ch.mtu as usize });
+            let we_asked = self.pairing_with == Some(addr);
+            let outs = if first {
+                self.sinks.retain(|s| s.0 != handle);
+                let mut sink = crate::bta2dp::Sink::new();
+                // We opened it (pairing): we lead. A device that opened it leads, or is
+                // asked after a second of silence (`tick`).
+                let outs = if we_asked { sink.begin() } else { Vec::new() };
+                self.sinks.push((handle, sink));
+                outs
+            } else {
+                match self.sinks.iter_mut().find(|s| s.0 == handle) {
+                    Some(s) => s.1.media_ready(mtu),
+                    None => Vec::new(),
+                }
+            };
+            return self.audio_do(handle, outs);
         }
         let ready = |psm: u16| c.chans.iter().any(|x| x.psm == psm && x.we_done && x.they_done);
         if ch.psm == 0x11 && !c.chans.iter().any(|x| x.psm == 0x13) && self.pairing_with == Some(c.addr) {
@@ -815,6 +901,17 @@ impl Stack {
     fn on_channel(&mut self, handle: u16, cid: u16, d: &[u8]) -> Vec<Action> {
         let Some(c) = self.conns.iter().find(|c| c.handle == handle) else { return Vec::new() };
         let Some(ch) = c.chans.iter().find(|ch| ch.ours == cid) else { return Vec::new() };
+        if ch.psm == 0x19 {
+            // Sound's arranging channel (nothing comes to us on the sound's own).
+            if c.chans.iter().find(|x| x.psm == 0x19).map(|x| x.ours) != Some(cid) {
+                return Vec::new();
+            }
+            let outs = match self.sinks.iter_mut().find(|s| s.0 == handle) {
+                Some(s) => s.1.on_signal(d),
+                None => Vec::new(),
+            };
+            return self.audio_do(handle, outs);
+        }
         // Reports: a DATA (input) header 0xA1, then report ID 1 (keyboard) or 2 (mouse).
         if ch.psm != 0x13 || d.len() < 2 || d[0] != 0xA1 {
             return Vec::new();
@@ -1036,6 +1133,110 @@ impl Stack {
             }
         }
         out
+    }
+}
+
+impl Stack {
+    /// A frame on one of a connection's sound channels (0: arranging, 1: the sound).
+    fn audio_frame(&self, handle: u16, which: usize, d: &[u8]) -> Option<Action> {
+        let c = self.conns.iter().find(|c| c.handle == handle)?;
+        let ch = c.chans.iter().filter(|x| x.psm == 0x19).nth(which)?;
+        let mut l2 = (d.len() as u16).to_le_bytes().to_vec();
+        l2.extend_from_slice(&ch.theirs.to_le_bytes());
+        l2.extend_from_slice(d);
+        Some(acl(handle, &l2))
+    }
+
+    /// What a sink asks for, done.
+    fn audio_do(&mut self, handle: u16, outs: Vec<crate::bta2dp::Out>) -> Vec<Action> {
+        use crate::bta2dp::Out;
+        let mut out = Vec::new();
+        let addr = self.conns.iter().find(|c| c.handle == handle).map(|c| c.addr);
+        for o in outs {
+            match o {
+                Out::Signal(d) => out.extend(self.audio_frame(handle, 0, &d)),
+                Out::OpenMedia => out.extend(self.open_channel(handle, 0x19)),
+                Out::Ready => {
+                    if let Some(a) = addr {
+                        if self.pairing_with == Some(a) {
+                            self.pairing_with = None;
+                            self.status.pairing = None;
+                        }
+                        self.status.message = Some(format!("{} is ready: choose it in Settings > Sound", self.name_of(&a)));
+                    }
+                }
+                Out::Failed(why) => {
+                    if let Some(a) = addr {
+                        if self.pairing_with == Some(a) {
+                            self.pairing_with = None;
+                            self.status.pairing = None;
+                        }
+                        self.status.message = Some(format!("{} can't play Solon's sound: {}", self.name_of(&a), why));
+                    }
+                    self.sinks.retain(|s| s.0 != handle);
+                }
+            }
+        }
+        self.refresh_audio();
+        self.refresh_known();
+        out
+    }
+
+    fn refresh_audio(&mut self) {
+        let ready: Vec<(Addr, String)> = self.sinks.iter().filter(|s| s.1.ready()).filter_map(|s| self.conns.iter().find(|c| c.handle == s.0)).map(|c| (c.addr, self.name_of(&c.addr))).collect();
+        self.status.audio = ready;
+    }
+
+    /// Time passing (`ms` since the last call): a speaker that connected by itself and
+    /// then waits is asked what it can play.
+    pub fn tick(&mut self, ms: u32) -> Vec<Action> {
+        let mut out = Vec::new();
+        for k in 0..self.sinks.len() {
+            let outs = self.sinks[k].1.tick(ms);
+            if !outs.is_empty() {
+                let handle = self.sinks[k].0;
+                out.extend(self.audio_do(handle, outs));
+            }
+        }
+        out
+    }
+
+    /// The speaker sound goes to (the first that's set up): its rate, and how many frames
+    /// one packet of sound holds. None: there's none.
+    pub fn audio_format(&self) -> Option<(u32, usize)> {
+        let (_, s) = self.sinks.iter().find(|s| s.1.ready())?;
+        Some((s.rate, s.packet_frames(self.acl_len.saturating_sub(4))))
+    }
+
+    /// Whether sound is flowing (the speaker agreed to start).
+    pub fn audio_streaming(&self) -> bool {
+        self.sinks.iter().any(|s| s.1.streaming())
+    }
+
+    /// There's sound to play, or no more: start or pause the stream.
+    pub fn audio_run(&mut self, on: bool) -> Vec<Action> {
+        let Some(k) = self.sinks.iter().position(|s| s.1.ready()) else { return Vec::new() };
+        let outs = if on { self.sinks[k].1.want_start() } else { self.sinks[k].1.want_stop() };
+        let handle = self.sinks[k].0;
+        self.audio_do(handle, outs)
+    }
+
+    /// One packet of sound (`audio_format`'s frames, left and right in turn). Nothing comes
+    /// back when the adapter has no room: the sound is skipped, not delayed.
+    pub fn audio_packet(&mut self, pcm: &[i16]) -> Vec<Action> {
+        let Some(k) = self.sinks.iter().position(|s| s.1.streaming()) else { return Vec::new() };
+        if self.acl_room <= 1 {
+            return Vec::new();
+        }
+        let handle = self.sinks[k].0;
+        let packet = self.sinks[k].1.packet(pcm);
+        match self.audio_frame(handle, 1, &packet) {
+            Some(a) => {
+                self.acl_room -= 1;
+                vec![a]
+            }
+            None => Vec::new(),
+        }
     }
 }
 

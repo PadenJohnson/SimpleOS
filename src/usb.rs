@@ -114,6 +114,15 @@ struct BtAdapter {
     /// Firmware being loaded first (Intel's, Realtek's), and the file it's waiting for.
     fw: Option<crate::btfw::Loader>,
     want_file: Option<String>,
+    /// Sound to a Bluetooth speaker: whether it's been asked to play, when its stream
+    /// began (microseconds; 0: not yet) and how many frames have gone since, the 48 to
+    /// 44.1 kHz converter for speakers that need it, and (when, frames handed out so far)
+    /// for knowing what has been heard by now.
+    audio_on: bool,
+    audio_t0: u64,
+    audio_sent: u64,
+    to44: crate::bta2dp::To44,
+    audio_heard: alloc::collections::VecDeque<(u64, u64)>,
 }
 
 /// Where a device sits in the USB tree.
@@ -794,6 +803,11 @@ impl Usb {
                 stack: crate::bt::Stack::new(self.bt_saved.as_deref()),
                 fw: crate::btfw::wanted(vid, pid).then(|| crate::btfw::Loader::new(vid)),
                 want_file: None,
+                audio_on: false,
+                audio_t0: 0,
+                audio_sent: 0,
+                to44: crate::bta2dp::To44::default(),
+                audio_heard: alloc::collections::VecDeque::new(),
             };
             a.stack.seed(crate::cpu::timestamp());
             hc.queue(slot, a.ev_dci, a.ev_buf.phys(), a.ev_mps)?;
@@ -985,7 +999,7 @@ impl Usb {
         let audio_before = self.audio.len();
         self.audio.retain(|a| !(a.ctrl == ci && gone.contains(&a.slot)));
         let ids: Vec<u32> = self.audio.iter().map(|a| a.id).collect();
-        crate::usbaudio::DEVICES.lock().retain(|d| ids.contains(&d.0));
+        crate::usbaudio::DEVICES.lock().retain(|d| ids.contains(&d.0) || d.0 == crate::usbaudio::BLUETOOTH);
         crate::usbaudio::INPUTS.lock().retain(|d| ids.contains(&d.0));
         let audio_gone = self.audio.len() != audio_before;
         self.cameras.retain(|c| !(c.ctrl == ci && gone.contains(&c.slot)));
@@ -1275,6 +1289,9 @@ impl Usb {
             }
             if let Some(l) = a.fw.as_mut() {
                 fw_acts.extend(l.tick(10));
+            } else {
+                acts.extend(a.stack.tick(10));
+                Self::bt_sound(a, &mut acts);
             }
             Self::fw_do(hc, a, fw_acts, bt_save);
             Self::bt_do(hc, a, acts, bt_save);
@@ -1371,6 +1388,74 @@ impl Usb {
             dir = e;
         }
         None
+    }
+
+    /// Sound for a Bluetooth speaker or headphones. One that's set up is listed with the
+    /// sound devices (Settings > Sound; it's chosen by itself, like a USB one plugged in).
+    /// While it's the output and something plays, sound is taken from the same queue a
+    /// USB sound device plays from, at the pace of the clock, and sent a packet at a time.
+    fn bt_sound(a: &mut BtAdapter, acts: &mut Vec<crate::bt::Action>) {
+        use crate::usbaudio::{BLUETOOTH, DEVICES, STREAM};
+        // About how long a packet takes from here to the ear (the speaker's own buffer).
+        const DELAY_US: u64 = 150_000;
+        let name = a.stack.status.audio.first().map(|d| d.1.clone());
+        {
+            let mut devs = DEVICES.lock();
+            let listed = devs.iter().any(|d| d.0 == BLUETOOTH);
+            match &name {
+                Some(n) if !listed => {
+                    kprintln!("bt: {} is set up for sound", n);
+                    devs.insert(0, (BLUETOOTH, n.clone(), "Bluetooth"));
+                }
+                None if listed => {
+                    kprintln!("bt: the speaker or headphones went away");
+                    devs.retain(|d| d.0 != BLUETOOTH);
+                }
+                _ => {}
+            }
+        }
+        let Some((rate, frames)) = a.stack.audio_format().filter(|f| f.1 > 0) else {
+            a.audio_on = false;
+            a.audio_t0 = 0;
+            return;
+        };
+        let mut st = STREAM.lock();
+        let playing = st.chosen == Some(BLUETOOTH) && st.running;
+        if playing != a.audio_on {
+            a.audio_on = playing;
+            a.audio_t0 = 0;
+            acts.extend(a.stack.audio_run(playing));
+        }
+        if !playing || !a.stack.audio_streaming() {
+            return;
+        }
+        let now = crate::cpu::now_us();
+        if a.audio_t0 == 0 {
+            a.audio_t0 = now;
+            a.audio_sent = 0;
+            a.audio_heard.clear();
+            kprintln!("bt: sound streaming at {} Hz, {} frames a packet", rate, frames);
+        }
+        // What the clock says should have gone by now, a packet's worth ahead. After a long
+        // gap (the desktop was busy) the gap is skipped, not sent in a burst.
+        let due = (now - a.audio_t0) * rate as u64 / 1_000_000 + frames as u64;
+        if due > a.audio_sent + rate as u64 / 2 {
+            a.audio_sent = due - frames as u64;
+        }
+        let mut sent_now = 0;
+        while a.audio_sent + frames as u64 <= due && sent_now < 6 {
+            let pcm = if rate == 48_000 { st.take(frames) } else { a.to44.convert(frames, &mut |k| st.take(k)) };
+            acts.extend(a.stack.audio_packet(&pcm));
+            a.audio_sent += frames as u64;
+            sent_now += 1;
+        }
+        // Heard by now: what had been handed out a moment ago.
+        a.audio_heard.push_back((now, st.sent()));
+        while a.audio_heard.front().is_some_and(|h| h.0 + DELAY_US <= now) {
+            if let Some((_, n)) = a.audio_heard.pop_front() {
+                st.played = st.played.max(n);
+            }
+        }
     }
 
     fn bt_do(hc: &mut Hc, a: &mut BtAdapter, acts: Vec<crate::bt::Action>, save: &mut Option<String>) {
