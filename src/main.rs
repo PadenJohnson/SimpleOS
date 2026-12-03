@@ -557,6 +557,10 @@ extern "C" fn kernel_main() -> ! {
     if EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).is_some_and(|c| c.split_whitespace().any(|w| w == "testphone")) {
         usb.add_test_phone();
     }
+    // Boot option "testhealth": the internal disks say they are failing (to see the warning).
+    if boot_option("testhealth") {
+        disk::TEST_FAILING.store(true, Relaxed);
+    }
     let mut storage = Storage::init(&mut usb, disks);
     kprintln!("solon: usb ready in {} ms, {} drive(s)", (TICKS.load(Relaxed) - t0) * 1000 / HZ, usb.drives.len());
     // Installs from before the boot screen: the boot loader stays quiet from the next start.

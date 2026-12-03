@@ -35,9 +35,139 @@ pub struct InternalDisk {
     pub block_size: usize,
     pub blocks: u64,
     driver: Driver,
+    /// Its health as asked last, and when (ticks).
+    health: Option<(u64, Option<Health>)>,
 }
 
+/// What a disk says about its own health: SMART on SATA and IDE disks, the health log on
+/// NVMe ones.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Health {
+    /// The disk itself says it is failing (an attribute past its threshold; on NVMe a
+    /// critical warning, its spare space used up, or its rated life over).
+    pub failing: bool,
+    pub temp_c: Option<i32>,
+    /// Hours it has been switched on.
+    pub hours: Option<u64>,
+    /// How much of an SSD's rated life is used, in percent.
+    pub worn: Option<u8>,
+    /// Places the disk can't read (waiting to be replaced, or given up on).
+    pub unreadable: u64,
+    /// Places it has replaced with spares.
+    pub replaced: u64,
+}
+
+impl Health {
+    /// What's wrong, to follow "This disk" (None: nothing the user needs to hear).
+    pub fn trouble(&self) -> Option<&'static str> {
+        if self.failing {
+            Some("says it is failing")
+        } else if self.unreadable > 0 {
+            Some("has places it can't read")
+        } else if self.replaced >= 100 {
+            Some("is wearing out")
+        } else {
+            None
+        }
+    }
+
+    /// Whether the user should be told (and should back up).
+    pub fn worrying(&self) -> bool {
+        self.trouble().is_some()
+    }
+
+    /// One line for Disks and the log: "Health: good, 31 °C, 1,204 hours of use".
+    pub fn line(&self) -> String {
+        let mut s = match self.trouble() {
+            Some(t) => format!("This disk {}: back up your files", t),
+            None => String::from("Health: good"),
+        };
+        if let Some(t) = self.temp_c {
+            s += &format!(", {} \u{b0}C", t);
+        }
+        if let Some(h) = self.hours {
+            s += &format!(", {} hour{} of use", crate::doc::sheet::fixed(h as f64, 0, true), if h == 1 { "" } else { "s" });
+        }
+        if let Some(w) = self.worn {
+            s += &format!(", {}% of its life used", w);
+        }
+        s
+    }
+
+    /// From an ATA drive's SMART attributes (30 of 12 bytes each from byte 2: the
+    /// attribute's number, flags, its value now from 100 or so down, the worst it has
+    /// been, and a raw count of six bytes).
+    pub fn from_smart(d: &[u8; 512], failing: bool) -> Health {
+        let mut h = Health { failing, ..Health::default() };
+        let (mut pending, mut gone, mut temp190) = (0u64, 0u64, None);
+        for e in d[2..362].chunks_exact(12) {
+            let raw = e[5..11].iter().rev().fold(0u64, |a, &b| a << 8 | b as u64);
+            match e[0] {
+                5 => h.replaced = raw & 0xFFFF_FFFF,
+                9 => h.hours = Some(raw & 0xFFFF_FFFF).filter(|v| *v < 1_000_000),
+                190 => temp190 = Some((raw & 0xFF) as i32),
+                194 => h.temp_c = Some((raw & 0xFF) as i32),
+                197 => pending = raw & 0xFFFF_FFFF,
+                198 => gone = raw & 0xFFFF_FFFF,
+                // What's left of an SSD's life, as different makers number it (the value
+                // counts down from 100).
+                231 | 233 | 177 | 202 if h.worn.is_none() && (1..=100).contains(&e[3]) => h.worn = Some(100 - e[3]),
+                _ => {}
+            }
+        }
+        h.unreadable = pending.max(gone);
+        h.temp_c = h.temp_c.or(temp190).filter(|t| (1..120).contains(t));
+        h
+    }
+
+    /// From an NVMe drive's health log.
+    pub fn from_nvme(d: &[u8; 512]) -> Health {
+        let kelvin = u16::from_le_bytes([d[1], d[2]]) as i32;
+        let le64 = |p: usize| u64::from_le_bytes([d[p], d[p + 1], d[p + 2], d[p + 3], d[p + 4], d[p + 5], d[p + 6], d[p + 7]]);
+        let (spare, threshold, used) = (d[3], d[4], d[5]);
+        Health {
+            // Warnings: spare space low (1), not reliable any more (4), read-only (8).
+            failing: d[0] & 0x0D != 0 || spare < threshold || used >= 100,
+            temp_c: Some(kelvin - 273).filter(|t| (1..120).contains(t)),
+            hours: Some(le64(128)).filter(|v| *v < 1_000_000),
+            worn: Some(used.min(100)),
+            unreadable: le64(160),
+            replaced: 0,
+        }
+    }
+}
+
+/// Boot option "testhealth": every disk says it is failing (to see the warning).
+pub static TEST_FAILING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 impl InternalDisk {
+    /// The disk's health, asked of the disk at most every ten minutes.
+    pub fn health(&mut self) -> Option<Health> {
+        let now = crate::interrupts::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+        if let Some((at, h)) = &self.health {
+            if now < at + 600 * crate::interrupts::HZ {
+                return h.clone();
+            }
+        }
+        let mut h = match &mut self.driver {
+            Driver::Ahci(a) => a.smart().map(|(d, failing)| Health::from_smart(&d, failing)),
+            Driver::Ide(d) => d.smart().map(|(d, failing)| Health::from_smart(&d, failing)),
+            Driver::Nvme(n) => n.health_log().map(|d| Health::from_nvme(&d)),
+            Driver::Mmc(_) => None,
+        };
+        if TEST_FAILING.load(core::sync::atomic::Ordering::Relaxed) {
+            h.get_or_insert_with(Health::default).failing = true;
+        }
+        if self.health.is_none() {
+            match &h {
+                Some(h) => kprintln!("disk: {}: {}", self.name, h.line()),
+                None => kprintln!("disk: {} keeps no health report", self.name),
+            }
+        }
+        self.health = Some((now, h.clone()));
+        h
+    }
+
     pub fn size_bytes(&self) -> u64 {
         self.blocks * self.block_size as u64
     }
@@ -114,7 +244,7 @@ pub fn scan() -> Vec<InternalDisk> {
         if let Some(s) = crate::sdhci::init_mmio(0xFE34_0000, "Raspberry Pi SD card slot", clock) {
             let c = s.card.clone().unwrap();
             let name = if c.name.is_empty() { String::from("SD card") } else { format!("SD card {}", c.name) };
-            out.push(InternalDisk { name, kind: "SD card", block_size: 512, blocks: c.blocks, driver: Driver::Mmc(s) });
+            out.push(InternalDisk { name, kind: "SD card", block_size: 512, blocks: c.blocks, driver: Driver::Mmc(s), health: None });
         }
     }
     for d in pci::scan() {
@@ -123,7 +253,7 @@ pub fn scan() -> Vec<InternalDisk> {
             for s in crate::sdhci::init(&d) {
                 let Some(c) = s.card.clone() else { continue };
                 let name = if c.name.is_empty() { String::from("eMMC storage") } else { format!("eMMC {}", c.name) };
-                out.push(InternalDisk { name, kind: "eMMC", block_size: 512, blocks: c.blocks, driver: Driver::Mmc(s) });
+                out.push(InternalDisk { name, kind: "eMMC", block_size: 512, blocks: c.blocks, driver: Driver::Mmc(s), health: None });
             }
             continue;
         }
@@ -143,7 +273,7 @@ pub fn scan() -> Vec<InternalDisk> {
             (0x08, 0x02) => match Nvme::init(&d) {
                 Some(n) => {
                     let name = if n.model.is_empty() { String::from("NVMe SSD") } else { n.model.clone() };
-                    out.push(InternalDisk { name, kind: "NVMe", block_size: n.block_size, blocks: n.blocks, driver: Driver::Nvme(n) });
+                    out.push(InternalDisk { name, kind: "NVMe", block_size: n.block_size, blocks: n.blocks, driver: Driver::Nvme(n), health: None });
                 }
                 None => kprintln!("disk: NVMe controller {:04x}:{:04x} failed to start", d.vendor, d.device),
             },
@@ -154,7 +284,7 @@ pub fn scan() -> Vec<InternalDisk> {
             (0x01, _) => {
                 for disk in ide::init(&d) {
                     let name = if disk.model.is_empty() { String::from("ATA disk") } else { disk.model.clone() };
-                    out.push(InternalDisk { name, kind: "SATA", block_size: disk.block_size, blocks: disk.blocks, driver: Driver::Ide(disk) });
+                    out.push(InternalDisk { name, kind: "SATA", block_size: disk.block_size, blocks: disk.blocks, driver: Driver::Ide(disk), health: None });
                 }
             }
             _ => {}
@@ -172,7 +302,7 @@ pub fn scan() -> Vec<InternalDisk> {
 fn add_sata(out: &mut Vec<InternalDisk>, d: &pci::Device, raid: bool) {
     for p in ahci::init(d) {
         let name = if p.model.is_empty() { String::from("SATA disk") } else { p.model.clone() };
-        let mut disk = InternalDisk { name, kind: "SATA", block_size: p.block_size, blocks: p.blocks, driver: Driver::Ahci(p) };
+        let mut disk = InternalDisk { name, kind: "SATA", block_size: p.block_size, blocks: p.blocks, driver: Driver::Ahci(p), health: None };
         // A disk that's part of a RAID volume (several disks acting as one) holds only pieces
         // of its files: reading it alone shows nonsense and writing breaks the volume.
         if raid && intel_raid_member(&mut disk) {

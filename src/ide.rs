@@ -470,6 +470,44 @@ impl IdeDisk {
         Ok(())
     }
 
+    /// The drive's own health report (SMART), as `AhciPort::smart` gives it.
+    pub fn smart(&mut self) -> Option<([u8; 512], bool)> {
+        let (ch, slave) = (self.ch, self.slave);
+        // A SMART sub-command (in the feature register), with SMART's password 4F C2.
+        let send = |feature: u8| -> bool {
+            if !ch.not_busy(5000) {
+                return false;
+            }
+            outb(ch.cmd + 6, 0xA0 | (slave as u8) << 4);
+            ch.settle();
+            outb(ch.cmd + 1, feature);
+            outb(ch.cmd + 2, 1);
+            outb(ch.cmd + 3, 0);
+            outb(ch.cmd + 4, 0x4F);
+            outb(ch.cmd + 5, 0xC2);
+            outb(ch.cmd + 7, 0xB0);
+            ch.settle();
+            true
+        };
+        if send(0xD8) {
+            ch.not_busy(5000);
+            ch.status();
+        }
+        if !send(0xD0) || !wait(5000, || ch.alt() & (BSY | DRQ) == DRQ || ch.alt() & (ERR | DF) != 0) || ch.alt() & (ERR | DF) != 0 {
+            ch.status();
+            return None;
+        }
+        let mut words = [0u16; 256];
+        insw(ch.cmd, &mut words);
+        ch.status();
+        let mut data = [0u8; 512];
+        for (i, w) in words.iter().enumerate() {
+            data[2 * i..2 * i + 2].copy_from_slice(&w.to_le_bytes());
+        }
+        let failing = send(0xDA) && ch.not_busy(5000) && ch.status() & (ERR | DF) == 0 && inb(ch.cmd + 4) == 0xF4 && inb(ch.cmd + 5) == 0x2C;
+        Some((data, failing))
+    }
+
     pub fn flush(&mut self) -> Result<(), u32> {
         let ch = self.ch;
         self.setup(0, 0)?;

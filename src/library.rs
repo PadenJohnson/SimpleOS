@@ -73,6 +73,8 @@ pub struct DiskView {
     pub can_setup: Option<u64>,
     /// Solon's own boot stick.
     pub boot: bool,
+    /// What the disk says about its own health (internal disks that keep such a report).
+    pub health: Option<disk::Health>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -457,7 +459,8 @@ impl Storage {
             }
             let lay = part::layout(d, total);
             let setup = part::largest_free(&lay, total, bs, 0).map(|(_, l)| l * bs as u64).filter(|&b| b >= MIN_SIZE);
-            out.push(DiskView { internal: Some(i), usb: None, name: d.name.clone(), kind: d.kind, bytes: d.size_bytes(), blocks: total, block: bs, parts, can_setup: setup, boot: false });
+            let health = d.health();
+            out.push(DiskView { internal: Some(i), usb: None, name: d.name.clone(), kind: d.kind, bytes: d.size_bytes(), blocks: total, block: bs, parts, can_setup: setup, boot: false, health });
         }
         out
     }
@@ -955,6 +958,11 @@ impl Storage {
     /// Internal disk `i`: (name, blocks, block size).
     pub fn disk_info(&self, i: usize) -> Option<(String, u64, usize)> {
         disks_now().get(i).map(|d| (d.name.clone(), d.blocks, d.block_size))
+    }
+
+    /// The internal disks that say something is wrong with them: (name, what).
+    pub fn worrying_disks(&mut self) -> Vec<(String, String)> {
+        disks_now().iter_mut().filter_map(|d| Some((d.name.clone(), String::from(d.health()?.trouble()?)))).collect()
     }
 
     pub fn disk_count(&self) -> usize {

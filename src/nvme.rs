@@ -248,6 +248,16 @@ impl Nvme {
         Ok(())
     }
 
+    /// The drive's health log (log page 2: warnings, temperature, wear, hours).
+    pub fn health_log(&mut self) -> Option<[u8; 512]> {
+        let prp1 = self.buf.phys();
+        // Get Log Page for every namespace: page 2, 512 bytes (127 more 4-byte words).
+        self.admin_cmd_raw(0x02, 0xFFFF_FFFF, prp1, 0, [0x007F_0002, 0, 0, 0, 0, 0]).ok()?;
+        let mut data = [0u8; 512];
+        data.copy_from_slice(&self.buf.bytes()[..512]);
+        Some(data)
+    }
+
     pub fn flush(&mut self) -> Result<(), u16> {
         let nsid = self.nsid;
         self.submit(false, 0x00, nsid, 0, 0, [0; 6]).map(|_| ())

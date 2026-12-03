@@ -588,6 +588,10 @@ pub struct Desktop {
     alt_held: bool,
     /// Boot option "testtouch": when to make its swipe.
     touch_test_at: Option<u64>,
+    /// When the internal disks are next asked about their health, and whether a warning
+    /// has been shown since start.
+    next_health: u64,
+    health_told: bool,
     /// A screenshot asked for (the part of the desktop to take), taken at the end of the next
     /// drawing; then the picture, saved on the next tick.
     shot_req: Option<Rect>,
@@ -851,6 +855,8 @@ impl Desktop {
             find_hits: Vec::new(),
             alt_held: false,
             touch_test_at: None,
+            next_health: Self::now() + 20 * HZ,
+            health_told: false,
             shot_req: None,
             shot_img: None,
             desk_menu: None,
@@ -2064,6 +2070,18 @@ impl Desktop {
         if self.touch_test_at.is_some_and(|t| now >= t) {
             self.touch_test_at = None;
             self.test_touch_swipe();
+        }
+        // The internal disks' own health reports, a little after start and every hour. A
+        // disk that says it's failing is worth one clear notice (Disks goes on showing it).
+        if now >= self.next_health && !self.asleep {
+            self.next_health = now + 3600 * HZ;
+            let worries = self.storage.worrying_disks();
+            if let (Some((name, what)), false) = (worries.first(), self.health_told) {
+                self.health_told = true;
+                kprintln!("disk: warning shown: {} {}", name, what);
+                self.toast = Some((format!("The disk inside this computer ({}) {}. Open Backup to keep a copy of your files.", name, what), now + 60 * HZ));
+                redraw = true;
+            }
         }
         if self.asleep {
             // Asleep: only USB (a keyboard may wake it) and the power events.

@@ -22,6 +22,8 @@ const ATA_IDENTIFY_PACKET: u8 = 0xA1;
 pub const TIMED_OUT: u32 = 1 << 31;
 
 pub struct AhciPort {
+    /// The feature register for the next command (SMART's sub-commands), then 0 again.
+    feature: u8,
     port: u64, // virtual address of this port's registers
     cmd_list: Dma,
     _fis: Dma,
@@ -164,6 +166,7 @@ impl AhciPort {
         w32(port + 0x18, r32(port + 0x18) | 1); // start
 
         let mut d = AhciPort {
+            feature: 0,
             port,
             cmd_list,
             _fis: fis,
@@ -273,6 +276,7 @@ impl AhciPort {
             *t = 0x27;
             *t.add(1) = 0x80;
             *t.add(2) = cmd;
+            *t.add(3) = core::mem::take(&mut self.feature);
             *t.add(4) = lba as u8;
             *t.add(5) = (lba >> 8) as u8;
             *t.add(6) = (lba >> 16) as u8;
@@ -347,6 +351,29 @@ impl AhciPort {
 
     pub fn flush(&mut self) -> Result<(), u32> {
         self.command(ATA_FLUSH_EXT, 0, 0, 0, false)
+    }
+
+    /// The drive's own health report (SMART): its table of attributes, and whether the
+    /// drive itself says it's failing. None if it keeps no such report.
+    pub fn smart(&mut self) -> Option<([u8; 512], bool)> {
+        const SMART: u8 = 0xB0;
+        // (The sub-command goes in the feature register; 4F and C2 are SMART's password.)
+        const KEY: u64 = 0xC2_4F00;
+        self.feature = 0xD8; // switch the reports on (most drives have them on already)
+        let _ = self.exec(SMART, KEY, 0, 0, false, None, 5000);
+        self.feature = 0xD0; // read the attributes
+        self.exec(SMART, KEY, 1, 512, false, None, 5000).ok()?;
+        let mut data = [0u8; 512];
+        data.copy_from_slice(&self.buf.bytes()[..512]);
+        // "Return status": the drive answers with the password as it was, or changed to
+        // F4 2C if an attribute has passed its threshold. The answer is in the register
+        // FIS the port received (at 0x40 in its receive area).
+        self.feature = 0xDA;
+        let failing = self.exec(SMART, KEY, 0, 0, false, None, 5000).is_ok() && {
+            let f = unsafe { core::slice::from_raw_parts(self._fis.ptr::<u8>().add(0x40), 20) };
+            f[0] == 0x34 && f[5] == 0xF4 && f[6] == 0x2C
+        };
+        Some((data, failing))
     }
 
     /// STANDBY IMMEDIATE (after a flush, so nothing is lost).

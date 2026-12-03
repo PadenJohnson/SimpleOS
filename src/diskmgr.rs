@@ -139,7 +139,7 @@ fn usb_views(storage: &Storage, usb: &mut Usb) -> Vec<DiskView> {
                 parts.sort_by_key(|p| p.start);
             }
         }
-        out.push(DiskView { internal: None, usb: Some(id), name, kind: "USB", bytes: blocks * bs as u64, blocks, block: bs, parts, can_setup: None, boot });
+        out.push(DiskView { internal: None, usb: Some(id), name, kind: "USB", bytes: blocks * bs as u64, blocks, block: bs, parts, can_setup: None, boot , health: None });
     }
     out
 }
@@ -245,6 +245,12 @@ impl DiskMgr {
                 (Some(_), false) => String::from("USB drive"),
                 (None, _) => format!("Inside this computer ({})", v.kind),
             };
+            // What the disk says about its own health, in red if it's a warning.
+            let worry = v.health.as_ref().is_some_and(|h| h.worrying());
+            let kind = match &v.health {
+                Some(h) => format!("{}  \u{b7}  {}", kind, h.line()),
+                None => kind,
+            };
             let btns = Self::buttons(v, has_lib, self.from_stick, self.boot_internal);
             let rects = Self::btn_rects(k, &btns);
             let text_right = rects.last().map(|b| b.x - 12).unwrap_or(k.x + k.w - PAD);
@@ -252,7 +258,7 @@ impl DiskMgr {
             let title = crate::photos::ellipsize(&title, text_right - k.x - PAD, Size::Medium, true);
             c.text(k.x + PAD, k.y + 12, &title, Size::Medium, true, INK);
             let kind = crate::photos::ellipsize(&kind, text_right - k.x - PAD, Size::Small, false);
-            c.text(k.x + PAD, k.y + 38, &kind, Size::Small, false, DIM);
+            c.text(k.x + PAD, k.y + 38, &kind, Size::Small, worry, if worry { DANGER } else { DIM });
             for ((b, label), br) in btns.iter().zip(rects.iter()) {
                 let (bg, fg) = match b {
                     Btn::Setup => (ACCENT, rgb(255, 255, 255)),
