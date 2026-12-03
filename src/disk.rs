@@ -91,7 +91,10 @@ impl BlockDev for InternalDisk {
             Driver::Ide(d) => d.flush(),
             Driver::Mmc(_) => Ok(()),
         };
-        r.map_err(|_| FsError::Io)
+        r.map_err(|e| {
+            kprintln!("disk: {} couldn't finish writing (flush error {:#x})", self.name, e);
+            FsError::Io
+        })
     }
 }
 

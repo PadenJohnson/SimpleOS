@@ -18,6 +18,8 @@ const ATA_WRITE_DMA_EXT: u8 = 0x35;
 const ATA_FLUSH_EXT: u8 = 0xEA;
 const ATA_PACKET: u8 = 0xA0;
 const ATA_IDENTIFY_PACKET: u8 = 0xA1;
+/// In a command's error: the drive gave no answer in time (the rest is its status).
+pub const TIMED_OUT: u32 = 1 << 31;
 
 pub struct AhciPort {
     port: u64, // virtual address of this port's registers
@@ -203,8 +205,46 @@ impl AhciPort {
     }
 
     /// One ATA command through slot 0. Data goes through our DMA buffer.
+    ///
+    /// Disks are given the time the ATA standard asks for: a hard disk that was asleep takes
+    /// several seconds to spin up before it answers, and emptying its cache (a flush) may
+    /// take longer still. A command that still gets no answer is tried once more after the
+    /// port has been reset (reads, writes and flushes do no harm when repeated).
     fn command(&mut self, cmd: u8, lba: u64, count: u16, bytes: usize, write: bool) -> Result<(), u32> {
-        self.exec(cmd, lba, count, bytes, write, None, 5000)
+        let ms = match cmd {
+            ATA_IDENTIFY | ATA_IDENTIFY_PACKET => 5000,
+            ATA_FLUSH_EXT => 60_000,
+            _ => 30_000,
+        };
+        match self.exec(cmd, lba, count, bytes, write, None, ms) {
+            Err(e) if e & TIMED_OUT != 0 && ms > 5000 => {
+                kprintln!("ahci: {} gave no answer to command {:#x} in {} s (status {:#x}); trying once more", self.model, cmd, ms / 1000, e & 0xFFFF);
+                self.exec(cmd, lba, count, bytes, write, None, ms)
+            }
+            r => r,
+        }
+    }
+
+    /// After a command failed or got no answer: stop the port's engine, and if the drive
+    /// still says it's busy, reset the link to it (COMRESET) so the next command can run.
+    fn recover(&mut self) {
+        let port = self.port;
+        w32(port + 0x18, r32(port + 0x18) & !1);
+        wait(500, || r32(port + 0x18) & (1 << 15) == 0);
+        if r32(port + 0x20) & 0x88 != 0 {
+            let sctl = r32(port + 0x2C);
+            w32(port + 0x2C, (sctl & !0xF) | 1);
+            wait(2, || false);
+            w32(port + 0x2C, sctl & !0xF);
+            let up = wait(1000, || r32(port + 0x28) & 0xF == 3);
+            w32(port + 0x30, 0xFFFF_FFFF);
+            let ready = up && wait(10_000, || r32(port + 0x20) & 0x88 == 0);
+            kprintln!("ahci: {} reset after no answer ({})", self.model, if ready { "ready again" } else { "still not answering" });
+        }
+        w32(port + 0x30, 0xFFFF_FFFF);
+        w32(port + 0x10, 0xFFFF_FFFF);
+        w32(port + 0x18, r32(port + 0x18) | 1 << 4);
+        w32(port + 0x18, r32(port + 0x18) | 1);
     }
 
     /// A SCSI command to a CD/DVD drive (12 bytes), reading up to `bytes` into the buffer.
@@ -220,7 +260,11 @@ impl AhciPort {
     fn exec(&mut self, cmd: u8, lba: u64, count: u16, bytes: usize, write: bool, cdb: Option<&[u8; 12]>, ms: u64) -> Result<(), u32> {
         let port = self.port;
         if !wait(1000, || r32(port + 0x20) & 0x88 == 0) {
-            return Err(r32(port + 0x20));
+            // Still busy with something earlier: reset it, and give up only if that fails.
+            self.recover();
+            if r32(port + 0x20) & 0x88 != 0 {
+                return Err(r32(port + 0x20) & 0xFFFF | TIMED_OUT);
+            }
         }
         unsafe {
             let t = self.table.ptr::<u8>();
@@ -266,14 +310,9 @@ impl AhciPort {
         w32(port + 0x38, 1);
         let ok = wait(ms, || r32(port + 0x38) & 1 == 0 || r32(port + 0x10) & (1 << 30) != 0);
         if !ok || r32(port + 0x10) & (1 << 30) != 0 || r32(port + 0x20) & 1 != 0 {
-            let tfd = r32(port + 0x20);
-            // Recover: restart the engine.
-            w32(port + 0x18, r32(port + 0x18) & !1);
-            wait(500, || r32(port + 0x18) & (1 << 15) == 0);
-            w32(port + 0x30, 0xFFFF_FFFF);
-            w32(port + 0x10, 0xFFFF_FFFF);
-            w32(port + 0x18, r32(port + 0x18) | 1);
-            return Err(tfd);
+            let tfd = r32(port + 0x20) & 0xFFFF;
+            self.recover();
+            return Err(if ok { tfd } else { tfd | TIMED_OUT });
         }
         Ok(())
     }

@@ -342,7 +342,7 @@ impl IdeDisk {
         let mut words = alloc::vec![0u16; self.words];
         for chunk in buf.chunks_exact_mut(self.block_size) {
             ch.settle();
-            if !wait(5000, || ch.alt() & (BSY | DRQ) == DRQ || ch.alt() & (ERR | DF) != 0) {
+            if !wait(30_000, || ch.alt() & (BSY | DRQ) == DRQ || ch.alt() & (ERR | DF) != 0) {
                 return Err(0x200 | ch.alt() as u32);
             }
             let st = ch.alt();
@@ -402,7 +402,7 @@ impl IdeDisk {
         ch.settle();
         // Done when the controller has moved everything (active clears) and the disk isn't
         // busy, or the disk reports an error.
-        let done = wait(5000, || {
+        let done = wait(30_000, || {
             let st = ch.alt();
             st & BSY == 0 && (inb(bm + 2) & 1 == 0 || st & (ERR | DF) != 0)
         });

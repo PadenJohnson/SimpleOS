@@ -168,7 +168,8 @@ impl Nvme {
         fence(Ordering::SeqCst);
         w32(self.db(qid, false), tail as u32);
 
-        let end = ticks() + 5 * HZ;
+        // (Reads, writes and flushes get the 30 seconds drives are usually given.)
+        let end = ticks() + if admin { 5 } else { 30 } * HZ;
         loop {
             let q = if admin { &mut self.admin } else { &mut self.io };
             let c = unsafe { q.cq.ptr::<u32>().add(q.cq_head * 4) };
