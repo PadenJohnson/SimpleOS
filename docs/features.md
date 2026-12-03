@@ -633,7 +633,9 @@ In sections with a sidebar, saved in Solon storage:
   desktop scaled, which also helps on 4K screens); Bold text (every word on the screen in
   bold). Seeing: Colours (Normal; Stronger, which makes grey words nearly black and pages
   white while keeping colours and the edges of buttons; or Dark, light words on dark grey,
-  for eyes that find white glaring: a filter on the whole picture, so every app follows) and
+  for eyes that find white glaring: a filter on the whole picture, so every app follows,
+  while pictures keep their own colours: photos, videos, the desktop's background, covers,
+  icons and the games' scenes) and
   the Magnifier (a framed lens around the pointer that enlarges what's under it 2, 3 or 4
   times, smoothly; the Windows key with + or - changes it anywhere, and with Esc turns it
   off).
