@@ -39,6 +39,8 @@ pub struct Decoder {
     /// ALPS Rushmore (Dell Latitude E6230/E6430/E6530): finger-count packets are marked in
     /// byte 5 (bit 6), which also holds the count.
     pub rushmore: bool,
+    /// The pointing stick's own packets carry its buttons (seen once).
+    stick_buttons: bool,
     gestures: Gestures,
     /// When the last packet came (milliseconds).
     last_ms: Option<u32>,
@@ -52,7 +54,7 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn new(kind: Kind) -> Decoder {
-        Decoder { kind, rushmore: false, gestures: Gestures::default(), last_ms: None, waiting: None, buttons: 0, sent: 0 }
+        Decoder { kind, rushmore: false, stick_buttons: false, gestures: Gestures::default(), last_ms: None, waiting: None, buttons: 0, sent: 0 }
     }
 
     /// Whether byte `b` can begin a packet of this kind, and how long the packet will be. Called by the interrupt handler on each first byte.
@@ -106,7 +108,15 @@ impl Decoder {
             }
             let x = ((p[0] & 0x20) << 2 | (p[1] & 0x7f)) as i8 as i32;
             let y = ((p[0] & 0x10) << 3 | (p[2] & 0x7f)) as i8 as i32;
-            self.buttons = p[3] & 7 | (p[3] >> 4) & 7;
+            // Most models say the stick's buttons in the touchpad's packets and none here;
+            // a few say them here. Once one has, these packets are believed (as Linux
+            // does); until then they'd let go of a button held while the stick moves.
+            if p[3] & 7 != 0 {
+                self.stick_buttons = true;
+            }
+            if self.stick_buttons {
+                self.buttons = p[3] & 7;
+            }
             // Its numbers are big for small pushes: an eighth, as Linux does.
             self.relative(x / 8, -y / 8, out);
             return;

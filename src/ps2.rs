@@ -605,7 +605,7 @@ unsafe fn find_touchpad() -> Option<crate::pstouch::Kind> {
     // (A plain mouse answers the E6 report the same; the E7 report tells them apart.)
     let pinnacle = e7 == [0x73, 0x02, 0x64] && ec[0] == 0x88 && ec[1] == 0x07 && (0x90..=0x9d).contains(&ec[2]);
     // Rushmore (Dell Latitude E6230/E6430/E6530: EC 88 08): the same protocol, other registers.
-    let rushmore = (ec[0] == 0x88 && ec[1] == 0x08) || (e7 == [0x73, 0x02, 0x64] && ec[2] == 0x8a);
+    let rushmore = ec[0] == 0x88 && ec[1] == 0x08;
     if !alps || !(pinnacle || rushmore) {
         if alps && e7[0] == 0x73 {
             kprintln!("touchpad: an ALPS touchpad of a kind Solon doesn't know yet; it works as a mouse");
@@ -665,11 +665,11 @@ const ALPS_NIBBLES: [(u8, Option<u8>); 16] = [
     (0xF3, Some(0x64)),
     (0xF3, Some(0xC8)),
     (0xF2, None),
-    (0xE9, None),
     (0xE8, Some(0)),
     (0xE8, Some(1)),
     (0xE8, Some(2)),
     (0xE8, Some(3)),
+    (0xE6, None),
 ];
 
 unsafe fn alps_nibble(n: u8) -> bool {
@@ -679,7 +679,6 @@ unsafe fn alps_nibble(n: u8) -> bool {
     }
     match (cmd, arg) {
         (_, Some(a)) => mouse_write(a),
-        (0xE9, _) => (0..3).all(|_| read_data().is_some()),
         (0xF2, _) => read_data().is_some(),
         _ => true,
     }
@@ -749,15 +748,22 @@ unsafe fn alps_rushmore_start() -> Option<bool> {
     if stick {
         alps_stick_setup(BASE);
     }
-    let fine = alps_enter()
-        && alps_read(0xC2D9).is_some()
-        && alps_read(0xC2CB).is_some()
-        && alps_write(0x00)
-        && alps_read(0xC2C6).is_some_and(|v| alps_write(v & 0xFD))
-        && alps_read(0xC2C9).is_some()
-        && alps_write(0x64)
-        && alps_set(0xC2C4, 0x02); // absolute mode
+    // (Each step is counted, so a log from a touchpad that refuses says where.)
+    let mut step = 0;
+    let mut did = |ok: bool| {
+        step += ok as u32;
+        ok
+    };
+    let fine = did(alps_enter())
+        && did(alps_read(0xC2D9).is_some())
+        && did(alps_read(0xC2CB).is_some() && alps_write(0x00))
+        && did(alps_read(0xC2C6).is_some_and(|v| alps_write(v & 0xFD)))
+        && did(alps_read(0xC2C9).is_some() && alps_write(0x64))
+        && did(alps_set(0xC2C4, 0x02)); // absolute mode
     mouse_write(0xEA);
+    if !fine {
+        kprintln!("touchpad: ALPS Rushmore stopped answering at step {} of 6", step + 1);
+    }
     fine.then_some(stick)
 }
 
