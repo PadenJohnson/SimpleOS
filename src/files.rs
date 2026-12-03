@@ -126,7 +126,8 @@ fn usb_places(usb: &Usb) -> Vec<(Place, String)> {
 
 /// Where copies can go: USB drives (phones are only read).
 fn copy_targets(usb: &Usb) -> Vec<(Place, String)> {
-    usb.sources().into_iter().filter(|s| !s.phone && !s.disc).map(|s| (Place::Usb { drive: s.drive, vol: s.vol }, s.label)).collect()
+    // (Not phones, discs or Windows' NTFS drives: Solon only reads those.)
+    usb.sources().into_iter().filter(|s| !s.phone && !s.disc && usb.volume_kind(s.drive, s.vol) != Some(crate::fs::FsKind::Ntfs)).map(|s| (Place::Usb { drive: s.drive, vol: s.vol }, s.label)).collect()
 }
 
 /// A document's app and the letter on its icon.

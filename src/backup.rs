@@ -1154,8 +1154,9 @@ impl BackupApp {
                     }
                 }
             }
-            // A disc can't take a backup, but one burned to it can be restored.
-            if disc && backups.is_empty() {
+            // A disc can't take a backup (nor a Windows NTFS drive: Solon only reads those),
+            // but one that's on it can be restored.
+            if (disc || kind == "NTFS") && backups.is_empty() {
                 continue;
             }
             out.push(DriveInfo { drive, vol, name, size, free, kind, backups });

@@ -42,7 +42,7 @@ summary of what it does.
 | `hid.rs` | Other USB input from HID report descriptors: tablets, touch screens, media keys, gamepads; Xbox 360-style controllers |
 | `msc.rs`, `phone.rs`, `usbprint.rs`, `usbaudio.rs` | USB drives, phones and cameras (MTP/PTP), printers, sound devices |
 | `scan.rs` | Scanning with driverless (eSCL) printer-scanners over the printer's USB connection, and a pretend scanner |
-| `ahci.rs`, `ide.rs`, `nvme.rs`, `vmd.rs`, `disk.rs`, `fs/` | SATA (AHCI and RAID mode, or IDE mode) and NVMe disks (also behind Intel VMD), partition tables, FAT and exFAT, and the CD/DVD file systems (ISO 9660 and Joliet; audio CD tracks as WAV files) |
+| `ahci.rs`, `ide.rs`, `nvme.rs`, `vmd.rs`, `disk.rs`, `fs/` | SATA (AHCI and RAID mode, or IDE mode) and NVMe disks (also behind Intel VMD), partition tables, FAT and exFAT, NTFS (read-only), and the CD/DVD file systems (ISO 9660 and Joliet; audio CD tracks as WAV files) |
 | `library.rs`, `install.rs`, `update.rs`, `backup.rs` | Solon storage, installing, updating from USB, backups |
 | `hda.rs` | Sound: HD Audio controllers, the computer's jacks and the monitors |
 

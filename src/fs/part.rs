@@ -28,7 +28,7 @@ pub fn partitions(dev: &mut dyn BlockDev, total: u64) -> Vec<(u64, u64)> {
         return Vec::new();
     }
     // Many USB sticks and cards have a file system right at block 0, no partition table.
-    if exfat::is_exfat(&b0) || fat::is_fat(&b0) {
+    if exfat::is_exfat(&b0) || fat::is_fat(&b0) || super::ntfs::is_ntfs(&b0) {
         return vec![(0, total)];
     }
     // A CD or DVD (ISO 9660 or UDF), or an .iso image written to a stick (its partition
@@ -42,6 +42,7 @@ pub fn partitions(dev: &mut dyn BlockDev, total: u64) -> Vec<(u64, u64)> {
 
     let mut parts = Vec::new();
     let mut is_gpt = false;
+    let mut extended = Vec::new();
     for i in 0..4 {
         let e = &b0[446 + i * 16..462 + i * 16];
         let ty = e[4];
@@ -50,9 +51,31 @@ pub fn partitions(dev: &mut dyn BlockDev, total: u64) -> Vec<(u64, u64)> {
         match ty {
             0 => {}
             0xEE => is_gpt = true,
-            0x05 | 0x0F | 0x85 => {} // extended partitions: not supported yet
+            0x05 | 0x0F | 0x85 if start > 0 && start < total => extended.push(start),
             _ if start > 0 && start < total => parts.push((start, len)),
             _ => {}
+        }
+    }
+    // An extended partition (older Windows disks' D:, E:...) holds a chain of small tables,
+    // each naming one logical drive (placed from that table) and the next table (placed
+    // from the extended partition's start).
+    for ext in extended {
+        let mut table = ext;
+        for _ in 0..32 {
+            let mut b = vec![0u8; bs];
+            if dev.read_blocks(table, &mut b).is_err() || b[510] != 0x55 || b[511] != 0xAA {
+                break;
+            }
+            let (drive, next) = (&b[446..462], &b[462..478]);
+            let (start, len) = (le32(drive, 8) as u64, le32(drive, 12) as u64);
+            if drive[4] != 0 && start > 0 && table + start < total {
+                parts.push((table + start, len));
+            }
+            let step = le32(next, 8) as u64;
+            if !matches!(next[4], 0x05 | 0x0F | 0x85) || step == 0 || ext + step >= total || ext + step == table {
+                break;
+            }
+            table = ext + step;
         }
     }
     if is_gpt {

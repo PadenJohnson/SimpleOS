@@ -1,11 +1,13 @@
 //! File systems on block devices: partition tables, FAT12/16/32 and exFAT (read-only),
-//! plus exFAT writing for Solon's own library partition; ISO 9660 and UDF for discs.
+//! plus exFAT writing for Solon's own library partition; NTFS (Windows drives, read-only);
+//! ISO 9660 and UDF for discs.
 
 pub mod exfat;
 pub mod fat;
 pub mod part;
 pub mod iso;
 pub mod udf;
+pub mod ntfs;
 pub mod audiocd;
 
 use alloc::collections::VecDeque;
@@ -71,6 +73,8 @@ pub enum FsKind {
     Udf,
     /// An audio CD's tracks.
     AudioCd,
+    /// Windows' own file system (read-only here).
+    Ntfs,
 }
 
 impl FsKind {
@@ -83,6 +87,7 @@ impl FsKind {
             FsKind::Iso9660 => "ISO 9660",
             FsKind::Udf => "UDF",
             FsKind::AudioCd => "Audio CD",
+            FsKind::Ntfs => "NTFS",
         }
     }
 }
@@ -203,6 +208,7 @@ pub enum FsImpl {
     Iso(iso::Iso),
     Udf(udf::Udf),
     Audio(audiocd::AudioCd),
+    Ntfs(ntfs::Ntfs),
 }
 
 /// A mounted volume. Read-only unless `enable_writes` succeeded (Solon's exFAT library only).
@@ -223,6 +229,7 @@ impl Volume {
             FsImpl::ExFat(e) => e.root_cluster(),
             FsImpl::Iso(i) => return i.root(),
             FsImpl::Udf(u) => return u.root(),
+            FsImpl::Ntfs(n) => return n.root(),
             FsImpl::Audio(_) => 0,
         };
         DirEntry::dir(String::new(), first_cluster)
@@ -234,7 +241,7 @@ impl Volume {
         match &mut self.fs {
             FsImpl::ExFat(e) => e.enable_writes(&mut self.io, dev)?,
             FsImpl::Fat(_) => {}
-            FsImpl::Iso(_) | FsImpl::Udf(_) | FsImpl::Audio(_) => return Err(FsError::ReadOnly),
+            FsImpl::Iso(_) | FsImpl::Udf(_) | FsImpl::Audio(_) | FsImpl::Ntfs(_) => return Err(FsError::ReadOnly),
         }
         self.writes_ready = true;
         Ok(())
@@ -324,6 +331,7 @@ impl Volume {
             FsImpl::ExFat(e) => e.list(&mut self.io, dev, dir)?,
             FsImpl::Iso(i) => i.list(&mut self.io, dev, dir)?,
             FsImpl::Udf(u) => u.list(&mut self.io, dev, dir)?,
+            FsImpl::Ntfs(n) => n.list(&mut self.io, dev, dir)?,
             // Tracks in their order on the disc.
             FsImpl::Audio(a) => return Ok(a.list()),
         };
@@ -341,6 +349,7 @@ impl Volume {
             FsImpl::ExFat(e) => e.read_file(&mut self.io, dev, file),
             FsImpl::Iso(i) => i.read_file(&mut self.io, dev, file),
             FsImpl::Udf(u) => u.read_file(&mut self.io, dev, file),
+            FsImpl::Ntfs(n) => n.read_file(&mut self.io, dev, file),
             FsImpl::Audio(a) => a.read_part(dev, file, 0, file.size as usize),
         }
     }
@@ -360,6 +369,10 @@ pub fn mount(dev: &mut dyn BlockDev, start: u64, size_hint: u64) -> Option<Volum
         let kind = fs.kind();
         let _ = size_hint;
         return Some(Volume { kind, label, size, writes_ready: false, io, fs: FsImpl::Fat(fs) });
+    }
+    if ntfs::is_ntfs(&boot) {
+        let (fs, io, label, size) = ntfs::Ntfs::mount(dev, start, &boot)?;
+        return Some(Volume { kind: FsKind::Ntfs, label, size, writes_ready: false, io, fs: FsImpl::Ntfs(fs) });
     }
     if iso::is_iso(dev, start) {
         let (fs, io, label, size) = iso::Iso::mount(dev, start)?;
@@ -487,6 +500,7 @@ impl Volume {
             FsImpl::Fat(f) => f.read_part(&mut self.io, dev, file, offset, len),
             FsImpl::Iso(i) => i.read_part(&mut self.io, dev, file, offset, len),
             FsImpl::Udf(u) => u.read_part(&mut self.io, dev, file, offset, len),
+            FsImpl::Ntfs(n) => n.read_part(&mut self.io, dev, file, offset, len),
             FsImpl::Audio(a) => a.read_part(dev, file, offset, len),
         }
     }
