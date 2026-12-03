@@ -457,6 +457,11 @@ click.
   and VIA chipsets, OHCI on AMD, NVIDIA and others, also as the companions that take a USB 2
   port's slow devices). USB drives, SD card readers (FAT12/16/32 and exFAT), hubs, printers,
   phones, keyboards and mice on any port; USB sound devices on USB 3 ports.
+- **Bluetooth headphones and speakers** (new, not yet tried on real ones): pair them in
+  Settings > Bluetooth like a keyboard or mouse (no number to type), and sound plays through
+  them: they appear in Settings > Sound and are chosen by themselves when they connect, as a
+  USB headset is. Known ones reconnect when switched on. Their own play and volume buttons
+  and their microphones don't work yet.
 - **Cooler, longer on battery** (new): on Intel processors, cores with nothing to do go
   into their deep sleep states (their power cut, not just paused), which is where most of
   an idle laptop's power went. Solon tries it carefully the first time and remembers

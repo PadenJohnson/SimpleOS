@@ -183,6 +183,39 @@ Bridge), Intel HD 4000 graphics plus an NVIDIA "NVC1" (Fermi, 10de:0dfc) in Opti
 sound, keyboard, touchpad and the screen worked), but found no internal disk and showed no
 battery.
 
+## Bluetooth sound (2026-12-03)
+
+Headphones and speakers (A2DP, Solon as the source), in three parts:
+
+- `sbc.rs`: an SBC encoder (the format every A2DP device must take), as the A2DP
+  specification's appendix describes it: 16 blocks of 8 bands a frame, the 80-tap analysis
+  window, scale factors, joint stereo per band where the half-sum and half-difference need
+  smaller numbers, bits shared out by loudness, CRC-8. Checked on the host: 30 seconds of
+  music encoded at 44.1 kHz (bitpool 53, 119-byte frames) and 48 kHz (bitpool 51, 115 bytes)
+  and decoded by FFmpeg comes back with gain 1.000, the codec's 73-sample delay, and 58 and
+  59 dB signal to noise (44 dB at bitpool 32); `bttest sbc` makes the files.
+- `bta2dp.rs`: AVDTP on PSM 25: DISCOVER, GET_CAPABILITIES, SET_CONFIGURATION (48 kHz if the
+  device has it, since that's Solon's own rate; else 44.1 kHz, made from 48 kHz by taking
+  each new sample between the two nearest old ones), OPEN, a second channel for the sound,
+  START and SUSPEND; and the same messages answered when the device leads (one end point, an
+  audio source). A device that reconnects, opens the channel and then waits is asked after a
+  second. Sound goes as RTP: 12 bytes of header, the count of SBC frames, the frames (as
+  many as fit the channel's MTU and the adapter's packet length).
+- `bt.rs` opens PSM 25 after pairing a device whose class says audio, accepts it from a known
+  one, reads the adapter's buffer size, and counts its room (Number Of Completed Packets):
+  with no room a packet of sound is dropped rather than queued, so sound never runs late.
+  `usb.rs` lists a set-up device with the USB sound devices (so Settings > Sound and the
+  automatic choice treat it the same), takes sound from the queue those play from at the
+  pace of the processor's clock, and reports what has been heard by now (150 ms behind what
+  was handed over).
+
+`tools/bttest` plays a speaker: pairing ("just works"), Solon leading (48 kHz, bitpool 51),
+the speaker leading after reconnecting (44.1 kHz, its bitpool 40), packets and their headers,
+an adapter with no room, a speaker that waits, a device with no sink. **Not tried on a real
+adapter or speaker**: QEMU has no Bluetooth, and the E6530's adapter has only been seen to
+be found so far. Not done: AVRCP (the headphones' buttons and volume), microphones (HFP),
+better codecs (AAC, aptX), connecting to a known speaker from Solon's side.
+
 ## Idle cores sleep deeply (2026-12-03)
 
 The E6530's log showed 13.6 W for the processor with Solon just started: its cores halted
