@@ -115,6 +115,7 @@ mod printers;
 mod printlang;
 mod printui;
 mod ps2;
+mod touch;
 mod sdhci;
 mod pstouch;
 mod rtc;
@@ -729,6 +730,10 @@ extern "C" fn kernel_main() -> ! {
     if cmdline.split_whitespace().any(|w| w == "selftest=originals") {
         desktop.self_test_originals();
     }
+    // Boot option "testtouch": pretend touches (tap, tap, swipe) on the desktop.
+    if cmdline.split_whitespace().any(|w| w == "testtouch") {
+        desktop.test_touch();
+    }
     // Boot option "testcamera": a pretend USB camera for the Camera app.
     if cmdline.split_whitespace().any(|w| w == "testcamera") {
         uvc::add_test_camera();
@@ -766,6 +771,7 @@ extern "C" fn kernel_main() -> ! {
         let now = TICKS.load(Relaxed);
         let mut redraw = false;
         let mut moved = false;
+        ps2::touch_tick();
         while let Some(ev) = ps2::pop() {
             match ev {
                 Event::Mouse { x, y, buttons: b, wheel } => {
@@ -781,7 +787,7 @@ extern "C" fn kernel_main() -> ! {
                 }
                 Event::Key(sc) => redraw |= desktop.on_key(sc),
                 Event::Media(m) => redraw |= desktop.on_media(m),
-                Event::Pad { .. } => {} // (turned into Mouse events by pop)
+                Event::Pad { .. } | Event::Touch { .. } => {} // (turned into other events by pop)
             }
         }
 

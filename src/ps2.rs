@@ -24,6 +24,9 @@ pub enum Event {
     /// A laptop touchpad's packet in its own mode (`pstouch.rs`), and when it came (ms):
     /// turned into `Mouse` events by `pop`, outside the interrupt handler.
     Pad { bytes: [u8; 6], len: u8, ms: u32 },
+    /// A touch screen's fingers (hid::Out::Touch) and when (ms): turned into pointer, wheel
+    /// and key events by `pop` (touch.rs).
+    Touch { n: u8, pts: [(u16, u16); 2], ms: u32 },
 }
 
 const QLEN: usize = 256;
@@ -96,9 +99,61 @@ pub fn pop() -> Option<Event> {
                     }
                 }
             }
+            Event::Touch { n, pts, ms } => {
+                let p = [touch_place(pts[0]), touch_place(pts[1])];
+                let acts = TOUCH.lock().feed(n as usize, p, ms, &crate::touch::kind_at);
+                touch_do(acts);
+            }
             e => return Some(e),
         }
     }
+}
+
+/// The touch screen's gestures in progress.
+static TOUCH: Mutex<crate::touch::Touch> = Mutex::new(crate::touch::Touch::INIT);
+
+/// A touch screen's point (0..=65535 each way) on the desktop: on the first screen (the
+/// laptop's own, where its touch screen is), else across the whole desktop.
+fn touch_place(p: (u16, u16)) -> (i32, i32) {
+    let (rx, ry, rw, rh) = (AREAS[0].load(Relaxed), AREAS[1].load(Relaxed), AREAS[2].load(Relaxed), AREAS[3].load(Relaxed));
+    let (x, y, w, h) = if rw > 0 && rh > 0 { (rx, ry, rw, rh) } else { (0, 0, BOUND_W.load(Relaxed), BOUND_H.load(Relaxed)) };
+    (x + (p.0 as i64 * (w - 1).max(0) as i64 / 65535) as i32, y + (p.1 as i64 * (h - 1).max(0) as i64 / 65535) as i32)
+}
+
+/// What touches do: the pointer placed and pressed, the wheel, keys.
+fn touch_do(acts: Vec<crate::touch::Act>) {
+    use crate::touch::Act;
+    for a in acts {
+        match a {
+            Act::Point { x, y, buttons } => without_interrupts(|| {
+                let (x, y) = keep(x, y);
+                MOUSE_X.store(x, Relaxed);
+                MOUSE_Y.store(y, Relaxed);
+                push(Event::Mouse { x, y, buttons, wheel: 0 });
+            }),
+            Act::Wheel { x, y, notches } => without_interrupts(|| {
+                let (x, y) = keep(x, y);
+                push(Event::Mouse { x, y, buttons: 0, wheel: notches });
+            }),
+            Act::Key(sc) => without_interrupts(|| {
+                push(Event::Key(sc));
+                push(Event::Key(sc | 0x80));
+            }),
+        }
+    }
+}
+
+/// A touch screen's report (from USB or I2C).
+pub fn inject_touch(n: u8, pts: [(u16, u16); 2]) {
+    let ms = (crate::interrupts::TICKS.load(Relaxed) * 1000 / crate::interrupts::HZ) as u32;
+    inject(Event::Touch { n, pts, ms });
+}
+
+/// Called every loop: a finger held still becomes a right click.
+pub fn touch_tick() {
+    let ms = (crate::interrupts::TICKS.load(Relaxed) * 1000 / crate::interrupts::HZ) as u32;
+    let acts = TOUCH.lock().tick(ms);
+    touch_do(acts);
 }
 
 /// Must be called with interrupts disabled (used right before `hlt`).
@@ -725,4 +780,13 @@ pub fn test_touchpad() {
         }
     });
     kprintln!("testtouchpad: {} pretend ALPS packets queued (move right, two fingers scroll down, the stick)", n);
+}
+
+/// A pretend touch at desktop pixels (boot option "testtouch"): queued like a touch screen's
+/// report, `ms` its time.
+pub fn queue_touch(n: u8, pts: [(i32, i32); 2], ms: u32) {
+    let (w, h) = (AREAS[2].load(Relaxed), AREAS[3].load(Relaxed));
+    let (ax, ay, aw, ah) = if w > 0 && h > 0 { (AREAS[0].load(Relaxed), AREAS[1].load(Relaxed), w, h) } else { (0, 0, BOUND_W.load(Relaxed), BOUND_H.load(Relaxed)) };
+    let norm = |p: (i32, i32)| -> (u16, u16) { (((p.0 - ax).clamp(0, aw - 1) as i64 * 65535 / (aw - 1).max(1) as i64) as u16, ((p.1 - ay).clamp(0, ah - 1) as i64 * 65535 / (ah - 1).max(1) as i64) as u16) };
+    inject(Event::Touch { n, pts: [norm(pts[0]), norm(pts[1])], ms });
 }

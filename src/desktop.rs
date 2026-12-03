@@ -541,6 +541,8 @@ pub struct Desktop {
     menu_find: String,
     /// Alt is held (Alt+Print Screen takes the window in front).
     alt_held: bool,
+    /// Boot option "testtouch": when to make its swipe.
+    touch_test_at: Option<u64>,
     /// A screenshot asked for (the part of the desktop to take), taken at the end of the next
     /// drawing; then the picture, saved on the next tick.
     shot_req: Option<Rect>,
@@ -795,6 +797,7 @@ impl Desktop {
             apps_menu: None,
             menu_find: String::new(),
             alt_held: false,
+            touch_test_at: None,
             shot_req: None,
             shot_img: None,
             desk_menu: None,
@@ -1942,6 +1945,10 @@ impl Desktop {
             self.save_screenshot(img);
             redraw = true;
         }
+        if self.touch_test_at.is_some_and(|t| now >= t) {
+            self.touch_test_at = None;
+            self.test_touch_swipe();
+        }
         if self.asleep {
             // Asleep: only USB (a keyboard may wake it) and the power events.
             if self.usb.poll() {
@@ -2566,6 +2573,38 @@ impl Desktop {
 
     /// Test hook (boot option "selftest=originals"): replace a library photo, then rename,
     /// move, recycle and restore it, checking its original stays linked; then revert.
+    /// Boot option "testtouch" (QEMU has no touch screen): pretend touches tap the
+    /// Applications button, tap Settings, then swipe up in the middle of the screen (Settings
+    /// scrolls down).
+    pub fn test_touch(&mut self) {
+        let t0 = (Self::now() * 1000 / HZ) as u32 + 2000;
+        let b = self.apps_button();
+        let a = (b.x + b.w / 2, b.y + b.h / 2);
+        let i = self.top_entries().iter().position(|e| *e == MenuEntry::App(App::Settings)).unwrap_or(0);
+        let r = self.menu_item(i);
+        let s = (r.x + r.w / 2, r.y + 30);
+        let z = (0, 0);
+        crate::ps2::queue_touch(1, [a, z], t0);
+        crate::ps2::queue_touch(0, [z, z], t0 + 80);
+        crate::ps2::queue_touch(1, [s, z], t0 + 600);
+        crate::ps2::queue_touch(0, [z, z], t0 + 680);
+        self.touch_test_at = Some(Self::now() + 4 * HZ);
+        kprintln!("testtouch: taps on the Applications button ({},{}) and Settings ({},{})", a.0, a.1, s.0, s.1);
+    }
+
+    /// The test's swipe, once Settings has been drawn (so the desktop has said it scrolls).
+    fn test_touch_swipe(&mut self) {
+        let t0 = (Self::now() * 1000 / HZ) as u32;
+        let m = self.main_screen();
+        let (cx, cy) = (m.x + m.w / 2, m.y + m.h / 2 + 120);
+        let z = (0, 0);
+        for k in 0..12 {
+            crate::ps2::queue_touch(1, [(cx, cy - k * 25), z], t0 + k as u32 * 20);
+        }
+        crate::ps2::queue_touch(0, [z, z], t0 + 300);
+        kprintln!("testtouch: a swipe up at {},{}", cx, cy);
+    }
+
     /// The USB side (drives, SD cards), for the boot options' self tests.
     pub fn usb_mut(&mut self) -> &mut Usb {
         &mut self.usb
@@ -4572,6 +4611,7 @@ impl Desktop {
         if self.show_log {
             self.on_main(c, |sub| self.draw_log(sub));
         }
+        self.publish_touch_areas();
         // A screenshot: what's just been drawn (the pointer isn't part of it).
         if let Some(r) = self.shot_req.take() {
             let (x0, y0) = (r.x.clamp(0, c.w as i32), r.y.clamp(0, c.h as i32));
@@ -4585,6 +4625,38 @@ impl Desktop {
                 self.shot_img = Some(crate::image::Image { w, h, px, opaque: true });
             }
         }
+    }
+
+    /// For touch screens (touch.rs): where a finger moving scrolls, swipes, or drags; the
+    /// topmost first (menus, then windows top down: title bars drag).
+    fn publish_touch_areas(&self) {
+        use crate::touch::Kind;
+        let mut a = Vec::new();
+        if self.apps_menu.is_some() {
+            let b = self.menu_box();
+            a.push((b.x, b.y, b.w, b.h, Kind::Drag));
+        }
+        for &i in self.order_top_down().iter() {
+            let win = &self.windows[i];
+            if win.minimized {
+                continue;
+            }
+            let body = win.body();
+            let kind = match win.app {
+                App::Photos => self.photos.touch_kind(),
+                App::Settings | App::Files | App::Import | App::Music | App::Videos | App::Books | App::Encyclopedia | App::Guide | App::Contacts | App::Disks | App::Printers | App::Backup | App::Pdf => Kind::Scroll,
+                _ => Kind::Drag,
+            };
+            a.push((body.x, body.y, body.w, body.h, kind));
+            let r = win.rect();
+            a.push((r.x, r.y, r.w, r.h, Kind::Drag));
+        }
+        crate::touch::set_areas(a);
+    }
+
+    /// Window indexes, the one in front first.
+    fn order_top_down(&self) -> Vec<usize> {
+        (0..self.windows.len()).rev().collect()
     }
 
     /// Save a screenshot taken while drawing, as a PNG in Photos > Screenshots.

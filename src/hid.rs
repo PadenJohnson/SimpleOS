@@ -23,6 +23,9 @@ pub enum Out {
     Move { dx: i32, dy: i32, buttons: u8, wheel: i8 },
     /// An absolute position, 0..=65535 across the whole desktop each way.
     Point { x: u32, y: u32, buttons: u8 },
+    /// A touch screen's fingers: how many touch it, and where the first two are (0..=65535
+    /// across the screen each way). touch.rs turns them into taps, scrolling and drags.
+    Touch { n: u8, pts: [(u16, u16); 2] },
     Media(Media),
 }
 
@@ -58,6 +61,7 @@ const U_WHEEL: u16 = 0x38;
 const U_HAT: u16 = 0x39;
 /// A precision touchpad's application collection (digitizer page, Touch Pad).
 const TOUCHPAD: u32 = (DIGITIZER as u32) << 16 | 0x05;
+const TOUCH_SCREEN: u32 = (DIGITIZER as u32) << 16 | 0x04;
 const U_CONFIDENCE: u16 = 0x47;
 const U_CONTACT_ID: u16 = 0x51;
 const U_INPUT_MODE: u16 = 0x52;
@@ -404,6 +408,8 @@ pub fn describe(d: &Descriptor) -> &'static str {
         "gamepad"
     } else if d.apps.iter().any(|&a| a == TOUCHPAD) {
         "touchpad"
+    } else if d.apps.iter().any(|&a| a == TOUCH_SCREEN) {
+        "touch screen"
     } else if d.apps.iter().any(|&a| page(a) == DIGITIZER) {
         "touch screen or drawing tablet"
     } else if has(U_KEYBOARD) {
@@ -480,6 +486,13 @@ impl Device {
         }
         let app_of = |f: &Field| f.app;
         let is_pad = |f: &Field| app_of(f) == (DESKTOP as u32) << 16 | U_GAMEPAD as u32 || app_of(f) == (DESKTOP as u32) << 16 | U_JOYSTICK as u32;
+
+        // A touch screen's fingers.
+        if items.iter().any(|(_, _, f)| f.app == TOUCH_SCREEN) {
+            let touch: Vec<(u32, i32, &Field)> = items.iter().filter(|(_, _, f)| f.app == TOUCH_SCREEN).map(|&(u, v, f)| (u, v, f)).collect();
+            self.touchscreen(&touch, &mut out);
+            items.retain(|(_, _, f)| f.app != TOUCH_SCREEN);
+        }
 
         // A precision touchpad's fingers: gestures.
         if items.iter().any(|(_, _, f)| f.app == TOUCHPAD) {
@@ -713,6 +726,71 @@ impl Device {
         };
         t.last_scan = scan.map(|s| s.0);
         self.touch.feed(fingers, button, dt, xr, out);
+    }
+
+    /// A touch screen's report: every finger touching (tip, and confidence where given), in
+    /// contact ID order, scaled to 0..=65535 across the screen.
+    fn touchscreen(&mut self, items: &[(u32, i32, &Field)], out: &mut Vec<Out>) {
+        #[derive(Default, Clone, Copy)]
+        struct C {
+            tip: Option<bool>,
+            sure: Option<bool>,
+            id: Option<i32>,
+            x: Option<u16>,
+            y: Option<u16>,
+        }
+        let scale = |v: i32, f: &Field| -> u16 {
+            let span = (f.max - f.min).max(1) as i64;
+            ((v.clamp(f.min, f.max) as i64 - f.min as i64) * 65535 / span) as u16
+        };
+        let mut fingers: Vec<(i32, u16, u16)> = Vec::new();
+        let mut cur = C::default();
+        let mut count = None;
+        let push = |c: &C, fingers: &mut Vec<(i32, u16, u16)>| {
+            if c.tip == Some(true) && c.sure != Some(false) {
+                if let (Some(x), Some(y)) = (c.x, c.y) {
+                    fingers.push((c.id.unwrap_or(fingers.len() as i32), x, y));
+                }
+            }
+        };
+        for &(u, v, f) in items {
+            let slot = match (page(u), id(u)) {
+                (DIGITIZER, U_TIP) => 0,
+                (DIGITIZER, U_CONFIDENCE) => 1,
+                (DIGITIZER, U_CONTACT_ID) => 2,
+                (DESKTOP, U_X) => 3,
+                (DESKTOP, U_Y) => 4,
+                (DIGITIZER, U_CONTACT_COUNT) => {
+                    count = Some(v);
+                    continue;
+                }
+                _ => continue,
+            };
+            let taken = [cur.tip.is_some(), cur.sure.is_some(), cur.id.is_some(), cur.x.is_some(), cur.y.is_some()][slot];
+            if taken {
+                push(&cur, &mut fingers);
+                cur = C::default();
+            }
+            match slot {
+                0 => cur.tip = Some(v != 0),
+                1 => cur.sure = Some(v != 0),
+                2 => cur.id = Some(v),
+                3 => cur.x = Some(scale(v, f)),
+                _ => cur.y = Some(scale(v, f)),
+            }
+        }
+        push(&cur, &mut fingers);
+        // A report that only continues the one before (its contact count 0): skip it.
+        if count == Some(0) && !fingers.is_empty() {
+            return;
+        }
+        fingers.sort_by_key(|f| f.0);
+        let mut pts = [(0u16, 0u16); 2];
+        for (k, f) in fingers.iter().take(2).enumerate() {
+            pts[k] = (f.1, f.2);
+        }
+        let n = fingers.len().min(10) as u8;
+        out.push(Out::Touch { n, pts });
     }
 
     /// Key presses and releases for a gamepad's new set of held keys.

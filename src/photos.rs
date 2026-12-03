@@ -130,6 +130,18 @@ pub fn heart(c: &mut Canvas, cx: i32, cy: i32, size: i32, color: u32) {
     c.triangle([(cx - 2 * r + 1, cy - r / 4), (cx + 2 * r - 1, cy - r / 4), (cx, cy + size / 2)], color);
 }
 
+impl Photos {
+    /// How a finger moving on Photos acts (touch screens): the grid scrolls, a photo being
+    /// viewed swipes to the next one, the editor takes drags.
+    pub fn touch_kind(&self) -> crate::touch::Kind {
+        match self.mode {
+            _ if self.editor.is_some() => crate::touch::Kind::Drag,
+            Mode::Grid => crate::touch::Kind::Scroll,
+            Mode::View(_) => crate::touch::Kind::Pages,
+        }
+    }
+}
+
 pub struct Photos {
     photos: Vec<Photo>,
     mode: Mode,

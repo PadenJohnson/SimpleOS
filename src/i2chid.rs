@@ -137,6 +137,7 @@ pub fn poll() {
                     match o {
                         Out::Move { dx, dy, buttons, wheel } => crate::ps2::inject_mouse(dx, dy, buttons, wheel),
                         Out::Point { x, y, buttons } => crate::ps2::inject_point(x, y, buttons),
+                        Out::Touch { n, pts } => crate::ps2::inject_touch(n, pts),
                         Out::Key(sc) => crate::ps2::inject(crate::ps2::Event::Key(sc)),
                         Out::Media(m) => crate::ps2::inject(crate::ps2::Event::Media(m)),
                     }
