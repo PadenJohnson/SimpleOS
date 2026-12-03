@@ -173,6 +173,8 @@ impl Index {
                 let (title, detail) = match &f.song {
                     Some((t, a)) if !a.is_empty() => (t.clone(), format!("Song  \u{b7}  {}", a)),
                     Some((t, _)) => (t.clone(), format!("Song  \u{b7}  {}", place)),
+                    // A book's file is often named like-this: show it as a title.
+                    None if f.app == App::Books => (crate::books::title_from_name(&f.entry.name), format!("Book  \u{b7}  {}", place)),
                     None => (String::from(stem), format!("{}  \u{b7}  {}", kind_word(f.app), place)),
                 };
                 Some(Hit { app: f.app, title, detail, target: Target::File { dir: f.dir.clone(), entry: f.entry.clone() }, rank: r })

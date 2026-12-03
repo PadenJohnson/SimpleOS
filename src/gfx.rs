@@ -96,25 +96,68 @@ pub enum Filter {
 fn filter_lut(f: Filter) -> [u8; 256] {
     let mut t = [0u8; 256];
     for (y, v) in t.iter_mut().enumerate() {
-        *v = match f {
-            Filter::Normal => y as u8,
-            Filter::Stronger => {
-                // A gamma of 1.6 below 248 (grey text towards black, light greys kept apart
-                // from white so buttons still show), white above.
-                if y >= 248 {
-                    255
-                } else {
-                    (libm::powf(y as f32 / 248.0, 1.6) * 255.0) as u8
-                }
-            }
-            Filter::Dark => {
-                // Swapped, with white becoming a dark grey (easier on the eyes than black)
-                // and black text a soft white.
-                (24.0 + (255 - y) as f32 * (236.0 - 24.0) / 255.0) as u8
-            }
-        };
+        *v = filter_light(f, y);
     }
     t
+}
+
+/// What a lightness (0 to 255) becomes under a filter.
+fn filter_light(f: Filter, y: usize) -> u8 {
+    match f {
+        Filter::Normal => y as u8,
+        Filter::Stronger => {
+            // A gamma of 1.6 below 248 (grey text towards black, light greys kept apart
+            // from white so buttons still show), white above.
+            if y >= 248 {
+                255
+            } else {
+                (libm::powf(y as f32 / 248.0, 1.6) * 255.0) as u8
+            }
+        }
+        Filter::Dark => {
+            // Swapped, with white becoming a dark grey (easier on the eyes than black)
+            // and black text a soft white.
+            (24.0 + (255 - y) as f32 * (236.0 - 24.0) / 255.0) as u8
+        }
+    }
+}
+
+/// One colour under a filter (`new`: what its lightness `l` becomes).
+#[inline]
+fn filter_rgb(f: Filter, p: u32, new: u8) -> u32 {
+    let (r, g, b) = ((p >> 16) & 255, (p >> 8) & 255, p & 255);
+    let l = (r * 77 + g * 150 + b * 29) >> 8;
+    let (r, g, b) = if f == Filter::Dark {
+        // Shift all three by the change in lightness (the colour's tint stays).
+        let d = new as i32 - l as i32;
+        ((r as i32 + d).clamp(0, 255), (g as i32 + d).clamp(0, 255), (b as i32 + d).clamp(0, 255))
+    } else if l > 0 {
+        // Scale (the colour's hue and saturation stay).
+        let k = new as i32;
+        ((r as i32 * k / l as i32).min(255), (g as i32 * k / l as i32).min(255), (b as i32 * k / l as i32).min(255))
+    } else {
+        (r as i32, g as i32, b as i32)
+    };
+    (r as u32) << 16 | (g as u32) << 8 | b as u32
+}
+
+/// The filter the screen is shown through (Settings: Normal, Stronger, Dark), for the few
+/// pixels that have to be drawn already filtered (`Canvas::edge`).
+static SHOWN: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+pub fn set_filter(f: Filter) {
+    SHOWN.store(f as u8, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// A colour as the screen's filter will show it.
+fn shown(c: u32) -> u32 {
+    let f = match SHOWN.load(core::sync::atomic::Ordering::Relaxed) {
+        1 => Filter::Stronger,
+        2 => Filter::Dark,
+        _ => return c,
+    };
+    let l = (((c >> 16) & 255) * 77 + ((c >> 8) & 255) * 150 + (c & 255) * 29) >> 8;
+    filter_rgb(f, c, filter_light(f, l as usize))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,18 +211,7 @@ impl Canvas {
                 }
                 let (r, g, b) = ((*p >> 16) & 255, (*p >> 8) & 255, *p & 255);
                 let l = (r * 77 + g * 150 + b * 29) >> 8;
-                let d = lut[l as usize] as i32 - l as i32;
-                let (r, g, b) = if f == Filter::Dark {
-                    // Shift all three by the change in lightness (the colour's tint stays).
-                    ((r as i32 + d).clamp(0, 255), (g as i32 + d).clamp(0, 255), (b as i32 + d).clamp(0, 255))
-                } else if l > 0 {
-                    // Scale (the colour's hue and saturation stay).
-                    let k = lut[l as usize] as i32;
-                    ((r as i32 * k / l as i32).min(255), (g as i32 * k / l as i32).min(255), (b as i32 * k / l as i32).min(255))
-                } else {
-                    (r as i32, g as i32, b as i32)
-                };
-                *p = (*p & 0xFF00_0000) | (r as u32) << 16 | (g as u32) << 8 | b as u32;
+                *p = (*p & 0xFF00_0000) | filter_rgb(f, *p, lut[l as usize]);
             }
         }
     }
@@ -229,6 +261,24 @@ impl Canvas {
     }
 
     #[inline]
+    /// A pixel on the smooth edge of a solid shape. Over a picture it's part picture, which
+    /// the filter must leave alone, and part shape, which the filter will change: so the
+    /// shape's colour goes in as the filter will show it and the pixel stays the picture's.
+    /// (Filtered as a whole, the half-white edge of a white panel turned dark came out as a
+    /// rim of grey dots.)
+    fn edge(&mut self, x: i32, y: i32, c: u32, alpha: u32) {
+        if let Some(i) = self.idx(x, y) {
+            let d = self.px[i];
+            self.px[i] = if alpha >= 255 {
+                c
+            } else if d & KEEP != 0 {
+                mix(d, shown(c), alpha) | KEEP
+            } else {
+                lay(d, c, alpha)
+            };
+        }
+    }
+
     pub fn blend(&mut self, x: i32, y: i32, c: u32, alpha: u32) {
         if let Some(i) = self.idx(x, y) {
             self.px[i] = if alpha >= 255 { c } else { lay(self.px[i], c, alpha) };
@@ -290,10 +340,14 @@ impl Canvas {
                 let cov = (r * 16 - isqrt(dx * dx + dy * dy) + 8).clamp(0, 16) as u32;
                 if cov > 0 {
                     let a = alpha * cov / 16;
-                    self.blend(x + i, y + j, c, a);
-                    self.blend(x + w - 1 - i, y + j, c, a);
-                    self.blend(x + i, y + h - 1 - j, c, a);
-                    self.blend(x + w - 1 - i, y + h - 1 - j, c, a);
+                    // (A shape that's mostly itself is filtered with the rest of the screen;
+                    // its faint corner pixels over a picture aren't, so they're drawn as
+                    // they'll show.)
+                    let put = if alpha >= 128 { Canvas::edge } else { Canvas::blend };
+                    put(self, x + i, y + j, c, a);
+                    put(self, x + w - 1 - i, y + j, c, a);
+                    put(self, x + i, y + h - 1 - j, c, a);
+                    put(self, x + w - 1 - i, y + h - 1 - j, c, a);
                 }
             }
         }

@@ -4774,8 +4774,9 @@ impl Desktop {
                 }
             }
         }
-        // The name of what the pointer is on, in a small label above it.
-        if let Some((item, r)) = hover.and_then(|h| items.iter().find(|(i, _)| *i == h)) {
+        // The name of what the pointer is on, in a small label above it (not while the
+        // Applications menu is open there: it would only peep out from under it).
+        if let Some((item, r)) = hover.filter(|_| self.apps_menu.is_none()).and_then(|h| items.iter().find(|(i, _)| *i == h)) {
             if let Some(label) = self.dock_label(*item) {
                 let tw = text_width(&label, Size::Small, true) + 24;
                 let x = (r.x + r.w / 2 - tw / 2).clamp(s.x + 4, s.x + s.w - tw - 4);
@@ -4897,6 +4898,8 @@ impl Desktop {
 
     pub fn draw(&mut self, c: &mut Canvas) {
         let (w, h) = (self.w, self.h);
+        // (Shapes' edges over pictures are drawn as the colour setting will show them.)
+        crate::gfx::set_filter(self.settings.filter());
 
         if self.screen_off {
             c.fill_rect(0, 0, w, h, 0);

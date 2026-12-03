@@ -222,6 +222,12 @@ pub fn now_us() -> u64 {
     tsc() / tsc_per_us()
 }
 
+/// The processor's own count, which runs from the moment the PC is switched on (divide by
+/// `tsc_per_us` once that's known). Works from Solon's first instruction.
+pub fn raw_clock() -> u64 {
+    tsc()
+}
+
 fn cpuid(leaf: u32) -> (u32, u32, u32, u32) {
     let r = __cpuid(leaf);
     (r.eax, r.ebx, r.ecx, r.edx)

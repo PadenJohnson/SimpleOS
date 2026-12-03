@@ -740,7 +740,7 @@ impl BooksApp {
 
 /// A title from a file name, until the book's own is read: "the-wind-in-the-willows.epub"
 /// becomes "The Wind in the Willows" (small words stay small, except first).
-fn title_from_name(name: &str) -> String {
+pub fn title_from_name(name: &str) -> String {
     let stem = name.strip_suffix(".epub").or_else(|| name.strip_suffix(".EPUB")).unwrap_or(name).replace(['-', '_'], " ");
     // Already capitalised by someone: leave it.
     if stem.chars().any(|c| c.is_uppercase()) {

@@ -315,7 +315,8 @@ impl MovieApp {
                                 let p = format!("{}{}/", path, e.name);
                                 stack.push((e, p, depth + 1));
                             }
-                        } else if let Some(kind) = movie::media_kind(&e.name) {
+                        } else if let Some(kind) = movie::media_kind(&e.name).filter(|k| !(*k == Kind::Photo && crate::music::is_cover_name(&e.name))) {
+                            // (An album's cover picture isn't one of your photos.)
                             let p = format!("{}{}", path, e.name);
                             let size = e.size;
                             self.bin.push(Media::new(kind, e.name.clone(), p, Source::Library { dir: dir.clone(), entry: e }, size));

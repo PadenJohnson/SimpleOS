@@ -298,7 +298,11 @@ extern "C" fn kmain() -> ! {
     )
 }
 
+/// The processor's count when Solon was entered, to tell how long starting took.
+static ENTERED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
 extern "C" fn kernel_main() -> ! {
+    ENTERED.store(cpu::raw_clock(), Relaxed);
     cpu::enable_simd();
     #[cfg(target_arch = "aarch64")]
     mmio::setup_core();
@@ -701,6 +705,11 @@ extern "C" fn kernel_main() -> ! {
     }
     kprintln!("solon: display {}x{}, desktop {}x{} (scale {}%)", view.res.0, view.res.1, lay.w, lay.h, scale * 50);
     kprintln!("solon: desktop ready");
+    // How long that took: from Solon's first instruction, and from the power button (the
+    // firmware's own start-up and the boot menu come before Solon).
+    let (entered, now) = (ENTERED.load(Relaxed), cpu::raw_clock());
+    let ms = |count: u64| count / cpu::tsc_per_us() / 1000;
+    kprintln!("solon: started in {} ms ({} ms after the computer was switched on)", ms(now.saturating_sub(entered)), ms(now));
     kprintln!("cpu: {}", cpu::describe_sample(&cpu::sample()));
     let crash_test = EXECUTABLE_CMDLINE_REQUEST
         .get_response()

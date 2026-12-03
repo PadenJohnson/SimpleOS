@@ -700,6 +700,11 @@ impl WikiApp {
         }
         if self.search_focus {
             if sc & 0x80 != 0 && sc != 0xE0 {
+                // (The box must hear Shift being let go, or everything after a capital
+                // letter comes out in capitals.)
+                if matches!(sc, 0xAA | 0xB6) {
+                    let _ = self.search.on_key(sc);
+                }
                 return Some(WikiAction::None);
             }
             match sc {

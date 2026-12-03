@@ -59,6 +59,12 @@ pub fn tsc_per_us() -> u64 {
     (freq() / 1_000_000).max(1)
 }
 
+/// The processor's own count, which runs from the moment it's switched on (divide by
+/// `tsc_per_us`). Works from Solon's first instruction.
+pub fn raw_clock() -> u64 {
+    timestamp()
+}
+
 /// Microseconds since start.
 pub fn now_us() -> u64 {
     (timestamp() as u128 * 1_000_000 / freq() as u128) as u64
