@@ -43,34 +43,70 @@ extends the desktop), with the choices in Settings for anyone who wants them.
     <td width="50%"><img src="docs/screenshots/videos.jpg" alt="The Videos app playing Steamboat Willie (1928), at the Podunk Landing scene"><br><b>Videos</b>: Steamboat Willie (1928), played by Solon's own VP9 decoder</td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/writer.jpg" alt="Writer with a short letter to the family"><br><b>Writer</b>: letters and Word documents, with spelling</td>
+    <td><img src="docs/screenshots/writer.jpg" alt="Writer showing a Word newsletter with headings, bold and italic text, a bulleted list, a numbered list and a table"><br><b>Writer</b>: a newsletter made in Word, opened as it was written: headings, lists, tables, pictures</td>
+    <td><img src="docs/screenshots/spreadsheets.jpg" alt="Spreadsheets showing a household budget from Excel, with totals, averages and an INDEX and MATCH formula in the formula bar"><br><b>Spreadsheets</b>: a budget made in Excel, its formulas worked out again by Solon</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/search.jpg" alt="The Applications menu with the word garden typed: it finds a Word document, a note, a book and offers to look the word up in the Encyclopedia"><br><b>Find anything</b>: type a word and get apps, documents, songs, people, notes and books</td>
+    <td><img src="docs/screenshots/videoeditor.jpg" alt="The Video Editor with three photos, a title and a song on its timeline, and the first photo in the preview"><br><b>Video Editor</b>: photos, clips, titles and music on a timeline, exported as an MP4</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/music.jpg" alt="Music playing Rhapsody in Blue from the Solon Demo Songs, with the album's cover in the player bar"><br><b>Music</b>: songs, albums, playlists and covers, with seven public-domain classics to start</td>
+    <td><img src="docs/screenshots/soundedit.jpg" alt="The Sound Editor showing the waveform of Rachmaninoff's 1923 Minute Waltz with a part chosen"><br><b>Sound Editor</b>: trim, fade and even out a song, saved as a copy</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/books.jpg" alt="The Books shelf with ten classics, from A Christmas Carol to Treasure Island"><br><b>Books</b>: a shelf of e-books that remembers your place, with ten classics to start</td>
+    <td><img src="docs/screenshots/encyclopedia.jpg" alt="The Encyclopedia showing an article about the Moon, with a photo of it and links to other articles"><br><b>Encyclopedia</b>: Wikipedia and children's encyclopedias, with pictures, no internet needed</td>
+  </tr>
+  <tr>
     <td><img src="docs/screenshots/calendar.jpg" alt="The Calendar showing November 2026, with Veterans Day and Thanksgiving marked"><br><b>Calendar</b>: holidays, birthdays and events, also shown under the desktop clock</td>
+    <td><img src="docs/screenshots/dark.jpg" alt="Music in Dark colours, playing Rhapsody in Blue: light text on dark, with the album cover in its own colours"><br><b>Dark colours</b>: one switch for the whole system; photos and covers keep their own colours</td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/settings.jpg" alt="Settings, choosing a desktop background from five nature photos and five colours"><br><b>Settings</b>: plain choices, like the desktop picture</td>
     <td><img src="docs/screenshots/games.jpg" alt="Neon Grill, an original pinball table with burger, donut and pie bumpers, a milkshake ramp and a dot-matrix score display"><br><b>Games</b>: Neon Grill, an original pinball table, plus Solitaire, FreeCell, Mines, Sudoku and a shooter</td>
   </tr>
-  <tr>
-    <td><img src="docs/screenshots/music.jpg" alt="Music playing Rhapsody in Blue from the Solon Demo Songs, with the album's cover in the player bar"><br><b>Music</b>: songs, albums and covers, with seven public-domain classics to start</td>
-    <td><img src="docs/screenshots/soundedit.jpg" alt="The Sound Editor showing the waveform of Rachmaninoff's 1923 Minute Waltz with a part chosen"><br><b>Sound Editor</b>: trim, fade and even out a song, saved as a copy</td>
-  </tr>
 </table>
+
+## Small and fast
+
+SimpleOS doesn't sit on top of another system. There's no Linux underneath, no C library and
+no background services: the kernel, the desktop and all 33 apps are one program. The figures
+below are measured, not estimated.
+
+| | |
+|---|---|
+| **One program, 21 MB** | The kernel, every driver, the desktop, 33 apps, every photo, video and sound decoder, the fonts and the spelling dictionary. |
+| **A 42 MB download** | The whole system as a USB image, with seven songs and ten books already on it. |
+| **Half a second to the desktop** | From Solon's first instruction to a working desktop: 0.55 s on a Raspberry Pi 4's processor (in a virtual machine using the processor's own virtualization). A real PC adds the time its USB devices take to answer, 1.7 s on a 2012 laptop. Every start logs its own time. |
+| **Every core** | Work that can be shared is: a job in 16 parts took 80 ms on one core and 10 ms on the eight threads of a 2012 Core i7 laptop. A playing video decodes on a core of its own, so the pointer and the sound never wait for it. |
+| **All of the memory, none wasted** | The whole of the computer's memory is one pool (13 GB of the 16 on that laptop), with small blocks handed out in a few instructions. |
+| **Quiet when idle** | With nothing to do, the cores sleep in the processor's low-power states between interrupts. |
+| **Its own decoders, checked** | HEVC, H.264, VP9, MP3, AAC, FLAC and the rest are written for Solon in Rust and compared with FFmpeg picture by picture; lossless sound matches exactly. The VP9 decoder plays 720p at 30 frames a second on a single Raspberry Pi 4 core. |
+| **159,000 lines of Rust** | And 32 small libraries (boot protocol, fonts, JPEG and PNG, ACPI). No C code in Solon itself. |
+| **Tested before every release** | Each change is built for the PC and the Pi and started in three virtual computers (UEFI, BIOS, Raspberry Pi) before the download is replaced; tools on the host check the decoders, the spreadsheet engine (165 checks) and the file systems. |
 
 ## Highlights
 
 - **Photos at the heart of it.** Every common photo type (JPEG, PNG, iPhone HEIC, WebP, camera
   RAW and more), a Lightroom-style editor, a photo frame and screensaver, and printing in 4x6,
   5x7, Letter and A4.
-- **Everyday documents.** Writer opens and saves Word files, Spreadsheets opens and saves Excel
-  files, PDFs can be filled in, signed and combined, and spelling works everywhere you type.
+- **Everyday documents.** Writer opens and saves Word files, with find and replace;
+  Spreadsheets opens and saves Excel files and works out over 110 functions itself (VLOOKUP,
+  SUMIFS, dates, loans), sorts lists and adds rows without breaking formulas; PDFs can be
+  filled in, signed and combined; and spelling works everywhere you type.
+- **Find anything.** Type a word in the Applications menu: apps, documents, photos, songs by
+  title or artist, people, notes and books all answer, and a "Carry on" card on the desktop
+  reopens the book, video or document you had open last.
 - **The everyday things.** A Calendar with reminders, a Clock with alarms, a kitchen timer and a
   stopwatch, Contacts with everyone's birthdays, and Notes that save themselves.
 - **Videos from phones, cameras and DVDs.** H.264, HEVC, VP9, MPEG-2 and more, with sound, all
   decoded by Solon itself and checked against FFmpeg; home-made DVDs play straight from the
-  drive; and a simple video editor that makes MP4s.
+  drive; and a video editor that puts photos, clips, titles and any of your songs on a
+  timeline and makes MP4s.
 - **Music, with seven classics to start.** A music player for MP3, M4A (AAC and Apple
-  Lossless), FLAC, Ogg, Opus, WAV and AIFF with albums, covers, shuffle and repeat, and a Sound Editor to trim, fade and
-  even out songs. A new stick comes with public-domain recordings, from Joplin's The
+  Lossless), FLAC, Ogg, Opus, WAV and AIFF with albums, covers, playlists, Play next,
+  shuffle and repeat, and a Sound Editor to trim, fade and even out songs. A new stick comes with public-domain recordings, from Joplin's The
   Entertainer to Gershwin himself playing Rhapsody in Blue in 1924.
 - **CDs, too.** Audio CDs play in Music and copy into it as FLAC with their titles; photo and
   data discs open in Files.
@@ -78,9 +114,9 @@ extends the desktop), with the choices in Settings for anyone who wants them.
   tap and two-finger scrolling, Bluetooth keyboards and mice, and a safe shutdown before the
   battery runs out.
 - **Easy at any age.** A bigger pointer that grows when you shake the mouse, one click to open
-  things and slower double-clicks, bold text, stronger or dark colours and a magnifier, a
-  Bring all windows back button, Undo after deleting, and Show me how: short guides with
-  pictures that point at the real buttons.
+  things and slower double-clicks, bold text, stronger or dark colours (with photos left in
+  their own) and a magnifier, a Bring all windows back button, Undo after deleting, and Show
+  me how: short guides with pictures that point at the real buttons.
 - **Read to you.** Books, encyclopedia articles and documents read aloud in Solon's own voice,
   made the way 1980s talking computers made theirs, with the sentence shown big as it goes.
 - **Kids mode.** A grown-up PIN, only the apps you choose, family files that can't be deleted
@@ -109,7 +145,7 @@ Everything, app by app: [docs/features.md](docs/features.md).
 
 ## Get started
 
-1. Download **`solon.img.xz`** (about 37 MB) from the [latest release](https://github.com/PadenJohnson/SimpleOS/releases/tag/latest).
+1. Download **`solon.img.xz`** (about 42 MB) from the [latest release](https://github.com/PadenJohnson/SimpleOS/releases/tag/latest).
    It's rebuilt and boot-tested automatically every time the code changes.
 2. Write it to a USB stick with [Rufus](https://rufus.ie) (DD image mode) or
    [balenaEtcher](https://etcher.balena.io). This erases the stick; any size works, and 8 GB or
@@ -140,7 +176,8 @@ walk-through, with what to do if a PC won't start from the stick, is in
 | Network | None, on purpose |
 
 Tried on real hardware so far: an AMD Ryzen 7 5800X on an ASUS ROG STRIX B550-F GAMING WIFI II
-with an NVIDIA GeForce RTX 3080 and two monitors. Driver work is followed stage by stage in
+with an NVIDIA GeForce RTX 3080 and two monitors, and a 2012 Dell Latitude E6530 laptop (Core
+i7-3740QM, Intel graphics). Driver work is followed stage by stage in
 [docs/graphics.md](docs/graphics.md) and [docs/hardware.md](docs/hardware.md).
 
 ## Building from source
