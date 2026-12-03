@@ -295,8 +295,8 @@ impl MovieApp {
 
     // ---- media ------------------------------------------------------------------------------
 
-    /// Find everything usable: photos, AVI videos and WAV music in Solon storage (and on
-    /// the boot drive).
+    /// Find everything usable: photos, phone and camera videos and songs in Solon storage
+    /// (and on the boot drive).
     fn scan(&mut self, storage: &mut Storage, usb: &mut Usb) {
         self.bin.clear();
         for (name, bytes) in BOOT_FILES.lock().iter() {
@@ -763,7 +763,7 @@ impl MovieApp {
             let msg = match self.bin_tab {
                 Kind::Photo => ["No photos in Solon yet.", "Use Import to bring some in."],
                 Kind::Video => ["No videos yet.", "Import them from a phone or camera."],
-                Kind::Music => ["No music (.wav files).", "Copy some in with Files."],
+                Kind::Music => ["No music yet.", "Songs in Solon storage show up here."],
             };
             c.text_centered(g.x + g.w / 2, g.y + 40, msg[0], Size::Small, false, DIM);
             c.text_centered(g.x + g.w / 2, g.y + 62, msg[1], Size::Small, false, DIM);

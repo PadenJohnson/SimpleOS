@@ -135,6 +135,9 @@ pub struct SoundEditor {
     /// The view: first frame shown and frames per pixel.
     view: usize,
     zoom: f64,
+    /// The view shows the whole song (and goes on doing so as cuts and pastes change its
+    /// length).
+    whole: bool,
     undo: Vec<Change>,
     redo: Vec<Change>,
     clip: Vec<i16>,
@@ -172,6 +175,7 @@ impl SoundEditor {
             cursor: 0,
             view: 0,
             zoom: 1000.0,
+            whole: true,
             undo: Vec::new(),
             redo: Vec::new(),
             clip: Vec::new(),
@@ -328,6 +332,14 @@ impl SoundEditor {
                 }
             }
             self.peaks.push(p);
+        }
+        // The song may be shorter or longer now: a view that showed all of it still does,
+        // and a closer one doesn't run past the end.
+        let w = self.wave_rect(self.body).w.max(1) as f64;
+        if self.whole || (self.frames() as f64) < w * self.zoom {
+            self.fit();
+        } else {
+            self.clamp_view();
         }
     }
 
@@ -684,6 +696,7 @@ impl SoundEditor {
         let w = self.wave_rect(self.body).w.max(1) as f64;
         self.view = 0;
         self.zoom = (self.frames() as f64 / w).max(1.0 / 16.0);
+        self.whole = true;
     }
     /// Zoom by `factor` keeping the frame under `at_x` (or the middle) in place.
     fn zoom_at(&mut self, factor: f64, at_x: Option<i32>) {
@@ -693,6 +706,7 @@ impl SoundEditor {
         let max_zoom = (self.frames() as f64 / w.w.max(1) as f64).max(1.0 / 16.0);
         self.zoom = (self.zoom * factor).clamp(1.0 / 16.0, max_zoom);
         self.view = (anchor - px as f64 * self.zoom).max(0.0) as usize;
+        self.whole = self.zoom >= max_zoom;
         self.clamp_view();
     }
     fn clamp_view(&mut self) {

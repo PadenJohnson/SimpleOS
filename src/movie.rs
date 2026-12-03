@@ -42,14 +42,21 @@ pub struct Media {
     pub avi: Option<Avi>,
     pub mp4: Option<Mp4Source>,
     pub sound: Option<Sound>,
+    /// A song in any kind of file Music plays (MP3, M4A, FLAC, Ogg...): its decoder, the
+    /// frame it gives next, and the last frames it gave (the mixer asks for pieces that
+    /// overlap a little, and going back even two frames would mean starting it again).
+    pub song: Option<(crate::media::Engine, u64, Vec<i16>)>,
     pub thumb: Option<Image>,
     /// Couldn't be read.
     pub broken: Option<&'static str>,
 }
 
+/// How many of a song's last frames are kept for the next piece.
+const SONG_TAIL: usize = 64;
+
 impl Media {
     pub fn new(kind: Kind, name: String, path: String, src: Source, size: u64) -> Media {
-        Media { kind, name, path, src, size, len_ms: 0, avi: None, mp4: None, sound: None, thumb: None, broken: None }
+        Media { kind, name, path, src, size, len_ms: 0, avi: None, mp4: None, sound: None, song: None, thumb: None, broken: None }
     }
 
     /// Read the index of a video / music file (once).
@@ -60,7 +67,7 @@ impl Media {
         let ready = match self.kind {
             Kind::Photo => true,
             Kind::Video => self.avi.is_some() || self.mp4.is_some(),
-            Kind::Music => self.sound.is_some(),
+            Kind::Music => self.sound.is_some() || self.song.is_some(),
         };
         if ready {
             return true;
@@ -87,12 +94,19 @@ impl Media {
                 }
                 Err(e) => self.broken = Some(e),
             },
-            Kind::Music => match crate::video::avi::parse_wav(&mut read, size) {
+            Kind::Music if self.name.to_ascii_lowercase().ends_with(".wav") => match crate::video::avi::parse_wav(&mut read, size) {
                 Ok(s) => {
                     self.len_ms = s.frames() * 1000 / s.rate.max(1) as u64;
                     self.sound = Some(s);
                 }
                 Err(e) => self.broken = Some(e),
+            },
+            Kind::Music => match crate::media::Engine::open(&mut read, size) {
+                Ok(e) if e.has_sound() && e.duration_ms > 0 => {
+                    self.len_ms = e.duration_ms;
+                    self.song = Some((e, 0, Vec::new()));
+                }
+                _ => self.broken = Some("Solon can't play this song"),
             },
             Kind::Photo => {}
         }
@@ -109,6 +123,22 @@ impl Media {
             }
             return Some((m.audio_rate, m.audio(&mut read, from, n)));
         }
+        if let Some((engine, next, tail)) = self.song.as_mut() {
+            // What's asked for usually starts a few frames before where the last piece ended.
+            let kept = (tail.len() / 2) as u64;
+            let mut out = if from <= *next && from + kept >= *next && n as u64 >= *next - from {
+                let back = (*next - from) as usize;
+                let mut out = tail[tail.len() - back * 2..].to_vec();
+                out.extend(engine.sound(&mut read, *next, n - back));
+                out
+            } else {
+                engine.sound(&mut read, from, n)
+            };
+            out.resize(n * 2, 0);
+            *next = from + n as u64;
+            *tail = out[out.len() - SONG_TAIL.min(n) * 2..].to_vec();
+            return Some((RATE, out));
+        }
         let s = self.sound.as_ref()?;
         Some((s.rate, s.read_frames(&mut read, from, n)))
     }
@@ -122,7 +152,7 @@ pub fn media_kind(name: &str) -> Option<Kind> {
         Some(Kind::Photo)
     } else if [".avi", ".mp4", ".mov", ".m4v", ".3gp"].iter().any(|e| n.ends_with(e)) {
         Some(Kind::Video)
-    } else if n.ends_with(".wav") {
+    } else if crate::music::is_music(&n) {
         Some(Kind::Music)
     } else {
         None
@@ -419,6 +449,7 @@ impl Clone for Media {
             avi: self.avi.clone(),
             mp4: None,
             sound: self.sound.clone(),
+            song: None,
             thumb: None,
             broken: self.broken,
         }
@@ -782,6 +813,7 @@ pub fn mix(p: &mut Project, from: u64, n: usize, io: &mut dyn Io) -> Vec<i16> {
         let srate = match (&p.media[m].mp4, &p.media[m].sound) {
             (Some(mm), _) if mm.audio_rate > 0 => mm.audio_rate as u64,
             (_, Some(s)) => s.rate.max(1) as u64,
+            _ if p.media[m].song.is_some() => RATE as u64,
             _ => continue,
         };
         // Output frames covered by this clip.
