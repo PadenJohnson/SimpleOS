@@ -206,6 +206,16 @@ AHCI looked like a disk to Solon:
 Every storage controller found is logged (`disk: controller 8086:282a ... (RAID)`), so a disk
 that doesn't appear can be explained from the log.
 
+**Slow answers (2026-12-03).** Disks get the time the ATA standard asks for: 30 seconds for a
+read or a write (a hard disk that was asleep takes several to spin up) and 60 for emptying its
+cache. Before, SATA disks got 5 seconds for everything, and a save that took longer failed
+("couldn't save") and left the port stuck, so every folder then looked empty until a restart;
+nothing on the disk was harmed. Found in QEMU when the host was slow to write its image. Now
+a command with no answer is tried once more after the port is recovered (its engine stopped
+and started; the link reset with COMRESET if the drive still says it's busy), and both steps
+are logged (`ahci: ... gave no answer`, `ahci: ... reset after no answer`). IDE and NVMe
+reads and writes get 30 seconds too, and a failed flush is logged for every kind of disk.
+
 - **Intel VMD** (2026-12-01, `vmd.rs`). Rapid Storage's "VMD" setting, on by default on most
   laptops with an 11th-generation Core or newer (and Intel servers), takes the NVMe drives off
   the PCI bus: they sit in a PCI domain of their own behind the VMD controller (8086:9A0B Tiger
