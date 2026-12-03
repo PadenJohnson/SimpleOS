@@ -244,9 +244,9 @@ A folder in the Applications menu.
 
 ## CDs and DVDs
 
-- The CD/DVD drive inside the PC (SATA, or IDE on older machines): a disc shows up in Files,
-  Photos' Import, Videos and Music like a USB drive, a second or so after it goes in, and
-  Eject opens the tray. A notice says what the disc is good for.
+- The CD/DVD drive inside the PC (SATA, or IDE on older machines), or one plugged in by USB
+  (as laptops without a drive use): a disc shows up in Files, Photos' Import, Videos and Music
+  like a USB drive, a second or so after it goes in, and Eject opens the tray. A notice says what the disc is good for.
 - Data discs (ISO 9660 with Joliet's or Rock Ridge's long names), as Windows, Macs and Linux
   burn them, and .iso images written to a USB stick: open the photos, videos, songs and
   documents on them, or copy them into Solon storage.
@@ -258,7 +258,7 @@ A folder in the Applications menu.
   half the size of the CD's own sound, with every sample the same, and with titles, artist,
   album and track numbers. Once copied, the songs are listed once, from your music.
 - Not yet: Blu-ray, discs in the UDF format only (some Windows "like a USB flash drive"
-  discs), writing CDs and DVDs, and CD drives on USB.
+  discs), and writing CDs and DVDs.
 
 ## Sound Editor
 

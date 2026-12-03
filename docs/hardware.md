@@ -382,6 +382,18 @@ compared, the WAV files checked with ffprobe, CD-Text read) and boot option `tes
 pretend drive answering the same commands: Music lists its tracks with their CD-Text names and
 copies them into FLAC files that it then plays. Not yet tried on a real drive.
 
+**USB CD/DVD drives** (2026-12-03): USB mass storage (Bulk-Only Transport, subclass 6 SCSI or
+2/5 ATAPI; `msc.rs`) whose INQUIRY says peripheral type 5 isn't started as a disk (no waiting
+for "ready", which an empty drive never is): it becomes one more `optical.rs` drive
+(`Link::Usb`), and the same commands go through `MassStorage::packet`, at the command's own
+length for SCSI drives (6, 10 or 12 bytes by its group) or padded to 12 for ATAPI ones, with a
+20 s wait for a disc spinning up. Unplugged, it's marked gone and its disc leaves Files; the
+next drive plugged in takes its place. Checked in QEMU (`usb-storage` on a `media=cdrom` drive,
+plugged in after start, on xHCI and EHCI): ISO 9660 and DVD-Video discs read (photos
+byte for byte), Eject, unplug and plug in again. (OVMF crashes at start with QEMU's
+`usb-bot` + `scsi-cd`, before Solon runs, so the drive is plugged in later.) Not yet tried
+on a real USB drive.
+
 ## Laptops: lid, sleep, brightness, touchpads, Bluetooth (2026-12-01)
 
 **Firmware devices** (`laptop.rs`, run by `aml.rs` like the battery): the lid (PNP0C0D,
