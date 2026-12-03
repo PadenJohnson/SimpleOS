@@ -215,6 +215,23 @@ fn video(path: &str, reference: &str, max: usize) {
     }
     let secs = t0.elapsed().as_secs_f64();
     println!("decoded {} pictures in {:.2} s ({:.1} fps)", out.len(), secs, out.len() as f64 / secs.max(1e-9));
+    // MT_DUMP=<file>: also write the pictures as raw 4:2:0 (as FFmpeg's -pix_fmt yuv420p).
+    if let Ok(name) = std::env::var("MT_DUMP") {
+        let mut raw = Vec::new();
+        for (pic, _) in &out {
+            let media::dec::Pic::Yuv(f) = pic else { continue };
+            let (cw, ch) = (f.width.div_ceil(2), f.height.div_ceil(2));
+            for y in 0..f.height {
+                raw.extend_from_slice(&f.y[(f.crop_y + y) * f.stride + f.crop_x..][..f.width]);
+            }
+            for plane in [&f.u, &f.v] {
+                for y in 0..ch {
+                    raw.extend_from_slice(&plane[(f.crop_y / 2 + y) * (f.stride / 2) + f.crop_x / 2..][..cw]);
+                }
+            }
+        }
+        std::fs::write(name, raw).unwrap();
+    }
     let mut worst = f64::MAX;
     let mut sum = 0.0;
     let mut n = 0;
