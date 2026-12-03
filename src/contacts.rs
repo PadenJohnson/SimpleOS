@@ -378,9 +378,10 @@ impl ContactsApp {
             return;
         }
         let Some(person) = self.list.get(self.sel).filter(|_| shown.contains(&self.sel)) else {
-            c.text_centered(p.x + p.w / 2, p.y + p.h / 2 - 40, if self.list.is_empty() { "Your address book is empty" } else { "Choose someone on the left" }, Size::Medium, true, INK);
             if self.list.is_empty() {
-                c.text_centered(p.x + p.w / 2, p.y + p.h / 2, "Click \"Add someone\" for family, friends, the doctor...", Size::Small, false, DIM);
+                crate::icons::empty_state(c, crate::desktop::App::Contacts, p.x + p.w / 2, p.y + p.h / 2 - 110, "Your address book is empty", "Click \"Add someone\" for family, friends, the doctor...", INK, DIM);
+            } else {
+                c.text_centered(p.x + p.w / 2, p.y + p.h / 2 - 40, "Choose someone on the left", Size::Medium, true, INK);
             }
             return;
         };

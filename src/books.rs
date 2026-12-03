@@ -183,7 +183,7 @@ impl BooksApp {
         kprintln!("books: {} found", found.len());
         self.entries = found
             .into_iter()
-            .map(|(name, src, size)| Entry { title: name.trim_end_matches(".epub").trim_end_matches(".EPUB").replace(['-', '_'], " "), name, src, size, author: String::new(), cover: None, chapters: 0, read: false, problem: None })
+            .map(|(name, src, size)| Entry { title: title_from_name(&name), name, src, size, author: String::new(), cover: None, chapters: 0, read: false, problem: None })
             .collect();
         self.scanned = true;
         self.scroll = 0;
@@ -358,9 +358,20 @@ impl BooksApp {
                     // A plain cloth cover with the title on it.
                     let hue = e.name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
                     let colors = [rgb(120, 40, 40), rgb(40, 70, 110), rgb(40, 90, 60), rgb(100, 70, 30), rgb(70, 50, 100)];
-                    c.round_rect(cx, cy, cw, ch, 4, colors[hue as usize % colors.len()]);
-                    for (j, l) in crate::docshell::wrap_lines(&e.title, cw - 20, 5).iter().enumerate() {
-                        c.text_centered(cx + cw / 2, cy + 30 + j as i32 * 22, l, Size::Small, true, rgb(250, 240, 220));
+                    let cloth = colors[hue as usize % colors.len()];
+                    let gold = rgb(222, 190, 120);
+                    c.round_rect(cx, cy, cw, ch, 4, cloth);
+                    // The spine's fold, and gold rules around the title.
+                    c.fill_rect(cx + 8, cy, 3, ch, crate::gfx::mix(cloth, 0, 40));
+                    c.fill_rect(cx + 22, cy + 22, cw - 36, 2, gold);
+                    let lines = crate::docshell::wrap_lines(&e.title, cw - 36, 5);
+                    for (j, l) in lines.iter().enumerate() {
+                        c.text_centered(cx + 8 + (cw - 8) / 2, cy + 34 + j as i32 * 22, l, Size::Small, true, rgb(250, 240, 220));
+                    }
+                    c.fill_rect(cx + 22, cy + 42 + lines.len() as i32 * 22, cw - 36, 2, gold);
+                    if !e.author.is_empty() {
+                        let a = ellipsize(&e.author, cw - 30, Size::Small, false);
+                        c.text_centered(cx + 8 + (cw - 8) / 2, cy + ch - 34, &a, Size::Small, false, gold);
                     }
                 }
             }
@@ -711,4 +722,27 @@ impl BooksApp {
             _ => BooksAction::None,
         })
     }
+}
+
+/// A title from a file name, until the book's own is read: "the-wind-in-the-willows.epub"
+/// becomes "The Wind in the Willows" (small words stay small, except first).
+fn title_from_name(name: &str) -> String {
+    let stem = name.strip_suffix(".epub").or_else(|| name.strip_suffix(".EPUB")).unwrap_or(name).replace(['-', '_'], " ");
+    // Already capitalised by someone: leave it.
+    if stem.chars().any(|c| c.is_uppercase()) {
+        return stem;
+    }
+    const SMALL: [&str; 12] = ["a", "an", "and", "at", "by", "for", "in", "of", "on", "or", "the", "to"];
+    stem.split_whitespace()
+        .enumerate()
+        .map(|(i, w)| {
+            if i > 0 && SMALL.contains(&w) {
+                String::from(w)
+            } else {
+                let mut c = w.chars();
+                c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+            }
+        })
+        .collect::<Vec<String>>()
+        .join(" ")
 }

@@ -484,8 +484,13 @@ impl<E: DocEditor> DocShell<E> {
         let top = Self::list_top(r);
         c.fill_rect(r.x, top, r.w, 1, rgb(228, 231, 236));
         if self.items.is_empty() {
-            c.text_centered(r.x + r.w / 2, top + 70, k.empty[0], Size::Medium, true, INK);
-            c.text_centered(r.x + r.w / 2, top + 102, k.empty[1], Size::Small, false, DIM);
+            match crate::desktop::app_named(k.app) {
+                Some(app) => crate::icons::empty_state(c, app, r.x + r.w / 2, top + 50, k.empty[0], k.empty[1], INK, DIM),
+                None => {
+                    c.text_centered(r.x + r.w / 2, top + 70, k.empty[0], Size::Medium, true, INK);
+                    c.text_centered(r.x + r.w / 2, top + 102, k.empty[1], Size::Small, false, DIM);
+                }
+            }
             return;
         }
         let list = Rect::new(r.x, top + 1, r.w, r.y + r.h - top - 1);
@@ -710,19 +715,26 @@ impl<E: DocEditor> DocShell<E> {
 /// A file in the list: its name (without the extension the icon already says), where it is,
 /// when it was last changed and how big it is.
 fn draw_item(c: &mut Canvas, b: Rect, it: &Item) {
-    let when = crate::settings::when_text(it.mtime);
-    let size = human(it.size);
+    draw_file_row(c, b, &it.name, &it.place, it.mtime, it.size);
+}
+
+/// A file in an app's list: its name (without the extension), what kind of file and where it
+/// is beneath, and on the right when it was last changed and its size. The icon (at b.x + 10)
+/// is the app's own.
+pub fn draw_file_row(c: &mut Canvas, b: Rect, name: &str, place: &str, mtime: u32, size: u64) {
+    let when = crate::settings::when_text(mtime);
+    let size = human(size);
     let right = if when.is_empty() { size } else { format!("{}   {}", when, size) };
     let rw = text_width(&right, Size::Small, false);
-    let shown = match it.name.rfind('.') {
-        Some(k) if k > 0 => &it.name[..k],
-        _ => &it.name,
+    let shown = match name.rfind('.') {
+        Some(k) if k > 0 => &name[..k],
+        _ => name,
     };
-    let name = crate::photos::ellipsize(shown, b.w - 70 - rw - 30, Size::Small, true);
-    c.text(b.x + 48, b.y + 4, &name, Size::Small, true, INK);
-    let place = match kind_name(&it.name) {
-        Some(k) => format!("{}  \u{b7}  {}", k, it.place),
-        None => it.place.clone(),
+    let title = crate::photos::ellipsize(shown, b.w - 70 - rw - 30, Size::Small, true);
+    c.text(b.x + 48, b.y + 4, &title, Size::Small, true, INK);
+    let place = match kind_name(name) {
+        Some(k) => format!("{}  \u{b7}  {}", k, place),
+        None => String::from(place),
     };
     let place = crate::photos::ellipsize(&place, b.w - 70 - rw - 30, Size::Small, false);
     c.text(b.x + 48, b.y + 23, &place, Size::Small, false, DIM);

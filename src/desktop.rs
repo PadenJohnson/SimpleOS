@@ -65,6 +65,19 @@ pub enum App {
     Camera,
 }
 
+/// The app with this name (as the Applications menu shows it), any case.
+pub fn app_named(name: &str) -> Option<App> {
+    let mut all = Vec::new();
+    for e in APPS {
+        match e {
+            MenuEntry::App(a) => all.push(a),
+            MenuEntry::Folder(f) => all.extend_from_slice(f.apps()),
+            MenuEntry::Back => {}
+        }
+    }
+    all.into_iter().find(|a| a.name().eq_ignore_ascii_case(name))
+}
+
 impl App {
     pub fn name(self) -> &'static str {
         match self {
@@ -4222,15 +4235,7 @@ impl Desktop {
     /// as underscores, e.g. "open=Sound_Editor".
     pub fn open_named(&mut self, name: &str) {
         let want = name.replace('_', " ");
-        let mut all = Vec::new();
-        for e in APPS {
-            match e {
-                MenuEntry::App(a) => all.push(a),
-                MenuEntry::Folder(f) => all.extend_from_slice(f.apps()),
-                MenuEntry::Back => {}
-            }
-        }
-        match all.into_iter().find(|a| a.name().eq_ignore_ascii_case(&want)) {
+        match app_named(&want) {
             Some(a) => self.open(a),
             None => kprintln!("solon: no app called {:?}", want),
         }

@@ -1136,8 +1136,7 @@ impl MusicApp {
         c.set_clip(a);
         if self.songs.is_empty() {
             let msg = if self.scanned { "No music yet." } else { "Looking for music..." };
-            c.text_centered(a.x + a.w / 2, a.y + a.h / 2 - 30, msg, Size::Medium, true, INK);
-            c.text_centered(a.x + a.w / 2, a.y + a.h / 2 + 4, "Songs in Solon storage, on USB drives and on phones show up here.", Size::Small, false, DIM);
+            crate::icons::empty_state(c, crate::desktop::App::Music, a.x + a.w / 2, a.y + a.h / 2 - 110, msg, "Songs in Solon storage, on USB drives and on phones show up here.", INK, DIM);
         } else if matches!(self.view, View::Songs) && self.list.is_empty() && !self.search.text.trim().is_empty() {
             c.text_centered(a.x + a.w / 2, a.y + a.h / 2 - 30, "No songs match", Size::Medium, true, INK);
             let hint = format!("Nothing has \"{}\" in its title, artist or album. Esc clears the search.", self.search.text.trim());

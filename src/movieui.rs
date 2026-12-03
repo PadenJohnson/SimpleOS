@@ -324,7 +324,8 @@ impl MovieApp {
                 }
             }
         }
-        self.bin.sort_by(|a, b| crate::fs::natural_cmp(&a.path, &b.path));
+        // Yours (Solon storage) first, then the boot drive's.
+        self.bin.sort_by(|a, b| a.path.starts_with("boot:").cmp(&b.path.starts_with("boot:")).then_with(|| crate::fs::natural_cmp(&a.path, &b.path)));
         self.scanned = true;
         kprintln!("movie: {} photos, {} videos, {} music files", self.count(Kind::Photo), self.count(Kind::Video), self.count(Kind::Music));
     }

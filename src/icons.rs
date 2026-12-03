@@ -467,3 +467,11 @@ pub fn image(icon: Icon, size: u32) -> crate::image::Image {
     }
     crate::image::Image { w: dw, h: dh, px, opaque: false }
 }
+
+/// An empty list's message: the app's icon, a heading and a line beneath, centred on `cx`
+/// from `y` down (about 150 pixels in all).
+pub fn empty_state(c: &mut Canvas, app: App, cx: i32, y: i32, title: &str, line: &str, ink: u32, dim: u32) {
+    draw(c, app, cx - 32, y);
+    c.text_centered(cx, y + 84, title, crate::gfx::Size::Medium, true, ink);
+    c.text_centered(cx, y + 118, line, crate::gfx::Size::Small, false, dim);
+}

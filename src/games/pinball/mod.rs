@@ -113,6 +113,9 @@ impl Ball {
 }
 
 pub struct Pinball {
+    /// The table's artwork takes a moment to make: the first frame says so (the window shows
+    /// at once), and the next one makes it.
+    art_notice_shown: bool,
     state: State,
     balls: Vec<Ball>,
     flippers: [Flipper; 2],
@@ -291,6 +294,7 @@ impl Pinball {
             gate: ((590.0, 316.0), (549.0, 340.0)),
             ramp_len: path_len(),
             art: None,
+            art_notice_shown: false,
             lamp_defs: Vec::new(),
             intro: None,
             frame: 0,
@@ -921,6 +925,15 @@ impl Pinball {
 
     pub fn draw(&mut self, c: &mut Canvas, r: Rect) {
         let (s, x0, y0) = Self::scale(r);
+        let key = (s * 1000.0) as i32;
+        if self.art.as_ref().is_none_or(|a| a.key != key) && !self.art_notice_shown {
+            self.art_notice_shown = true;
+            c.fill_rect(r.x, r.y, r.w, r.h, rgb(12, 9, 22));
+            c.text_centered(r.x + r.w / 2, r.y + r.h / 2 - 40, "NEON GRILL", Size::Large, true, rgb(255, 80, 170));
+            c.text_centered(r.x + r.w / 2, r.y + r.h / 2 + 16, "Setting up the table...", Size::Small, false, rgb(200, 196, 220));
+            return;
+        }
+        self.art_notice_shown = false;
         if self.intro.is_some() {
             self.draw_intro(c, r, s, x0, y0);
             return;

@@ -198,9 +198,8 @@ impl NotesApp {
         crate::docshell::button(c, Self::new_btn(r), "+  New note", true, ACCENT);
         if self.notes.is_empty() {
             let e = Self::editor_rect(r);
-            c.text_centered(e.x + e.w / 2, e.y + e.h / 2 - 40, "No notes yet", Size::Large, true, INK);
-            c.text_centered(e.x + e.w / 2, e.y + e.h / 2 + 4, "Click \"New note\" to write one: a shopping list, a phone message,", Size::Small, false, DIM);
-            c.text_centered(e.x + e.w / 2, e.y + e.h / 2 + 28, "anything to remember. Notes save themselves.", Size::Small, false, DIM);
+            crate::icons::empty_state(c, crate::desktop::App::Notes, e.x + e.w / 2, e.y + e.h / 2 - 110, "No notes yet", "Click \"New note\" to write one: a shopping list, a phone message,", INK, DIM);
+            c.text_centered(e.x + e.w / 2, e.y + e.h / 2 + 32, "anything to remember. Notes save themselves.", Size::Small, false, DIM);
             return;
         }
         for (k, n) in self.notes.iter().enumerate().skip(self.scroll).take(Self::rows_shown(r)) {

@@ -6,7 +6,6 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::disk::human;
 use crate::doc::sheet::Workbook;
 use crate::doc::xlsx;
 use crate::fs::DirEntry;
@@ -21,7 +20,7 @@ const INK: u32 = rgb(40, 44, 52);
 const DIM: u32 = rgb(110, 116, 126);
 const GREEN: u32 = rgb(33, 115, 70);
 const BTN: u32 = rgb(230, 233, 238);
-const ROW_H: i32 = 44;
+const ROW_H: i32 = 46;
 
 #[derive(Clone)]
 pub enum DocSrc {
@@ -33,6 +32,7 @@ struct Item {
     name: String,
     place: String,
     size: u64,
+    mtime: u32,
     src: DocSrc,
 }
 
@@ -130,7 +130,7 @@ fn usb_documents(usb: &mut Usb, drive: u32, vol: usize, root: DirEntry, label: &
                 }
             } else if is_document(&e.name) {
                 let place = if path.is_empty() { String::from(label) } else { format!("{} / {}", label, path.replace('/', " / ")) };
-                out.push(Item { name: e.name.clone(), place, size: e.size, src: DocSrc::Usb { drive, vol, entry: e } });
+                out.push(Item { name: e.name.clone(), place, size: e.size, mtime: e.mtime, src: DocSrc::Usb { drive, vol, entry: e } });
             }
         }
     }
@@ -150,8 +150,10 @@ impl DocsApp {
         let mut items = Vec::new();
         for (dir, e) in storage.all_documents(usb) {
             let place = if dir.name.is_empty() { String::from("Solon storage") } else { format!("Solon storage / {}", dir.name) };
-            items.push(Item { name: e.name.clone(), place, size: e.size, src: DocSrc::Library { dir, entry: e } });
+            items.push(Item { name: e.name.clone(), place, size: e.size, mtime: e.mtime, src: DocSrc::Library { dir, entry: e } });
         }
+        // The most recently changed first.
+        items.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| crate::fs::natural_cmp(&a.name, &b.name)));
         let lib_count = items.len();
         let vols: Vec<(u32, usize, DirEntry, String, bool)> = usb.sources().into_iter().filter_map(|s| Some((s.drive, s.vol, usb.source_root(s.drive, s.vol)?, s.label, s.phone))).collect();
         for (drive, vol, root, label, phone) in vols {
@@ -392,8 +394,7 @@ impl DocsApp {
         let top = Self::list_top(r);
         c.fill_rect(r.x, top, r.w, 1, rgb(228, 231, 236));
         if self.items.is_empty() {
-            c.text_centered(r.x + r.w / 2, top + 70, "No spreadsheets yet.", Size::Medium, true, INK);
-            c.text_centered(r.x + r.w / 2, top + 102, "Make one with New spreadsheet, or plug in a USB drive that has Excel or CSV files.", Size::Small, false, DIM);
+            crate::icons::empty_state(c, crate::desktop::App::Documents, r.x + r.w / 2, top + 50, "No spreadsheets yet.", "Make one with New spreadsheet, or plug in a USB drive that has Excel or CSV files.", INK, DIM);
             return;
         }
         let list = Rect::new(r.x, top + 1, r.w, r.y + r.h - top - 1);
@@ -414,14 +415,7 @@ impl DocsApp {
                 c.round_rect_alpha(b.x, b.y, b.w, b.h, 8, GREEN, 40);
             }
             sheet_icon(c, b.x + 10, b.y + 6);
-            let size = human(it.size);
-            let sw = text_width(&size, Size::Small, false);
-            let pw = (b.w / 3).min(text_width(&it.place, Size::Small, false));
-            let name = crate::photos::ellipsize(&it.name, b.w - 70 - sw - pw - 30, Size::Small, true);
-            c.text(b.x + 48, b.y + 12, &name, Size::Small, true, INK);
-            let place = crate::photos::ellipsize(&it.place, pw, Size::Small, false);
-            c.text(b.x + b.w - 30 - sw - pw, b.y + 12, &place, Size::Small, false, DIM);
-            c.text(b.x + b.w - 12 - sw, b.y + 12, &size, Size::Small, false, DIM);
+            crate::docshell::draw_file_row(c, b, &it.name, &it.place, it.mtime, it.size);
         }
         c.set_clip(r);
     }

@@ -129,6 +129,19 @@ fn copy_targets(usb: &Usb) -> Vec<(Place, String)> {
     usb.sources().into_iter().filter(|s| !s.phone && !s.disc).map(|s| (Place::Usb { drive: s.drive, vol: s.vol }, s.label)).collect()
 }
 
+/// A document's app and the letter on its icon.
+fn doc_badge(name: &str) -> Option<(App, &'static str)> {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "doc" | "docx" | "odt" | "rtf" => (App::Writer, "W"),
+        "xls" | "xlsx" | "xlsm" | "ods" | "csv" => (App::Documents, "X"),
+        "pdf" => (App::Pdf, "P"),
+        "epub" => (App::Books, "B"),
+        "zim" => (App::Encyclopedia, "W"),
+        _ => return None,
+    })
+}
+
 fn list_place(storage: &mut Storage, usb: &mut Usb, place: Place, dir: &DirEntry, top: bool) -> Result<Vec<DirEntry>, &'static str> {
     match place {
         Place::Library => {
@@ -392,6 +405,20 @@ impl Files {
             } else if is_photo(&e.name) {
                 c.round_rect(gx + 2, gy, 24, 26, 4, icons::tile_color(App::Photos));
                 c.triangle([(gx + 6, gy + 21), (gx + 12, gy + 12), (gx + 18, gy + 21)], rgb(255, 255, 255));
+            } else if crate::music::is_music(&e.name) {
+                // A song: a note on the Music app's colour.
+                c.round_rect(gx + 2, gy, 24, 26, 4, icons::tile_color(App::Music));
+                c.circle(gx + 11, gy + 19, 4, rgb(255, 255, 255));
+                c.fill_rect(gx + 13, gy + 6, 2, 13, rgb(255, 255, 255));
+                c.fill_rect(gx + 13, gy + 6, 7, 2, rgb(255, 255, 255));
+            } else if crate::videos::is_video(&e.name) {
+                // A video: a play sign on the Videos app's colour.
+                c.round_rect(gx + 2, gy, 24, 26, 4, icons::tile_color(App::Videos));
+                c.triangle([(gx + 10, gy + 7), (gx + 10, gy + 19), (gx + 20, gy + 13)], rgb(255, 255, 255));
+            } else if let Some((app, mark)) = doc_badge(&e.name) {
+                // Documents: their app's colour with a letter.
+                c.round_rect(gx + 2, gy, 24, 26, 4, icons::tile_color(app));
+                c.text_centered(gx + 14, gy + 5, mark, Size::Small, true, rgb(255, 255, 255));
             } else {
                 c.fill_rect(gx + 4, gy, 20, 26, rgb(220, 224, 230));
                 for k in 0..3 {
@@ -404,7 +431,9 @@ impl Files {
             } else if e.is_dir {
                 String::from("Folder")
             } else {
-                human(e.size)
+                // When it was last changed, and its size.
+                let when = crate::settings::when_text(e.mtime);
+                if when.is_empty() { human(e.size) } else { format!("{}     {}", when, human(e.size)) }
             };
             let rw = text_width(&right, Size::Small, false);
             let name = crate::photos::ellipsize(&e.name, rr.w - 80 - rw, Size::Small, e.is_dir);

@@ -373,8 +373,7 @@ impl VideosApp {
         }
         c.text(r.x + 16, r.y + 14, "Videos", Size::Medium, true, TEXT);
         if self.items.is_empty() {
-            c.text_centered(r.x + r.w / 2, r.y + r.h / 2 - 20, "No videos yet.", Size::Medium, true, TEXT);
-            c.text_centered(r.x + r.w / 2, r.y + r.h / 2 + 12, "Videos in Solon storage, on USB drives and on phones show up here.", Size::Small, false, DIM);
+            crate::icons::empty_state(c, crate::desktop::App::Videos, r.x + r.w / 2, r.y + r.h / 2 - 100, "No videos yet.", "Videos in Solon storage, on USB drives and on phones show up here.", TEXT, DIM);
             return;
         }
         c.set_clip(Rect::new(r.x, r.y + 48, r.w, r.h - 48));
