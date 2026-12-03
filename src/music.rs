@@ -268,6 +268,23 @@ impl MusicApp {
     }
 
     /// Every song that can be played (for the Sound Editor's list): name, place, where.
+    /// Play one song by its file (from the Applications menu's search), then the songs after
+    /// it in the list. False if it isn't among the songs.
+    pub fn play_file(&mut self, name: &str, size: u64, storage: &mut Storage, usb: &mut Usb) -> bool {
+        let Some(i) = self.songs.iter().position(|s| s.name == name && s.size == size) else { return false };
+        self.search = crate::textfield::TextField::any("", 60, false);
+        self.search_focus = false;
+        self.view = View::Songs;
+        self.relist();
+        self.selected = Some(i);
+        let k = self.list.iter().position(|&x| x == i).unwrap_or(0);
+        self.scroll = (k as i32 - 3).max(0) * ROW_H;
+        let list = self.list.clone();
+        let mut io = LibIo { storage, usb };
+        self.play_queue(list, k, &mut io);
+        true
+    }
+
     pub fn song_list(&self) -> Vec<crate::soundedit::Pick> {
         let mut v: Vec<crate::soundedit::Pick> = self
             .songs

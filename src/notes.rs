@@ -126,6 +126,16 @@ impl NotesApp {
         self.notes.sort_by(|a, b| b.changed.cmp(&a.changed));
     }
 
+    /// Show one note (from the Applications menu's search).
+    pub fn show(&mut self, i: usize) {
+        if i < self.notes.len() && i != self.sel {
+            self.take_editor();
+            self.sel = i;
+            self.open_selected();
+        }
+        self.scroll = self.scroll.min(i).max(i.saturating_sub(4));
+    }
+
     fn open_selected(&mut self) {
         self.editor = self.notes.get(self.sel).map(|n| TextArea::new(&n.text, Size::Medium, MAX));
     }

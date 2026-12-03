@@ -572,6 +572,17 @@ impl WikiApp {
 
     // ---- input ---------------------------------------------------------------------------
 
+    /// Start a search for these words (from the Applications menu's search): the box holds
+    /// them and shows what was found, ready to pick from.
+    pub fn look_up(&mut self, text: &str, storage: &mut Storage, usb: &mut Usb) {
+        if self.open.is_none() {
+            return;
+        }
+        self.search = TextField::any(text, 80, false);
+        self.search_focus = true;
+        self.run_search(storage, usb);
+    }
+
     fn run_search(&mut self, storage: &mut Storage, usb: &mut Usb) {
         self.results.clear();
         self.sel = 0;

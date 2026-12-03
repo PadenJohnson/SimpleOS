@@ -333,6 +333,8 @@ const MENU_HEAD: i32 = 64;
 const MENU_COL: i32 = 124;
 const MENU_ROW: i32 = 110;
 const MENU_FOOT: i32 = 44;
+/// A row of the menu's search results (your files, people, notes).
+const FIND_ROW: i32 = 46;
 
 /// How well an app is what's typed in the Applications menu (lower is better; None: not at
 /// all): its name begins with it, a word of its name does, or a word of what it's for or is
@@ -554,6 +556,10 @@ pub struct Desktop {
     apps_menu: Option<usize>,
     /// What's typed in the Applications menu to find an app.
     menu_find: String,
+    /// The Applications menu's search: your files listed once per search (search.rs), and
+    /// the things found for what's typed now (shown under the apps found).
+    find_index: Option<crate::search::Index>,
+    find_hits: Vec<crate::search::Hit>,
     /// Alt is held (Alt+Print Screen takes the window in front).
     alt_held: bool,
     /// Boot option "testtouch": when to make its swipe.
@@ -812,6 +818,8 @@ impl Desktop {
             fast_minutes: false,
             apps_menu: None,
             menu_find: String::new(),
+            find_index: None,
+            find_hits: Vec::new(),
             alt_held: false,
             touch_test_at: None,
             shot_req: None,
@@ -1983,6 +1991,14 @@ impl Desktop {
             return redraw;
         }
         redraw |= self.tick_scan(now);
+        // The menu's search: songs' titles and artists are read a few at a time, and what's
+        // found is looked for again as they come in.
+        if self.apps_menu.is_some() && self.find_index.as_mut().is_some_and(|i| i.step(&mut self.storage, &mut self.usb)) {
+            let sel = self.apps_menu;
+            self.update_find();
+            self.apps_menu = sel;
+            redraw = true;
+        }
         crate::hda::poll(now);
         // Reading aloud: keep the voice going; notices read out when asked for (not over a
         // book being read).
@@ -4290,6 +4306,143 @@ impl Desktop {
         self.menu_box().h > MENU_HEAD + rows * self.menu_row() + 12
     }
 
+    // ---- the menu's search: your things -----------------------------------------------------
+
+    /// What's typed in the Applications menu changed: find the things that match (files in
+    /// Solon storage by name, people, notes, and an offer to look it up in the Encyclopedia).
+    fn update_find(&mut self) {
+        use crate::search::{rank, Hit, Target};
+        self.find_hits.clear();
+        if !self.searching() {
+            self.find_index = None;
+            return;
+        }
+        if self.find_index.is_none() {
+            // People and notes are looked through too: read them if their apps haven't yet.
+            if self.storage.library.is_some() {
+                if !self.notes.loaded() {
+                    let t = self.storage.read_root_file(&mut self.usb, "Notes.txt");
+                    self.notes.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
+                }
+                if !self.contacts.loaded() {
+                    let t = self.storage.read_root_file(&mut self.usb, "Contacts.vcf");
+                    self.contacts.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
+                    self.calendar.birthdays = self.contacts.birthdays();
+                }
+            }
+            self.find_index = Some(crate::search::Index::build(&mut self.storage, &mut self.usb));
+        }
+        let typed = String::from(self.menu_find.trim());
+        let words = crate::search::words(&typed);
+        // (One letter matches nearly everything.)
+        if typed.chars().count() < 2 {
+            return;
+        }
+        let s = self.settings;
+        let allowed = |a: App| s.kids_allow(a);
+        let Some(idx) = self.find_index.as_ref() else { return };
+        let mut hits = idx.find(&words, &allowed, 12);
+        if allowed(App::Contacts) {
+            for (i, p) in self.contacts.list.iter().enumerate() {
+                let r = rank(&p.name.to_lowercase(), &words).or_else(|| rank(&format!("{} {} {} {} {}", p.mobile, p.home, p.email, p.address, p.notes).to_lowercase(), &words).map(|_| 3));
+                if let Some(r) = r {
+                    // Their phone number, or (found by something else) what has the words.
+                    let phone = if p.mobile.is_empty() { &p.home } else { &p.mobile };
+                    let by = [&p.address, &p.email, &p.notes].into_iter().find(|f| r == 3 && words.iter().any(|w| f.to_lowercase().contains(w.as_str())));
+                    let shown = by.unwrap_or(phone);
+                    let detail = if shown.is_empty() { String::from("In Contacts") } else { format!("In Contacts  \u{b7}  {}", shown.replace('\n', ", ")) };
+                    hits.push(Hit { app: App::Contacts, title: p.name.clone(), detail, target: Target::Contact(i), rank: r });
+                }
+            }
+        }
+        if allowed(App::Notes) {
+            for (i, n) in self.notes.notes.iter().enumerate() {
+                let r = rank(&n.title().to_lowercase(), &words).or_else(|| rank(&n.text.to_lowercase(), &words).map(|_| 3));
+                if let Some(r) = r {
+                    // The line that has the words, if it isn't the title.
+                    let line = n.text.lines().map(|l| l.trim()).find(|l| !l.is_empty() && *l != n.title() && words.iter().any(|w| l.to_lowercase().contains(w.as_str()))).unwrap_or("");
+                    let detail = if line.is_empty() { String::from("Note") } else { format!("Note  \u{b7}  {}", line) };
+                    hits.push(Hit { app: App::Notes, title: String::from(n.title()), detail, target: Target::Note(i), rank: r });
+                }
+            }
+        }
+        hits.sort_by_key(|h| h.rank);
+        hits.truncate(10);
+        if idx.has_encyclopedia && allowed(App::Encyclopedia) {
+            hits.push(Hit { app: App::Encyclopedia, title: format!("Look up \"{}\"", typed), detail: String::from("In the Encyclopedia"), target: Target::LookUp(typed), rank: 9 });
+        }
+        self.find_hits = hits;
+    }
+
+    /// Where the things found go in the menu, under the apps found: (x, y of the first, width,
+    /// how many are shown).
+    fn find_area(&self) -> (i32, i32, i32, usize) {
+        let b = self.menu_box();
+        let app_rows = self.menu_entries().len().div_ceil(self.menu_cols()) as i32;
+        let y0 = b.y + MENU_HEAD + app_rows * self.menu_row() + 30;
+        let bottom = b.y + b.h - if self.menu_has_foot() { MENU_FOOT } else { 0 } - 6;
+        let fit = ((bottom - y0) / FIND_ROW).max(0) as usize;
+        (b.x + 20, y0, b.w - 40, self.find_hits.len().min(fit))
+    }
+
+    fn find_item(&self, k: usize) -> Rect {
+        let (x, y, w, _) = self.find_area();
+        Rect::new(x, y + k as i32 * FIND_ROW, w, FIND_ROW - 4)
+    }
+
+    /// Open something the menu's search found, in its app.
+    fn open_hit(&mut self, h: crate::search::Hit) -> bool {
+        use crate::search::Target;
+        let now = Self::now();
+        kprintln!("solon: found \"{}\" ({})", h.title, h.app.name());
+        match h.target {
+            Target::File { dir, entry } => match h.app {
+                App::Photos => {
+                    // With the other photos in its folder, for next and previous.
+                    let beside = self.find_index.as_ref().map(|i| i.photos_beside(&dir)).unwrap_or_default();
+                    let open_at = beside.iter().position(|(_, e)| e.name == entry.name);
+                    let items: Vec<(String, Source)> = beside.into_iter().map(|(d, e)| (e.name.clone(), Source::Library { dir: d, entry: e })).collect();
+                    let origin = if dir.name.is_empty() { String::from("Solon storage") } else { format!("Solon storage / {}", dir.name) };
+                    self.photos.set(origin, items, open_at);
+                    self.open(App::Photos);
+                }
+                App::Music => {
+                    self.open(App::Music);
+                    if !self.music.play_file(&entry.name, entry.size, &mut self.storage, &mut self.usb) {
+                        self.toast = Some((String::from("Music couldn't find that song"), now + 4 * HZ));
+                    }
+                }
+                App::Videos => {
+                    self.open(App::Videos);
+                    self.videos.play_file(&entry.name, entry.size, &mut self.storage, &mut self.usb);
+                }
+                App::Books => {
+                    self.open(App::Books);
+                    let a = self.books.open_file(&entry.name, &mut self.storage, &mut self.usb);
+                    self.books_action(a);
+                }
+                _ => {
+                    self.apps_menu = None;
+                    return self.open_document(DocSrc::Library { dir, entry }, now);
+                }
+            },
+            Target::Contact(i) => {
+                self.open(App::Contacts);
+                self.contacts.show(i);
+            }
+            Target::Note(i) => {
+                self.open(App::Notes);
+                self.notes.show(i);
+            }
+            Target::LookUp(q) => {
+                self.open(App::Encyclopedia);
+                self.wiki.look_up(&q, &mut self.storage, &mut self.usb);
+            }
+        }
+        self.apps_menu = None;
+        true
+    }
+
     fn menu_item(&self, i: usize) -> Rect {
         let b = self.menu_box();
         let cols = self.menu_cols();
@@ -4450,15 +4603,15 @@ impl Desktop {
             c.circle(gx, gy, 5, rgb(232, 236, 243));
             c.line_thick(gx + 4, gy + 4, gx + 9, gy + 9, 3, INK_DIM);
             if self.menu_find.is_empty() {
-                c.text(f.x + 38, f.y + 9, "Type to find an app", Size::Small, false, INK_DIM);
+                c.text(f.x + 38, f.y + 9, "Type to find anything", Size::Small, false, INK_DIM);
             } else {
                 let tw = c.text(f.x + 38, f.y + 9, &self.menu_find, Size::Small, true, INK);
                 c.fill_rect(f.x + 38 + tw + 2, f.y + 9, 2, 18, rgb(46, 124, 232));
             }
         }
         let entries = self.menu_entries();
-        if entries.is_empty() {
-            let msg = format!("No app called \"{}\"", self.menu_find.trim());
+        if entries.is_empty() && self.find_hits.is_empty() {
+            let msg = format!("Nothing found for \"{}\"", self.menu_find.trim());
             c.text_centered(b.x + b.w / 2, b.y + MENU_HEAD + 40, &msg, Size::Medium, false, INK_DIM);
             c.text_centered(b.x + b.w / 2, b.y + MENU_HEAD + 76, "Backspace takes letters away; Esc shows all the apps", Size::Small, false, INK_DIM);
         }
@@ -4484,8 +4637,33 @@ impl Desktop {
                 c.text_centered(r.x + r.w / 2, r.y + 92, &s, Size::Small, bold, INK);
             }
         }
+        // Your things that match what's typed: files, people, notes.
+        let (_, fy, _, shown) = self.find_area();
+        if shown > 0 {
+            c.text(b.x + 28, fy - 24, "Your things", Size::Small, true, INK_DIM);
+        }
+        for (k, h) in self.find_hits.iter().take(shown).enumerate() {
+            let r = self.find_item(k);
+            let on = sel == entries.len() + k;
+            if on {
+                c.round_rect(r.x, r.y, r.w, r.h, 12, rgb(222, 232, 250));
+            }
+            if let Some(img) = Self::icon_img(&self.title_icons, icons::Icon::App(h.app)) {
+                c.draw_image(img, r.x + 12, r.y + (r.h - img.h as i32) / 2);
+            }
+            let title = crate::photos::ellipsize(&h.title, r.w - 70, Size::Small, true);
+            c.text(r.x + 48, r.y + 3, &title, Size::Small, true, INK);
+            let detail = crate::photos::ellipsize(&h.detail, r.w - 70, Size::Small, false);
+            c.text(r.x + 48, r.y + 22, &detail, Size::Small, false, INK_DIM);
+        }
         // What the chosen app is for.
         if self.menu_has_foot() {
+            if let Some(h) = sel.checked_sub(entries.len()).and_then(|k| self.find_hits.get(k)).filter(|_| sel < entries.len() + shown) {
+                let y = b.y + b.h - MENU_FOOT;
+                c.fill_rect(b.x + 24, y, b.w - 48, 1, rgb(222, 226, 234));
+                let about = format!("Enter or a click opens it in {}", h.app.name());
+                c.text_centered(b.x + b.w / 2, y + 12, &about, Size::Small, false, INK_DIM);
+            }
             if let Some(&e) = entries.get(sel) {
                 let y = b.y + b.h - MENU_FOOT;
                 c.fill_rect(b.x + 24, y, b.w - 48, 1, rgb(222, 226, 234));
@@ -5151,6 +5329,8 @@ impl Desktop {
     pub fn on_mouse(&mut self, x: i32, y: i32, buttons: u8, prev: u8, wheel: i8, now: u64) -> bool {
         if self.apps_menu.is_none() && !self.menu_find.is_empty() {
             self.menu_find.clear();
+            self.find_hits.clear();
+            self.find_index = None;
         }
         let pressed = buttons & 1 != 0 && prev & 1 == 0;
         let released = buttons & 1 == 0 && prev & 1 != 0;
@@ -5198,7 +5378,9 @@ impl Desktop {
             // In the Applications menu, the app the pointer is on is the chosen one (its line
             // along the bottom says what it's for).
             if let Some(sel) = self.apps_menu {
-                if let Some(i) = (0..self.menu_entries().len()).find(|&i| self.menu_item(i).contains(x, y)) {
+                let apps = self.menu_entries().len();
+                let hover = (0..apps).find(|&i| self.menu_item(i).contains(x, y)).or_else(|| (0..self.find_area().3).find(|&k| self.find_item(k).contains(x, y)).map(|k| apps + k));
+                if let Some(i) = hover {
                     if i != sel {
                         self.apps_menu = Some(i);
                         redraw = true;
@@ -5533,6 +5715,10 @@ impl Desktop {
                 self.activate(entries[i]);
                 return true;
             }
+            if let Some(k) = (0..self.find_area().3).find(|&k| self.find_item(k).contains(x, y)) {
+                let h = self.find_hits[k].clone();
+                return self.open_hit(h);
+            }
             let on_menu = self.menu_box().contains(x, y);
             let on_button = self.apps_button().contains(x, y);
             self.apps_menu = None;
@@ -5650,6 +5836,8 @@ impl Desktop {
         // (What was typed in the Applications menu goes when it closes.)
         if self.apps_menu.is_none() && !self.menu_find.is_empty() {
             self.menu_find.clear();
+            self.find_hits.clear();
+            self.find_index = None;
         }
         match sc {
             0x38 => self.alt_held = true,
@@ -5810,20 +5998,32 @@ impl Desktop {
             let entries = self.menu_entries();
             let n = entries.len().max(1);
             let typed = crate::keys::Keys::default().feed(sc);
+            // The things found come after the apps: Down goes on into them, Up comes back.
+            let (apps, things) = (entries.len(), self.find_area().3);
             match sc {
                 0x01 if !self.menu_find.is_empty() => {
                     self.menu_find.clear();
+                    self.update_find();
                     self.apps_menu = Some(0);
                 }
                 0x01 if self.folder.is_some() => self.activate(MenuEntry::Back),
                 0x01 => self.apps_menu = None,
+                0x1C if sel >= apps && sel - apps < things => {
+                    let h = self.find_hits[sel - apps].clone();
+                    self.open_hit(h);
+                }
                 0x1C if !entries.is_empty() => self.activate(entries[sel.min(n - 1)]),
+                0x48 if sel >= apps && things > 0 => self.apps_menu = Some(if sel > apps { sel - 1 } else { apps.saturating_sub(1) }),
+                0x50 if sel >= apps && things > 0 => self.apps_menu = Some((sel + 1).min(apps + things - 1)),
+                0x4B | 0x4D if sel >= apps && things > 0 => {}
+                0x50 if things > 0 && sel + self.menu_cols() >= apps => self.apps_menu = Some(apps),
                 0x4B => self.apps_menu = Some((sel + n - 1) % n),
                 0x4D => self.apps_menu = Some((sel + 1) % n),
                 0x48 => self.apps_menu = Some((sel + n - self.menu_cols() % n) % n),
                 0x50 => self.apps_menu = Some((sel + self.menu_cols()) % n),
                 0x0E if !self.menu_find.is_empty() => {
                     self.menu_find.pop();
+                    self.update_find();
                     self.apps_menu = Some(0);
                 }
                 _ => match typed {
@@ -5832,6 +6032,7 @@ impl Desktop {
                             self.folder = None;
                         }
                         self.menu_find.push(ch);
+                        self.update_find();
                         self.apps_menu = Some(0);
                     }
                     _ => return false,

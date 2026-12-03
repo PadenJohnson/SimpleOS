@@ -145,6 +145,7 @@ mod reader;
 mod epub;
 mod books;
 mod optical;
+mod search;
 mod stamp;
 mod cdcopy;
 mod xz;

@@ -477,6 +477,14 @@ impl BooksApp {
     // ---- input ---------------------------------------------------------------------------
 
     /// Open book `k` where it was left.
+    /// Open one book by its file (from the Applications menu's search).
+    pub fn open_file(&mut self, name: &str, storage: &mut Storage, usb: &mut Usb) -> BooksAction {
+        match self.entries.iter().position(|e| e.name == name) {
+            Some(k) => self.open_book(k, storage, usb),
+            None => BooksAction::None,
+        }
+    }
+
     fn open_book(&mut self, k: usize, storage: &mut Storage, usb: &mut Usb) -> BooksAction {
         let Some(e) = self.entries.get(k) else { return BooksAction::None };
         let mut io = LibIo { storage, usb };

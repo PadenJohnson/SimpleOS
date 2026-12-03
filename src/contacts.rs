@@ -274,6 +274,17 @@ impl ContactsApp {
         self.list.sort_by_key(|c| c.name.to_ascii_lowercase());
     }
 
+    /// Show one person (from the Applications menu's search).
+    pub fn show(&mut self, i: usize) {
+        if i < self.list.len() {
+            self.search = TextField::any("", 40, false);
+            self.form = None;
+            self.confirm_delete = false;
+            self.sel = i;
+            self.scroll = if i >= 6 { i - 5 } else { 0 };
+        }
+    }
+
     /// Everyone's birthday: (month, day, name).
     pub fn birthdays(&self) -> Vec<(u8, u8, String)> {
         self.list.iter().filter_map(|c| c.birthday.map(|(m, d, _)| (m, d, c.name.clone()))).collect()

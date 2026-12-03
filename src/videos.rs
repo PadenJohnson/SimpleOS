@@ -485,6 +485,15 @@ impl VideosApp {
 
     // ---- playing ---------------------------------------------------------------------------------
 
+    /// Play one video by its file (from the Applications menu's search). False if it isn't
+    /// among the videos.
+    pub fn play_file(&mut self, name: &str, size: u64, storage: &mut Storage, usb: &mut Usb) -> bool {
+        let Some(i) = self.items.iter().position(|it| it.name == name && it.size == size) else { return false };
+        self.close_player();
+        self.open_player(i, storage, usb);
+        true
+    }
+
     /// Where a video was stopped last time, if part way through.
     fn resume_at(&self, i: usize) -> Option<u64> {
         let it = self.items.get(i)?;
