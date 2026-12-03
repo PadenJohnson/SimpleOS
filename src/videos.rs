@@ -494,6 +494,12 @@ impl VideosApp {
         true
     }
 
+    /// The video open in the player: its file's name and size.
+    pub fn now_playing(&self) -> Option<(String, u64)> {
+        let it = self.items.get(self.player.as_ref()?.item)?;
+        Some((it.name.clone(), it.size))
+    }
+
     /// Where a video was stopped last time, if part way through.
     fn resume_at(&self, i: usize) -> Option<u64> {
         let it = self.items.get(i)?;

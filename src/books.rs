@@ -477,6 +477,12 @@ impl BooksApp {
     // ---- input ---------------------------------------------------------------------------
 
     /// Open book `k` where it was left.
+    /// The book being read: its file's name and size, and its title.
+    pub fn now_reading(&self) -> Option<(String, u64, String)> {
+        let e = self.entries.get(self.reading.as_ref()?.entry)?;
+        Some((e.name.clone(), e.size, e.title.clone()))
+    }
+
     /// Open one book by its file (from the Applications menu's search).
     pub fn open_file(&mut self, name: &str, storage: &mut Storage, usb: &mut Usb) -> BooksAction {
         match self.entries.iter().position(|e| e.name == name) {

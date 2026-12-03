@@ -333,6 +333,15 @@ const MENU_HEAD: i32 = 64;
 const MENU_COL: i32 = 124;
 const MENU_ROW: i32 = 110;
 const MENU_FOOT: i32 = 44;
+/// Something opened lately: its app, its file (name and size), and what to call it.
+#[derive(Clone, PartialEq)]
+struct Recent {
+    app: App,
+    name: String,
+    size: u64,
+    title: String,
+}
+
 /// A row of the menu's search results (your files, people, notes).
 const FIND_ROW: i32 = 46;
 
@@ -556,6 +565,11 @@ pub struct Desktop {
     apps_menu: Option<usize>,
     /// What's typed in the Applications menu to find an app.
     menu_find: String,
+    /// What was last watched, read, played and worked on, newest first (Recent.txt): the
+    /// desktop's "carry on" cards.
+    recent: Vec<Recent>,
+    recent_loaded: bool,
+    recent_check: u64,
     /// The Applications menu's search: your files listed once per search (search.rs), and
     /// the things found for what's typed now (shown under the apps found).
     find_index: Option<crate::search::Index>,
@@ -818,6 +832,9 @@ impl Desktop {
             fast_minutes: false,
             apps_menu: None,
             menu_find: String::new(),
+            recent: Vec::new(),
+            recent_loaded: false,
+            recent_check: 0,
             find_index: None,
             find_hits: Vec::new(),
             alt_held: false,
@@ -2145,6 +2162,40 @@ impl Desktop {
             self.calendar.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
             redraw = true;
         }
+        // What was open lately (the desktop's "carry on" cards), likewise; and once a second,
+        // what's being watched, read or played now is noted.
+        if !self.recent_loaded && self.storage.library.is_some() {
+            self.recent_loaded = true;
+            let t = self.storage.read_root_file(&mut self.usb, "Recent.txt");
+            self.recent = t
+                .as_deref()
+                .and_then(|b| core::str::from_utf8(b).ok())
+                .unwrap_or("")
+                .lines()
+                .filter_map(|l| {
+                    let mut p = l.splitn(4, '\t');
+                    let app = app_named(p.next()?)?;
+                    let size = p.next()?.parse().ok()?;
+                    let name = String::from(p.next()?);
+                    let title = String::from(p.next()?);
+                    Some(Recent { app, name, size, title })
+                })
+                .collect();
+            redraw = true;
+        }
+        if now >= self.recent_check {
+            self.recent_check = now + HZ;
+            if let Some((name, size)) = self.videos.now_playing() {
+                let title = String::from(name.rfind('.').map_or(name.as_str(), |k| &name[..k]));
+                redraw |= self.note_recent(App::Videos, name, size, title);
+            }
+            if let Some((name, size, title)) = self.books.now_reading() {
+                redraw |= self.note_recent(App::Books, name, size, title);
+            }
+            if let Some((name, size, title)) = self.music.now_playing() {
+                redraw |= self.note_recent(App::Music, name, size, title);
+            }
+        }
         // The alarms (they ring with the Clock closed) and the birthdays (for the Calendar and
         // the desktop), likewise.
         if !self.clock_app.loaded() && self.storage.library.is_some() {
@@ -2924,6 +2975,89 @@ impl Desktop {
     }
 
     /// Save one of the everyday apps' files (Clock.txt, Notes.txt, Contacts.vcf) in Solon storage.
+    // ---- carry on: what was open lately -----------------------------------------------------
+
+    /// Note something as the latest thing opened in its app (and save the list). True if
+    /// that changed the list.
+    fn note_recent(&mut self, app: App, name: String, size: u64, title: String) -> bool {
+        let r = Recent { app, name, size, title };
+        if self.recent.first() == Some(&r) || self.recent.iter().find(|o| o.app == app) == Some(&r) {
+            return false;
+        }
+        // The newest of each app first; a few older ones are kept behind them.
+        self.recent.retain(|o| !(o.app == r.app && o.name == r.name));
+        self.recent.insert(0, r);
+        self.recent.truncate(12);
+        if self.storage.library.is_some() {
+            let text: String = self.recent.iter().map(|r| format!("{}\t{}\t{}\t{}\n", r.app.name(), r.size, r.name, r.title.replace(['\t', '\n'], " "))).collect();
+            if let Err(e) = self.storage.write_root_file(&mut self.usb, "Recent.txt", text.as_bytes()) {
+                kprintln!("solon: couldn't save Recent.txt: {:?}", e);
+            }
+        }
+        true
+    }
+
+    /// The desktop's "carry on" cards: the latest thing of each app (a video, a book, a
+    /// document, a song), newest first, as many as fit, with where each card is.
+    fn carry_on(&self) -> Vec<(Recent, Rect)> {
+        let mut list: Vec<Recent> = Vec::new();
+        for r in &self.recent {
+            if self.settings.kids_allow(r.app) && !list.iter().any(|o| o.app == r.app) {
+                list.push(r.clone());
+            }
+        }
+        let main = self.main_screen();
+        let (cw, ch, gap) = (268, 62, 14);
+        let fit = ((main.w - 40 + gap) / (cw + gap)).clamp(0, 4) as usize;
+        list.truncate(fit);
+        let n = list.len() as i32;
+        let x0 = main.x + (main.w - (n * cw + (n - 1).max(0) * gap)) / 2;
+        let y = main.y + main.h - BAR_H - 48 - 28 - ch;
+        list.into_iter().enumerate().map(|(k, r)| (r, Rect::new(x0 + k as i32 * (cw + gap), y, cw, ch))).collect()
+    }
+
+    /// Open something from a "carry on" card again.
+    fn open_recent(&mut self, r: Recent) -> bool {
+        let now = Self::now();
+        kprintln!("solon: carry on with \"{}\" ({})", r.title, r.app.name());
+        let gone = |me: &mut Desktop| {
+            me.toast = Some((format!("\"{}\" isn't there any more", r.title), now + 5 * HZ));
+            me.recent.retain(|o| !(o.app == r.app && o.name == r.name));
+        };
+        match r.app {
+            App::Videos => {
+                self.open(App::Videos);
+                if !self.videos.play_file(&r.name, r.size, &mut self.storage, &mut self.usb) {
+                    gone(self);
+                }
+            }
+            App::Music => {
+                self.open(App::Music);
+                if !self.music.play_file(&r.name, r.size, &mut self.storage, &mut self.usb) {
+                    gone(self);
+                }
+            }
+            App::Books => {
+                self.open(App::Books);
+                let a = self.books.open_file(&r.name, &mut self.storage, &mut self.usb);
+                self.books_action(a);
+                if self.books.now_reading().is_none() {
+                    gone(self);
+                }
+            }
+            _ => {
+                // A document: where it is now (it may have been moved; its size changes
+                // with every save).
+                let found = self.storage.all_files(&mut self.usb, &|n| n == r.name);
+                match found.into_iter().next() {
+                    Some((dir, entry)) => return self.open_document(DocSrc::Library { dir, entry }, now),
+                    None => gone(self),
+                }
+            }
+        }
+        true
+    }
+
     fn save_everyday(&mut self, file: &str, text: &str, what: &str) {
         if self.storage.library.is_some() {
             if let Err(e) = self.storage.write_root_file(&mut self.usb, file, text.as_bytes()) {
@@ -3382,6 +3516,14 @@ impl Desktop {
         let name = match &src {
             DocSrc::Library { entry, .. } | DocSrc::Usb { entry, .. } => entry.name.clone(),
         };
+        // (A document in Solon storage is something to carry on with later.)
+        if let DocSrc::Library { entry, .. } = &src {
+            let app = self.doc_apps.iter().find(|(_, d)| d.opens(&name)).map_or(App::Documents, |(a, _)| *a);
+            if app != App::Paint {
+                let title = String::from(name.rfind('.').map_or(name.as_str(), |k| &name[..k]));
+                self.note_recent(app, name.clone(), entry.size, title);
+            }
+        }
         if let Some(k) = self.doc_apps.iter().position(|(_, d)| d.opens(&name)) {
             let app = self.doc_apps[k].0;
             self.open(app);
@@ -4751,6 +4893,22 @@ impl Desktop {
                 c.circle(b.x + 20, b.y + 17, 5, rgb(214, 120, 20));
                 c.text(b.x + 34, b.y + 7, &msg, Size::Small, true, rgb(40, 44, 52));
             }
+            // Carry on: the last video, book, document and song, a click away.
+            for (r, b) in self.carry_on() {
+                c.round_rect_alpha(b.x, b.y, b.w, b.h, 16, 0xFF_FFFF, 228);
+                if let Some(img) = Self::icon_img(&self.dock_icons, icons::Icon::App(r.app)) {
+                    c.draw_image(img, b.x + 10, b.y + (b.h - img.h as i32) / 2);
+                }
+                let what = match r.app {
+                    App::Videos => "Carry on watching",
+                    App::Books => "Carry on reading",
+                    App::Music => "Play again",
+                    _ => "Carry on with",
+                };
+                c.text(b.x + 64, b.y + 9, what, Size::Small, false, rgb(96, 102, 114));
+                let title = crate::photos::ellipsize(&r.title, b.w - 76, Size::Small, true);
+                c.text(b.x + 64, b.y + 30, &title, Size::Small, true, rgb(30, 34, 42));
+            }
             if self.windows.is_empty() {
                 let hint = "Click the blue button at the bottom to see all your apps";
                 let hy = main.y + mh - BAR_H;
@@ -5774,6 +5932,9 @@ impl Desktop {
             if matches!(self.backup_nudge(), Some((_, b)) if b.contains(x, y)) {
                 self.open(App::Backup);
                 return true;
+            }
+            if let Some((r, _)) = self.carry_on().into_iter().find(|(_, b)| b.contains(x, y)) {
+                return self.open_recent(r);
             }
         }
 

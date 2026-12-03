@@ -285,6 +285,12 @@ impl MusicApp {
         true
     }
 
+    /// The song playing (or paused): its file's name and size, and its title.
+    pub fn now_playing(&self) -> Option<(String, u64, String)> {
+        let s = self.songs.get(self.playing.as_ref()?.song)?;
+        Some((s.name.clone(), s.size, if s.artist.is_empty() { s.title.clone() } else { format!("{} - {}", s.title, s.artist) }))
+    }
+
     pub fn song_list(&self) -> Vec<crate::soundedit::Pick> {
         let mut v: Vec<crate::soundedit::Pick> = self
             .songs
