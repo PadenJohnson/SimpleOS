@@ -84,10 +84,19 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   breaks, pictures, tables (Tab moves between cells), undo, printing and Save as PDF. Text
   boxes and drawings made in Word aren't shown yet.
 - **Spreadsheets**: opens and saves Excel (.xlsx) and CSV files from Solon storage or USB
-  drives. Formulas (SUM, AVERAGE, IF, ROUND, SUMIF and more, recalculated as you type), bold,
-  text and fill colours, number formats (money, percent, dates), column widths, several
-  sheets, undo, copy/paste, fill down, and printing. Charts, pictures and merged cells in Excel
-  files aren't kept when saving.
+  drives. Formulas recalculated as you type, about 110 functions: sums and counts (SUM,
+  AVERAGE, SUMIF, SUMIFS, COUNTIFS, SUMPRODUCT), looking things up (VLOOKUP, XLOOKUP, INDEX,
+  MATCH), dates (YEAR, WEEKDAY, EDATE, DATEDIF), text (TEXT, FIND, SUBSTITUTE, TEXTJOIN),
+  statistics (MEDIAN, RANK, STDEV), tests (IF, IFS, IFERROR, ISBLANK) and loans (PMT, FV, PV);
+  whole columns (A:A) work as ranges. Bold, text and fill colours, number formats (money,
+  percent, dates as the file wrote them: "9 March 1984", "Fri", "2:05 PM"), column widths,
+  several sheets, undo, copy/paste, fill down, and printing. **Sum** adds up the numbers above
+  (or a sum under each selected column); **A-Z** and **Z-A** sort the list the cursor is in by
+  its column, keeping each row together and leaving headings and totals where they are;
+  **Find** (Ctrl+F) jumps to the next cell with what you type. The right mouse button (or
+  "Rows") cuts, copies, pastes, and puts rows and columns in or takes them out, with every
+  formula following the cells it pointed at. Cells joined in Excel stay joined. Charts and
+  pictures in Excel files aren't kept when saving.
 - **PDF**: view any PDF, add text, draw, highlight, sign with the mouse, turn/move/delete
   pages, add pages from other PDFs or photos, save and print; "PDF from photos" makes new PDFs.
   Opens protected PDFs that have no open password, and scanned (fax-style) pages. JPEG 2000
