@@ -145,6 +145,7 @@ mod reader;
 mod epub;
 mod books;
 mod optical;
+mod stamp;
 mod cdcopy;
 mod xz;
 mod zim;
@@ -205,11 +206,6 @@ static HHDM_REQUEST: HhdmRequest = HhdmRequest::new();
 #[used]
 #[link_section = ".requests"]
 static STACK_SIZE_REQUEST: StackSizeRequest = StackSizeRequest::new().with_size(1024 * 1024);
-
-/// Marks this file as a Solon kernel, with its build and commit time (seconds since 1970),
-/// so an update on a USB drive can be recognised and compared.
-#[used]
-pub static KERNEL_MARK: &str = concat!("SOLON-KERNEL:", env!("SOLON_BUILD"), ":", env!("SOLON_BUILD_TIME"), ";");
 
 /// Boot command line (from limine.conf "cmdline:"), e.g. "crashtest".
 #[used]
@@ -306,7 +302,7 @@ extern "C" fn kernel_main() -> ! {
     #[cfg(target_arch = "aarch64")]
     mmio::setup_core();
     serial::init();
-    kprintln!("solon: kernel entered (build {}, {})", env!("SOLON_BUILD"), if cfg!(target_arch = "aarch64") { "64-bit ARM" } else { "64-bit PC" });
+    kprintln!("solon: kernel entered (build {}, {})", crate::stamp::build(), if cfg!(target_arch = "aarch64") { "64-bit ARM" } else { "64-bit PC" });
 
     assert!(BASE_REVISION.is_supported(), "bootloader does not support our protocol revision");
 

@@ -2330,7 +2330,7 @@ impl Desktop {
         let start = end.saturating_sub(max);
         let info = format!(
             "Screen {}x{}   |   Build {}   |   Lines {}-{} of {}   |   Up/Down, Page Up/Down, Home/End to scroll   |   S: save to the stick{}   |   F12 or Esc to close",
-            w, h, env!("SOLON_BUILD"), start + 1, end, lines.len(),
+            w, h, crate::stamp::build(), start + 1, end, lines.len(),
             if crate::nvidia::present() { "   |   T: test the NVIDIA driver   |   L: light the second monitor" } else { "" }
         );
         c.text(24, 44, &info, Size::Small, false, rgb(160, 170, 180));

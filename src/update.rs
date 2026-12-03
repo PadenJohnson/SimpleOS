@@ -24,7 +24,7 @@ pub struct Build {
 
 impl Build {
     pub fn current() -> Build {
-        Build { id: String::from(env!("SOLON_BUILD")), time: env!("SOLON_BUILD_TIME").parse().unwrap_or(0) }
+        Build { id: String::from(crate::stamp::build()), time: crate::stamp::build_time() }
     }
 
     /// "a93a5c0 (2026-11-20)"
