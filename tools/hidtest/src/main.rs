@@ -204,6 +204,15 @@ fn main() {
     check("ALPS: the stick's right button", a.packet(&alps_stick(0, 0, 2), 4040), &[mv(0, 0, 2, 0)], &mut bad);
     check("ALPS: a plain mouse packet passed through", a.packet(&[0x28, 10, 0xfb], 4050), &[mv(10, 5, 0, 0)], &mut bad);
 
+    // ALPS Rushmore (the Latitude E6530's): the finger-count packet marked in byte 5.
+    let mut a = Decoder::new(Kind::Alps);
+    a.rushmore = true;
+    let count2 = [0x8f, 0, 0, 0, 0, 0x40 | 0x01];
+    a.packet(&alps_position(1000, 700, 50, 0, true), 0);
+    a.packet(&count2, 0);
+    a.packet(&alps_position(1000, 560, 50, 0, true), 10);
+    check("ALPS Rushmore: two fingers up scroll down", a.packet(&count2, 10), &[mv(0, 0, 0, 1)], &mut bad);
+
     // Synaptics absolute packets: x, y (up), z, w (0 two fingers, 4+ one), buttons.
     let syn = |x: i32, y: i32, z: u8, w: u8, b: u8| -> [u8; 6] {
         [
