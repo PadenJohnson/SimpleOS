@@ -506,12 +506,16 @@ impl Ctl {
                 continue;
             }
             let mic = device == 0xA;
-            let builtin = connectivity == 2;
+            // Built in: fixed, or (as some firmware says it) on a jack located inside.
+            let gross = (config >> 28) & 3;
+            let builtin = connectivity == 2 || gross == 1;
             let place = describe(config & !(0xF << 20)).map(|d| d.1).unwrap_or("On the computer");
-            let name = match (mic, builtin) {
-                (true, true) => String::from("Built-in microphone"),
-                (true, false) => String::from("Microphone jack"),
-                (false, _) => String::from("Line in"),
+            let name = match (mic, builtin, gross) {
+                (true, true, _) => String::from("Built-in microphone"),
+                (true, false, 2) => String::from("Docking station microphone"),
+                (true, false, _) => String::from("Microphone jack"),
+                (false, _, 2) => String::from("Docking station line in"),
+                (false, _, _) => String::from("Line in"),
             };
             let mut path = Vec::new();
             let found = adcs.iter().any(|&adc| {
@@ -535,7 +539,7 @@ impl Ctl {
                 0
             };
             let detect = pincap & (1 << 2) != 0 && (config >> 8) & 1 == 0;
-            kprintln!("hda:   {} ({}) on pin {} via {:?}", name, place, nid, path);
+            kprintln!("hda:   {} ({}) on pin {} via {:?} (configuration {:#010x})", name, place, nid, path, config);
             self.ins.push(Input { key: key_of(self.bdf, codec, nid), codec, pin: nid, name, place, path, mic, builtin, vref, detect, trigger: pincap & (1 << 1) != 0 });
         }
     }
@@ -920,6 +924,8 @@ fn describe(config: u32) -> Option<(String, &'static str, u32)> {
     let (gross, geo) = ((config >> 28) & 3, (config >> 24) & 0xF);
     let place = if connectivity == 2 || gross == 1 {
         "Inside the computer"
+    } else if gross == 2 {
+        "On the docking station"
     } else {
         match geo {
             1 => "Back of the computer",

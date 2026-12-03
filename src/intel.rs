@@ -858,9 +858,12 @@ fn find_monitors(g: &Gpu, log: bool) -> Vec<Monitor> {
     }
     let mut found = Vec::new();
     let mut have = Vec::new();
+    // The ports' "detected" straps; some firmware leaves them all clear (the Latitude E6530's
+    // does), and then all three are asked (only a monitor that answers is ever lit).
+    let any_strap = [0xE1140u32, 0xE1150, 0xE1160].iter().any(|&reg| r(g, reg) & (1 << 2) != 0);
     for (port, reg, pin) in [('B', 0xE1140u32, 5u32), ('C', 0xE1150, 4), ('D', 0xE1160, 6)] {
         let v = r(g, reg);
-        if v & (1 << 2) == 0 || v & (1 << 31) != 0 {
+        if (any_strap && v & (1 << 2) == 0) || v & (1 << 31) != 0 {
             continue; // not on this board, or lit by the firmware
         }
         have.push(format!("HDMI {}", port));

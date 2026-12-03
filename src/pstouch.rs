@@ -36,6 +36,9 @@ fn width(kind: Kind) -> i32 {
 
 pub struct Decoder {
     pub kind: Kind,
+    /// ALPS Rushmore (Dell Latitude E6230/E6430/E6530): finger-count packets are marked in
+    /// byte 5 (bit 6), which also holds the count.
+    pub rushmore: bool,
     gestures: Gestures,
     /// When the last packet came (milliseconds).
     last_ms: Option<u32>,
@@ -49,7 +52,7 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn new(kind: Kind) -> Decoder {
-        Decoder { kind, gestures: Gestures::default(), last_ms: None, waiting: None, buttons: 0, sent: 0 }
+        Decoder { kind, rushmore: false, gestures: Gestures::default(), last_ms: None, waiting: None, buttons: 0, sent: 0 }
     }
 
     /// Whether byte `b` can begin a packet of this kind, and how long the packet will be. Called by the interrupt handler on each first byte.
@@ -108,10 +111,11 @@ impl Decoder {
             self.relative(x / 8, -y / 8, out);
             return;
         }
-        if p[0] & 0x40 != 0 {
+        let counts = if self.rushmore { p[5] & 0x40 != 0 } else { p[0] & 0x40 != 0 };
+        if counts {
             // A finger-count packet, after a position packet that said one would follow.
             if let Some(pos) = self.waiting.take() {
-                let fingers = (p[5] & 3) as usize + 1;
+                let fingers = if self.rushmore { (p[5] & 3).max((p[5] >> 2) & 3) as usize + 1 } else { (p[5] & 3) as usize + 1 };
                 self.fingers(pos, fingers, ms, dt, out);
             }
             return;

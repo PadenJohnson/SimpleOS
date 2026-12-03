@@ -387,7 +387,9 @@ pub fn init() -> bool {
         // taps) is; anything else is a mouse.
         let pad = if ok { find_touchpad() } else { None };
         if let Some(kind) = pad {
-            *PAD.lock() = Some(crate::pstouch::Decoder::new(kind));
+            let mut d = crate::pstouch::Decoder::new(kind);
+            d.rushmore = RUSHMORE.load(Relaxed);
+            *PAD.lock() = Some(d);
             PAD_KIND.store(kind as u8 + 1, Relaxed);
             PKT_LEN.store(3, Relaxed);
         } else {
@@ -594,15 +596,18 @@ unsafe fn find_touchpad() -> Option<crate::pstouch::Kind> {
     let alps = e6[0] & 0xf8 == 0 && e6[1] == 0 && (e6[2] == 10 || e6[2] == 100);
     // (A plain mouse answers the E6 report the same; the E7 report tells them apart.)
     let pinnacle = e7 == [0x73, 0x02, 0x64] && ec[0] == 0x88 && ec[1] == 0x07 && (0x90..=0x9d).contains(&ec[2]);
-    if !alps || !pinnacle {
+    // Rushmore (Dell Latitude E6230/E6430/E6530: EC 88 08): the same protocol, other registers.
+    let rushmore = (ec[0] == 0x88 && ec[1] == 0x08) || (e7 == [0x73, 0x02, 0x64] && ec[2] == 0x8a);
+    if !alps || !(pinnacle || rushmore) {
         if alps && e7[0] == 0x73 {
             kprintln!("touchpad: an ALPS touchpad of a kind Solon doesn't know yet; it works as a mouse");
         }
         return None;
     }
-    match alps_v3_start() {
+    RUSHMORE.store(rushmore, Relaxed);
+    match if rushmore { alps_rushmore_start() } else { alps_v3_start() } {
         Some(stick) => {
-            kprintln!("touchpad: ALPS (version 3, Pinnacle) in its own mode, two fingers scroll{}", if stick { "; the pointing stick works too" } else { "" });
+            kprintln!("touchpad: ALPS (version 3, {}) in its own mode, two fingers scroll{}", if rushmore { "Rushmore" } else { "Pinnacle" }, if stick { "; the pointing stick works too" } else { "" });
             Some(Kind::Alps)
         }
         None => {
@@ -695,10 +700,57 @@ unsafe fn alps_set(addr: u16, bits: u8) -> bool {
     alps_read(addr).is_some_and(|v| alps_write(v | bits))
 }
 
-/// Passing commands through to the pointing stick, on or off.
-unsafe fn alps_passthrough(on: bool) -> bool {
-    let ok = alps_enter() && alps_read(0x0008).is_some_and(|v| alps_write(if on { v | 1 } else { v & !1 }));
+/// Passing commands through to the pointing stick, on or off (its register at `base` + 8).
+unsafe fn alps_passthrough(base: u16, on: bool) -> bool {
+    let ok = alps_enter() && alps_read(base + 8).is_some_and(|v| alps_write(if on { v | 1 } else { v & !1 }));
     mouse_write(0xEA) && ok
+}
+
+/// The pointing stick given its packet format (alps_setup_trackstick_v3, registers from
+/// `base`): passthrough on, its E7 report, then a sequence without which the touchpad doesn't
+/// work at all (Linux's words) and the stick sends plain mouse packets.
+unsafe fn alps_stick_setup(base: u16) {
+    if !alps_passthrough(base, true) {
+        kprintln!("touchpad: the ALPS pointing stick didn't answer");
+        return;
+    }
+    let fine = alps_report(false, 0xE7).is_some()
+        && (0..3).all(|_| mouse_write(0xE6))
+        && alps_nibble(9)
+        && alps_nibble(4)
+        && alps_enter()
+        && alps_read(base + 8).is_some()
+        && alps_write(0x82);
+    mouse_write(0xEA);
+    if !alps_passthrough(base, false) || !fine {
+        kprintln!("touchpad: the ALPS pointing stick didn't take its settings");
+    }
+}
+
+/// Which ALPS kind was started (its finger-count packets are marked differently).
+static RUSHMORE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// An ALPS Rushmore touchpad to absolute mode (Linux's alps_hw_init_rushmore_v3, registers
+/// from 0xC2C0), its pointing stick first. Some(whether there's a stick).
+unsafe fn alps_rushmore_start() -> Option<bool> {
+    const BASE: u16 = 0xC2C0;
+    let stick = alps_enter() && alps_read(BASE + 8).is_some_and(|v| v & 0x80 != 0);
+    if !mouse_write(0xEA) {
+        return None;
+    }
+    if stick {
+        alps_stick_setup(BASE);
+    }
+    let fine = alps_enter()
+        && alps_read(0xC2D9).is_some()
+        && alps_read(0xC2CB).is_some()
+        && alps_write(0x00)
+        && alps_read(0xC2C6).is_some_and(|v| alps_write(v & 0xFD))
+        && alps_read(0xC2C9).is_some()
+        && alps_write(0x64)
+        && alps_set(0xC2C4, 0x02); // absolute mode
+    mouse_write(0xEA);
+    fine.then_some(stick)
 }
 
 /// Switch an ALPS v3 Pinnacle touchpad to absolute mode with finger counts, as Linux does
@@ -710,22 +762,7 @@ unsafe fn alps_v3_start() -> Option<bool> {
         return None;
     }
     if stick {
-        if !alps_passthrough(true) {
-            return None;
-        }
-        // To the stick: its E7 report, then a sequence without which the touchpad doesn't
-        // work at all (Linux's words) and the stick sends plain mouse packets.
-        let fine = alps_report(false, 0xE7).is_some()
-            && (0..3).all(|_| mouse_write(0xE6))
-            && alps_nibble(9)
-            && alps_nibble(4)
-            && alps_enter()
-            && alps_read(0x0008).is_some()
-            && alps_write(0x82);
-        mouse_write(0xEA);
-        if !alps_passthrough(false) || !fine {
-            kprintln!("touchpad: the ALPS pointing stick didn't take its settings");
-        }
+        alps_stick_setup(0x0000);
     }
     let fine = alps_enter()
         && alps_set(0x0004, 0x06) // absolute mode
