@@ -452,6 +452,22 @@ touchpad: it counted turns on both axes together and any stroke of 40 pixels. No
 only after a stroke of at most a quarter of a second, and it takes four on one axis within 1.2
 seconds.
 
+## From the E6530 (2026-12-03)
+
+Its log (build e4f2b14) showed the touchpad answering E7 73 03 0a, EC 88 08 1d: not Pinnacle
+but **Rushmore** (Linux's alps_v3_rushmore_data, the Latitude E6230/E6430/E6530's), which Solon
+left a mouse. Rushmore is now started as Linux's alps_hw_init_rushmore_v3 does: registers from
+0xC2C0 (the pointing stick's passthrough and presence at 0xC2C8, set up as for Pinnacle), 0xC2CB
+= 0, 0xC2C6 bit 1 cleared, 0xC2C9 = 0x64, absolute mode in 0xC2C4 bit 1; its packets are
+Pinnacle's but the finger-count packet is marked in byte 5 bit 6, the count the larger of byte
+5's bits 0-1 and 2-3, plus one (alps_decode_rushmore). Its HDMI ports showed no "detected"
+strap at all ("dark outputs VGA"), so none was asked for a monitor; with every strap clear, all
+three HDMI ports are now asked over GMBUS (only a monitor that answers is lit). Its three
+microphone inputs were all called "Microphone jack": a jack whose location is "internal" is now
+the built-in microphone, one on a separate chassis the docking station's, and each pin's
+configuration is logged. The webcam (0c45:643f) is behind the rate-matching hub on EHCI, where
+Solon has no isochronous transfers: it stays without a driver there.
+
 ## Touch screens (2026-12-03)
 
 `hid.rs` tells a touch screen (digitizer application usage 0x04) from a touchpad (0x05) and
