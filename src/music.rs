@@ -134,6 +134,24 @@ enum View {
     Album(usize),
     Artists,
     Artist(usize),
+    Playlists,
+    Playlist(usize),
+}
+
+/// What a song's menu (right click, or its "..." button) offers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuItem {
+    PlayNext,
+    AddTo(usize),
+    NewPlaylist,
+    RemoveFrom(usize),
+}
+
+/// A song's menu, open: the song, where the menu is, and what's in it.
+struct SongMenu {
+    song: usize,
+    at: (i32, i32),
+    items: Vec<MenuItem>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -173,6 +191,15 @@ pub enum MusicAction {
 }
 
 pub struct MusicApp {
+    /// Playlists: a name and its songs (their file names, in order), kept in Playlists.txt.
+    playlists: Vec<(String, Vec<String>)>,
+    pl_loaded: bool,
+    pl_dirty: bool,
+    /// A song's menu, if open; the name being typed for a new playlist (and its first song);
+    /// "Delete playlist" pressed once (it asks to be pressed again), until this tick.
+    menu: Option<SongMenu>,
+    naming: Option<(crate::textfield::TextField, usize)>,
+    pl_delete_armed: u64,
     /// The search box (songs whose title, artist or album have every word typed), and
     /// whether it has the keys.
     search: crate::textfield::TextField,
@@ -227,6 +254,12 @@ impl MusicApp {
             albums: Vec::new(),
             artists: Vec::new(),
             groups_stale: true,
+            playlists: Vec::new(),
+            pl_loaded: false,
+            pl_dirty: false,
+            menu: None,
+            naming: None,
+            pl_delete_armed: 0,
             search: crate::textfield::TextField::any("", 60, false),
             search_focus: false,
             view: View::Songs,
@@ -595,6 +628,11 @@ impl MusicApp {
                 self.view = View::Artists;
             }
         }
+        if let View::Playlist(i) = self.view {
+            if i >= self.playlists.len() {
+                self.view = View::Playlists;
+            }
+        }
     }
 
     /// The song list for the view, sorted.
@@ -635,8 +673,170 @@ impl MusicApp {
             }
             View::Album(i) => self.albums.get(i).map(|a| a.songs.clone()).unwrap_or_default(),
             View::Artist(i) => self.artists.get(i).map(|a| a.1.clone()).unwrap_or_default(),
-            View::Albums | View::Artists => Vec::new(),
+            // A playlist's songs in its own order (those that are still there).
+            View::Playlist(i) => self.playlists.get(i).map(|p| p.1.iter().filter_map(|n| self.songs.iter().position(|s| &s.name == n)).collect()).unwrap_or_default(),
+            View::Albums | View::Artists | View::Playlists => Vec::new(),
         };
+    }
+
+    // ---- playlists and a song's menu ----------------------------------------------------------
+
+    /// Playlists.txt: "[Name]", then a song's file name a line.
+    fn load_playlists(&mut self, text: &str) {
+        self.playlists.clear();
+        for line in text.lines() {
+            let line = line.trim_end_matches('\r');
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                self.playlists.push((String::from(name), Vec::new()));
+            } else if !line.is_empty() {
+                if let Some(p) = self.playlists.last_mut() {
+                    p.1.push(String::from(line));
+                }
+            }
+        }
+    }
+
+    fn playlists_text(&self) -> String {
+        let mut s = String::new();
+        for (name, songs) in &self.playlists {
+            s += &format!("[{}]\n", name);
+            for n in songs {
+                s += n;
+                s.push('\n');
+            }
+        }
+        s
+    }
+
+    /// The menu for song `i`, opened at (x, y).
+    fn open_menu(&mut self, i: usize, x: i32, y: i32) {
+        let mut items = alloc::vec![MenuItem::PlayNext];
+        if let View::Playlist(k) = self.view {
+            items.push(MenuItem::RemoveFrom(k));
+        }
+        for k in 0..self.playlists.len().min(8) {
+            if self.view != View::Playlist(k) {
+                items.push(MenuItem::AddTo(k));
+            }
+        }
+        items.push(MenuItem::NewPlaylist);
+        self.selected = Some(i);
+        self.menu = Some(SongMenu { song: i, at: (x, y), items });
+    }
+
+    /// Where the open menu is (kept inside the window) and its rows.
+    fn menu_rect(&self, r: Rect) -> Option<Rect> {
+        let m = self.menu.as_ref()?;
+        let (w, h) = (290, m.items.len() as i32 * 38 + 12);
+        let a = Self::list_area(r);
+        Some(Rect::new(m.at.0.min(r.x + r.w - w - 8).max(r.x + 8), m.at.1.min(a.y + a.h - h - 4).max(a.y + 4), w, h))
+    }
+
+    fn menu_label(&self, it: MenuItem) -> String {
+        match it {
+            MenuItem::PlayNext => String::from("Play next"),
+            MenuItem::AddTo(k) => format!("Add to \"{}\"", self.playlists.get(k).map_or("", |p| p.0.as_str())),
+            MenuItem::NewPlaylist => String::from("Add to a new playlist..."),
+            MenuItem::RemoveFrom(_) => String::from("Remove from this playlist"),
+        }
+    }
+
+    fn menu_pick(&mut self, it: MenuItem, song: usize, now: u64, io: &mut LibIo) {
+        let name = self.songs[song].name.clone();
+        let title = self.songs[song].title.clone();
+        match it {
+            MenuItem::PlayNext => {
+                if self.playing.is_some() && !self.queue.is_empty() {
+                    // Straight after the song playing (once: taken out of where it was).
+                    let cur = self.queue[self.qpos.min(self.queue.len() - 1)];
+                    if cur != song {
+                        self.queue.retain(|&q| q != song);
+                        self.qpos = self.queue.iter().position(|&q| q == cur).unwrap_or(0);
+                        self.queue.insert(self.qpos + 1, song);
+                    }
+                    self.message = Some((format!("\"{}\" plays next", title), now + 3 * HZ));
+                } else {
+                    self.play_queue(alloc::vec![song], 0, io);
+                }
+            }
+            MenuItem::AddTo(k) => {
+                if let Some(p) = self.playlists.get_mut(k) {
+                    if p.1.contains(&name) {
+                        self.message = Some((format!("It's already in \"{}\"", p.0), now + 3 * HZ));
+                    } else {
+                        p.1.push(name);
+                        self.pl_dirty = true;
+                        self.message = Some((format!("Added to \"{}\"", p.0), now + 3 * HZ));
+                    }
+                }
+            }
+            MenuItem::NewPlaylist => {
+                let n = self.playlists.len() + 1;
+                self.naming = Some((crate::textfield::TextField::any(&format!("Playlist {}", n), 40, false).selected(), song));
+            }
+            MenuItem::RemoveFrom(k) => {
+                if let Some(p) = self.playlists.get_mut(k) {
+                    p.1.retain(|n| *n != name);
+                    self.pl_dirty = true;
+                    self.relist();
+                }
+            }
+        }
+    }
+
+    /// The box asking for a new playlist's name.
+    fn naming_rect(r: Rect) -> Rect {
+        let (w, h) = (420.min(r.w - 20), 190);
+        Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2 - 20, w, h)
+    }
+
+    fn create_playlist(&mut self, now: u64) {
+        let Some((field, song)) = self.naming.take() else { return };
+        let name = String::from(field.text.trim().trim_matches(['[', ']']));
+        if name.is_empty() {
+            return;
+        }
+        let file = self.songs[song].name.clone();
+        match self.playlists.iter_mut().find(|p| p.0.eq_ignore_ascii_case(&name)) {
+            Some(p) => {
+                if !p.1.contains(&file) {
+                    p.1.push(file);
+                }
+            }
+            None => self.playlists.push((name.clone(), alloc::vec![file])),
+        }
+        self.pl_dirty = true;
+        self.message = Some((format!("Added to \"{}\" (see the Playlists tab)", name), now + 4 * HZ));
+    }
+
+    /// The right mouse button on a song: its menu.
+    pub fn on_right_press(&mut self, x: i32, y: i32, r: Rect) -> bool {
+        self.body = r;
+        self.menu = None;
+        if let Some(i) = self.song_at(x, y, r) {
+            self.open_menu(i, x, y);
+        }
+        true
+    }
+
+    /// The song whose row is at (x, y), in the views that list songs.
+    fn song_at(&self, x: i32, y: i32, r: Rect) -> Option<usize> {
+        let a = Self::list_area(r);
+        let top = match self.view {
+            View::Songs => a.y + HEAD_H,
+            View::Album(_) | View::Artist(_) | View::Playlist(_) => a.y + 210,
+            _ => return None,
+        };
+        if !a.contains(x, y) || y < top || self.songs.is_empty() {
+            return None;
+        }
+        let k = (y - top + self.scroll) / ROW_H;
+        self.list.get(k as usize).copied()
+    }
+
+    /// The "..." button at the end of the selected song's row.
+    fn more_btn(a: Rect, row_y: i32) -> Rect {
+        Rect::new(a.x + a.w - 44, row_y + 4, 32, ROW_H - 8)
     }
 
     // ---- playing --------------------------------------------------------------------------
@@ -914,6 +1114,21 @@ impl MusicApp {
                 redraw = true;
             }
         }
+        // The playlists: read once Solon storage is there, saved when they change.
+        if storage.library.is_some() {
+            if !self.pl_loaded {
+                self.pl_loaded = true;
+                if let Some(t) = storage.read_root_file(usb, "Playlists.txt") {
+                    self.load_playlists(&String::from_utf8_lossy(&t));
+                }
+            }
+            if core::mem::take(&mut self.pl_dirty) {
+                let text = self.playlists_text();
+                if let Err(e) = storage.write_root_file(usb, "Playlists.txt", text.as_bytes()) {
+                    kprintln!("music: couldn't save Playlists.txt: {:?}", e);
+                }
+            }
+        }
         let mut io = LibIo { storage, usb };
         if visible && self.scanned && (self.tag_next < self.songs.len() || self.art_pending) {
             redraw |= self.read_tags(&mut io);
@@ -980,10 +1195,10 @@ impl MusicApp {
 
     // ---- layout ----------------------------------------------------------------------------
 
-    fn tabs(r: Rect) -> [(Rect, &'static str); 3] {
+    fn tabs(r: Rect) -> [(Rect, &'static str); 4] {
         let mut x = r.x + 16;
-        let mut out = [(Rect::new(0, 0, 0, 0), ""); 3];
-        for (k, name) in ["Songs", "Albums", "Artists"].iter().enumerate() {
+        let mut out = [(Rect::new(0, 0, 0, 0), ""); 4];
+        for (k, name) in ["Songs", "Albums", "Artists", "Playlists"].iter().enumerate() {
             let w = text_width(name, Size::Medium, true) + 32;
             out[k] = (Rect::new(x, r.y + 10, w, 36), name);
             x += w + 8;
@@ -993,7 +1208,7 @@ impl MusicApp {
     /// The search box: after the tabs, as wide as there's room for (up to 320).
     fn search_box(&self, r: Rect) -> Option<Rect> {
         let tabs = Self::tabs(r);
-        let x = tabs[2].0.x + tabs[2].0.w + 24;
+        let x = tabs[3].0.x + tabs[3].0.w + 24;
         let mut right = r.x + r.w - 16;
         if r.w > 700 {
             right = Self::edit_button(r).x - 16;
@@ -1060,7 +1275,7 @@ impl MusicApp {
         let a = Self::list_area(r);
         match self.view {
             View::Songs => Rect::new(a.x, a.y + HEAD_H, a.w, a.h - HEAD_H),
-            View::Album(_) | View::Artist(_) => Rect::new(a.x, a.y + 210, a.w, a.h - 210),
+            View::Album(_) | View::Artist(_) | View::Playlist(_) => Rect::new(a.x, a.y + 210, a.w, a.h - 210),
             _ => a,
         }
     }
@@ -1077,6 +1292,7 @@ impl MusicApp {
                 (self.albums.len() as i32 + cols - 1) / cols * TILE_H + 24
             }
             View::Artists => self.artists.len() as i32 * ROW_H + 12,
+            View::Playlists => self.playlists.len() as i32 * 56 + 12,
             _ => self.list.len() as i32 * ROW_H + 12,
         };
         (h - c.h).max(0)
@@ -1119,6 +1335,7 @@ impl MusicApp {
             View::Songs => 0,
             View::Albums | View::Album(_) => 1,
             View::Artists | View::Artist(_) => 2,
+            View::Playlists | View::Playlist(_) => 3,
         };
         for (k, (t, name)) in Self::tabs(r).iter().enumerate() {
             let on = k == current;
@@ -1185,9 +1402,48 @@ impl MusicApp {
                     self.draw_group_header(c, a, &name, "", "", cover, n);
                     self.draw_songs(c, r, Rect::new(a.x, a.y + 210, a.w, a.h - 210), true);
                 }
+                View::Playlists => self.draw_playlists(c, a),
+                View::Playlist(i) => {
+                    let name = self.playlists[i.min(self.playlists.len() - 1)].0.clone();
+                    let cover = self.list.iter().find_map(|&s| self.songs[s].cover);
+                    let n = self.list.len();
+                    self.draw_group_header(c, a, &name, "Playlist", "", cover, n);
+                    // Delete playlist (pressed twice: the second time within a few seconds).
+                    let d = Self::pl_delete_btn(a);
+                    let armed = TICKS.load(Relaxed) < self.pl_delete_armed;
+                    c.round_rect(d.x, d.y, d.w, d.h, 20, if armed { rgb(214, 64, 52) } else { PANEL });
+                    c.text_centered(d.x + d.w / 2, d.y + 11, if armed { "Press again to delete" } else { "Delete playlist" }, Size::Small, true, if armed { WHITE } else { INK });
+                    self.draw_songs(c, r, Rect::new(a.x, a.y + 210, a.w, a.h - 210), true);
+                }
             }
         }
         c.reset_clip();
+        // A song's menu, and the box for a new playlist's name, over everything.
+        if let (Some(m), Some(b)) = (&self.menu, self.menu_rect(r)) {
+            c.shadow(b.x, b.y + 4, b.w, b.h, 12, 16, 80);
+            c.round_rect(b.x, b.y, b.w, b.h, 12, WHITE);
+            for (k, &it) in m.items.iter().enumerate() {
+                let y = b.y + 6 + k as i32 * 38;
+                if k > 0 {
+                    c.fill_rect(b.x + 12, y, b.w - 24, 1, rgb(236, 238, 242));
+                }
+                c.text(b.x + 18, y + 9, &ellipsize(&self.menu_label(it), b.w - 36, Size::Small, false), Size::Small, it == MenuItem::PlayNext, INK);
+            }
+        }
+        if let Some((field, _)) = &self.naming {
+            c.fill_rect_alpha(r.x, r.y, r.w, r.h, 0, 90);
+            let d = Self::naming_rect(r);
+            c.round_rect(d.x, d.y, d.w, d.h, 14, WHITE);
+            c.text(d.x + 24, d.y + 20, "New playlist", Size::Medium, true, INK);
+            c.text(d.x + 24, d.y + 56, "Its name:", Size::Small, false, DIM);
+            field.draw(c, Rect::new(d.x + 24, d.y + 82, d.w - 48, 38));
+            let ok = Rect::new(d.x + d.w - 24 - 110, d.y + d.h - 54, 110, 38);
+            let cancel = Rect::new(ok.x - 10 - 100, ok.y, 100, 38);
+            c.round_rect(ok.x, ok.y, ok.w, ok.h, 8, ACCENT);
+            c.text_centered(ok.x + ok.w / 2, ok.y + 9, "Create", Size::Small, true, WHITE);
+            c.round_rect(cancel.x, cancel.y, cancel.w, cancel.h, 8, PANEL);
+            c.text_centered(cancel.x + cancel.w / 2, cancel.y + 9, "Cancel", Size::Small, true, INK);
+        }
         self.draw_bar(c, r);
         if let Some((m, _)) = &self.message {
             let w = text_width(m, Size::Small, true) + 40;
@@ -1262,7 +1518,7 @@ impl MusicApp {
             let fg = if s.problem.is_some() { DIM } else { INK };
             let is_playing = playing == Some(i);
             if numbered {
-                let n = if s.track > 0 { format!("{}", s.track) } else { format!("{}", k + 1) };
+                let n = if s.track > 0 && !matches!(self.view, View::Playlist(_)) { format!("{}", s.track) } else { format!("{}", k + 1) };
                 c.text(a.x + 24, y + 10, &n, Size::Small, false, DIM);
             }
             if is_playing {
@@ -1283,6 +1539,14 @@ impl MusicApp {
             if let Some(d) = s.dur_ms {
                 c.text(tx, y + 10, &time_text(d), Size::Small, false, DIM);
             }
+            // The selected song's "...": its menu (Play next, Add to a playlist).
+            if self.selected == Some(i) {
+                let m = Self::more_btn(a, y);
+                c.round_rect(m.x, m.y, m.w, m.h, 8, WHITE);
+                for j in 0..3 {
+                    c.circle(m.x + 8 + j * 8, m.y + m.h / 2, 2, INK);
+                }
+            }
         }
         c.set_clip(Self::list_area(r));
     }
@@ -1298,6 +1562,37 @@ impl MusicApp {
             c.text(t.x + 4, t.y + COVER as i32 + 10, &ellipsize(&title, t.w - 8, Size::Small, true), Size::Small, true, INK);
             let artist = if artist.is_empty() { String::from("Unknown artist") } else { artist };
             c.text(t.x + 4, t.y + COVER as i32 + 32, &ellipsize(&artist, t.w - 8, Size::Small, false), Size::Small, false, DIM);
+        }
+    }
+
+    fn pl_delete_btn(a: Rect) -> Rect {
+        let x = a.x + 24 + COVER as i32 + 28;
+        Rect::new(x + 136, a.y + 148, 210, 40)
+    }
+
+    fn draw_playlists(&mut self, c: &mut Canvas, a: Rect) {
+        if self.playlists.is_empty() {
+            c.text_centered(a.x + a.w / 2, a.y + a.h / 2 - 40, "No playlists yet", Size::Medium, true, INK);
+            c.text_centered(a.x + a.w / 2, a.y + a.h / 2 - 6, "In Songs, click a song, then the \"...\" at the end of its row (or right-click it)", Size::Small, false, DIM);
+            c.text_centered(a.x + a.w / 2, a.y + a.h / 2 + 18, "and choose \"Add to a new playlist\".", Size::Small, false, DIM);
+            return;
+        }
+        for k in 0..self.playlists.len() {
+            let y = a.y + 6 + k as i32 * 56 - self.scroll;
+            if y + 56 < a.y || y > a.y + a.h {
+                continue;
+            }
+            if k % 2 == 1 {
+                c.fill_rect(a.x, y, a.w, 56, rgb(246, 246, 249));
+            }
+            // A stack of lines with a note: a list of songs.
+            c.round_rect(a.x + 24, y + 8, 40, 40, 8, ACCENT);
+            for j in 0..3 {
+                c.fill_rect(a.x + 33, y + 19 + j * 8, 22 - j * 5, 3, WHITE);
+            }
+            let (name, n) = (&self.playlists[k].0, self.playlists[k].1.len());
+            c.text(a.x + 80, y + 8, &ellipsize(name, a.w - 260, Size::Small, true), Size::Small, true, INK);
+            c.text(a.x + 80, y + 29, &format!("{} song{}", n, if n == 1 { "" } else { "s" }), Size::Small, false, DIM);
         }
     }
 
@@ -1333,6 +1628,13 @@ impl MusicApp {
             if maxw >= 60 {
                 c.text(b.x + 100, b.y + 24, &ellipsize(&title, maxw, Size::Small, true), Size::Small, true, INK);
                 c.text(b.x + 100, b.y + 48, &ellipsize(&artist, maxw, Size::Small, false), Size::Small, false, DIM);
+                // What plays after this, where there's room beside the position bar.
+                let next_song = if info.is_some() && self.repeat != Repeat::One { self.queue.get(self.qpos + 1).or(if self.repeat == Repeat::All { self.queue.first() } else { None }).copied() } else { None };
+                let nw = maxw.min(seek.x - 70 - (b.x + 100));
+                if let (Some(n), true) = (next_song, nw >= 110) {
+                    let t = format!("Next: {}", self.songs[n].title);
+                    c.text(b.x + 100, b.y + 72, &ellipsize(&t, nw, Size::Small, false), Size::Small, false, DIM);
+                }
             }
         }
         // Previous, play/pause, next.
@@ -1420,6 +1722,26 @@ impl MusicApp {
     pub fn on_press(&mut self, x: i32, y: i32, r: Rect, now: u64, storage: &mut Storage, usb: &mut Usb) -> MusicAction {
         self.body = r;
         let mut io = LibIo { storage, usb };
+        // The box for a new playlist's name: Create, Cancel (or a click outside it).
+        if self.naming.is_some() {
+            let d = Self::naming_rect(r);
+            let ok = Rect::new(d.x + d.w - 24 - 110, d.y + d.h - 54, 110, 38);
+            if ok.contains(x, y) {
+                self.create_playlist(now);
+            } else if !d.contains(x, y) || Rect::new(ok.x - 110, ok.y, 100, 38).contains(x, y) {
+                self.naming = None;
+            }
+            return MusicAction::Redraw;
+        }
+        // A song's menu: a click on a row does it; anywhere else puts the menu away.
+        if let Some(b) = self.menu_rect(r) {
+            let m = self.menu.take().unwrap();
+            if b.contains(x, y) {
+                let k = ((y - b.y - 6) / 38).clamp(0, m.items.len() as i32 - 1) as usize;
+                self.menu_pick(m.items[k], m.song, now, &mut io);
+            }
+            return MusicAction::Redraw;
+        }
         // The search box takes the keys when clicked (and gives them back when you click
         // anywhere else).
         let was = self.search_focus;
@@ -1430,7 +1752,7 @@ impl MusicApp {
         // The views.
         for (k, (t, _)) in Self::tabs(r).iter().enumerate() {
             if t.contains(x, y) {
-                self.set_view([View::Songs, View::Albums, View::Artists][k]);
+                self.set_view([View::Songs, View::Albums, View::Artists, View::Playlists][k]);
                 return MusicAction::Redraw;
             }
         }
@@ -1519,13 +1841,39 @@ impl MusicApp {
                 }
                 MusicAction::None
             }
-            View::Songs | View::Album(_) | View::Artist(_) => {
+            View::Playlists => {
+                let k = (y - a.y - 6 + self.scroll) / 56;
+                if k >= 0 && (k as usize) < self.playlists.len() {
+                    self.set_view(View::Playlist(k as usize));
+                    return MusicAction::Redraw;
+                }
+                MusicAction::None
+            }
+            View::Songs | View::Album(_) | View::Artist(_) | View::Playlist(_) => {
                 let group = self.view != View::Songs;
                 if group && y < a.y + 210 {
                     let x0 = a.x + 24 + COVER as i32 + 28;
                     if Rect::new(x0, a.y + 20, 90, 34).contains(x, y) {
-                        self.set_view(if matches!(self.view, View::Album(_)) { View::Albums } else { View::Artists });
+                        self.set_view(match self.view {
+                            View::Album(_) => View::Albums,
+                            View::Playlist(_) => View::Playlists,
+                            _ => View::Artists,
+                        });
                         return MusicAction::Redraw;
+                    }
+                    if let View::Playlist(k) = self.view {
+                        if Self::pl_delete_btn(a).contains(x, y) {
+                            if now < self.pl_delete_armed {
+                                let name = self.playlists.remove(k).0;
+                                self.pl_dirty = true;
+                                self.pl_delete_armed = 0;
+                                self.set_view(View::Playlists);
+                                self.message = Some((format!("Playlist \"{}\" deleted (its songs are still in Songs)", name), now + 4 * HZ));
+                            } else {
+                                self.pl_delete_armed = now + 4 * HZ;
+                            }
+                            return MusicAction::Redraw;
+                        }
                     }
                     if Rect::new(x0, a.y + 148, 120, 40).contains(x, y) && !self.list.is_empty() {
                         let list = self.list.clone();
@@ -1548,6 +1896,12 @@ impl MusicApp {
                     return MusicAction::None;
                 }
                 let i = self.list[k as usize];
+                // The selected song's "..." button: its menu.
+                let row_y = top + k * ROW_H - self.scroll;
+                if self.selected == Some(i) && Self::more_btn(a, row_y).contains(x, y) {
+                    self.open_menu(i, x - 250, y + 14);
+                    return MusicAction::Redraw;
+                }
                 let double = self.last_click.is_some_and(|(j, t)| j == i && crate::clicks::double(t, now));
                 self.last_click = Some((i, now));
                 self.selected = Some(i);
@@ -1598,6 +1952,19 @@ impl MusicApp {
     }
 
     pub fn on_key(&mut self, sc: u8, storage: &mut Storage, usb: &mut Usb) -> bool {
+        // A new playlist's name being typed; a song's menu open (Esc puts it away).
+        if let Some((field, _)) = &mut self.naming {
+            match field.on_key(sc) {
+                crate::textfield::TextEvent::Submit => self.create_playlist(TICKS.load(Relaxed)),
+                crate::textfield::TextEvent::Cancel => self.naming = None,
+                _ => {}
+            }
+            return true;
+        }
+        if self.menu.is_some() && sc & 0x80 == 0 {
+            self.menu = None;
+            return true;
+        }
         // Typing a letter or number starts a search (Space still plays and pauses).
         let starts = !self.search_focus && sc & 0x80 == 0 && matches!(sc, 0x02..=0x0B | 0x10..=0x19 | 0x1E..=0x26 | 0x2C..=0x32) && self.search_box(self.body).is_some();
         if starts {
@@ -1675,6 +2042,7 @@ impl MusicApp {
             }
             0x01 if matches!(self.view, View::Album(_)) => self.set_view(View::Albums),
             0x01 if matches!(self.view, View::Artist(_)) => self.set_view(View::Artists),
+            0x01 if matches!(self.view, View::Playlist(_)) => self.set_view(View::Playlists),
             _ => return false,
         }
         true
