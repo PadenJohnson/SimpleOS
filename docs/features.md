@@ -242,7 +242,8 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   Solon stick; with none, the app says where to get one.
 - Type in the box (or just start typing) to find an article by its title; redirects show
   where they lead. Links go to other articles, Back (or Backspace) returns to where you were
-  on the page before, and Home shows the file's first page. Pictures, section headings,
+  on the page before, and Home shows the file's first page; "Surprise me" opens an article
+  picked at random (a good way to learn something new). Pictures, section headings,
   lists and the boxes of facts are shown; references and navigation boxes are left out.
 - Big files open as quickly as small ones: the file is read in pieces as needed, with
   Solon's own xz decoder for files made before 2021 and zstd for newer ones. Read aloud reads
@@ -316,7 +317,8 @@ click.
 - **Calendar**: month view with today marked, US holidays, and events (times, every
   week/month/year for birthdays) kept in Solon storage; today's appear under the desktop clock,
   and clicking the dock clock opens the Calendar. Birthdays from Contacts show on their day.
-- **Clock**: the time in big numbers and three tabs. **Alarms**: a time, a name ("Pills"),
+- **Clock**: the time in big numbers and three tabs. **Alarms**: a time (big hours and
+  minutes with arrows above and below, minutes in fives, AM/PM), a name ("Pills"),
   just once, every day, weekdays or weekends, each with an on/off switch; an alarm rings with
   the reminder notice and a chime (again every few seconds, for up to five minutes, until OK or
   "In 10 minutes"), even with the Clock closed; one set for just once switches itself off.
