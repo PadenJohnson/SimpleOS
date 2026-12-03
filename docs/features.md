@@ -102,15 +102,16 @@ A folder in the Applications menu.
   same clock: the picture follows exactly what the speakers have played, and after a jump the
   sound waits for the picture so they start together. How it's keeping up goes to the log
   every 10 seconds.
-- Files: MP4/MOV/3GP, MKV, WebM, AVI, MPEG-TS (.ts/.m2ts/.mts) and MPEG-PS (.mpg/.vob).
+- Files: MP4/MOV/3GP, MKV, WebM, AVI, Ogg video (.ogv), MPEG-TS (.ts/.m2ts/.mts) and MPEG-PS
+  (.mpg/.vob).
 - Pictures: H.264, HEVC/H.265 (iPhone "High Efficiency", 8 and 10-bit), MPEG-1/2, MPEG-4 Part 2
-  (Xvid, DivX 4/5), DivX 3 (Microsoft MPEG-4 v3), H.263, VP8, VP9 (8, 10 and 12-bit) and
-  Motion JPEG.
+  (Xvid, DivX 4/5), DivX 3 (Microsoft MPEG-4 v3), H.263, VP8, VP9 (8, 10 and 12-bit), Theora
+  (the Ogg videos Wikipedia and Wikimedia Commons used for years) and Motion JPEG.
 - Sound: AAC, MP3, MP2, AC-3 and E-AC-3 (Dolby Digital and Dolby Digital Plus), DTS, AMR and
   AMR-WB (old phones' 3GP videos), Vorbis, Opus and PCM; surround is mixed to stereo. DTS-HD
   and 7.1 E-AC-3 play their main 5.1 part.
 - All with Solon's own decoders, checked against FFmpeg frame by frame and sample by sample
-  (tools/mediatest). Not yet: WMV/VC-1, AV1, RealVideo, Theora.
+  (tools/mediatest). Not yet: WMV/VC-1, AV1, RealVideo.
 - A classic to try it with: Steamboat Willie (1928), public domain in the US since 2024 (still
   under copyright in some countries, such as Germany; Mickey Mouse is a Disney trademark).
   `tools/get-steamboat-willie.sh` downloads the 1080p VP9 version from Wikimedia Commons and
