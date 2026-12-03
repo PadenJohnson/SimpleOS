@@ -111,7 +111,7 @@ below are measured, not estimated.
 - **CDs, too.** Audio CDs play in Music and copy into it as FLAC with their titles; photo and
   data discs open in Files.
 - **Laptops looked after.** Battery, brightness keys, deep sleep when the lid closes, touchpads with
-  tap and two-finger scrolling, Bluetooth keyboards and mice, and a safe shutdown before the
+  tap and two-finger scrolling, Bluetooth keyboards, mice, headphones and speakers, and a safe shutdown before the
   battery runs out.
 - **Easy at any age.** A bigger pointer that grows when you shake the mouse, one click to open
   things and slower double-clicks, bold text, stronger or dark colours (with photos left in
