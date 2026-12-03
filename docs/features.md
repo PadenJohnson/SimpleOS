@@ -315,8 +315,8 @@ Music.
 ## Video Editor
 
 A simple Kdenlive-style editor. Photos, phone and camera videos (.mp4, .mov, .avi) and music
-(.wav) on the left, a preview with Play/Pause, and a timeline with Video, Titles and two Music
-tracks. Add, drag to reorder or move, drag the ends to shorten, split at the red line, delete,
+(any song the Music app plays: MP3, M4A, FLAC, Ogg, Opus, WAV and the rest) on the left, a
+preview with Play/Pause, and a timeline with Video, Titles and two Music tracks. Add, drag to reorder or move, drag the ends to shorten, split at the red line, delete,
 undo/redo; crossfade or dip-to-black between clips; slow zoom and pan on photos; titles in the
 middle, at the bottom or on black; volume and fades. The project saves itself. "Export video"
 makes an MP4 (H.264 picture, FLAC sound, 480p / 720p / 1080p) in the Videos folder, written by
