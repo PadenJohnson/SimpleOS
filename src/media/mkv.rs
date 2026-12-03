@@ -557,7 +557,7 @@ fn video_codec(id: &str, private: &[u8]) -> VCodec {
         "V_AV1" => VCodec::Other(String::from("AV1")),
         "V_MS/VFW/FOURCC" => super::avi::video_codec(private),
         "V_REAL/RV40" | "V_REAL/RV30" => VCodec::Other(String::from("RealVideo")),
-        "V_THEORA" => VCodec::Other(String::from("Theora")),
+        "V_THEORA" => VCodec::Theora { headers: private.to_vec() },
         other => VCodec::Other(String::from(other)),
     }
 }

@@ -1,5 +1,5 @@
 //! Sound-only files: MP3 (and MP2), AAC with ADTS headers, FLAC, Ogg (Vorbis, Opus and FLAC
-//! inside), WAV, AIFF, CAF (Apple's: Apple Lossless, AAC, MP3 or PCM inside) and AMR. Each is a `Demux` with sound and no pictures. Tags (title,
+//! inside; and Ogg video, Theora with its sound), WAV, AIFF, CAF (Apple's: Apple Lossless, AAC, MP3 or PCM inside) and AMR. Each is a `Demux` with sound and no pictures. Tags (title,
 //! artist, cover...) are read separately, in `tags`.
 
 use alloc::boxed::Box;
@@ -9,7 +9,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::flac::{self, StreamInfo};
-use super::{ACodec, AudioInfo, Demux, Info, Packet, Read};
+use super::{ACodec, AudioInfo, Demux, Info, Packet, Read, VCodec, VideoInfo};
 
 /// Recognise a sound-only file from its first bytes. `strong`: only by a signature that
 /// can't be mistaken (checked before video containers); otherwise also by frame syncs
@@ -18,6 +18,9 @@ pub fn open(read: &mut Read, size: u64, strong: bool) -> Option<Result<Box<dyn D
     let head = read(0, 64)?;
     let boxed = |r: Result<Box<dyn Demux>, String>| Some(r);
     if head.len() >= 4 && &head[0..4] == b"OggS" {
+        if OgvFile::is_video(read) {
+            return boxed(OgvFile::open(read, size).map(|d| Box::new(d) as Box<dyn Demux>));
+        }
         return boxed(OggFile::open(read, size).map(|d| Box::new(d) as Box<dyn Demux>));
     }
     if head.len() >= 4 && &head[0..4] == b"fLaC" {
@@ -824,6 +827,279 @@ impl Demux for OggFile {
             }
         }
         let _ = self.kind;
+    }
+}
+
+// ---- Ogg video (Theora, with Vorbis or Opus sound) -------------------------------------------------
+
+/// Header packets laced the Xiph way (as Matroska stores them).
+fn xiph_lace(headers: &[Vec<u8>]) -> Vec<u8> {
+    let mut blob = vec![(headers.len() - 1) as u8];
+    for h in &headers[..headers.len() - 1] {
+        let mut n = h.len();
+        while n >= 255 {
+            blob.push(255);
+            n -= 255;
+        }
+        blob.push(n as u8);
+    }
+    for h in headers {
+        blob.extend_from_slice(h);
+    }
+    blob
+}
+
+/// An .ogv file: a Theora stream, and the sound (if any) read by an `OggFile` of its own.
+struct OgvFile {
+    info: Info,
+    audio: Option<OggFile>,
+    serial: u32,
+    size: u64,
+    data_start: u64,
+    pos: u64,
+    queue: alloc::collections::VecDeque<(i64, Packet)>,
+    partial: Vec<u8>,
+    /// Granule positions: the key frame's number above this many bits, frames since it below.
+    shift: u32,
+    /// Theora 3.2.1 and later count frames from 1 in granule positions.
+    from_one: bool,
+    frn: u32,
+    frd: u32,
+    /// After a jump: the first page's leftover piece of a packet is dropped, and packets
+    /// before this frame are skipped.
+    fresh: bool,
+    skip_before: i64,
+}
+
+impl OgvFile {
+    /// Whether an Ogg file holds Theora video (a stream starting with its header).
+    fn is_video(read: &mut Read) -> bool {
+        let mut pos = 0;
+        for _ in 0..16 {
+            let Some(pg) = read_page(read, pos) else { return false };
+            if pg.flags & 2 == 0 {
+                return false; // past the streams' first pages
+            }
+            if pg.data.starts_with(b"\x80theora") {
+                return true;
+            }
+            pos += pg.len;
+        }
+        false
+    }
+
+    fn open(read: &mut Read, size: u64) -> Result<OgvFile, String> {
+        let bad = || String::from("This video can't be read");
+        let mut pos = 0;
+        let mut serial = None;
+        let mut headers: Vec<Vec<u8>> = Vec::new();
+        let mut partial = Vec::new();
+        for _ in 0..500 {
+            let Some(pg) = read_page(read, pos) else { break };
+            pos += pg.len;
+            if serial.is_none() && pg.flags & 2 != 0 && pg.data.starts_with(b"\x80theora") {
+                serial = Some(pg.serial);
+            }
+            if serial != Some(pg.serial) {
+                continue;
+            }
+            let mut off = 0;
+            for &l in &pg.lacing {
+                partial.extend_from_slice(&pg.data[off..off + l as usize]);
+                off += l as usize;
+                if l < 255 {
+                    headers.push(core::mem::take(&mut partial));
+                }
+            }
+            if headers.len() >= 3 {
+                break;
+            }
+        }
+        let serial = serial.ok_or_else(bad)?;
+        if headers.len() < 3 {
+            return Err(bad());
+        }
+        headers.truncate(3);
+        let id = super::theora::Ident::parse(&headers[0]).ok_or_else(bad)?;
+        let mut audio = OggFile::open(read, size).ok();
+        let mut me = OgvFile {
+            info: Info { duration_ms: 0, video: None, audio: audio.as_mut().and_then(|a| a.info.audio.take()) },
+            audio,
+            serial,
+            size,
+            data_start: pos,
+            pos,
+            queue: Default::default(),
+            partial: Vec::new(),
+            shift: id.kfgshift,
+            from_one: id.vrev >= 1,
+            frn: id.frn,
+            frd: id.frd,
+            fresh: false,
+            skip_before: 0,
+        };
+        // How long: the last page's frame (and the sound's length, if longer).
+        let mut last = None;
+        let mut p = size.saturating_sub(1 << 20);
+        while let Some(q) = find_page(read, p, size) {
+            match read_page(read, q) {
+                Some(pg) => {
+                    if pg.serial == serial && pg.granule > 0 {
+                        last = Some(pg.granule);
+                    }
+                    p = q + pg.len;
+                }
+                None => p = q + 4,
+            }
+        }
+        let vms = last.map_or(0, |g| ((me.frame_of(g) + 1).max(0) as u64) * 1000 * id.frd as u64 / id.frn as u64);
+        let ams = me.audio.as_ref().map_or(0, |a| a.info.duration_ms);
+        me.info.duration_ms = vms.max(ams);
+        me.info.video = Some(VideoInfo { codec: VCodec::Theora { headers: xiph_lace(&headers) }, width: id.picw as u32, height: id.pich as u32, rotation: 0 });
+        Ok(me)
+    }
+
+    /// The frame number a granule position names.
+    fn frame_of(&self, g: i64) -> i64 {
+        let mask = (1i64 << self.shift) - 1;
+        (g >> self.shift) + (g & mask) - self.from_one as i64
+    }
+
+    fn frame_us(&self, f: i64) -> i64 {
+        f.max(0) * 1_000_000 * self.frd as i64 / self.frn as i64
+    }
+
+    /// The first page of ours at or after `pos` that ends a packet: where it is, its granule.
+    fn granule_at(&self, read: &mut Read, pos: u64) -> Option<(u64, i64, u64)> {
+        let mut p = pos;
+        for _ in 0..256 {
+            let q = find_page(read, p, self.size)?;
+            match read_page(read, q) {
+                Some(pg) if pg.serial == self.serial && pg.granule >= 0 => return Some((q, pg.granule, pg.len)),
+                Some(pg) => p = q + pg.len,
+                None => p = q + 4,
+            }
+        }
+        None
+    }
+
+    /// The last page of ours whose last finished frame comes before frame `f`.
+    fn page_before(&self, read: &mut Read, f: i64) -> Option<(u64, i64)> {
+        let (mut lo, mut hi) = (self.data_start, self.size);
+        for _ in 0..40 {
+            if hi <= lo + 16 * 1024 {
+                break;
+            }
+            let mid = lo + (hi - lo) / 2;
+            match self.granule_at(read, mid) {
+                Some((p, g, _)) if self.frame_of(g) < f => lo = p,
+                Some((p, _, _)) => hi = p.max(lo + 1),
+                None => hi = mid,
+            }
+        }
+        let mut best = None;
+        let mut p = lo;
+        while let Some((q, g, len)) = self.granule_at(read, p) {
+            if self.frame_of(g) >= f {
+                break;
+            }
+            best = Some((q, g));
+            p = q + len;
+        }
+        best
+    }
+}
+
+impl Demux for OgvFile {
+    fn info(&self) -> &Info {
+        &self.info
+    }
+    fn next_video(&mut self, read: &mut Read) -> Option<Packet> {
+        loop {
+            while let Some((f, p)) = self.queue.pop_front() {
+                // After a jump: on from the key frame.
+                if self.skip_before > 0 {
+                    if f < self.skip_before || !p.key {
+                        continue;
+                    }
+                    self.skip_before = 0;
+                }
+                return Some(p);
+            }
+            let pg = loop {
+                if self.pos >= self.size {
+                    return None;
+                }
+                match read_page(read, self.pos) {
+                    Some(pg) => {
+                        self.pos += pg.len;
+                        if pg.serial == self.serial {
+                            break pg;
+                        }
+                    }
+                    None => self.pos = find_page(read, self.pos + 1, self.size)?,
+                }
+            };
+            let mut done = Vec::new();
+            let mut off = 0;
+            let mut drop_first = self.fresh && pg.flags & 1 != 0;
+            self.fresh = false;
+            for &l in &pg.lacing {
+                self.partial.extend_from_slice(&pg.data[off..off + l as usize]);
+                off += l as usize;
+                if l < 255 {
+                    let data = core::mem::take(&mut self.partial);
+                    if drop_first {
+                        drop_first = false;
+                        continue;
+                    }
+                    done.push(data);
+                }
+            }
+            if pg.granule < 0 {
+                continue;
+            }
+            // The page's granule is its last finished packet's frame; count back from it.
+            let last = self.frame_of(pg.granule);
+            let n = done.len() as i64;
+            for (i, data) in done.into_iter().enumerate() {
+                if data.first().is_some_and(|&b| b & 0x80 != 0) {
+                    continue; // a header
+                }
+                let f = last - (n - 1 - i as i64);
+                let key = data.first().is_some_and(|&b| b & 0x40 == 0);
+                self.queue.push_back((f, Packet { pts: Some(self.frame_us(f)), data, key }));
+            }
+        }
+    }
+    fn next_audio(&mut self, read: &mut Read) -> Option<Packet> {
+        self.audio.as_mut()?.next_audio(read)
+    }
+    fn seek_video(&mut self, read: &mut Read, us: i64) -> i64 {
+        self.queue.clear();
+        self.partial.clear();
+        let target = us.max(0) * self.frn as i64 / (self.frd as i64 * 1_000_000);
+        // The key frame at or before the target, as the granule of the last page up to the
+        // target names it; reading starts at the last page before that key frame's (its
+        // packets are skipped, but one running on into the next page is kept).
+        let key = self.page_before(read, target + 1).map_or(0, |(_, g)| ((g >> self.shift) - self.from_one as i64).max(0));
+        match if key > 0 { self.page_before(read, key) } else { None } {
+            Some((p, _)) => {
+                self.pos = p;
+                self.fresh = true;
+            }
+            None => {
+                self.pos = self.data_start;
+                self.fresh = false;
+            }
+        }
+        self.skip_before = key;
+        self.frame_us(key)
+    }
+    fn seek_audio(&mut self, read: &mut Read, us: i64) {
+        if let Some(a) = self.audio.as_mut() {
+            a.seek_audio(read, us);
+        }
     }
 }
 

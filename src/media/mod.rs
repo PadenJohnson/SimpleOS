@@ -44,6 +44,7 @@ pub mod vorbistab;
 pub mod mpegps;
 pub mod mpegts;
 pub mod tags;
+pub mod theora;
 
 pub use engine::Engine;
 
@@ -69,6 +70,8 @@ pub enum VCodec {
     Divx3,
     Vp8,
     Vp9,
+    /// Theora, with its three headers laced the Xiph way.
+    Theora { headers: Vec<u8> },
     Other(String),
 }
 
@@ -107,6 +110,7 @@ impl VCodec {
             VCodec::Divx3 => "DivX 3",
             VCodec::Vp8 => "VP8",
             VCodec::Vp9 => "VP9",
+            VCodec::Theora { .. } => "Theora",
             VCodec::Other(s) => return s.clone(),
         })
     }
