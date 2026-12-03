@@ -183,6 +183,33 @@ Bridge), Intel HD 4000 graphics plus an NVIDIA "NVC1" (Fermi, 10de:0dfc) in Opti
 sound, keyboard, touchpad and the screen worked), but found no internal disk and showed no
 battery.
 
+## Idle cores sleep deeply (2026-12-03)
+
+The E6530's log showed 13.6 W for the processor with Solon just started: its cores halted
+(HLT, or MWAIT asking for the lightest state, C1) but went no deeper. Intel processors offer
+deeper idle states through MWAIT's hint: the clock stopped (C3), then the core's power cut
+(C6), and with every core there the whole package powers down. Now, on a real Intel
+processor that lists such states (CPUID 5: MWAIT extensions, wake on a masked interrupt, the
+sub-state counts in EDX), whose local timer keeps running in them (ARAT) and whose time-stamp
+counter doesn't stop, idle cores ask for the deepest state up to C6 (`cpu::deep_idle_hint`:
+hint 0x20, or 0x10 where C6 isn't listed): the worker cores in `smp::sleep_on` (a write to
+the word they watch wakes them from any depth), and the first core in the main loop
+(`cpu::idle`: MONITOR on a word nothing writes, then MWAIT with interrupts still held off and
+ECX bit 0 set, so a waiting interrupt ends the sleep at once and is taken when interrupts
+are let in again; nothing can slip in between the loop's last look and the sleep). Waking
+from C6 takes about a tenth of a millisecond, far below the 10 ms timer.
+
+It's switched on with care, since it can't be tried in QEMU (virtual machines don't offer
+these states, and Solon doesn't use them there): Settings.txt notes `deep_idle=1` ("being
+tried") before the first use and `2` ("works") a minute later. A start that finds 1 knows
+the last one never got that far, writes 3 and leaves the cores halting as before. Turning
+the computer off or restarting it from Solon's menu within that minute puts the mark back to
+0 (try again). Without Solon storage (nowhere to keep the mark) it isn't tried. Boot option
+`nodeepidle` leaves it off. To see what it saves, the log now says once a minute what the
+processor drew over that minute (`cpu: ... package 4.2 W`). Not done: AMD processors (their
+deeper states are entered through an I/O port the firmware describes, not MWAIT hints) and
+choosing the processor's speed (Intel Speed Shift on 2015 and later models).
+
 ## Disk health (2026-12-03)
 
 `InternalDisk::health` asks a disk for its own report, at most every ten minutes: on SATA and

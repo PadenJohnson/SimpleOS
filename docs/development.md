@@ -111,6 +111,7 @@ Boot options (`--cmdline`):
 | `secondtest` | The right part of the screen plays a second monitor (for the extended desktop) |
 | `testcamera` | A pretend USB camera (moving colour bars, as uncompressed YUY2 pictures) for the Camera app |
 | `testtouch` | Pretend touch-screen touches: a tap on the Applications button, a tap on Settings, then (4 seconds later) a swipe up in it, which scrolls it |
+| `nodeepidle` | Idle cores only halt (no deep idle states; see hardware.md) |
 | `testhealth` | Every internal disk says it is failing: Disks shows it in red and the desktop gives its warning 20 seconds after start |
 | `testtouchpad` | A pretend ALPS touchpad's packets at start (QEMU's mouse stays a mouse): one finger moves the pointer about 400 pixels right, two fingers scroll down, the pointing stick nudges it on |
 | `novbe` | Leave QEMU's graphics alone, so resolution changes are scaled as on a real PC |

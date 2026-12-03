@@ -457,6 +457,10 @@ click.
   and VIA chipsets, OHCI on AMD, NVIDIA and others, also as the companions that take a USB 2
   port's slow devices). USB drives, SD card readers (FAT12/16/32 and exFAT), hubs, printers,
   phones, keyboards and mice on any port; USB sound devices on USB 3 ports.
+- **Cooler, longer on battery** (new): on Intel processors, cores with nothing to do go
+  into their deep sleep states (their power cut, not just paused), which is where most of
+  an idle laptop's power went. Solon tries it carefully the first time and remembers
+  whether it worked.
 - **Disk health** (new): the disks inside the computer keep their own health reports, and
   Solon reads them: Disks shows each one's health, temperature, hours of use and (for SSDs)
   how much of its life is used. A disk that says it is failing, or has places it can no
