@@ -17,6 +17,9 @@ hardware, but haven't been confirmed on a real PC yet.
   [assets/wallpapers/CREDITS.md](../assets/wallpapers/CREDITS.md)), a soft colour, or one of
   your own photos ("Desktop picture" in Photos) behind a big clock whose colour adapts to the
   picture, with today's date, holidays and calendar events under it.
+- **Carry on** cards above the dock: the last video you watched, book you read, document you
+  worked on and song you played, each a click away ("Carry on reading: Little Women"). The
+  video starts where you stopped and the book opens at your page. (Kept in Recent.txt.)
 - A floating dock that holds only what's in use: the Applications button, the apps that are
   open (each with a mark under it, a longer one for the app in front; point at one to see its
   name), the battery on laptops, the clock and the power button. With two monitors every screen has one; right-click it for its options:
