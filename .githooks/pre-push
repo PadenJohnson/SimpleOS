@@ -21,30 +21,53 @@ fail() { echo "pre-push: $* (push stopped; SKIP_USB_IMAGE=1 git push to push any
 [ "$(git rev-parse HEAD)" = "$sha" ] || fail "the image is built from the checkout, so push from the commit being pushed (HEAD is not $sha)"
 git diff --quiet HEAD -- || fail "uncommitted changes would end up in the image; commit or stash them first"
 
-echo "pre-push: building the USB image for ${sha:0:7}..."
-tools/make-usb.sh || fail "tools/make-usb.sh failed"
-echo "pre-push: building the Raspberry Pi image..."
-tools/make-usb.sh --pi || fail "tools/make-usb.sh --pi failed"
-for mode in uefi bios; do
-  cp dist/solon.img test-out/stick.img 2>/dev/null || { mkdir -p test-out && cp dist/solon.img test-out/stick.img; }
-  extra=(); [ $mode = bios ] && extra=(--legacy-bios)
-  echo "pre-push: boot test of the image ($mode)..."
-  ./test.sh --seconds 180 --wait-for "solon: desktop ready" --boot-stick test-out/stick.img "${extra[@]}" > test-out/usb-$mode.log 2>&1 ||
-    fail "the image didn't boot ($mode); see test-out/usb-$mode.log"
-done
+mkdir -p test-out
+start=$SECONDS
+took() { echo "pre-push:   ($(( SECONDS - start )) s so far)"; }
+# The two kernels at once (the Pi's in a target folder of its own: two cargo runs in one take
+# turns), then the images from them.
+export PI_TARGET_DIR=target/pi
+echo "pre-push: building the PC's and the Raspberry Pi's kernels for ${sha:0:7}..."
+cargo build --release > test-out/build-pc.log 2>&1 & pc=$!
+CARGO_TARGET_DIR=$PI_TARGET_DIR cargo build --release --target aarch64-unknown-none > test-out/build-pi.log 2>&1 & pi=$!
+wait $pc || fail "the PC's kernel didn't build; see test-out/build-pc.log"
+wait $pi || fail "the Raspberry Pi's kernel didn't build; see test-out/build-pi.log"
+took
+echo "pre-push: building the USB images..."
+tools/make-usb.sh > test-out/make-pc.log 2>&1 || fail "tools/make-usb.sh failed; see test-out/make-pc.log"
+tools/make-usb.sh --pi > test-out/make-pi.log 2>&1 || fail "tools/make-usb.sh --pi failed; see test-out/make-pi.log"
+took
+# Compressing them for the release while they're boot-tested.
+tools/publish-usb.sh pack "$sha" > test-out/pack.log 2>&1 & pack=$!
+# The boot tests, all at once (each in its own folder; 768 MB each, so three fit).
+echo "pre-push: boot tests of the images (UEFI, BIOS and the Raspberry Pi's, at the same time)..."
+boot() { # name, image, extra test.sh options
+  local name=$1 img=$2; shift 2
+  cp "$img" "test-out/stick-$name.img"
+  ./test.sh --no-build --out "test-out/boot-$name" --memory 768M --seconds 240 --wait-for "solon: desktop ready" \
+    --boot-stick "test-out/stick-$name.img" "$@" > "test-out/usb-$name.log" 2>&1
+}
+boot uefi dist/solon.img & t1=$!
+boot bios dist/solon.img --legacy-bios & t2=$!
 qa=${QEMU_AARCH64:-qemu-system-aarch64}
+t3=""
 if command -v "$qa" >/dev/null; then
-  cp dist/solon-pi.img test-out/stick.img
-  echo "pre-push: boot test of the Raspberry Pi image (QEMU's ARM machine)..."
-  ./test.sh --arm --qemu "$qa" --seconds 180 --wait-for "solon: desktop ready" --boot-stick test-out/stick.img > test-out/usb-pi.log 2>&1 ||
-    fail "the Raspberry Pi image didn't boot; see test-out/usb-pi.log"
+  boot pi dist/solon-pi.img --arm --qemu "$qa" & t3=$!
 else
   echo "pre-push: no qemu-system-aarch64 (install qemu-system-arm, or set QEMU_AARCH64): the Raspberry Pi image wasn't boot-tested" >&2
 fi
-rm -f test-out/stick.img
+ok=1
+wait $t1 || { echo "pre-push: the image didn't boot (UEFI); see test-out/usb-uefi.log" >&2; ok=0; }
+wait $t2 || { echo "pre-push: the image didn't boot (BIOS); see test-out/usb-bios.log" >&2; ok=0; }
+[ -z "$t3" ] || wait $t3 || { echo "pre-push: the Raspberry Pi image didn't boot; see test-out/usb-pi.log" >&2; ok=0; }
+rm -f test-out/stick-*.img
+wait $pack || echo "pre-push: packing failed (see test-out/pack.log); upload packs again" >&2
+[ $ok = 1 ] || fail "a boot test failed"
+took
 tools/publish-usb.sh upload "$sha" || fail "publishing the image failed"
 # The release's tag can only point at the commit once the push has landed: do that afterwards.
 setsid nohup tools/publish-usb.sh retag "$sha" > dist/retag.log 2>&1 < /dev/null &
 # A Solon stick plugged in for testing gets the same Solon (a failure here doesn't stop the push).
 tools/update-stick.sh || echo "pre-push: the stick wasn't updated (see above); the push goes ahead" >&2
+took
 exit 0
