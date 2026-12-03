@@ -52,6 +52,8 @@ struct PipeState {
 impl Pipe {
     fn ring(&self) {
         self.bell.fetch_add(1, SeqCst);
+        #[cfg(target_arch = "x86_64")]
+        crate::smp::ring();
     }
 }
 

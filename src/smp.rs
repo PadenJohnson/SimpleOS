@@ -13,8 +13,11 @@
 //! like. Drivers, disks, the screen and input stay on the first core, which also gets every
 //! interrupt.
 //!
-//! A processor without MONITOR/MWAIT can't be woken without interrupts, so its other cores
-//! are put to sleep for good (halted with interrupts off) and everything runs on the first.
+//! A processor without MONITOR/MWAIT (older ones, and most virtual machines) halts its
+//! waiting cores instead, with interrupts let in just for the halt, and whoever has work
+//! for them sends an interrupt to wake them (`ring`). Only with the local APIC switched
+//! off altogether are the other cores put to sleep for good and everything runs on the
+//! first.
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -34,6 +37,10 @@ static PARK: AtomicBool = AtomicBool::new(false);
 static PARKED: AtomicUsize = AtomicUsize::new(0);
 static STARTED: AtomicUsize = AtomicUsize::new(0);
 static MWAIT: AtomicBool = AtomicBool::new(false);
+/// Without MONITOR/MWAIT: how many cores are halted waiting to be woken, and how many of
+/// those wait for the timer's next tick.
+static HALTED: AtomicUsize = AtomicUsize::new(0);
+static TICK_WAITERS: AtomicUsize = AtomicUsize::new(0);
 
 /// Bumped for each new job or task: what the waiting cores watch.
 static BELL: AtomicU64 = AtomicU64::new(0);
@@ -97,16 +104,22 @@ pub fn init(mp: &MpResponse) -> usize {
     MWAIT.store(mwait, SeqCst);
     let bsp = mp.bsp_lapic_id();
     let others: Vec<&&Cpu> = mp.cpus().iter().filter(|c| c.lapic_id != bsp).collect();
+    // Without MONITOR/MWAIT the cores wake each other with interrupts, which needs the
+    // local APIC.
+    let usable = mwait || crate::interrupts::ipi_possible();
     for c in &others {
-        c.goto_address.write(if mwait { ap_entry } else { ap_sleep });
+        c.goto_address.write(if usable { ap_entry } else { ap_sleep });
     }
     if others.is_empty() {
         kprintln!("smp: one core");
         return 0;
     }
-    if !mwait {
-        kprintln!("smp: {} more cores, put to sleep (no MONITOR/MWAIT to wake them with)", others.len());
+    if !usable {
+        kprintln!("smp: {} more cores, put to sleep (no MONITOR/MWAIT and no local APIC to wake them with)", others.len());
         return 0;
+    }
+    if !mwait {
+        kprintln!("smp: no MONITOR/MWAIT on this processor: waiting cores halt and are woken by interrupt");
     }
     // Wait (up to a second) for them to say they're ready.
     let ticks = &crate::interrupts::TICKS;
@@ -160,6 +173,13 @@ unsafe extern "C" fn ap_entry(_cpu: &Cpu) -> ! {
 extern "C" fn ap_main(_cpu: &Cpu) -> ! {
     crate::cpu::enable_simd();
     crate::interrupts::init_ap();
+    // Without MONITOR/MWAIT this core will halt and be woken by interrupt: its local APIC
+    // must take that one (and nothing else).
+    if !MWAIT.load(SeqCst) && !crate::interrupts::ap_wakeable() {
+        loop {
+            unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)) };
+        }
+    }
     let efficiency = crate::cpu::note_core();
     STARTED.fetch_add(1, SeqCst);
     worker_loop(efficiency)
@@ -208,8 +228,22 @@ fn worker_loop(efficiency: bool) -> ! {
 /// callers check again and may sleep again). Spins briefly without MONITOR/MWAIT.
 pub fn sleep_on(word: &AtomicU64, seen: u64) {
     if !MWAIT.load(SeqCst) {
-        for _ in 0..64 {
-            core::hint::spin_loop();
+        // Halt until an interrupt: `ring` sends one after changing a word, and the timer
+        // does for a core waiting on its ticks. Counted as halted before the last look at
+        // the word, so a change made just before is either seen here or its sender sees
+        // the count; and "sti; hlt" lets a wake-up that's already waiting end the halt at
+        // once. Interrupts are off again afterwards, as everywhere else on these cores.
+        let ticks = core::ptr::eq(word, &crate::interrupts::TICKS);
+        if ticks {
+            TICK_WAITERS.fetch_add(1, SeqCst);
+        }
+        HALTED.fetch_add(1, SeqCst);
+        if word.load(SeqCst) == seen {
+            unsafe { core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+        }
+        HALTED.fetch_sub(1, SeqCst);
+        if ticks {
+            TICK_WAITERS.fetch_sub(1, SeqCst);
         }
         return;
     }
@@ -221,6 +255,21 @@ pub fn sleep_on(word: &AtomicU64, seen: u64) {
         }
         // (As deeply as the first core's idling: a write to the word wakes it from any depth.)
         core::arch::asm!("mwait", in("eax") crate::cpu::idle_hint(), in("ecx") 0, options(nostack));
+    }
+}
+
+/// After changing a word some core may be asleep on: on a processor without MONITOR/MWAIT
+/// the halted cores are sent an interrupt (with it, the write itself woke them).
+pub fn ring() {
+    if !MWAIT.load(SeqCst) && HALTED.load(SeqCst) > 0 {
+        crate::interrupts::wake_others();
+    }
+}
+
+/// From the timer's interrupt: a core halted until the next tick is woken.
+pub fn on_tick() {
+    if TICK_WAITERS.load(SeqCst) > 0 {
+        crate::interrupts::wake_others();
     }
 }
 
@@ -242,6 +291,7 @@ pub fn spawn(task: Task) -> Result<(), Task> {
     q.push_back(task);
     drop(q);
     BELL.fetch_add(1, SeqCst);
+    ring();
     Ok(())
 }
 
@@ -316,6 +366,7 @@ pub fn run(n: usize, f: &(dyn Fn(usize) + Sync)) {
     s.done.store(0, SeqCst);
     s.open.store(true, SeqCst);
     BELL.fetch_add(1, SeqCst);
+    ring();
     LAST_OWN.store(help(s), SeqCst);
     while s.done.load(SeqCst) < n {
         core::hint::spin_loop();
@@ -338,6 +389,7 @@ pub fn park_all(ms: u64) -> bool {
     PARKED.store(0, SeqCst);
     PARK.store(true, SeqCst);
     BELL.fetch_add(1, SeqCst);
+    ring();
     let end = crate::cpu::now_us() + ms * 1000;
     while PARKED.load(SeqCst) < n {
         if crate::cpu::now_us() > end {
@@ -419,6 +471,11 @@ extern "C" fn ap_resumed() -> ! {
     crate::interrupts::init_ap();
     crate::sleep::restore_msrs();
     crate::cpu::enable_simd();
+    if !MWAIT.load(SeqCst) && !crate::interrupts::ap_wakeable() {
+        loop {
+            unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)) };
+        }
+    }
     let efficiency = crate::cpu::note_core();
     STARTED.fetch_add(1, SeqCst);
     worker_loop(efficiency)

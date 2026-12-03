@@ -16,6 +16,10 @@
 //!   (0x1AD), or CPUID leaf 0x16;
 //! - on hybrid processors (12th generation and newer), which cores are performance (P) and
 //!   which efficiency (E) cores: CPUID leaf 0x1A, read by each core as it starts.
+//! On AMD processors from before Ryzen (families 10h to 16h: Phenom II, Athlon II, FX, the
+//! A-series, E-350, Athlon 5350) the temperature is in the processor's own PCI device
+//! (00:18.3, register 0xA4), and the P-states count in 100 MHz steps; VIA's C7 and Nano and
+//! Zhaoxin's processors have theirs in a model-specific register (Linux's via-cputemp).
 //! Cores and threads are counted from the cores' APIC IDs (Limine lists them), which is right
 //! on hybrid processors too (their efficiency cores have one thread each).
 //! Every model-specific register is read with `rdmsr_safe`, so a processor (or emulator)
@@ -66,6 +70,41 @@ pub struct Info {
     esu: Option<u32>,
     /// Older Ryzen X models report Tctl this many milli-degrees above the real temperature.
     tctl_offset: i32,
+    /// The temperature sensor of an AMD processor from before Ryzen, or a VIA or Zhaoxin one.
+    old_temp: Option<OldTemp>,
+}
+
+/// Where processors other than Ryzen and Intel's keep their temperature.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum OldTemp {
+    /// AMD families 10h to 16h (Phenom, Athlon II, FX, the A-series, E-350, Athlon 5350):
+    /// register 0xA4 of the processor's own PCI device, 00:18.3 (k10temp).
+    AmdPci,
+    /// AMD family 15h models 60h to 7Fh (Carrizo, Bristol Ridge, Stoney Ridge): the same
+    /// register, reached through the root device's index and data registers (0xB8, 0xBC).
+    AmdIndexed,
+    /// VIA C7 and Nano, Zhaoxin: whole degrees in a model-specific register (via-cputemp).
+    Via(u32),
+}
+
+/// Thousandths of a degree from the AMD register (CurTmp, bits 31:21, in eighths; with
+/// CurTmpTjSel = 3 it counts from -49 degrees).
+fn amd_cur_tmp(v: u32) -> i32 {
+    let t = (v >> 21) as i32 * 125;
+    if v & 0x3_0000 == 0x3_0000 { t - 49000 } else { t }
+}
+
+fn read_old_temp(which: OldTemp) -> Option<i32> {
+    let t = match which {
+        OldTemp::AmdPci => amd_cur_tmp(crate::pci::read32(0, 0x18, 3, 0xa4)),
+        OldTemp::AmdIndexed => {
+            crate::pci::write32(0, 0, 0, 0xb8, 0xd820_0ca4);
+            amd_cur_tmp(crate::pci::read32(0, 0, 0, 0xbc))
+        }
+        OldTemp::Via(msr) => (rdmsr_safe(msr)? & 0xff_ffff) as i32 * 1000,
+    };
+    // (A sensor that isn't there reads all zeros or all ones.)
+    (1000..=125_000).contains(&t).then_some(t)
 }
 
 static INFO: Once<Info> = Once::new();
@@ -452,6 +491,21 @@ fn probe() -> Info {
     // P-states (AMD family 17h+: clock = FID / DID x 200 MHz).
     let zen = amd && family >= 0x17;
     let mut pstates = Vec::new();
+    // Before Ryzen (families 10h, 11h, 15h, 16h): 100 MHz x (FID + 16, or + 8 on family 11h)
+    // halved DID times.
+    if amd && matches!(family, 0x10 | 0x11 | 0x15 | 0x16) {
+        for n in 0..5 {
+            if let Some(v) = rdmsr_safe(0xc001_0064 + n) {
+                let (fid, did) = ((v & 0x3f) as u32, ((v >> 6) & 7) as u32);
+                let mhz = (100 * (fid + if family == 0x11 { 8 } else { 16 })) >> did;
+                if v >> 63 != 0 && did <= 4 && mhz >= 400 && !pstates.contains(&mhz) {
+                    pstates.push(mhz);
+                }
+            }
+        }
+        pstates.sort_unstable_by(|a, b| b.cmp(a));
+        base_mhz = pstates.first().copied();
+    }
     if zen {
         for n in 0..8 {
             if let Some(v) = rdmsr_safe(0xc001_0064 + n) {
@@ -506,7 +560,35 @@ fn probe() -> Info {
     if zen && !pstates.is_empty() {
         base_mhz = pstates.first().copied();
     }
-    Info { vendor, brand, family, model, stepping, cores, threads, tsc_mhz, pstates, zen: zen_temps, intel, intel_temp, energy_msr, base_mhz, boost_mhz, hybrid, ccd_offset, ccds, aperf, esu, tctl_offset }
+    // Processors from before Ryzen, and VIA's and Zhaoxin's.
+    let old_temp = if amd && (0x10..=0x16).contains(&family) {
+        // The processor's own device must be there, and AMD's.
+        let own = crate::pci::read32(0, 0x18, 3, 0) & 0xffff == 0x1022;
+        // Erratum 319: the sensor of socket F and AM2+ processors can't be trusted (k10temp
+        // tells them apart the same way: the package type, DDR3 memory, the model).
+        let erratum_319 = family == 0x10 && {
+            let package = cpuid(0x8000_0001).1 >> 28;
+            let ddr3 = crate::pci::read32(0, 0x18, 2, 0x94) & (1 << 8) != 0;
+            package == 0 || (package == 1 && !ddr3 && (model < 4 || (model == 4 && stepping <= 2)))
+        };
+        if !own || erratum_319 {
+            None
+        } else if family == 0x15 && matches!(model & 0xf0, 0x60 | 0x70) {
+            Some(OldTemp::AmdIndexed)
+        } else {
+            Some(OldTemp::AmdPci)
+        }
+    } else if vendor == "CentaurHauls" || vendor == "  Shanghai  " {
+        match (family, model) {
+            (7, _) | (6, 0xf) => Some(OldTemp::Via(0x1423)),
+            (6, 0xa | 0xd) => Some(OldTemp::Via(0x1169)),
+            _ => None,
+        }
+    } else {
+        None
+    }
+    .filter(|&w| read_old_temp(w).is_some());
+    Info { vendor, brand, family, model, stepping, cores, threads, tsc_mhz, pstates, zen: zen_temps, intel, intel_temp, energy_msr, base_mhz, boost_mhz, hybrid, ccd_offset, ccds, aperf, esu, tctl_offset, old_temp }
 }
 
 /// Readings at one moment.
@@ -547,6 +629,9 @@ pub fn sample() -> Sample {
             let v = smn(0x59800 + i.ccd_offset + c * 4);
             s.ccd.push((c, (v & 0x7ff) as i32 * 125 - 49000));
         }
+    }
+    if let Some(which) = i.old_temp {
+        s.temp = read_old_temp(which);
     }
     // Intel: degrees below TjMax (bits 22:16; the core register has a "valid" bit 31).
     if let Some((msr, tjmax)) = i.intel_temp {
@@ -603,7 +688,12 @@ pub fn describe_sample(s: &Sample) -> String {
         parts.push(format!("{} MHz", m));
     }
     if let Some(t) = s.temp {
-        parts.push(format!("{} {}", if info().intel { "package" } else { "Tctl" }, celsius(t)));
+        let what = match info().old_temp {
+            Some(OldTemp::Via(_)) => "processor",
+            _ if info().intel => "package",
+            _ => "Tctl",
+        };
+        parts.push(format!("{} {}", what, celsius(t)));
     }
     for &(c, t) in &s.ccd {
         parts.push(format!("chiplet {} {}", c + 1, celsius(t)));
@@ -628,7 +718,7 @@ pub fn celsius(mc: i32) -> String {
 pub fn describe() -> String {
     let i = info();
     format!(
-        "{} ({}, family {:#x} model {:#x} stepping {}), {} cores, {} threads, time-stamp counter {} MHz{}{}{}{}",
+        "{} ({}, family {:#x} model {:#x} stepping {}), {} cores, {} threads, time-stamp counter {} MHz{}{}{}{}{}",
         if i.brand.is_empty() { "unnamed processor" } else { &i.brand },
         i.vendor, i.family, i.model, i.stepping, i.cores, i.threads, i.tsc_mhz,
         if i.pstates.is_empty() { String::new() } else { format!(", P-states {:?} MHz", i.pstates) },
@@ -641,6 +731,12 @@ pub fn describe() -> String {
             Some((0x1b1, tj)) => format!(", package temperature (TjMax {} \u{b0}C)", tj),
             Some((_, tj)) => format!(", core temperature (TjMax {} \u{b0}C)", tj),
             None => String::new(),
+        },
+        match i.old_temp {
+            Some(OldTemp::AmdPci) => ", temperature from its own device (00:18.3)",
+            Some(OldTemp::AmdIndexed) => ", temperature through the root device",
+            Some(OldTemp::Via(_)) => ", temperature from its own register",
+            None => "",
         },
         if i.hybrid { ", hybrid (performance and efficiency cores)" } else { "" }
     )

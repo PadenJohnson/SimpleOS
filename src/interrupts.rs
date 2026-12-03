@@ -38,6 +38,8 @@ const IRQ_BASE: u8 = 32;
 const VEC_TIMER: u8 = IRQ_BASE;
 const VEC_KEYBOARD: u8 = IRQ_BASE + 1;
 const VEC_LAPIC_SPURIOUS: u8 = 0xFF;
+/// Wakes a core that halted for lack of work (processors without MONITOR/MWAIT).
+const VEC_WAKE: u8 = 0xF0;
 
 /// Timer ticks since boot (HZ per second).
 /// What the rest of Solon uses to hold off interrupts, sleep until one, and so on (the ARM
@@ -124,6 +126,7 @@ static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
     idt[IRQ_BASE + 7].set_handler_fn(pic_irq7);
     idt[IRQ_BASE + 15].set_handler_fn(pic_irq15);
     idt[VEC_LAPIC_SPURIOUS].set_handler_fn(lapic_spurious);
+    idt[VEC_WAKE].set_handler_fn(wake);
     idt[VEC_TIMER].set_handler_fn(timer);
     idt[VEC_KEYBOARD].set_handler_fn(keyboard);
     idt[VEC_MOUSE].set_handler_fn(mouse);
@@ -617,6 +620,42 @@ extern "x86-interrupt" fn page_fault(frame: InterruptStackFrame, code: PageFault
 extern "x86-interrupt" fn timer(_frame: InterruptStackFrame) {
     TICKS.fetch_add(1, Ordering::Relaxed);
     eoi(0);
+    // A halted core waiting for this tick (the start-up screen's animation, on a
+    // processor without MONITOR/MWAIT) is told.
+    #[cfg(target_arch = "x86_64")]
+    crate::smp::on_tick();
+}
+
+/// A halted core's wake-up call: nothing to do but take it.
+extern "x86-interrupt" fn wake(_frame: InterruptStackFrame) {
+    lapic_eoi();
+}
+
+/// On a worker core: its local APIC set to take the wake-up call and nothing else (its own
+/// timer, thermal, counter, error and wired interrupts masked; the APIC on). False if the
+/// processor's local APIC is switched off (then nothing can wake a halted core).
+pub fn ap_wakeable() -> bool {
+    if unsafe { Msr::new(0x1B).read() } & (1 << 11) == 0 {
+        return false;
+    }
+    for off in [0x320u32, 0x330, 0x340, 0x350, 0x360, 0x370] {
+        lapic_write(off, lapic_read(off) | 1 << 16);
+    }
+    lapic_write(0x80, 0); // takes every priority
+    lapic_write(0xF0, (lapic_read(0xF0) & !0xFF) | VEC_LAPIC_SPURIOUS as u32 | 1 << 8);
+    true
+}
+
+/// Whether cores can send each other interrupts at all (the first core's local APIC is on,
+/// and its registers are reachable).
+pub fn ipi_possible() -> bool {
+    let base = unsafe { Msr::new(0x1B).read() };
+    base & (1 << 11) != 0 && (base & (1 << 10) != 0 || LAPIC.load(Ordering::Relaxed) != 0)
+}
+
+/// Wake every other core that's halted (an interrupt to "all but me").
+pub fn wake_others() {
+    send_ipi(0, VEC_WAKE as u32 | 3 << 18);
 }
 
 extern "x86-interrupt" fn keyboard(_frame: InterruptStackFrame) {
@@ -764,7 +803,9 @@ pub fn send_ipi(id: u32, low: u32) {
     if virt == 0 {
         return;
     }
-    unsafe {
+    // Two registers: nothing may send another in between (the timer's interrupt wakes
+    // halted cores this way too).
+    x86_64::instructions::interrupts::without_interrupts(|| unsafe {
         core::ptr::write_volatile((virt + 0x310) as *mut u32, id << 24);
         core::ptr::write_volatile((virt + 0x300) as *mut u32, low);
         // Wait until it's sent.
@@ -774,5 +815,5 @@ pub fn send_ipi(id: u32, low: u32) {
             }
             core::hint::spin_loop();
         }
-    }
+    });
 }

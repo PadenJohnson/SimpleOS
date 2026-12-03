@@ -515,7 +515,7 @@ extern "C" fn kernel_main() -> ! {
         let a = e.get() as u64;
         smbios::init(if a >= hhdm { a - hhdm } else { a });
     }
-    // Boot option "testsensors=nuvoton|ite|fintek": a pretend sensor chip.
+    // Boot option "testsensors=nuvoton|ite|fintek|msi|nct6775|nct6776|winbond|w83667": a pretend sensor chip.
     #[cfg(target_arch = "x86_64")]
     if let Some(kind) = EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).and_then(|c| c.split_whitespace().find_map(|w| w.strip_prefix("testsensors="))) {
         hwmon::set_test(kind);
