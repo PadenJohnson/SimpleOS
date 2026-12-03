@@ -50,6 +50,9 @@ pub enum Source {
 pub enum PhotoAction {
     /// Favorites or albums changed: save these (Favorites.txt, Albums.txt).
     Collections(String, String),
+    /// When the photos were taken was found out (or the order chosen changed): save this
+    /// (PhotoDates.txt).
+    Dates(String),
     /// Open the editor on this photo (the desktop checks what saving is possible).
     Edit(usize),
     Save(usize, SaveChoice, Edits),
@@ -97,7 +100,25 @@ pub struct Photo {
     pub src_h: usize,
     source: Source,
     state: State,
+    /// When it was taken (year, month, day): from the photo itself once it's been read, till
+    /// then from the list kept of those, or else the file's own date. (0, 0, 0): not known.
+    date: (u16, u8, u8),
 }
+
+/// A file's date from its FAT-style time.
+fn file_date(source: &Source) -> (u16, u8, u8) {
+    let t = match source {
+        Source::Library { entry, .. } | Source::Usb { entry, .. } | Source::Boot { entry } => entry.mtime,
+        Source::Memory(_) => 0,
+    };
+    if t == 0 {
+        (0, 0, 0)
+    } else {
+        (1980 + (t >> 25) as u16, ((t >> 21) & 15) as u8, ((t >> 16) & 31) as u8)
+    }
+}
+
+const LONG_MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -110,6 +131,8 @@ enum Mode {
 enum Shown {
     All,
     Favorites,
+    /// Photos taken on today's date in earlier years.
+    OnThisDay,
     /// The list of albums.
     Albums,
     Album(usize),
@@ -178,6 +201,24 @@ pub struct Photos {
     albums: Vec<(String, Vec<String>)>,
     /// The "Add to album" list in the viewer, with the name for a new album.
     album_popup: Option<crate::textfield::TextField>,
+    /// The library in date order, newest first, under a heading for each month (else by
+    /// folder and name).
+    by_date: bool,
+    /// When each library photo was taken, as found out so far (PhotoDates.txt), and whether
+    /// that list or the order chosen has changed since it was saved.
+    dates: alloc::collections::BTreeMap<String, (u16, u8, u8)>,
+    dates_dirty: bool,
+    /// A date turned out different from what the photo was sorted by: sort again once the
+    /// photos have all been read.
+    resort: bool,
+    /// The grid's layout: each photo's column and how far down it is, the month headings,
+    /// and the whole height; and what it was worked out for (columns, photos, a count of
+    /// changes).
+    layout: Vec<(i32, i32)>,
+    heads: Vec<(i32, String)>,
+    layout_h: i32,
+    layout_for: (i32, usize, u32),
+    stamp: u32,
 }
 
 fn ticks() -> u64 {
@@ -253,7 +294,136 @@ impl Photos {
             favorites: Vec::new(),
             albums: Vec::new(),
             album_popup: None,
+            by_date: true,
+            dates: alloc::collections::BTreeMap::new(),
+            dates_dirty: false,
+            resort: false,
+            layout: Vec::new(),
+            heads: Vec::new(),
+            layout_h: 0,
+            layout_for: (0, 0, 0),
+            stamp: 0,
         }
+    }
+
+    /// When the library's photos were taken, as found out before (PhotoDates.txt: "order=name"
+    /// if the order by name was chosen, then "YYYY-MM-DD<TAB>folder/name" a line).
+    pub fn set_dates(&mut self, text: Option<&str>) {
+        self.dates.clear();
+        self.by_date = true;
+        for line in text.unwrap_or("").lines() {
+            if line.trim() == "order=name" {
+                self.by_date = false;
+                continue;
+            }
+            let Some((d, key)) = line.split_once('\t') else { continue };
+            let mut p = d.split('-').filter_map(|n| n.parse::<u16>().ok());
+            if let (Some(y), Some(m), Some(day)) = (p.next(), p.next(), p.next()) {
+                self.dates.insert(String::from(key), (y, m as u8, day as u8));
+            }
+        }
+        for p in self.photos.iter_mut().chain(self.hidden.iter_mut()) {
+            if let Some(&d) = self.dates.get(&p.key) {
+                p.date = d;
+            }
+        }
+        self.dates_dirty = false;
+        self.refilter();
+    }
+
+    fn dates_text(&self) -> String {
+        let mut s = String::from(if self.by_date { "" } else { "order=name\n" });
+        for (key, (y, m, d)) in &self.dates {
+            s += &format!("{:04}-{:02}-{:02}\t{}\n", y, m, d, key);
+        }
+        s
+    }
+
+    /// A photo's file has been read: when it was taken, if the file says.
+    fn note_date(&mut self, i: usize, exif: Option<(u16, u8, u8)>) {
+        let Some(d) = exif else { return };
+        let Some(p) = self.photos.get_mut(i) else { return };
+        if p.date != d {
+            p.date = d;
+            self.resort = true;
+        }
+        if !p.key.is_empty() && self.dates.get(&p.key) != Some(&d) {
+            self.dates.insert(p.key.clone(), d);
+            self.dates_dirty = true;
+        }
+    }
+
+    /// The photos have all been read: put them in their real date order (if any date turned
+    /// out different), and have the dates saved for next time.
+    fn dates_settled(&mut self) {
+        if self.resort && self.by_date && self.collections && matches!(self.mode, Mode::Grid) && self.editor.is_none() {
+            self.resort = false;
+            let keep = self.selected.and_then(|i| self.photos.get(i)).map(|p| p.order);
+            self.photos.sort_by(|a, b| b.date.cmp(&a.date).then(a.order.cmp(&b.order)));
+            self.selected = keep.and_then(|o| self.photos.iter().position(|p| p.order == o));
+            self.stamp += 1;
+        }
+        if self.dates_dirty && self.collections && self.pending.is_none() {
+            self.dates_dirty = false;
+            self.pending = Some(PhotoAction::Dates(self.dates_text()));
+        }
+    }
+
+    /// How many photos were taken on today's date in earlier years.
+    fn on_this_day(&self) -> usize {
+        let (y, m, d) = crate::rtc::date();
+        self.photos.iter().chain(self.hidden.iter()).filter(|p| p.date.0 != 0 && p.date.0 < y && (p.date.1, p.date.2) == (m, d)).count()
+    }
+
+    /// The grid in date order with month headings (the library, when that order is chosen).
+    fn dated(&self) -> bool {
+        self.by_date && self.collections && self.shown != Shown::Albums
+    }
+
+    /// Work out where each photo goes in the grid (and the month headings), if anything
+    /// changed since it was last worked out.
+    fn ensure_layout(&mut self, r: Rect) {
+        let cols = Self::cols(r);
+        let key = (cols, self.photos.len(), self.stamp.wrapping_mul(2) + self.dated() as u32);
+        if self.layout_for == key && self.layout.len() == self.photos.len() {
+            return;
+        }
+        self.layout_for = key;
+        self.layout.clear();
+        self.heads.clear();
+        let dated = self.dated();
+        let mut y = 8;
+        let mut col = 0;
+        let mut month = None;
+        for p in &self.photos {
+            if dated && month != Some((p.date.0, p.date.1)) {
+                // A new month: its heading, on a row of its own.
+                if col > 0 {
+                    y += CELL_H;
+                }
+                month = Some((p.date.0, p.date.1));
+                let title = if p.date.0 == 0 { String::from("No date") } else { format!("{} {}", LONG_MONTHS[(p.date.1 as usize).clamp(1, 12) - 1], p.date.0) };
+                self.heads.push((y, title));
+                y += 44;
+                col = 0;
+            }
+            self.layout.push((col, y));
+            col += 1;
+            if col == cols {
+                col = 0;
+                y += CELL_H;
+            }
+        }
+        self.layout_h = y + if col > 0 { CELL_H } else { 0 };
+    }
+
+    /// The photo a row up or down from photo `i` (the nearest column in that row).
+    fn row_step(&self, i: usize, down: bool) -> usize {
+        let Some(&(col, y)) = self.layout.get(i) else { return i };
+        let rows = self.layout.iter().enumerate().filter(|(_, l)| if down { l.1 > y } else { l.1 < y });
+        let target = if down { rows.clone().map(|(_, l)| l.1).min() } else { rows.clone().map(|(_, l)| l.1).max() };
+        let Some(ty) = target else { return i };
+        rows.filter(|(_, l)| l.1 == ty).min_by_key(|(_, l)| (l.0 - col).abs()).map_or(i, |(k, _)| k)
     }
 
     /// Favorites and albums from the library (Favorites.txt: a "folder/name" per line;
@@ -293,18 +463,25 @@ impl Photos {
         all.append(&mut self.hidden);
         all.sort_by_key(|p| p.order);
         let q = self.search.text.trim().to_lowercase();
+        let today = crate::rtc::date();
         let (favs, albums, shown) = (&self.favorites, &self.albums, self.shown);
         let fits = |p: &Photo| {
             let in_view = match shown {
                 Shown::All | Shown::Albums => true,
                 Shown::Favorites => favs.contains(&p.key),
+                Shown::OnThisDay => p.date.0 != 0 && p.date.0 < today.0 && (p.date.1, p.date.2) == (today.1, today.2),
                 Shown::Album(k) => albums.get(k).is_some_and(|a| a.1.contains(&p.key)),
             };
             in_view && (q.is_empty() || p.name.to_lowercase().contains(&q) || p.key.to_lowercase().contains(&q))
         };
-        let (shown_photos, hidden): (Vec<Photo>, Vec<Photo>) = all.into_iter().partition(|p| fits(p));
+        let (mut shown_photos, hidden): (Vec<Photo>, Vec<Photo>) = all.into_iter().partition(|p| fits(p));
+        // The library by date: the newest first.
+        if self.by_date && self.collections {
+            shown_photos.sort_by(|a, b| b.date.cmp(&a.date).then(a.order.cmp(&b.order)));
+        }
         self.photos = shown_photos;
         self.hidden = hidden;
+        self.stamp += 1;
         self.selected = None;
         self.scroll = 0;
         self.view_cache = None;
@@ -332,8 +509,10 @@ impl Photos {
         self.photos = items
             .into_iter()
             .enumerate()
-            .map(|(order, (name, source))| Photo { key: key_of(&source), order, name, src_w: 0, src_h: 0, source, state: State::Pending })
+            .map(|(order, (name, source))| Photo { key: key_of(&source), order, name, src_w: 0, src_h: 0, date: file_date(&source), source, state: State::Pending })
             .collect();
+        self.stamp += 1;
+        self.resort = false;
         self.hidden.clear();
         self.shown = Shown::All;
         self.search = crate::textfield::TextField::any("", 60, false);
@@ -390,7 +569,9 @@ impl Photos {
     pub fn insert_after(&mut self, i: usize, name: String, source: Source) {
         let at = (i + 1).min(self.photos.len());
         let order = self.photos.get(i).map(|p| p.order).unwrap_or(0);
-        self.photos.insert(at, Photo { key: key_of(&source), order, name, src_w: 0, src_h: 0, source, state: State::Pending });
+        let date = self.photos.get(i).map_or((0, 0, 0), |p| p.date);
+        self.photos.insert(at, Photo { key: key_of(&source), order, name, src_w: 0, src_h: 0, date, source, state: State::Pending });
+        self.stamp += 1;
         self.view_cache = None;
         self.mode = Mode::View(at);
         self.selected = Some(at);
@@ -399,7 +580,7 @@ impl Photos {
     /// The photo at `i` was replaced (or reverted): point it at the new file and reload it.
     pub fn replace_item(&mut self, i: usize, name: String, source: Source) {
         if let Some(p) = self.photos.get_mut(i) {
-            *p = Photo { key: key_of(&source), order: p.order, name, src_w: 0, src_h: 0, source, state: State::Pending };
+            *p = Photo { key: key_of(&source), order: p.order, name, src_w: 0, src_h: 0, date: p.date, source, state: State::Pending };
             self.view_cache = None;
             self.mode = Mode::View(i);
         }
@@ -512,7 +693,11 @@ impl Photos {
         let p = &mut self.photos[i];
         // The grid only needs a thumbnail: HEIC photos carry one, much quicker than the full picture.
         let want_full = viewing == Some(i);
-        p.state = match fetch(&p.source).and_then(|bytes| if want_full { image::decode(&bytes).map(|f| (f.w, f.h, f)) } else { image::decode_preview(&bytes, THUMB_W as usize).map(|(f, (w, h))| (w, h, f)) }) {
+        let mut taken = None;
+        p.state = match fetch(&p.source).and_then(|bytes| {
+            taken = image::exif_date(&bytes);
+            if want_full { image::decode(&bytes).map(|f| (f.w, f.h, f)) } else { image::decode_preview(&bytes, THUMB_W as usize).map(|(f, (w, h))| (w, h, f)) }
+        }) {
             Ok((src_w, src_h, full)) => {
                 p.src_w = src_w;
                 p.src_h = src_h;
@@ -534,8 +719,10 @@ impl Photos {
                 }
             }
         }
+        self.note_date(i, taken);
         if !self.needs_loading() {
             kprintln!("solon: all photos loaded");
+            self.dates_settled();
         }
         true
     }
@@ -601,6 +788,10 @@ impl Photos {
             groups += 1;
         }
         let ms = (ticks() - t0) * 1000 / HZ;
+        let taken: Vec<(usize, Option<(u16, u8, u8)>)> = work.iter().map(|(i, b)| (*i, b.as_ref().ok().and_then(|bytes| image::exif_date(bytes)))).collect();
+        for (i, d) in taken {
+            self.note_date(i, d);
+        }
         for (k, (i, _)) in work.iter().enumerate() {
             let p = &mut self.photos[*i];
             p.state = match results[k].lock().take() {
@@ -622,6 +813,7 @@ impl Photos {
         }
         if !self.needs_loading() {
             kprintln!("solon: all photos loaded");
+            self.dates_settled();
         }
         true
     }
@@ -667,8 +859,29 @@ impl Photos {
     fn cell_rect(&self, i: usize, r: Rect) -> Rect {
         let cols = Self::cols(r);
         let left = r.x + (r.w - cols * CELL_W) / 2;
-        let (col, row) = (i as i32 % cols, i as i32 / cols);
-        Rect::new(left + col * CELL_W, Self::grid_area(r).y + 8 + row * CELL_H - self.scroll, CELL_W, CELL_H)
+        // (As laid out by `ensure_layout`; plain rows until that has run.)
+        let (col, y) = match self.layout.get(i) {
+            Some(&l) if self.layout.len() == self.photos.len() && self.layout_for.0 == cols => l,
+            _ => (i as i32 % cols, 8 + i as i32 / cols * CELL_H),
+        };
+        Rect::new(left + col * CELL_W, Self::grid_area(r).y + y - self.scroll, CELL_W, CELL_H)
+    }
+
+    /// The order button ("By date" / "By name") and the "On this day" one, after the tabs.
+    fn order_btn(r: Rect) -> Rect {
+        Rect::new(r.x + PAD + 336, r.y + HEADER_H + 7, 104, 32)
+    }
+    fn day_btn(r: Rect) -> Rect {
+        let o = Self::order_btn(r);
+        Rect::new(o.x + o.w + 8, o.y, 150, 32)
+    }
+    /// Whether those buttons are there: in the library, outside the albums, with room
+    /// before the search box.
+    fn order_shown(&self, r: Rect) -> bool {
+        self.collections && !matches!(self.shown, Shown::Albums | Shown::Album(_)) && Self::order_btn(r).x + 104 + 16 < Self::search_box(r).x
+    }
+    fn day_shown(&self, r: Rect) -> bool {
+        self.order_shown(r) && Self::day_btn(r).x + 150 + 16 < Self::search_box(r).x && (self.shown == Shown::OnThisDay || self.on_this_day() > 0)
     }
 
     /// The toolbar: the three tabs (library only) and the search box.
@@ -727,6 +940,9 @@ impl Photos {
 
 
     fn max_scroll(&self, r: Rect) -> i32 {
+        if self.layout.len() == self.photos.len() && self.layout_for.0 == Self::cols(r) {
+            return (self.layout_h + 16 - Self::grid_area(r).h).max(0);
+        }
         let rows = (self.photos.len() as i32 + Self::cols(r) - 1) / Self::cols(r);
         (rows * CELL_H + 16 - Self::grid_area(r).h).max(0)
     }
@@ -767,10 +983,12 @@ impl Photos {
             return;
         }
         if matches!(self.mode, Mode::Grid) {
+            self.ensure_layout(r);
             // Which photos are on screen (they're loaded first).
-            let cols = Self::cols(r) as usize;
-            let first_row = ((self.scroll - 8).max(0) / CELL_H) as usize;
-            self.visible = (first_row * cols, (Self::grid_area(r).h / CELL_H + 2) as usize * cols);
+            let h = Self::grid_area(r).h;
+            let first = self.layout.iter().position(|l| l.1 + CELL_H > self.scroll).unwrap_or(0);
+            let count = self.layout[first..].iter().take_while(|l| l.1 < self.scroll + h + CELL_H).count();
+            self.visible = (first, count.max(1));
         }
         match self.mode {
             Mode::Grid => self.draw_grid(c, r),
@@ -829,13 +1047,28 @@ impl Photos {
         if self.collections {
             let labels = ["All photos", "Favorites", "Albums"];
             let on = match self.shown {
-                Shown::All => 0,
+                Shown::All | Shown::OnThisDay => 0,
                 Shown::Favorites => 1,
                 Shown::Albums | Shown::Album(_) => 2,
             };
+            let on = if self.shown == Shown::OnThisDay { 9 } else { on };
             for (k, t) in Self::tabs(r).iter().enumerate() {
                 c.round_rect(t.x, t.y, t.w, t.h, 16, if k == on { ACCENT } else { rgb(232, 235, 240) });
                 c.text_centered(t.x + t.w / 2, t.y + 7, labels[k], Size::Small, true, if k == on { rgb(255, 255, 255) } else { INK });
+            }
+            // The order (newest first under month headings, or by folder and name), and
+            // photos from this day in earlier years, when there are some.
+            if self.order_shown(r) {
+                let o = Self::order_btn(r);
+                c.round_rect(o.x, o.y, o.w, o.h, 8, rgb(255, 255, 255));
+                c.outline_rect(o.x, o.y, o.w, o.h, rgb(214, 218, 226));
+                c.text_centered(o.x + o.w / 2, o.y + 7, if self.by_date { "By date" } else { "By name" }, Size::Small, true, INK);
+            }
+            if self.day_shown(r) {
+                let d = Self::day_btn(r);
+                let on = self.shown == Shown::OnThisDay;
+                c.round_rect(d.x, d.y, d.w, d.h, 16, if on { ACCENT } else { rgb(255, 236, 200) });
+                c.text_centered(d.x + d.w / 2, d.y + 7, "On this day", Size::Small, true, if on { rgb(255, 255, 255) } else { rgb(120, 70, 0) });
             }
             if let Shown::Album(k) = self.shown {
                 let t = Self::tabs(r)[2];
@@ -931,6 +1164,14 @@ impl Photos {
 
         let area = Self::grid_area(r);
         c.set_clip(area);
+        // The month headings (the library by date).
+        let left = r.x + (r.w - Self::cols(r) * CELL_W) / 2;
+        for (hy, title) in &self.heads {
+            let y = area.y + hy - self.scroll;
+            if y + 44 >= area.y && y <= area.y + area.h {
+                c.text(left + 14, y + 12, title, Size::Medium, true, INK);
+            }
+        }
         for (i, p) in self.photos.iter().enumerate() {
             let cell = self.cell_rect(i, r);
             if cell.y + cell.h < area.y || cell.y > area.y + area.h {
@@ -984,7 +1225,9 @@ impl Photos {
 
         // Title: name, position, size
         let p = &self.photos[i];
-        let info = if p.src_w > 0 {
+        let info = if p.src_w > 0 && p.date.0 != 0 {
+            format!("{}   |   {} of {}   |   {} {}, {}   |   {} x {}", p.name, i + 1, self.photos.len(), &LONG_MONTHS[(p.date.1 as usize).clamp(1, 12) - 1][..3], p.date.2, p.date.0, p.src_w, p.src_h)
+        } else if p.src_w > 0 {
             format!("{}   |   {} of {}   |   {} x {}", p.name, i + 1, self.photos.len(), p.src_w, p.src_h)
         } else {
             format!("{}   |   {} of {}", p.name, i + 1, self.photos.len())
@@ -1228,6 +1471,18 @@ impl Photos {
                     self.refilter();
                     return true;
                 }
+                if self.order_shown(r) && Self::order_btn(r).contains(x, y) {
+                    self.by_date = !self.by_date;
+                    self.dates_dirty = true;
+                    self.refilter();
+                    self.dates_settled();
+                    return true;
+                }
+                if self.day_shown(r) && Self::day_btn(r).contains(x, y) {
+                    self.shown = if self.shown == Shown::OnThisDay { Shown::All } else { Shown::OnThisDay };
+                    self.refilter();
+                    return true;
+                }
                 if let Shown::Album(k) = self.shown {
                     if Self::remove_album_btn(r).contains(x, y) && k < self.albums.len() {
                         self.albums.remove(k);
@@ -1438,6 +1693,9 @@ impl Photos {
                 let cur = self.selected.map(|i| i as i32);
                 let next = match cur {
                     None => 0,
+                    // Up and down: the row above or below, as laid out (month headings
+                    // make the rows uneven).
+                    Some(i) if matches!(sc, 0x48 | 0x50) && self.layout.len() == self.photos.len() => self.row_step(i as usize, sc == 0x50) as i32,
                     Some(i) => (i + delta).clamp(0, n - 1),
                 };
                 self.selected = Some(next as usize);

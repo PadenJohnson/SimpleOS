@@ -46,6 +46,62 @@ pub const PHOTO_EXTS: [&str; 41] = [
     "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "srw", "3fr", "erf",
 ];
 
+/// When a photo was taken: (year, month, day) from a JPEG's EXIF data ("DateTimeOriginal",
+/// which cameras and phones write; else "DateTime").
+pub fn exif_date(d: &[u8]) -> Option<(u16, u8, u8)> {
+    if d.len() < 4 || d[0] != 0xFF || d[1] != 0xD8 {
+        return None;
+    }
+    let mut p = 2;
+    while p + 4 <= d.len() {
+        if d[p] != 0xFF {
+            return None;
+        }
+        let marker = d[p + 1];
+        if marker == 0xDA || marker == 0xD9 {
+            return None;
+        }
+        let len = u16::from_be_bytes([d[p + 2], d[p + 3]]) as usize;
+        if marker == 0xE1 && d.get(p + 4..p + 10) == Some(b"Exif\0\0") {
+            return tiff_date(d.get(p + 10..(p + 2 + len).min(d.len()))?);
+        }
+        p += 2 + len;
+    }
+    None
+}
+
+/// The date in an EXIF block (a small TIFF file: its first directory, then the EXIF one).
+fn tiff_date(t: &[u8]) -> Option<(u16, u8, u8)> {
+    let le = match t.get(0..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let u16a = |o: usize| -> Option<u16> {
+        let b = t.get(o..o + 2)?;
+        Some(if le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) })
+    };
+    let u32a = |o: usize| -> Option<usize> {
+        let b = t.get(o..o + 4)?;
+        Some(if le { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { u32::from_be_bytes([b[0], b[1], b[2], b[3]]) } as usize)
+    };
+    // Where a tag's entry is in a directory.
+    let find = |ifd: usize, tag: u16| -> Option<usize> {
+        let n = u16a(ifd)? as usize;
+        (0..n.min(200)).map(|k| ifd + 2 + k * 12).find(|&e| u16a(e) == Some(tag))
+    };
+    // "YYYY:MM:DD HH:MM:SS"
+    let date = |e: usize| -> Option<(u16, u8, u8)> {
+        let off = u32a(e + 8)?;
+        let s = core::str::from_utf8(t.get(off..off + 10)?).ok()?;
+        let mut parts = s.split(':');
+        let (y, m, d): (u16, u8, u8) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        ((1970..2200).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d)).then_some((y, m, d))
+    };
+    let ifd0 = u32a(4)?;
+    find(ifd0, 0x8769).and_then(|e| u32a(e + 8)).and_then(|x| find(x, 0x9003)).and_then(date).or_else(|| find(ifd0, 0x0132).and_then(date))
+}
+
 /// True for a file name Solon treats as a photo.
 pub fn is_photo_name(name: &str) -> bool {
     let Some(i) = name.rfind('.') else { return false };

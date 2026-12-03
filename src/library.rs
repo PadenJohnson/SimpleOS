@@ -35,9 +35,9 @@ pub const BIN: &str = "Recycle bin";
 /// The files Solon keeps at the top of its storage for itself (settings, albums, places in
 /// books, scores...): not shown in Files or offered by the editors, so nobody opens or moves
 /// them by mistake. (Backups still copy them.)
-pub const SOLON_FILES: [&str; 20] = [
+pub const SOLON_FILES: [&str; 21] = [
     "Settings.txt", "RecycleBin.txt", "PhoneImports.txt", "Dictionary.txt", "Albums.txt", "Favorites.txt", "Books.txt", "Games.txt",
-    "Bluetooth.txt", "Clock.txt", "Calendar.txt", "Notes.txt", "Contacts.vcf", "Backup.txt", "Wiki.txt", "Kids.txt", "Reminders.txt", "Videos.txt", "Recent.txt", "Playlists.txt",
+    "Bluetooth.txt", "Clock.txt", "Calendar.txt", "Notes.txt", "Contacts.vcf", "Backup.txt", "Wiki.txt", "Kids.txt", "Reminders.txt", "Videos.txt", "Recent.txt", "Playlists.txt", "PhotoDates.txt",
 ];
 
 /// Whether a file at the top of Solon storage is one of Solon's own.
