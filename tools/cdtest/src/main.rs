@@ -1,8 +1,10 @@
 //! cdtest: Solon's audio CD reader (src/fs/audiocd.rs) with a pretend disc, since QEMU can't
 //! emulate one. Writes each track as Solon presents it (test-out/cdtest/*.wav at the top of the repository) for checking
 //! with ffprobe, compares the sound sample by sample, and reads CD-Text.
+//! `cdtest udf <image> [folder]`: Solon's UDF reader (src/fs/udf.rs) on a disc image: its
+//! label and every file, each compared with the folder it was made from, if given.
 //!
-//! Usage: cargo run --release --target <this computer>
+//! Usage: cargo run --release --target <this computer> [-- udf <image> [folder]]
 
 extern crate alloc;
 
@@ -17,15 +19,114 @@ pub struct DirEntry {
     pub loc: Vec<u64>,
     pub mtime: u32,
 }
+impl DirEntry {
+    pub fn dir(name: String, first_cluster: u32) -> DirEntry {
+        DirEntry { name, is_dir: true, size: 0, first_cluster, contiguous: false, loc: Vec::new(), mtime: 0 }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FsError {
     Io,
+    Corrupt,
 }
 pub trait BlockDev {
-    fn read_audio(&mut self, lba: u64, count: usize, buf: &mut [u8]) -> Result<(), FsError>;
+    fn read_audio(&mut self, _lba: u64, _count: usize, _buf: &mut [u8]) -> Result<(), FsError> {
+        Err(FsError::Io)
+    }
+    fn block_size(&self) -> usize {
+        2048
+    }
+    fn read_blocks(&mut self, _lba: u64, _buf: &mut [u8]) -> Result<(), FsError> {
+        Err(FsError::Io)
+    }
+}
+/// What udf.rs uses of Solon's sector access (no cache here).
+pub struct VolumeIo {
+    start: u64,
+    buf: Vec<u8>,
+}
+impl VolumeIo {
+    pub fn new(start: u64, _sector: usize) -> VolumeIo {
+        VolumeIo { start, buf: vec![0; 2048] }
+    }
+    pub fn sector(&mut self, dev: &mut dyn BlockDev, n: u64) -> Result<&[u8], FsError> {
+        dev.read_blocks(self.start + n, &mut self.buf)?;
+        Ok(&self.buf)
+    }
+    pub fn read_sectors(&mut self, dev: &mut dyn BlockDev, first: u64, out: &mut [u8]) -> Result<(), FsError> {
+        dev.read_blocks(self.start + first, out)
+    }
 }
 #[path = "../../../src/fs/audiocd.rs"]
 mod audiocd;
+#[path = "../../../src/fs/udf.rs"]
+#[allow(dead_code)]
+mod udf;
+
+/// A disc image file, 2048-byte sectors.
+struct Image(Vec<u8>);
+impl BlockDev for Image {
+    fn read_blocks(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), FsError> {
+        let at = lba as usize * 2048;
+        let src = self.0.get(at..at + buf.len()).ok_or(FsError::Io)?;
+        buf.copy_from_slice(src);
+        Ok(())
+    }
+}
+
+/// `cdtest udf <image> [folder]`.
+fn udf_test(image: &str, folder: Option<&str>) {
+    let mut dev = Image(std::fs::read(image).expect("image"));
+    let total = dev.0.len() as u64 / 2048;
+    println!("UDF recognised: {}", udf::is_udf(&mut dev, 0));
+    let Some((mut fs, mut io, label, size)) = udf::Udf::mount(&mut dev, 0, total) else { return println!("FAIL  not mounted") };
+    println!("label {label:?}, {size} bytes");
+    let mut bad = 0;
+    let mut files = 0;
+    let mut todo = vec![(String::new(), fs.root())];
+    while let Some((path, dir)) = todo.pop() {
+        let list = match fs.list(&mut io, &mut dev, &dir) {
+            Ok(l) => l,
+            Err(e) => {
+                println!("FAIL  listing {path:?}: {e:?}");
+                bad += 1;
+                continue;
+            }
+        };
+        for e in list {
+            let p = if path.is_empty() { e.name.clone() } else { format!("{}/{}", path, e.name) };
+            if e.is_dir {
+                println!("  {p}/");
+                todo.push((p, e));
+                continue;
+            }
+            files += 1;
+            let data = fs.read_file(&mut io, &mut dev, &e).unwrap_or_default();
+            // And in pieces, as players read.
+            let mut pieces = Vec::new();
+            let mut at = 0;
+            while at < e.size {
+                let d = fs.read_part(&mut io, &mut dev, &e, at, 70001).unwrap_or_default();
+                if d.is_empty() {
+                    break;
+                }
+                at += d.len() as u64;
+                pieces.extend(d);
+            }
+            let want = folder.map(|f| std::fs::read(format!("{f}/{p}")).unwrap_or_default());
+            let ok = data.len() as u64 == e.size && pieces == data && want.as_ref().is_none_or(|w| *w == data);
+            if !ok {
+                let first = |a: &[u8], b: &[u8]| a.iter().zip(b).position(|(x, y)| x != y);
+                println!("      whole read {} bytes, pieces {} bytes; pieces differ at {:?}; folder differs at {:?}", data.len(), pieces.len(), first(&pieces, &data), want.as_ref().and_then(|w| first(w, &data)));
+            }
+            println!("{}  {p} ({} bytes)", if ok { "ok  " } else { "FAIL" }, e.size);
+            if !ok {
+                bad += 1;
+            }
+        }
+    }
+    println!("{files} file(s), {}", if bad == 0 { String::from("all as they should be") } else { format!("{bad} wrong") });
+}
 
 use audiocd::{parse_cd_text, AudioCd, Track, RAW};
 
@@ -76,6 +177,10 @@ fn cd_text() -> Vec<u8> {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("udf") {
+        return udf_test(&args[2], args.get(3).map(|s| s.as_str()));
+    }
     let mut bad = 0;
     let (album, artist, titles) = parse_cd_text(&cd_text());
     println!("CD-Text: album {album:?}, artist {artist:?}, tracks {titles:?}");
