@@ -183,6 +183,24 @@ Bridge), Intel HD 4000 graphics plus an NVIDIA "NVC1" (Fermi, 10de:0dfc) in Opti
 sound, keyboard, touchpad and the screen worked), but found no internal disk and showed no
 battery.
 
+## Disk health (2026-12-03)
+
+`InternalDisk::health` asks a disk for its own report, at most every ten minutes: on SATA and
+IDE disks SMART (command B0 with the sub-command in the feature register and 4F C2 as its
+password: D8 switches reporting on, D0 reads the 512-byte attribute table, DA asks for the
+verdict, which comes back as the password unchanged or as F4 2C when an attribute has passed
+its threshold; on AHCI that answer is read from the register FIS in the port's receive
+area), on NVMe the health log (page 2). Kept from SMART: reallocated sectors (5), hours (9),
+temperature (194, else 190), pending and uncorrectable sectors (197, 198), and for SSDs the
+life left as attribute 231, 233, 177 or 202 gives it (shown, never a reason to warn by
+itself, since makers number it differently). From NVMe: the warning bits, spare against its
+threshold, percentage used, temperature, hours, media errors. A disk is "worrying" when it
+says so itself, has unreadable sectors, or has replaced a hundred or more. Disks shows the
+line under each internal disk (red when worrying); the desktop asks 20 seconds after start
+and hourly, and shows one notice per start. Boot option `testhealth` makes every disk say
+it is failing. In QEMU: its SATA and IDE disks answer "good, 31 °C, 1 hour", its NVMe
+drive "good, 50 °C, 0% of its life used". USB drives aren't asked.
+
 ## Windows drives: NTFS, read-only (2026-12-03)
 
 `fs/ntfs.rs` reads NTFS volumes: USB drives, SD cards and the partitions of internal disks.

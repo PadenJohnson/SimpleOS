@@ -457,6 +457,10 @@ click.
   and VIA chipsets, OHCI on AMD, NVIDIA and others, also as the companions that take a USB 2
   port's slow devices). USB drives, SD card readers (FAT12/16/32 and exFAT), hubs, printers,
   phones, keyboards and mice on any port; USB sound devices on USB 3 ports.
+- **Disk health** (new): the disks inside the computer keep their own health reports, and
+  Solon reads them: Disks shows each one's health, temperature, hours of use and (for SSDs)
+  how much of its life is used. A disk that says it is failing, or has places it can no
+  longer read, gets a clear notice a little after start, with the advice to open Backup.
 - **Windows drives** (new): drives and partitions in Windows' own format (NTFS) can be read:
   an external drive made for Windows, or the Windows disk inside the PC, shows up in Files,
   Import and the apps like any other drive, with its photos, music and documents. Solon never
