@@ -127,16 +127,18 @@ A folder in the Applications menu.
 - Songs by title, artist, album or length (click a heading to sort); albums with their
   covers; artists. Titles, artists, albums, years, track numbers and covers come from the
   files' own tags (ID3 in MP3s, MP4 tags in M4As from iTunes and phones, Vorbis comments in
-  FLAC, Ogg and Opus, WAV and AIFF tags), or a folder.jpg beside the songs (as Windows Media
+  FLAC, Ogg and Opus, WAV, AIFF and CAF tags), or a folder.jpg beside the songs (as Windows Media
   Player left them).
 - A player bar: previous, play/pause, next, the position (drag to jump), shuffle, repeat (all
   or one song) and volume; double-click a song to play it and the ones after it. One song runs
   straight into the next, and it keeps playing with other windows in front. Space plays and
   pauses; the arrow keys choose a song or jump 10 seconds.
-- Plays MP3 (and MP2), AAC/M4A, FLAC (up to 24-bit and 192 kHz), Ogg Vorbis, Opus, WAV, AIFF,
-  AMR, AC-3 and DTS, all with Solon's own decoders, checked against FFmpeg sample by sample.
-  Sound at other rates is changed to 48 kHz with a 64-tap windowed-sinc filter. Not yet:
-  Windows Media (WMA), Apple Lossless (ALAC) and HE-AAC's high band.
+- Plays MP3 (and MP2), AAC/M4A, Apple Lossless (ALAC: the M4As iTunes and Music rip CDs into,
+  16 to 32-bit, up to 8 channels; also in Apple's .caf files and Matroska), FLAC (up to
+  24-bit and 192 kHz), Ogg Vorbis, Opus, WAV, AIFF, CAF, AMR, AC-3 and DTS, all with Solon's
+  own decoders, checked against FFmpeg sample by sample (the lossless ones come out exactly
+  the same). Sound at other rates is changed to 48 kHz with a 64-tap windowed-sinc filter. Not
+  yet: Windows Media (WMA) and HE-AAC's high band.
 - Starting a video or the Sound Editor pauses the music, and the other way round; game sounds
   stay quiet while music plays.
 

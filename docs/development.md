@@ -53,7 +53,7 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 | Tool | What it checks or makes |
 |---|---|
 | `tools/mkimg` | Builds FAT/exFAT/GPT test disks and the USB image, checks partition tables, decodes print jobs, copies files out of disk images (`exfat-get`), looks up crash addresses (`sym`) |
-| `tools/mediatest` | The players' decoders, frame by frame and sample by sample against FFmpeg (`audio`, `video`), song tags (`tags`), decoding speed |
+| `tools/mediatest` | The players' decoders, frame by frame and sample by sample against FFmpeg (`audio`, `video`, `native`; `alac` compares Apple Lossless at full precision), song tags (`tags`), decoding speed |
 | `tools/videotest` | The H.264 encoder and decoder, AAC, FLAC, MP4 and AVI code against Windows' own codecs |
 | `tools/pdftest`, `tools/doctest`, `tools/printtest` | PDF reading and writing, Word/Excel files, printer languages |
 | `tools/spell` | Builds the spelling dictionary from SCOWL's word lists |
