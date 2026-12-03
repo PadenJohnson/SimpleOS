@@ -133,6 +133,14 @@ renamed over the old one), the user's SOLON partition isn't touched, the log the
 `~/.cache/solon-stick-logs` first, and both partitions are unmounted at the end so the stick can
 be pulled straight out. No stick: nothing happens. The script also works on its own.
 
+What makes it quicker (since 2026-12-03): the two kernels build at the same time (the Pi's in
+`target/pi`, so the two cargo runs don't wait for each other); the boot tests boot the images'
+own kernels (`test.sh --no-build`) all at once, each in its own folder (`--out`, 768 MB each);
+the images are compressed for the release while they're boot-tested; and the build script no
+longer watches `.git/index` (which `git status` rewrites), which made kernels build from scratch
+when nothing had changed. Each step logs to `test-out/` and the hook says how long it has taken
+so far.
+
 ## Trying it on a real PC
 
 See [real-pc-guide.md](real-pc-guide.md). F12 shows the log on screen and S saves it (with what
