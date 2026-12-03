@@ -510,6 +510,22 @@ the built-in microphone, one on a separate chassis the docking station's, and ea
 configuration is logged. The webcam (0c45:643f) is behind the rate-matching hub on EHCI, where
 Solon had no isochronous transfers; since 2026-12-03 it has (see USB cameras below).
 
+**The next log (build 177c563, the same day).** The webcam works: Camera streamed MJPEG at
+1280x720 through the EHCI hub and saved a photo, so EHCI's isochronous transfers are proven on
+real hardware. Solon started in 2636 ms (22978 ms after the power button; the rest is Dell's
+firmware and the boot menu), of which USB took 1690 ms. The touchpad still refused its own
+mode, and the cause was Solon's: command mode sends each hexadecimal digit as a mouse command,
+and the table of those had B to F wrong (they are set-resolution 0 to 3 and scaling 1:1, as in
+Linux's alps_v3_nibble_commands; Solon had a status request at B and the rest one place late).
+Pinnacle's registers (0x0004, 0x0159...) use none of those digits, Rushmore's (0xC2C4...) do,
+so only Rushmore failed. Fixed; a refusal now logs the step it stopped at. Also: a pad
+answering E7 73 02 64 with EC's third byte 8A is ALPS version 4, a different protocol, and is
+no longer taken for Rushmore; and the stick's own packets only set its buttons once a button
+has been seen in one (most models report them in the touchpad's packets, so the stick's said
+"none" and let go of a held button while the stick moved). At the desktop with nothing
+running the processor drew 13.6 W (package 41 degrees C): the cores halt but don't reach the
+deeper idle states yet. The SD slot (O2 Micro 1217:8221) was found, empty.
+
 ## Touch screens (2026-12-03)
 
 `hid.rs` tells a touch screen (digitizer application usage 0x04) from a touchpad (0x05) and
