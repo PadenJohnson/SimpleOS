@@ -15,6 +15,12 @@ mod btfw;
 #[path = "../../../src/btle.rs"]
 #[allow(dead_code)]
 mod btle;
+#[path = "../../../src/bta2dp.rs"]
+#[allow(dead_code)]
+mod bta2dp;
+#[path = "../../../src/sbc.rs"]
+#[allow(dead_code)]
+mod sbc;
 
 use bt::{Action, Stack};
 
@@ -95,7 +101,215 @@ fn channels(s: &mut Stack, we_connect: bool) -> Vec<Action> {
     all
 }
 
+const SPK: [u8; 6] = [0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F];
+
+/// A frame from the speaker (handle 0x0C) on our channel `cid`.
+fn from_spk(cid: u16, d: &[u8]) -> Vec<u8> {
+    let mut l2 = (d.len() as u16).to_le_bytes().to_vec();
+    l2.extend_from_slice(&cid.to_le_bytes());
+    l2.extend_from_slice(d);
+    let mut a = (0x000Cu16 | 0x2000).to_le_bytes().to_vec();
+    a.extend_from_slice(&(l2.len() as u16).to_le_bytes());
+    a.extend_from_slice(&l2);
+    a
+}
+/// An L2CAP signalling packet from the speaker.
+fn spk_sig(code: u8, id: u8, data: &[u8]) -> Vec<u8> {
+    let mut s = vec![code, id];
+    s.extend_from_slice(&(data.len() as u16).to_le_bytes());
+    s.extend_from_slice(data);
+    from_spk(1, &s)
+}
+/// What we sent on the speaker's channel `theirs`: each frame's payload.
+fn to_chan(a: &[Action], theirs: u16) -> Vec<Vec<u8>> {
+    a.iter().filter_map(|x| if let Action::Acl(d) = x { Some(d.clone()) } else { None }).filter(|d| u16::from_le_bytes([d[6], d[7]]) == theirs).map(|d| d[8..].to_vec()).collect()
+}
+
+/// Bluetooth sound, against a pretend speaker: pairing, the arrangement led by us and by
+/// the speaker, packets of sound, an adapter with no room, a speaker that waits to be asked.
+fn sound_tests() {
+    let mut s = Stack::new(None);
+    let mut a = s.start();
+    while let Some(op) = cmds(&a).first().copied() {
+        // Read Buffer Size answers: packets of up to 1021 bytes, room for 8.
+        a = if op == 0x1005 { s.on_event(&ev(0x0E, &[1, 0x05, 0x10, 0, 0xFD, 0x03, 64, 8, 0, 1, 0])) } else { s.on_event(&done(op)) };
+    }
+    s.search();
+    let mut r = vec![1u8];
+    r.extend_from_slice(&SPK);
+    r.extend_from_slice(&[1, 0, 0x04, 0x04, 0x24, 0x34, 0x12, 0xC0]); // class 0x240404: headphones
+    r.extend_from_slice(&[13, 0x09]);
+    r.extend_from_slice(b"Test Speaker");
+    r.resize(255, 0);
+    s.on_event(&ev(0x2F, &r));
+    s.on_event(&ev(0x01, &[0]));
+    check("sound: the speaker found as one", s.status.found.len() == 1 && bt::is_audio(s.status.found[0].class) && bt::kind(s.status.found[0].class) == "Headphones or speaker", &s.status.found);
+    s.pair(SPK);
+    let mut cc = vec![0u8, 0x0C, 0x00];
+    cc.extend_from_slice(&SPK);
+    cc.extend_from_slice(&[1, 0]);
+    s.on_event(&ev(0x03, &cc));
+    s.on_event(&ev(0x17, &SPK));
+    s.on_event(&ev(0x31, &SPK));
+    let a = s.on_event(&ev(0x33, &[SPK.to_vec(), vec![0, 0, 0, 0]].concat()));
+    check("sound: \"just works\" pairing confirmed", cmds(&a) == vec![0x042C], cmds(&a));
+    let mut lk = SPK.to_vec();
+    lk.extend_from_slice(&[0xCD; 16]);
+    lk.push(4);
+    s.on_event(&ev(0x18, &lk));
+    s.on_event(&ev(0x06, &[0, 0x0C, 0]));
+    let a = s.on_event(&ev(0x08, &[0, 0x0C, 0, 1]));
+    let g = sigs(&a);
+    check("sound: the arranging channel asked for (PSM 25), not a keyboard's", g.len() == 1 && g[0].0 == 0x02 && g[0].2[..2] == [0x19, 0], &g);
+    let ours_sig = u16::from_le_bytes([g[0].2[2], g[0].2[3]]);
+    // The speaker accepts (its channel 0x50), both sides configure (it takes 672 bytes).
+    s.on_acl(&spk_sig(0x03, g[0].1, &le(&[0x50, ours_sig, 0, 0])));
+    s.on_acl(&spk_sig(0x04, 1, &[le(&[ours_sig, 0]), vec![1, 2, 0xA0, 0x02]].concat()));
+    let a = s.on_acl(&spk_sig(0x05, 2, &le(&[ours_sig, 0, 0])));
+    let d = to_chan(&a, 0x50);
+    check("sound: we ask what it has (DISCOVER)", d.len() == 1 && d[0] == vec![0x10, 0x01], &d);
+    // It has an end point that's a source (not for us) and an audio sink, number 5.
+    let a = s.on_acl(&from_spk(ours_sig, &[0x12, 0x01, 3 << 2, 0x00, 5 << 2, 0x08]));
+    let d = to_chan(&a, 0x50);
+    check("sound: its sink's capabilities asked for", d.len() == 1 && d[0] == vec![0x20, 0x02, 5 << 2], &d);
+    // Capabilities: its own channel for sound, SBC (every rate and mode, bit budget 2 to 53).
+    let a = s.on_acl(&from_spk(ours_sig, &[0x22, 0x02, 1, 0, 7, 6, 0, 0, 0xFF, 0xFF, 2, 53]));
+    let d = to_chan(&a, 0x50);
+    check("sound: 48 kHz joint stereo chosen, budget 51", d.len() == 1 && d[0] == vec![0x30, 0x03, 5 << 2, 1 << 2, 1, 0, 7, 6, 0, 0, 0x11, 0x15, 2, 51], &d);
+    let a = s.on_acl(&from_spk(ours_sig, &[0x32, 0x03]));
+    let d = to_chan(&a, 0x50);
+    check("sound: OPEN", d.len() == 1 && d[0] == vec![0x40, 0x06, 5 << 2], &d);
+    let a = s.on_acl(&from_spk(ours_sig, &[0x42, 0x06]));
+    let g = sigs(&a);
+    check("sound: the channel for the sound asked for", g.len() == 1 && g[0].0 == 0x02 && g[0].2[..2] == [0x19, 0], &g);
+    let ours_media = u16::from_le_bytes([g[0].2[2], g[0].2[3]]);
+    check("sound: not offered before its channel is open", s.status.audio.is_empty() && s.audio_format().is_none(), &s.status.audio);
+    s.on_acl(&spk_sig(0x03, g[0].1, &le(&[0x51, ours_media, 0, 0])));
+    s.on_acl(&spk_sig(0x04, 3, &[le(&[ours_media, 0]), vec![1, 2, 0x7F, 0x03]].concat())); // it takes 895 bytes
+    s.on_acl(&spk_sig(0x05, 4, &le(&[ours_media, 0, 0])));
+    check("sound: set up, listed for Settings > Sound, pairing over", s.status.audio == vec![(SPK, String::from("Test Speaker"))] && s.status.pairing.is_none() && s.status.known.iter().any(|k| k.0 == SPK && k.2), &s.status);
+    // 895 bytes a packet: 13 of headers and seven 115-byte frames (896 frames of sound).
+    check("sound: 48 kHz, seven frames a packet", s.audio_format() == Some((48_000, 896)), s.audio_format());
+    check("sound: nothing sent before it starts", s.audio_packet(&vec![0i16; 896 * 2]).is_empty(), ());
+    let a = s.audio_run(true);
+    let d = to_chan(&a, 0x50);
+    check("sound: START", d.len() == 1 && d[0] == vec![0x50, 0x07, 5 << 2], &d);
+    s.on_acl(&from_spk(ours_sig, &[0x52, 0x07]));
+    check("sound: streaming", s.audio_streaming(), ());
+    // A packet: a tone on the left, silence on the right.
+    let pcm: Vec<i16> = (0..896).flat_map(|i| [((i as f32 * 0.13).sin() * 12000.0) as i16, 0]).collect();
+    let a = s.audio_packet(&pcm);
+    let d = to_chan(&a, 0x51);
+    let ok = d.len() == 1 && d[0].len() == 13 + 7 * 115 && d[0][..2] == [0x80, 0x60] && d[0][2..4] == [0, 0] && d[0][4..8] == [0, 0, 0, 0] && d[0][12] == 7 && (0..7).all(|k| d[0][13 + k * 115] == 0x9C && d[0][14 + k * 115] == 0xFD && d[0][15 + k * 115] == 51);
+    check("sound: a packet of seven SBC frames behind an RTP header", ok, d.first().map(|x| (x.len(), x[..16].to_vec())));
+    let a = s.audio_packet(&pcm);
+    let d = to_chan(&a, 0x51);
+    check("sound: the next packet counts on (number 1, time 896)", d.len() == 1 && d[0][2..4] == [0, 1] && d[0][4..8] == [0, 0, 0x03, 0x80], d.first().map(|x| x[..12].to_vec()));
+    // The adapter had room for 8; one slot is kept for other traffic.
+    let mut sent = 2;
+    while !s.audio_packet(&pcm).is_empty() {
+        sent += 1;
+    }
+    check("sound: an adapter with no room gets no more (sound is skipped)", sent == 7, sent);
+    s.on_event(&ev(0x13, &[1, 0x0C, 0, 5, 0]));
+    check("sound: room again when the adapter says packets went", !s.audio_packet(&pcm).is_empty(), ());
+    let a = s.audio_run(false);
+    let d = to_chan(&a, 0x50);
+    check("sound: SUSPEND when nothing plays", d.len() == 1 && d[0] == vec![0x60, 0x09, 5 << 2] && !s.audio_streaming(), &d);
+    // Switched off.
+    s.on_event(&ev(0x05, &[0, 0x0C, 0, 0x13]));
+    check("sound: gone when the speaker is switched off", s.status.audio.is_empty() && s.audio_format().is_none(), &s.status.audio);
+
+    // Switched on again: it connects, opens the arranging channel, and leads: 44.1 kHz.
+    let mut cr = SPK.to_vec();
+    cr.extend_from_slice(&[0x04, 0x04, 0x24, 1]);
+    let a = s.on_event(&ev(0x04, &cr));
+    check("sound: the known speaker's connection accepted", cmds(&a) == vec![0x0409], cmds(&a));
+    s.on_event(&ev(0x03, &cc));
+    let a = s.on_event(&ev(0x17, &SPK));
+    check("sound: our key given", cmds(&a) == vec![0x040B], cmds(&a));
+    let a = s.on_acl(&spk_sig(0x02, 7, &le(&[0x19, 0x60])));
+    let rsp = sigs(&a).into_iter().find(|g| g.0 == 0x03).expect("connection response");
+    let ours_sig = u16::from_le_bytes([rsp.2[0], rsp.2[1]]);
+    check("sound: its arranging channel accepted", rsp.2[4] == 0 && rsp.2[5] == 0, &rsp);
+    s.on_acl(&spk_sig(0x04, 8, &le(&[ours_sig, 0])));
+    s.on_acl(&spk_sig(0x05, 9, &le(&[ours_sig, 0, 0])));
+    let a = s.on_acl(&from_spk(ours_sig, &[0x70, 0x01]));
+    let d = to_chan(&a, 0x60);
+    check("sound: asked, we say what we are (one audio source)", d.len() == 1 && d[0] == vec![0x72, 0x01, 1 << 2, 0x00], &d);
+    let a = s.on_acl(&from_spk(ours_sig, &[0x80, 0x0C, 1 << 2]));
+    let d = to_chan(&a, 0x60);
+    check("sound: our capabilities (SBC at 44.1 and 48 kHz)", d.len() == 1 && d[0] == vec![0x82, 0x0C, 1, 0, 7, 6, 0, 0, 0x31, 0x15, 2, 53], &d);
+    // It chooses for us: 44.1 kHz joint stereo, budget up to 40.
+    let a = s.on_acl(&from_spk(ours_sig, &[0x90, 0x03, 1 << 2, 6 << 2, 1, 0, 7, 6, 0, 0, 0x21, 0x15, 2, 40]));
+    let d = to_chan(&a, 0x60);
+    check("sound: its choice accepted", d.len() == 1 && d[0] == vec![0x92, 0x03], &d);
+    let a = s.on_acl(&from_spk(ours_sig, &[0xA0, 0x06, 1 << 2]));
+    check("sound: its OPEN accepted", to_chan(&a, 0x60) == vec![vec![0xA2, 0x06]], &a);
+    let a = s.on_acl(&spk_sig(0x02, 10, &le(&[0x19, 0x61])));
+    let rsp = sigs(&a).into_iter().find(|g| g.0 == 0x03).expect("connection response");
+    let ours_media = u16::from_le_bytes([rsp.2[0], rsp.2[1]]);
+    s.on_acl(&spk_sig(0x04, 11, &le(&[ours_media, 0])));
+    s.on_acl(&spk_sig(0x05, 12, &le(&[ours_media, 0, 0])));
+    // 672 bytes a packet (it didn't say): 13 + 7 frames of 4 + 1 + 8 + 16 * 40 / 8 = 93.
+    check("sound: set up at 44.1 kHz with its budget", s.status.audio.len() == 1 && s.audio_format() == Some((44_100, 896)), (s.audio_format(), &s.status.audio));
+    let a = s.audio_run(true);
+    let d = to_chan(&a, 0x60);
+    check("sound: we ask to start (its end point 6)", d.len() == 1 && d[0][1] == 0x07 && d[0][2] == 6 << 2, &d);
+    s.on_acl(&from_spk(ours_sig, &[d[0][0] | 2, 0x07]));
+    let a = s.audio_packet(&pcm);
+    let d = to_chan(&a, 0x61);
+    check("sound: frames at 44.1 kHz with a budget of 40", d.len() == 1 && d[0].len() == 13 + 7 * 93 && d[0][14] == 0xBD && d[0][15] == 40, d.first().map(|x| (x.len(), x[12..16].to_vec())));
+    s.on_event(&ev(0x05, &[0, 0x0C, 0, 0x13]));
+
+    // A speaker that connects, opens the channel and then waits: asked after a second.
+    s.on_event(&ev(0x04, &cr));
+    s.on_event(&ev(0x03, &cc));
+    let a = s.on_acl(&spk_sig(0x02, 13, &le(&[0x19, 0x70])));
+    let rsp = sigs(&a).into_iter().find(|g| g.0 == 0x03).expect("connection response");
+    let ours_sig = u16::from_le_bytes([rsp.2[0], rsp.2[1]]);
+    s.on_acl(&spk_sig(0x04, 14, &le(&[ours_sig, 0])));
+    s.on_acl(&spk_sig(0x05, 15, &le(&[ours_sig, 0, 0])));
+    let quiet = (0..99).all(|_| s.tick(10).is_empty());
+    let a = s.tick(10);
+    let d = to_chan(&a, 0x70);
+    check("sound: a speaker that waits is asked after a second", quiet && d.len() == 1 && d[0][1] == 0x01 && d[0][0] & 3 == 0, &d);
+    // It has no audio sink: said plainly.
+    let a = s.on_acl(&from_spk(ours_sig, &[d[0][0] | 2, 0x01, 3 << 2, 0x00]));
+    check("sound: a device with nothing to play through is refused kindly", a.is_empty() && s.status.message.as_deref() == Some("Test Speaker can't play Solon's sound: it has nothing to play sound through"), &s.status.message);
+
+    // 48 kHz made 44.1 kHz: a steady tone stays a steady tone, with the right count of frames.
+    let mut conv = bta2dp::To44::default();
+    let mut at = 0usize;
+    let mut out = Vec::new();
+    for _ in 0..50 {
+        out.extend(conv.convert(128, &mut |k| {
+            let v: Vec<i16> = (at..at + k).flat_map(|i| { let x = ((i as f64) * 2.0 * std::f64::consts::PI * 1000.0 / 48000.0).sin() * 10000.0; [x as i16, x as i16] }).collect();
+            at += k;
+            v
+        }));
+    }
+    let worst = out.chunks_exact(2).enumerate().skip(4).map(|(i, f)| (f[0] as f64 - ((i as f64) * 2.0 * std::f64::consts::PI * 1000.0 / 44100.0).sin() * 10000.0).abs()).fold(0.0, f64::max);
+    check("48 kHz to 44.1 kHz: 6400 frames from 6966, a 1 kHz tone within 1%", out.len() == 12800 && (6964..=6968).contains(&at) && worst < 100.0, (out.len(), at, worst));
+}
+
 fn main() {
+    // `bttest sbc <in.raw> <out.sbc> <rate> <bitpool>`: encode 16-bit stereo sound, to be
+    // decoded by another SBC decoder (FFmpeg's) and compared.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("sbc") {
+        let raw = std::fs::read(&args[2]).expect("input");
+        let pcm: Vec<i16> = raw.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        let mut e = sbc::Encoder::new(args[4].parse().unwrap(), args[5].parse().unwrap());
+        let mut out = Vec::new();
+        for f in pcm.chunks_exact(sbc::FRAME * 2) {
+            e.encode(f, &mut out);
+        }
+        std::fs::write(&args[3], &out).expect("output");
+        println!("{} frames of {} bytes", pcm.len() / (sbc::FRAME * 2), e.frame_bytes());
+        return;
+    }
+    sound_tests();
     let mut s = Stack::new(None);
     // Start: every set-up command, each sent when the one before is answered.
     let mut a = s.start();
@@ -104,7 +318,7 @@ fn main() {
         sent.push(op);
         a = s.on_event(&done(op));
     }
-    check("start-up commands (the last: LE events), then ready", s.status.ready && sent.first() == Some(&0x0C03) && sent.len() == 10 && sent[9] == 0x2001, &sent);
+    check("start-up commands (the last: LE events), then ready", s.status.ready && sent.first() == Some(&0x0C03) && sent.len() == 11 && sent[10] == 0x2001, &sent);
     let a = s.on_event(&ev(0x0E, &[1, 0x01, 0x10, 0, 6, 0, 0, 6, 15, 0, 0, 0]));
     let _ = a;
     // Search; the keyboard answers with its name in the extended inquiry data.

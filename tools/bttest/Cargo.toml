@@ -6,3 +6,4 @@ description = "Checks Solon's Bluetooth stack (src/bt.rs) against a pretend adap
 
 [dependencies]
 spin = "0.9"
+libm = "0.2"
