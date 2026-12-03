@@ -80,9 +80,11 @@ where it is, when it was last changed ("Today, 3:07 PM", "Yesterday", "Nov 28") 
 Solon's own files (its settings, albums, places in books) aren't listed.
 
 - **Writer**: a word processor that opens and saves Word (.docx) files: fonts and sizes, bold,
-  italic, underline, colours, highlighting, headings, alignment, bullets and numbering, page
-  breaks, pictures, tables (Tab moves between cells), undo, printing and Save as PDF. Text
-  boxes and drawings made in Word aren't shown yet.
+  italic, underline, colours, highlighting, headings, alignment, bullets and numbering (also
+  those a Word style gives, such as "List Bullet"), page breaks, pictures, tables (Tab moves
+  between cells), undo, printing and Save as PDF. **Find** (Ctrl+F) selects the next place a
+  word is; with "Replace with" filled in (Ctrl+H), Replace changes that one and All every one
+  (one Undo puts them all back). Text boxes and drawings made in Word aren't shown yet.
 - **Spreadsheets**: opens and saves Excel (.xlsx) and CSV files from Solon storage or USB
   drives. Formulas recalculated as you type, about 110 functions: sums and counts (SUM,
   AVERAGE, SUMIF, SUMIFS, COUNTIFS, SUMPRODUCT), looking things up (VLOOKUP, XLOOKUP, INDEX,
