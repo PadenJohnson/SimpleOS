@@ -51,8 +51,9 @@ board's Ethernet and Wi-Fi stay unused.
    screen and input stay on the first core, which also takes every interrupt. Used so far
    for photo thumbnails (read one at a time on the first core, then decoded together, in
    groups whose pictures fit in about 512 MB) and the smooth scaling of the screen (the
-   second monitor when mirrored, lower resolutions). A processor without MONITOR/MWAIT has its
-   other cores put to sleep, as does boot option "onecore". A benchmark at start logs the
+   second monitor when mirrored, lower resolutions). A processor without MONITOR/MWAIT wakes
+   its waiting cores with an interrupt instead (since 2026-12-03, see "More processors and
+   motherboards" below); boot option "onecore" puts the other cores to sleep. A benchmark at start logs the
    speed-up (QEMU with 4 cores: 80 ms on one core, 20 ms on four; the sample photos load in
    5.3 s instead of 7.2 s, the slowest single photo being the limit).
    Third step (build after 2026-11-25): several jobs can share the cores at once (four job
@@ -106,6 +107,66 @@ board's Ethernet and Wi-Fi stay unused.
    never finish link training (front-panel cabling, probably); Solon gives up on them after a
    warm reset each, which costs boot time. The board's RGB lights (an ASUS Aura USB device).
 
+## More processors and motherboards (2026-12-03)
+
+Four things that left whole groups of PCs with less than they could have. None of the
+hardware is here to try; each was checked in QEMU as far as it goes there.
+
+**Every core on processors without MONITOR/MWAIT** (`smp.rs`, `interrupts.rs`). The other
+cores wait for work in MWAIT, watching a counter. AMD's Bobcat and Jaguar processors (E-350,
+Athlon 5350, A4-5000: families 14h and 16h), VIA's, and most virtual machines don't have
+those instructions, and there Solon ran on one core. Now such a core halts (`sti; hlt; cli`)
+and whoever adds work sends the others an interrupt (vector 0xF0, to "all but me" through the
+local APIC). Each waiting core counts itself in `HALTED` first and looks at its word once
+more after that, and the sender only sends when the count isn't zero, so a wake-up can't
+slip between the look and the halt (the interrupt is taken the moment `sti; hlt` lets it
+in). A worker's local APIC is switched on with every local interrupt masked, so that one
+vector is all it ever takes. Tasks that sleep on the timer's tick counter (a video being
+decoded) are woken by the first core's timer interrupt, only while one of them waits. QEMU's
+plain processor with 4 cores: "smp: 3 of 3 more cores ready for work", 8 parts in 20 ms
+instead of 90 ms, four photos decoded at once, and deep sleep (S3) and wake with the cores
+started again. Processors with MWAIT work as before.
+
+**AMD processors from before Ryzen** (`cpu.rs`): families 10h to 16h, that is Phenom II,
+Athlon II, FX, the A-series, E-350, Athlon 5350. Their temperature is in the processor's own
+PCI device (00:18.3, register 0xA4: eleven bits in eighths of a degree; with CurTmpTjSel = 3
+they count from -49 degrees), on family 15h models 60h to 7Fh (Carrizo, Bristol Ridge) behind
+the root device's index and data registers (0xB8/0xBC, index 0xD8200CA4), as Linux's k10temp
+reads them. Left alone where k10temp leaves it alone: socket F and AM2+ processors whose
+sensor can't be trusted (erratum 319: told by the package type, DDR3 memory and the model).
+The P-states give the clock: 100 MHz x (FID + 16) halved DID times (FID + 8 on family 11h).
+Also VIA's C7 and Nano and Zhaoxin's processors: whole degrees in a register of their own
+(0x1169 or 0x1423, Linux's via-cputemp). QEMU's Phenom, Opteron and Core 2 models start and
+use every core; it has none of the sensors, so the readings wait for a real one. (QEMU's
+"Opteron_G4" and "Opteron_G5" models hang in the firmware before Solon is loaded; a Phenom
+given family 15h starts, so that is the emulator's.)
+
+**Three more families of sensor chip** (`hwmon.rs`), six in all:
+- Nuvoton NCT6683D, NCT6686D and NCT6687D (`nct6683`): on most MSI boards since about 2019
+  and some ASRock and Intel ones. Not a register bank but a small controller: page, index
+  and data ports at base + 4, + 5, + 6. Each of 32 monitor channels says what it measures
+  (0x1a0 and up: a thermistor, the processor over PECI or AMD's TSI, the chipset, one of the
+  chip's supply voltages) and holds a 16-bit value (0x100 and up); fans are in RPM at 0x140
+  and up, those in use marked at 0x1c0. On MSI boards the fans are named CPU, pump and
+  system fans (the order MSI wires them); thermistors keep the chip's numbers.
+- Nuvoton NCT6775F and NCT6776F (`nct6775`): boards of 2010 to 2012. Temperature channels
+  with sources at 0x621, fans as counts at 0x630 (the NCT6775F in 16 bits with a divider at
+  0x506/0x507, the NCT6776F in 13 bits), voltages at 0x20 and up.
+- Winbond W83627EHF, EHG, DHG, DHG-P, W83667HG and HG-B (`w83627ehf`): boards of 2006 to
+  2011. Temperatures at 0x27, 0x150 and 0x250, three fans as 8-bit counts with dividers
+  whose bits sit in 0x47, 0x4b and 0x5d.
+Boot options `testsensors=msi`, `nct6775`, `nct6776`, `winbond` and `w83667` each add a
+pretend chip; all five read as their made-up registers say.
+
+**32-bit UEFI.** Some PCs pair a 64-bit processor with 32-bit firmware: Bay Trail and Cherry
+Trail tablets, sticks and mini PCs (Atom Z3735F and its relatives), and the first Intel Macs.
+They look for `EFI/BOOT/BOOTIA32.EFI`, which the stick didn't have; now it does (Limine's
+32-bit loader, which switches to 64-bit mode and starts the same kernel). There is no signed
+shim for it, so Secure Boot must be off on those. Solon asks the firmware for nothing once
+it runs, so nothing else differs. Checked with Debian's 32-bit OVMF (`ovmf-ia32`): Solon
+starts, two cores. What such a tablet then needs (its eMMC, its touch screen over I2C, sound
+over I2S) is another matter: eMMC is read, the rest isn't done.
+
 ## Intel processors, and more sensor chips (2026-12-01)
 
 **Intel processors** (`cpu.rs`) now show what AMD's do, read as Linux's coretemp and intel_rapl
@@ -140,7 +201,7 @@ drivers read them:
   temperatures 1-3, fans as 16-bit counts, 3.3 V.
 
 ITE's and Fintek's temperature and fan inputs are wired differently on every board, so they're
-numbered rather than named. Boot option `testsensors=nuvoton` (or `ite`, `fintek`) adds a pretend
+numbered rather than named. Boot option `testsensors=nuvoton` (or `ite`, `fintek`; more since, see above) adds a pretend
 chip whose registers hold a desktop at rest; in QEMU each reads as expected in the log and in
 This PC. Not yet tried: Intel's registers on a real processor (QEMU's Intel models don't have
 them) and the ITE and Fintek chips.

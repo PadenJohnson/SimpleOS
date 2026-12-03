@@ -592,6 +592,13 @@ click.
   NCT6779D-NCT6799D chips (most ASUS and MSI boards), ITE IT86xx/IT87xx (most Gigabyte, many
   ASRock) and Fintek F718xx. Intel's readings and the ITE and Fintek chips are *waiting for a
   try*. See [hardware.md](hardware.md).
+- **More processors and motherboards** (*waiting for a try*): every core is used on
+  processors without MONITOR/MWAIT too (AMD's E-350, Athlon 5350 and their relatives, VIA's,
+  and virtual machines), where Solon ran on one; the temperature and clock of AMD processors
+  from before Ryzen (Phenom II, Athlon II, FX, the A-series) and the temperature of VIA and
+  Zhaoxin ones; and three more families of sensor chip: Nuvoton NCT6683D/6686D/6687D (most
+  MSI boards since about 2019), NCT6775F/NCT6776F (boards of 2010-2012) and Winbond
+  W83627/W83667 (boards of 2006-2011).
 
 ## Laptops
 
@@ -695,6 +702,9 @@ In sections with a sidebar, saved in Solon storage:
 
 - Boots from a USB stick on UEFI PCs (Secure Boot can stay on, see
   [secureboot/README.md](../secureboot/README.md)) and older BIOS PCs.
+- PCs with a 64-bit processor and 32-bit UEFI firmware (Bay Trail and Cherry Trail tablets
+  and mini PCs, the first Intel Macs) start from the same stick (*waiting for a try*; Secure
+  Boot must be off on those).
 - **Raspberry Pi 4 and Pi 400** (*waiting for a try*): the same Solon built for 64-bit ARM, on
   its own image (`solon-pi.img.xz`) with the Pi's UEFI firmware. All four cores, the screen,
   USB keyboards, mice, drives and sound devices through the Pi's USB 3 controller, turning off

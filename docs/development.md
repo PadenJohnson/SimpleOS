@@ -94,6 +94,11 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
   several tests (with different boot options) can run at the same time.
 - `QEMU_EXTRA="-machine pit=off"` (or `hpet=off`, `pic=off,pit=off`): a PC without the old
   timer, the HPET or the 8259 interrupt controllers, as "legacy-free" PCs are.
+- `OVMF_CODE=.../OVMF32_CODE_4M.fd OVMF_VARS=.../OVMF32_VARS_4M.fd`: 32-bit UEFI firmware
+  (Debian's `ovmf-ia32` package; `apt-get download ovmf-ia32` and `dpkg -x` do without
+  installing it), which starts Solon through `EFI/BOOT/BOOTIA32.EFI`.
+- `--cpu phenom` (or `core2duo`, `Opteron_G3`, ...): an older processor. The default one has
+  no MONITOR/MWAIT (waiting cores halt and are woken by interrupt); `--cpu max` has.
 - `--arm`: the 64-bit ARM build in QEMU's `virt` machine (USB keyboard and mouse, a plain
   framebuffer, the boot folder on a virtio disk; `--boot-stick dist/solon-pi.img` boots the Pi
   image); `--tcg` emulates the processor even where KVM is there, which `--cmdline
@@ -121,7 +126,7 @@ Boot options (`--cmdline`):
 | `testvmd` | QEMU's NVMe drives as if behind an Intel VMD controller (Rapid Storage) |
 | `selftest=card` | With `--internal sd:<image>`: add a 300 KB file to the SD card, read it back and compare (logs "selftest: card PASSED") |
 | `floodtest` | The same log line 500 times: the log keeps 40 and every 100th after |
-| `testsensors=nuvoton` (or `ite`, `fintek`) | A pretend motherboard sensor chip with made-up readings (Settings > This PC) |
+| `testsensors=nuvoton` (or `ite`, `fintek`, `msi`, `nct6775`, `nct6776`, `winbond`, `w83667`) | A pretend motherboard sensor chip with made-up readings (Settings > This PC) |
 | `uncacheddma` | 64-bit ARM: use DMA buffers and the screen uncached, as on a Raspberry Pi 4 (only with `--tcg`) |
 | `nonvidia`, `nolight` | Don't start the NVIDIA driver; don't light a second monitor |
 | `crashtest`, `straytest`, `msrtest` | Check the crash screen, stray interrupts and missing registers |
