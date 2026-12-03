@@ -68,8 +68,8 @@ extends the desktop), with the choices in Settings for anyone who wants them.
 - **Videos from phones, cameras and DVDs.** H.264, HEVC, VP9, MPEG-2 and more, with sound, all
   decoded by Solon itself and checked against FFmpeg; home-made DVDs play straight from the
   drive; and a simple video editor that makes MP4s.
-- **Music, with seven classics to start.** A music player for MP3, M4A, FLAC, Ogg, Opus, WAV
-  and AIFF with albums, covers, shuffle and repeat, and a Sound Editor to trim, fade and
+- **Music, with seven classics to start.** A music player for MP3, M4A (AAC and Apple
+  Lossless), FLAC, Ogg, Opus, WAV and AIFF with albums, covers, shuffle and repeat, and a Sound Editor to trim, fade and
   even out songs. A new stick comes with public-domain recordings, from Joplin's The
   Entertainer to Gershwin himself playing Rhapsody in Blue in 1924.
 - **CDs, too.** Audio CDs play in Music and copy into it as FLAC with their titles; photo and
