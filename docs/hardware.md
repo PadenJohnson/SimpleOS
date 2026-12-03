@@ -478,7 +478,7 @@ three HDMI ports are now asked over GMBUS (only a monitor that answers is lit). 
 microphone inputs were all called "Microphone jack": a jack whose location is "internal" is now
 the built-in microphone, one on a separate chassis the docking station's, and each pin's
 configuration is logged. The webcam (0c45:643f) is behind the rate-matching hub on EHCI, where
-Solon has no isochronous transfers: it stays without a driver there.
+Solon had no isochronous transfers; since 2026-12-03 it has (see USB cameras below).
 
 ## Touch screens (2026-12-03)
 
@@ -569,9 +569,21 @@ plugged in. When the Camera app opens: VS_PROBE_CONTROL SET_CUR (format, frame n
 SET_INTERFACE; 32 packets queued (high-bandwidth packets tell the controller their transaction
 count in the TRB's TLBPC field). Payload headers: the frame ID bit and end-of-frame end a
 picture, the error bit throws it away; Motion-JPEG pictures get the standard Huffman tables if
-they left them out (`video/avi.rs`), YUY2 is turned into colours (BT.601). Only on USB 3
-(xHCI) controllers: a camera on an EHCI controller (the E6530's is) would need EHCI
-isochronous transfers. Checked: QEMU's `hda-micro` (`test.sh --sound --mic`; QEMU records
+they left them out (`video/avi.rs`), YUY2 is turned into colours (BT.601).
+
+On EHCI (2026-12-03, for the E6530's camera): a high-speed device's isochronous IN endpoint
+gets a ring of 16 iTDs (in the controller's pool, between the setup packets and the frame
+list), each with a 28 KiB bounce buffer: its 7 page pointers carry the device address,
+endpoint, direction, max packet size and transactions per micro-frame (Mult); micro-frame u's
+transaction uses bytes u x 3072 of it. A packet asked for goes in the next service interval at
+least two frames ahead (past any isochronous scheduling threshold) and no further than the
+ring reaches; an iTD is put first in its frame's frame-list entry (ahead of the interrupt queue
+heads, whose chain head the driver now keeps, so adding a keyboard doesn't overwrite the
+iTDs) and taken out once its frame is over and its packets collected. The length the
+controller writes back is what arrived; a transaction still active after its frame, or with
+an error bit, counts as empty. FRINDEX's 14 bits are carried into a 64-bit micro-frame count.
+QEMU has no high-speed isochronous device, so this is untested until the E6530 tries it.
+Checked: QEMU's `hda-micro` (`test.sh --sound --mic`; QEMU records
 silence) through the Voice Recorder to a kept FLAC file; the Camera app with boot option
 `testcamera`; no real microphone, USB microphone or camera tried yet.
 

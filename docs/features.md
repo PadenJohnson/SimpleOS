@@ -322,7 +322,8 @@ click.
   colours, word wrap, New note, Delete (asked first, unless it's empty), Read aloud. Notes save
   themselves a moment after you stop typing ("Notes.txt" in Solon storage).
 - **Camera** (new): the picture from a USB webcam or a laptop's built-in camera (USB Video
-  Class: Motion-JPEG or uncompressed pictures, on USB 3 ports), like a mirror or not; Take
+  Class: Motion-JPEG or uncompressed pictures, on USB 3 ports, and on USB 2 for high-speed
+  cameras, as the ones built into laptops from about 2010 to 2014 are), like a mirror or not; Take
   photo (Space or Enter), at once or after a 3-second countdown, into Photos, in a "Camera"
   folder.
 - **Screenshots**: Print Screen saves a picture of the whole desktop, Alt+Print Screen of the
