@@ -334,10 +334,16 @@ click.
   (typed any common way, "June 4, 1945" or "6/4"; shown with the age they turn) and notes; add,
   change, delete (asked first). Birthdays show in the Calendar and under the desktop clock on
   the day. Kept as "Contacts.vcf", a vCard file: the format phones and email programs use.
-- **Notes**: quick notes and lists, like sticky notes: the list on the left (newest first, with
-  each note's first line and when it was changed), the note on the right in one of six
-  colours, word wrap, New note, Delete (asked first, unless it's empty), Read aloud. Notes save
-  themselves a moment after you stop typing ("Notes.txt" in Solon storage).
+- **Notes**: quick notes and lists, like sticky notes: the list on the left (pinned notes
+  first, then the newest, with each note's first line and when it was changed) under a box
+  that searches the notes by anything written in them; the note on the right in one of six
+  colours, word wrap, New note, Pin (keeps a note at the top), Checklist (the line gets a box
+  to tick: click it and the line is ticked, greyed and struck through; Enter starts the next
+  item), Delete (asked first, unless it's empty), Read aloud. Notes save themselves a moment
+  after you stop typing ("Notes.txt" in Solon storage).
+- **Undo for what you delete**: a note, a person in Contacts, a calendar event or an alarm
+  that's just been deleted can be brought back with the Undo button on the notice that says
+  so, for ten seconds (as files sent to the Recycle bin can).
 - **Camera** (new): the picture from a USB webcam or a laptop's built-in camera (USB Video
   Class: Motion-JPEG or uncompressed pictures, on USB 3 ports, and on USB 2 for high-speed
   cameras, as the ones built into laptops from about 2010 to 2014 are), like a mirror or not; Take
