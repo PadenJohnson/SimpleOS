@@ -6378,6 +6378,15 @@ impl Desktop {
         }
     }
 
+    /// Note in the settings how the processor's deep idle states are doing (see
+    /// `Settings::deep_idle`). True once it's saved.
+    pub fn set_deep_idle_mark(&mut self, v: u8) -> bool {
+        let mut s = self.settings;
+        s.deep_idle = v;
+        self.apply_settings(s);
+        self.storage.library.is_some() && self.storage.read_root_file(&mut self.usb, "Settings.txt").is_some_and(|b| core::str::from_utf8(&b).is_ok_and(|t| t.lines().any(|l| l.trim() == alloc::format!("deep_idle={}", v))))
+    }
+
     /// At start: a deep sleep that never came back last time.
     pub fn check_deep_sleep(&mut self) {
         if !self.settings.deep_pending {

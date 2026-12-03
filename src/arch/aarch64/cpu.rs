@@ -65,6 +65,18 @@ pub fn raw_clock() -> u64 {
     timestamp()
 }
 
+/// The first core with nothing to do: sleep until an interrupt (see the PC's `cpu::idle`).
+pub fn idle() {
+    crate::interrupts::cpu_irq::enable_and_hlt();
+}
+
+/// The PC's deep idle states have no counterpart here yet.
+pub fn deep_idle_hint() -> Option<(u32, u32)> {
+    None
+}
+
+pub fn set_deep_idle(_hint: Option<u32>) {}
+
 /// Microseconds since start.
 pub fn now_us() -> u64 {
     (timestamp() as u128 * 1_000_000 / freq() as u128) as u64

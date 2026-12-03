@@ -222,6 +222,72 @@ pub fn now_us() -> u64 {
     tsc() / tsc_per_us()
 }
 
+// ---- idle cores -----------------------------------------------------------------------------
+//
+// A core with nothing to do halts (HLT, or MWAIT asking for the lightest sleep): the
+// processor's "C1" state, from which it wakes in a microsecond but in which it still draws
+// a watt or two. Intel processors offer deeper states through MWAIT's hint: the core's
+// clock stopped (C3), then its power cut altogether (C6), for a wake-up of a tenth of a
+// millisecond. With every idle core in C6 the whole package can power down too. On a
+// laptop that's most of the difference between a warm palm rest and a cool one.
+
+/// The MWAIT hint idle cores sleep with (u64::MAX: none, they halt as before).
+static DEEP_IDLE: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// The deepest idle state this processor offers that Solon may use, as an MWAIT hint, and
+/// CPUID's list of states for the log. None on anything but a real Intel processor whose
+/// timer and clock keep running in those states.
+pub fn deep_idle_hint() -> Option<(u32, u32)> {
+    let v = __cpuid(0);
+    let intel = (v.ebx, v.edx, v.ecx) == (0x756e_6547, 0x4965_6e69, 0x6c65_746e);
+    if !intel || v.eax < 6 {
+        return None;
+    }
+    let (c1, c5, c6) = (__cpuid(1), __cpuid(5), __cpuid(6));
+    let steady_clock = __cpuid(0x8000_0000).eax >= 0x8000_0007 && __cpuid(0x8000_0007).edx & (1 << 8) != 0;
+    // MONITOR/MWAIT with hints, and "an interrupt wakes it even while interrupts are off";
+    // not in a virtual machine (the host looks after its cores); the local timer keeps
+    // running in deep states (ARAT) and so does the time-stamp counter.
+    if c1.ecx & (1 << 3) == 0 || c1.ecx & (1 << 31) != 0 || c5.ecx & 3 != 3 || c6.eax & (1 << 2) == 0 || !steady_clock {
+        return None;
+    }
+    // CPUID 5's EDX: how many variants of each state there are, four bits a state, the
+    // lightest (C1) in bits 4 to 7. Up to the third (C6 on Core processors): deeper ones
+    // save little more and have been troublesome on some models.
+    let state = (2..=3u32).rev().find(|k| (c5.edx >> (4 * k)) & 0xF != 0)?;
+    Some(((state - 1) << 4, c5.edx))
+}
+
+/// Switch deep idle on (with the hint from `deep_idle_hint`) or off.
+pub fn set_deep_idle(hint: Option<u32>) {
+    DEEP_IDLE.store(hint.map_or(u64::MAX, |h| h as u64), Relaxed);
+}
+
+/// The hint for MWAIT on an idle core: the deep one when that's on, else the lightest.
+pub fn idle_hint() -> u32 {
+    match DEEP_IDLE.load(Relaxed) {
+        u64::MAX => 0,
+        h => h as u32,
+    }
+}
+
+/// The first core with nothing to do: sleep until an interrupt comes. Call with interrupts
+/// held off (so none slips in between the caller's last look and the sleep); they are on
+/// again when this returns.
+pub fn idle() {
+    let hint = DEEP_IDLE.load(Relaxed);
+    if hint == u64::MAX {
+        return crate::interrupts::cpu_irq::enable_and_hlt();
+    }
+    static WORD: AtomicU64 = AtomicU64::new(0);
+    unsafe {
+        core::arch::asm!("monitor", in("rax") &WORD as *const AtomicU64 as usize, in("ecx") 0, in("edx") 0, options(nostack));
+        // ECX bit 0: an interrupt that's waiting ends the sleep though they're held off;
+        // it's taken as soon as they're let in again.
+        core::arch::asm!("mwait", "sti", in("eax") hint as u32, in("ecx") 1, options(nostack));
+    }
+}
+
 /// The processor's own count, which runs from the moment the PC is switched on (divide by
 /// `tsc_per_us` once that's known). Works from Solon's first instruction.
 pub fn raw_clock() -> u64 {

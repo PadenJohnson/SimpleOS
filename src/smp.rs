@@ -219,7 +219,8 @@ pub fn sleep_on(word: &AtomicU64, seen: u64) {
         if word.load(SeqCst) != seen {
             return;
         }
-        core::arch::asm!("mwait", in("eax") 0, in("ecx") 0, options(nostack));
+        // (As deeply as the first core's idling: a write to the word wakes it from any depth.)
+        core::arch::asm!("mwait", in("eax") crate::cpu::idle_hint(), in("ecx") 0, options(nostack));
     }
 }
 

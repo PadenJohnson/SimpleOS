@@ -674,6 +674,32 @@ extern "C" fn kernel_main() -> ! {
     sleep::AVAILABLE.store(deep, Relaxed);
     desktop.set_deep_sleep(deep, !display::vbe_present());
     desktop.check_deep_sleep();
+    // Deep idle states for the cores (see cpu.rs), tried carefully: marked in the settings
+    // as "being tried" before they're switched on, and as working a minute later. A start
+    // that finds the mark still there knows the last one hung or was switched off within
+    // that minute, and leaves them off.
+    let deep_idle = cpu::deep_idle_hint().filter(|_| !boot_option("nodeepidle"));
+    let mut idle_confirm_at = None;
+    match (deep_idle, desktop.settings().deep_idle) {
+        (None, _) => kprintln!("cpu: idle cores halt (no deeper idle states Solon uses on this processor)"),
+        (Some(_), 1) => {
+            kprintln!("cpu: deep idle was being tried when Solon last stopped; left off from now on");
+            desktop.set_deep_idle_mark(3);
+        }
+        (Some(_), 3) => kprintln!("cpu: deep idle is off (it didn't work here before)"),
+        (Some((hint, states)), was) => {
+            // Only once the mark is safely saved (so not without Solon storage).
+            if was == 2 || desktop.set_deep_idle_mark(1) {
+                cpu::set_deep_idle(Some(hint));
+                kprintln!("cpu: idle cores sleep deeply (MWAIT hint {:#x} of states {:#x}{})", hint, states, if was == 2 { "" } else { "; on trial for a minute" });
+                if was != 2 {
+                    idle_confirm_at = Some(TICKS.load(Relaxed) + 60 * HZ);
+                }
+            } else {
+                kprintln!("cpu: deep idle not tried (nowhere to note the trial)");
+            }
+        }
+    }
     kprintln!(
         "sleep: deep sleep {}",
         if deep { "available" } else if !power::s3_possible(acpi.as_ref()) { "not offered by the firmware" } else if !screen_back { "not used: Solon can't light this screen again afterwards yet" } else { "not available" }
@@ -782,7 +808,7 @@ extern "C" fn kernel_main() -> ! {
         if ps2::pending() || (desktop.busy() && !desktop.asleep()) {
             cpu_irq::enable();
         } else {
-            cpu_irq::enable_and_hlt();
+            cpu::idle();
         }
 
         let now = TICKS.load(Relaxed);
@@ -834,8 +860,15 @@ extern "C" fn kernel_main() -> ! {
             panic!("crash test requested on the boot command line");
         }
 
+        if idle_confirm_at.is_some_and(|t| now >= t) {
+            idle_confirm_at = None;
+            desktop.set_deep_idle_mark(2);
+            kprintln!("cpu: deep idle works here");
+        }
         if now >= next_traffic_log {
             next_traffic_log = now + 60 * HZ;
+            // (What the processor drew over the last minute, to see what idling costs.)
+            kprintln!("cpu: {}", cpu::describe_sample(&cpu::sample()));
             let (sent, full) = screen.traffic();
             if full > 0 {
                 kprintln!("display: sent {} of {} pixels to the screen ({}%)", sent, full, sent * 100 / full);
@@ -911,6 +944,11 @@ extern "C" fn kernel_main() -> ! {
                 redraw = true;
             }
             Some(req @ (PowerRequest::ShutDown | PowerRequest::Restart)) => {
+                // Switched off in the ordinary way while deep idle was still on trial: that
+                // says nothing against it, so the next start tries again.
+                if idle_confirm_at.take().is_some() {
+                    desktop.set_deep_idle_mark(0);
+                }
                 cursor.hide(&screen);
                 let shutting = req == PowerRequest::ShutDown;
                 let say = |title: &str, line: &str| {

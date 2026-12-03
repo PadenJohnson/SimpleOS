@@ -158,6 +158,10 @@ pub struct Settings {
     /// Screen time in kids mode: BREAKS and BEDTIMES.
     pub kids_break: usize,
     pub bedtime: usize,
+    /// Deep idle states for the processor's cores (`cpu::set_deep_idle`): 0 not tried on
+    /// this computer yet, 1 being tried (a start that finds this knows the last try never
+    /// got as far as saying it worked), 2 works, 3 leave it off.
+    pub deep_idle: u8,
 }
 
 impl Settings {
@@ -207,6 +211,7 @@ impl Settings {
             kids_apps: KIDS_DEFAULT,
             kids_break: 0,
             bedtime: 0,
+            deep_idle: 0,
         };
         for i in (0..SIZES.len()).rev() {
             if screen_w >= 2400 && s.size_fits(i, screen_w, screen_h) {
@@ -276,6 +281,7 @@ impl Settings {
         t += &format!("colours={}\nbold_text={}\nmagnifier={}\n", self.colours, self.bold_text as u8, self.magnifier);
         t += &format!("kids={}\nkids_pin={}\nkids_apps={}\n", self.kids as u8, self.kids_pin, self.kids_apps);
         t += &format!("kids_break={}\nbedtime={}\n", self.kids_break, self.bedtime);
+        t += &format!("deep_idle={}\n", self.deep_idle);
         t
     }
 
@@ -349,6 +355,7 @@ impl Settings {
                 "kids_apps" if n < 1 << KIDS_CHOICES.len() => s.kids_apps = n as u32,
                 "kids_break" if n < BREAKS.len() => s.kids_break = n,
                 "bedtime" if n < BEDTIMES.len() => s.bedtime = n,
+                "deep_idle" if n <= 3 => s.deep_idle = n as u8,
                 _ => {}
             }
         }
