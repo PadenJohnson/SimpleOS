@@ -304,6 +304,13 @@ fn main() {
     t.feed(1, [(420, 305), (0, 0)], 8050, &pages);
     let a = t.feed(0, none, 8100, &pages);
     check_b("touch: a swipe left on a photo shows the next one", a == vec![Act::Key(0x4D)], "", &mut bad);
+    t.feed(2, [(400, 300), (440, 300)], 9000, &drag);
+    let mut a = t.feed(2, [(380, 300), (460, 300)], 9050, &drag);
+    a.extend(t.feed(2, [(350, 300), (490, 300)], 9100, &drag));
+    check_b("touch: fingers apart zoom in (no scrolling)", a == vec![Act::Zoom(true), Act::Zoom(true)], format!("{:?}", a), &mut bad);
+    let a = t.feed(2, [(400, 300), (440, 300)], 9150, &drag);
+    check_b("touch: and together zoom out", a.iter().all(|x| *x == Act::Zoom(false)) && a.len() == 2, format!("{:?}", a), &mut bad);
+    check_b("touch: no right click after a pinch", t.feed(0, none, 9200, &drag).is_empty(), "", &mut bad);
 
     println!("{}", if bad == 0 { String::from("all passed") } else { format!("{bad} failed") });
     std::process::exit(if bad == 0 { 0 } else { 1 });
