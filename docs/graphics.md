@@ -201,7 +201,27 @@ TRANS_DDI_FUNC_CTL, the pipe, the port's buffer, and plane 1 of pipe B (linear X
 picture's pages in the 8-byte GTT entries). The display FIFO (896 DDB blocks) is split: pipe A
 keeps the first half (its watermark level 0 trimmed to fit, the others off; armed by rewriting
 its surface), pipe B gets the second. DisplayPort monitors (which need link training over AUX)
-and Haswell, Broadwell and Ice Lake and later aren't done yet.
+and Ice Lake and later aren't done yet.
+
+**Haswell and Broadwell** (2026-12-03, gen 7.5 and 8: 2013-2015 laptops and desktops). The
+ports are Skylake's (DDI B, C, D with the same straps and GMBUS pins), the pipe, transcoder,
+plane and watermark registers are Ivy Bridge's, and the clock is this generation's own.
+Following i915 (v6.6): the display power well (0x45404: request bit 31, state bit 30), then
+the VGA output register written back to itself as `hsw_power_well_post_enable` does; a free
+WRPLL (0x46040 or 0x46060: not enabled, no port's PORT_CLK_SEL pointing at it) fed from the
+2700 MHz LCPLL, with dividers from a port of `hsw_ddi_calculate_wrpll` (output 540 MHz x n2 /
+(p x r2), the same budgets per pixel clock); PORT_CLK_SEL for the port; HDMI's signal level
+in translation entry 9 (i915's default entry for each generation: Haswell 0x00FFFFFF /
+0x00040006, Broadwell 0x00FFFFFF / 0x00140006); TRANS_CLK_SEL, the timings, PIPESRC and
+(Broadwell) PIPEMISC; TRANS_DDI_FUNC_CTL in DVI mode; the low-power watermarks off, pipe B's
+level and its line time (0x45274); the pipe; the port's buffer (keeping its lane-reversal
+bit); the plane (X8R8G8B8, no gamma table). Haswell's translation table has 4-byte entries
+with its own "uncached" encoding (no cache bits set), Broadwell's 8-byte ones. The divider
+calculation was compared with the C original compiled from i915's source for every pixel
+clock from 25 to 300 MHz in 1 kHz steps: the same every time (148.5 MHz: r2 20, n2 33, p 6).
+**The rest can't be tried in QEMU and hasn't been on a real Haswell or Broadwell PC**: if a
+step fails, what was switched on is switched off again (the power well stays on) and the
+log's `intel:` lines say where.
 
 If any step fails, everything lit so far is switched off again and the low-power watermarks
 are put back; the log (`intel:` lines) says which step and what the registers held. F12 then
