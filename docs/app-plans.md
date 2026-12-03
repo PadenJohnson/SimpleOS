@@ -23,7 +23,6 @@ window in front, as a PNG in Photos > Screenshots, with a notice saying where.
 | **Jigsaw from your photos** | Yes: the most "SimpleOS" game there could be. | Pick a photo; 12, 24, 48 or 96 pieces with real jigsaw shapes; drag them, they snap into place; the picture on the box to look at. | Medium: cutting the shapes, dragging, snapping. Photos and their decoders are all there. |
 | **Zip files in Files** | Yes: photos and books often come zipped. | Open a .zip like a folder; copy photos, songs and documents out of it into Solon. Making a zip to give someone comes later. | Small to medium: Solon already unzips (Word and Excel files are zips); Files needs to show one as a folder. |
 | **Dictionary** | Yes: looking words up while reading or writing. | The Encyclopedia opens Wiktionary's offline dictionary (the same ZIM kind of file it reads now), and "Look up" in Books and Writer opens the word. | Small: the ZIM reader is done; the demo data would offer the dictionary file. |
-| **On-screen keyboard** | Yes, for touch screens and for anyone who finds a keyboard hard. | A big keyboard along the bottom of the screen when a text box is in use (if switched on in Settings > Easy to use), with word suggestions from the spelling dictionary. | Medium: touch screens and the spelling dictionary already work; every text box takes its keys the same way. |
 
 ## Done: new hardware first
 

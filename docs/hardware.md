@@ -485,7 +485,11 @@ is the Right or Left arrow. Two fingers: their centre's movement scrolls; lifted
 without moving, a right click. `tools/hidtest` has a Windows-style multi-touch screen
 descriptor and every gesture; boot option `testtouch` sends pretend touches through the queue
 in QEMU (which has no USB or I2C touch screen): the taps open Settings and the swipe scrolls it.
-Not yet tried on a real touch screen; not done: pinch to zoom, an on-screen keyboard.
+Pinch: once two fingers' distance has changed by more than 28 pixels (before their centre has
+moved that far) they zoom instead of scrolling, a step every 40 pixels, sent as Ctrl and = or -
+(Photos' new viewer zoom, PDF and Paint). The on-screen keyboard (`osk.rs`) is offered in the
+taskbar once a touch screen has been used; its keys are injected as scancodes into the same
+queue. Not yet tried on a real touch screen.
 
 ## Bluetooth firmware and Low Energy (2026-12-02)
 

@@ -554,8 +554,15 @@ click.
   moment first drags instead; in Paint, the editors, games and on window titles one finger is a
   mouse (drawing, dragging). In a photo, a swipe sideways shows the next or previous one. Two
   fingers scroll anywhere; a two-finger tap right-clicks. With a second monitor, touches land
-  on the screen being touched (the laptop's own), not spread across both. Drawing tablets and
-  pens point and draw as before.
+  on the screen being touched (the laptop's own), not spread across both. Two fingers pinched
+  apart or together zoom (in Photos, PDF and Paint). Drawing tablets and pens point and draw as
+  before.
+- **On-screen keyboard** (new): once a touch screen has been used, a keyboard button in the
+  taskbar opens big keys along the bottom of the screen: letters (Shift once for a capital,
+  twice for capitals), a page of numbers and symbols, Delete, Enter, Space, the arrow keys and
+  Hide. Every key is a real key press, so every text box in every app takes it.
+- **Zooming photos** (new): in the photo viewer, + and - (or a pinch) zoom up to 800%, 0 fits
+  the photo again, and a zoomed photo can be dragged around.
 - **Touchpads and touch screens on I2C**, as nearly every laptop since about 2016 has them
   (HID over I2C, on Intel's and AMD's I2C controllers): the firmware's tables say where they
   are. Precision touchpads get tap to click, two-finger scrolling, a two-finger tap or click
