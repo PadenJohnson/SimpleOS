@@ -183,6 +183,33 @@ Bridge), Intel HD 4000 graphics plus an NVIDIA "NVC1" (Fermi, 10de:0dfc) in Opti
 sound, keyboard, touchpad and the screen worked), but found no internal disk and showed no
 battery.
 
+## Windows drives: NTFS, read-only (2026-12-03)
+
+`fs/ntfs.rs` reads NTFS volumes: USB drives, SD cards and the partitions of internal disks.
+Everything is a record in the Master File Table; the reader follows the boot sector to the
+MFT's own record (its runs say where the rest of the MFT is), undoes each record's fixups
+(the last two bytes of every 512 are swapped for a check value when written), and finds a
+file's data in its unnamed DATA attribute: inside the record for small files, as runs of
+clusters otherwise, the pieces of a very scattered file gathered from the other records its
+attribute list names. Holes read as zeros, as does what lies past the "initialized" length.
+Files compressed by NTFS (LZNT1, 16 clusters at a time) are unpacked a piece at a time. A
+folder is its INDEX_ROOT plus, for big folders, every index block its bitmap marks as in
+use. Not listed: the system files (records below 16), short 8.3 names, entries that are both
+hidden and system (System Volume Information, $RECYCLE.BIN, pagefile.sys), folders that are
+links to others (reparse points), encrypted files. Times are stored in UTC and shown as they
+are. Nothing is ever written: the volume can't be a backup or copy target.
+
+`part.rs` also follows an MBR disk's extended partition now (types 05, 0F, 85): each table
+in the chain names one logical drive and the next table.
+
+Checked with `tools/cdtest ntfs` on volumes made by Linux's `mkntfs` and filled through its
+ntfs3 driver: 2,518 files (a 2,500-file folder, Unicode names, two files written in turns so
+their clusters interleave, a file with holes, two LZNT1-compressed files) and, on 1 KiB
+clusters, an 11 MB file in thousands of pieces behind an attribute list: every file read
+whole and in 70,001-byte pieces and compared with the original. In QEMU an NTFS USB drive
+opens in Files, and a disk with a FAT partition and two logical drives shows all three.
+Not yet tried on a drive written by Windows itself.
+
 ## The internal disk
 
 Solon drove SATA controllers in AHCI mode only (PCI class 01:06). Laptops ship with their

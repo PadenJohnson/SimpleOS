@@ -457,6 +457,13 @@ click.
   and VIA chipsets, OHCI on AMD, NVIDIA and others, also as the companions that take a USB 2
   port's slow devices). USB drives, SD card readers (FAT12/16/32 and exFAT), hubs, printers,
   phones, keyboards and mice on any port; USB sound devices on USB 3 ports.
+- **Windows drives** (new): drives and partitions in Windows' own format (NTFS) can be read:
+  an external drive made for Windows, or the Windows disk inside the PC, shows up in Files,
+  Import and the apps like any other drive, with its photos, music and documents. Solon never
+  writes to one (so it isn't offered for backups or "Copy to USB"). Files that Windows
+  compressed are unpacked as they're read; Windows' own system folders and encrypted files
+  aren't shown. Older disks' logical drives (D:, E: inside an "extended" partition) are found
+  too.
 - **SD card slots and eMMC** (new): the card slot built into most laptops (SD host
   controllers, "SDHCI": O2 Micro, Ricoh, Intel, Broadcom and others) works like a USB card
   reader: put a camera's card in and it shows up in Import and Files (with an SD card
