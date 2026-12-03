@@ -258,8 +258,9 @@ A folder in the Applications menu.
   "Copy CD to Music" saves the whole CD into Solon storage (Music/<album>) as FLAC: about
   half the size of the CD's own sound, with every sample the same, and with titles, artist,
   album and track numbers. Once copied, the songs are listed once, from your music.
-- Not yet: Blu-ray, discs in the UDF format only (some Windows "like a USB flash drive"
-  discs), and writing CDs and DVDs.
+- Discs in the UDF format only (no ISO 9660 beside it): some DVDs, the discs Windows burns
+  "like a USB flash drive", and Blu-ray data discs.
+- Not yet: Blu-ray films (copy-protected, like DVD films), and writing CDs and DVDs.
 
 ## Sound Editor
 

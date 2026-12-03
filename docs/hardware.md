@@ -382,6 +382,24 @@ compared, the WAV files checked with ffprobe, CD-Text read) and boot option `tes
 pretend drive answering the same commands: Music lists its tracks with their CD-Text names and
 copies them into FLAC files that it then plays. Not yet tried on a real drive.
 
+**UDF** (2026-12-03, `fs/udf.rs`): a disc without ISO 9660 is UDF if sectors 16 on hold BEA01
+then NSR02/NSR03. The anchor (sector 256, else the last, else 256 before it) gives the main
+volume descriptor sequence: the primary volume descriptor's name, the partition descriptors,
+and the logical volume descriptor (2048-byte blocks, the file set's place, the partition
+maps). Maps: type 1 (physical), and type 2 "*UDF Virtual Partition" (write-once discs: the
+virtual allocation table is the file entry in the last recorded sector, UDF 1.50's or 2.00's
+form), "*UDF Sparable Partition" (read as physical; remapped packets aren't followed) and
+"*UDF Metadata Partition" (2.50 on: the metadata file's extents carry the file system's own
+blocks). The file set descriptor gives the root directory; file entries and extended file
+entries give a file's size, time and allocation descriptors (short, long, continued in
+allocation extent descriptors, unrecorded extents as zeros, or the data inside the entry);
+directories are file identifier descriptors (names in OSTA compressed Unicode, 8 or 16 bits).
+A disc with both is read as ISO 9660, as before. Checked with `tools/cdtest udf`: a
+`genisoimage -udf` image with its ISO 9660 descriptors taken out (every file the same as the
+folder it came from, read whole and in pieces), and empty `mkudffs` images of the CD-R
+(virtual), BD-R UDF 2.50 (virtual), CD-RW (sparable) and DVD-RW kinds; in QEMU, Files lists
+the UDF disc and Photos opens its pictures.
+
 **USB CD/DVD drives** (2026-12-03): USB mass storage (Bulk-Only Transport, subclass 6 SCSI or
 2/5 ATAPI; `msc.rs`) whose INQUIRY says peripheral type 5 isn't started as a disk (no waiting
 for "ready", which an empty drive never is): it becomes one more `optical.rs` drive
