@@ -68,6 +68,14 @@ mod smp {
     }
 }
 
+/// The kernel's clock (how long decoding takes).
+mod cpu {
+    pub fn now_us() -> u64 {
+        static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        T0.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64
+    }
+}
+
 /// The kernel's module layout, for `crate::video::...` paths.
 mod video {
     pub use super::{aac, avi, bits, h264d, mp4read, mp4src, tables};
@@ -106,6 +114,7 @@ fn main() {
         Some("video") => video(&args[2], &args[3], args.get(4).and_then(|s| s.parse().ok()).unwrap_or(usize::MAX)),
         Some("audio") => audio(&args[2], &args[3]),
         Some("native") => audio_native(&args[2], &args[3]),
+        Some("alac") => alac_exact(&args[2], &args[3]),
         Some("speed") => speed(&args[2]),
         Some("seek") => seek(&args[2]),
         Some("mkheic") => mkheic(&args[2..]),
@@ -447,6 +456,43 @@ include!("mkpsd.rs");
 
 /// Decode the sound at its own rate (no resampling) and compare with
 /// ffmpeg -i f -f s16le -ac 2 ref.raw (sample for sample, small offsets allowed).
+/// Apple Lossless at full precision against FFmpeg's (`-f s32le`, all channels): lossless
+/// means every sample the same.
+fn alac_exact(path: &str, reference: &str) {
+    let (mut read, size) = reader(path);
+    let mut d = media::open_demux(&mut read, size).expect("open");
+    let ai = d.info().audio.as_ref().expect("no sound");
+    let media::ACodec::Alac { cookie } = &ai.codec else { return println!("not Apple Lossless: {}", ai.codec.name()) };
+    let mut dec = media::alac::AlacDec::new(cookie, ai.rate).expect("settings");
+    let refdata: Vec<i32> = std::fs::read(reference).unwrap().chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let shift = 32 - dec.bits();
+    let (mut at, mut wrong, mut frames, mut bad_frames) = (0usize, 0usize, 0, 0);
+    while let Some(p) = d.next_audio(&mut read) {
+        frames += 1;
+        let Some(n) = dec.frame_raw(&p.data) else {
+            bad_frames += 1;
+            continue;
+        };
+        let ch = dec.channels();
+        // FFmpeg's order for 5.1: left, right, centre, low, back left, back right; ALAC's:
+        // centre, left, right, back left, back right, low.
+        let order: Vec<usize> = if ch.len() == 6 { vec![1, 2, 0, 5, 3, 4] } else { (0..ch.len()).collect() };
+        for i in 0..n {
+            for c in order.iter().map(|&k| &ch[k]) {
+                // FFmpeg's samples are in the top bits of 32.
+                if refdata.get(at).map(|&r| r >> shift) != Some(c[i]) {
+                    if wrong < 5 {
+                        println!("differs at sample {} (frame {}): {} vs FFmpeg {:?}", at, frames - 1, c[i], refdata.get(at).map(|&r| r >> shift));
+                    }
+                    wrong += 1;
+                }
+                at += 1;
+            }
+        }
+    }
+    println!("{} frames ({} unreadable), {} samples (FFmpeg {}), {} different", frames, bad_frames, at, refdata.len(), wrong);
+}
+
 fn audio_native(path: &str, reference: &str) {
     let (mut read, size) = reader(path);
     let mut d = media::open_demux(&mut read, size).expect("open");
