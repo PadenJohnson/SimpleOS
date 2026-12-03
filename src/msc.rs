@@ -1,5 +1,7 @@
 //! USB mass storage: Bulk-Only Transport carrying SCSI commands. READ ONLY:
-//! no write command is ever sent, so a plugged-in drive is never modified.
+//! no write command is ever sent, so a plugged-in drive is never modified. USB CD and DVD
+//! drives are found here too and handed to `optical.rs`, which sends their commands through
+//! `packet`.
 
 use alloc::string::String;
 
@@ -22,6 +24,10 @@ pub struct MassStorage {
     pub blocks: u64,
     pub vendor: String,
     pub product: String,
+    /// What INQUIRY says it is: 0 a disk, 5 a CD/DVD drive.
+    pub device_type: u8,
+    /// Commands padded to 12 bytes (drives that speak ATAPI over USB: subclass 2 and 5).
+    pub pad12: bool,
     cbw: Dma,
     csw: Dma,
     data: Dma,
@@ -61,6 +67,8 @@ impl MassStorage {
             blocks: 0,
             vendor: String::new(),
             product: String::new(),
+            device_type: 0,
+            pad12: false,
             cbw: dma_buf(64),
             csw: dma_buf(64),
             data: Dma::new(MAX_XFER, MAX_XFER),
@@ -76,8 +84,13 @@ impl MassStorage {
         let n = self.command(hc, &cb, true, 36)?;
         if n >= 32 {
             let d = self.data.bytes();
+            self.device_type = d[0] & 0x1F;
             self.vendor = ascii(&d[8..16]);
             self.product = ascii(&d[16..32]);
+        }
+        // A CD/DVD drive is only ready with a disc in: `optical.rs` keeps asking.
+        if self.device_type == 5 {
+            return Ok(());
         }
 
         // Card readers and slow sticks may report "not ready" for a while after plug-in.
@@ -221,9 +234,34 @@ impl MassStorage {
         }
     }
 
-    /// One Bulk-Only Transport command: CBW out, optional data in, CSW in.
-    /// Returns the number of data bytes received.
+    /// A CD/DVD drive's command (from `optical.rs`): up to `len` bytes back (zeros past what
+    /// came), waiting up to `ms` for a disc to spin up.
+    pub fn packet(&mut self, hc: &mut Hc, cdb: &[u8; 12], len: usize, ms: u64) -> Result<alloc::vec::Vec<u8>, IoError> {
+        // SCSI drives want each command at its own length (by its group); ATAPI ones 12 bytes.
+        let n = if self.pad12 {
+            12
+        } else {
+            match cdb[0] >> 5 {
+                0 => 6,
+                1 | 2 => 10,
+                _ => 12,
+            }
+        };
+        let len = len.min(MAX_XFER);
+        let got = self.command_t(hc, &cdb[..n], true, len, ms)?;
+        let mut v = self.data.bytes()[..got.min(len)].to_vec();
+        v.resize(len, 0);
+        Ok(v)
+    }
+
     fn command(&mut self, hc: &mut Hc, cb: &[u8], dir_in: bool, len: usize) -> Result<usize, IoError> {
+        self.command_t(hc, cb, dir_in, len, 5000)
+    }
+
+    /// One Bulk-Only Transport command: CBW out, optional data in, CSW in, the data (and for
+    /// a long wait the status too) given up to `ms`. Returns the number of data bytes received.
+    fn command_t(&mut self, hc: &mut Hc, cb: &[u8], dir_in: bool, len: usize, ms: u64) -> Result<usize, IoError> {
+        let status_ms = if ms > 5000 { ms } else { 2000 };
         if !hc.has_slot(self.slot) {
             return Err(IoError::Usb(UsbError::NoDevice));
         }
@@ -248,7 +286,7 @@ impl MassStorage {
         let mut got = 0;
         if len > 0 && !dir_in {
             // Data out (writes; only ever used for Solon's own boot stick).
-            match hc.bulk(self.slot, self.dci_out, self.data.phys(), len, 5000) {
+            match hc.bulk(self.slot, self.dci_out, self.data.phys(), len, ms) {
                 Ok(n) => got = n,
                 Err(UsbError::Stall) => self.clear_halt(hc, self.dci_out, self.ep_out_addr),
                 Err(e) => {
@@ -257,7 +295,7 @@ impl MassStorage {
                 }
             }
         } else if len > 0 {
-            match hc.bulk(self.slot, self.dci_in, self.data.phys(), len, 5000) {
+            match hc.bulk(self.slot, self.dci_in, self.data.phys(), len, ms) {
                 Ok(n) => got = n,
                 Err(UsbError::Stall) => self.clear_halt(hc, self.dci_in, self.ep_in_addr),
                 Err(e) => {
@@ -268,10 +306,10 @@ impl MassStorage {
         }
 
         // Status. A stall here is cleared once and retried.
-        let mut status = hc.bulk(self.slot, self.dci_in, self.csw.phys(), 13, 2000);
+        let mut status = hc.bulk(self.slot, self.dci_in, self.csw.phys(), 13, status_ms);
         if status == Err(UsbError::Stall) {
             self.clear_halt(hc, self.dci_in, self.ep_in_addr);
-            status = hc.bulk(self.slot, self.dci_in, self.csw.phys(), 13, 2000);
+            status = hc.bulk(self.slot, self.dci_in, self.csw.phys(), 13, status_ms);
         }
         if let Err(e) = status {
             self.reset_recovery(hc);

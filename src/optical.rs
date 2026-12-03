@@ -1,4 +1,5 @@
-//! CD and DVD drives inside the PC (SATA or IDE): SCSI commands in ATAPI packets. A drive
+//! CD and DVD drives, inside the PC (SATA or IDE: SCSI commands in ATAPI packets) or on USB
+//! (the same commands through USB mass storage, `msc.rs`). A drive
 //! is checked every second or so for a disc; when one goes in, its contents show up like a
 //! USB drive's (see `usb.rs`): data discs (ISO 9660 / Joliet, DVD-Video) as folders and files,
 //! audio CDs as one WAV file per track (`fs/audiocd.rs`). Read only. DVDs with CSS copy
@@ -12,11 +13,17 @@ use spin::Mutex;
 use crate::ahci::AhciPort;
 use crate::fs::audiocd::{self, AudioCd, Track};
 use crate::fs::{self, BlockDev, FsError, Volume};
+use crate::hc::Hc;
 use crate::ide::IdeAtapi;
+use crate::msc::{IoError, MassStorage};
 
 pub enum Link {
     Ahci(AhciPort),
     Ide(IdeAtapi),
+    /// A USB drive: its controller (an index into the USB controllers) and the drive.
+    Usb { ctrl: usize, ms: MassStorage },
+    /// A USB drive that was unplugged (its place is used again by the next one).
+    Gone,
     /// Boot option "testcd": a pretend drive with an audio CD in it (QEMU can't emulate one).
     Test,
 }
@@ -52,14 +59,37 @@ impl Optical {
         let model = match &link {
             Link::Ahci(p) => p.model.clone(),
             Link::Ide(a) => a.model.clone(),
+            Link::Usb { ms, .. } => alloc::format!("{} {}", ms.vendor, ms.product).trim().into(),
+            Link::Gone => String::new(),
             Link::Test => String::from("Test CD drive"),
         };
         let name = if model.is_empty() { String::from("CD/DVD drive") } else { model };
         Optical { name, link, has_disc: false, blocks: 0, protected: false, next_check: 0 }
     }
 
-    /// One command; up to `len` bytes back.
-    fn cmd(&mut self, cdb: [u8; 12], len: usize, ms: u64) -> Result<Vec<u8>, u32> {
+    /// A USB drive on controller `ctrl`.
+    pub fn usb(ctrl: usize, ms: MassStorage) -> Optical {
+        Optical::new(Link::Usb { ctrl, ms })
+    }
+
+    /// Whether this is a USB drive in one of these slots of controller `ci`.
+    pub fn on_usb(&self, ci: usize, slots: &[u8]) -> bool {
+        matches!(&self.link, Link::Usb { ctrl, ms } if *ctrl == ci && slots.contains(&ms.slot))
+    }
+
+    pub fn is_gone(&self) -> bool {
+        matches!(self.link, Link::Gone)
+    }
+
+    /// The USB drive was unplugged.
+    pub fn unplugged(&mut self) {
+        self.link = Link::Gone;
+        self.has_disc = false;
+        self.next_check = u64::MAX;
+    }
+
+    /// One command; up to `len` bytes back. `hcs`: the USB controllers (for a USB drive).
+    fn cmd(&mut self, hcs: &mut [Hc], cdb: [u8; 12], len: usize, ms: u64) -> Result<Vec<u8>, u32> {
         match &mut self.link {
             Link::Ahci(p) => p.packet(&cdb, len, ms).map(|d| d.to_vec()),
             Link::Ide(a) => {
@@ -67,77 +97,87 @@ impl Optical {
                 a.packet(&cdb, &mut v, ms)?;
                 Ok(v)
             }
+            Link::Usb { ctrl, ms: m } => {
+                let hc = hcs.get_mut(*ctrl).ok_or(0x100u32)?;
+                m.packet(hc, &cdb, len, ms).map_err(|e| match e {
+                    IoError::CommandFailed => 0x51,
+                    IoError::NotReady => 0x52,
+                    IoError::Protocol => 0x53,
+                    IoError::Usb(_) => 0x100,
+                })
+            }
+            Link::Gone => Err(0x100),
             Link::Test => test_disc(&cdb, len),
         }
     }
 
     /// Is a disc in and ready? (A "not ready" answer is cleared by asking why.)
-    pub fn ready(&mut self) -> bool {
-        if self.cmd([0; 12], 0, 2000).is_ok() {
+    pub fn ready(&mut self, hcs: &mut [Hc]) -> bool {
+        if self.cmd(hcs, [0; 12], 0, 2000).is_ok() {
             return true;
         }
         let mut sense = [0u8; 12];
         sense[0] = 0x03; // REQUEST SENSE
         sense[4] = 18;
-        let _ = self.cmd(sense, 18, 2000);
+        let _ = self.cmd(hcs, sense, 18, 2000);
         false
     }
 
-    fn capacity(&mut self) -> Option<u64> {
+    fn capacity(&mut self, hcs: &mut [Hc]) -> Option<u64> {
         let mut c = [0u8; 12];
         c[0] = 0x25; // READ CAPACITY
-        let d = self.cmd(c, 8, 10_000).ok()?;
+        let d = self.cmd(hcs, c, 8, 10_000).ok()?;
         Some(be32(&d, 0) as u64 + 1)
     }
 
     /// The table of contents: (track number, control bits, start), ending with the lead-out
     /// (track 0xAA).
-    fn toc(&mut self) -> Vec<(u8, u8, u32)> {
+    fn toc(&mut self, hcs: &mut [Hc]) -> Vec<(u8, u8, u32)> {
         let mut c = [0u8; 12];
         c[0] = 0x43; // READ TOC, format 0, addresses as LBA
         c[6] = 1;
         c[7] = (804 >> 8) as u8;
         c[8] = 804u16 as u8;
-        let Ok(d) = self.cmd(c, 804, 10_000) else { return Vec::new() };
+        let Ok(d) = self.cmd(hcs, c, 804, 10_000) else { return Vec::new() };
         let len = (u16::from_be_bytes([d[0], d[1]]) as usize + 2).min(d.len());
         d[4..len].chunks_exact(8).map(|e| (e[2], e[1] & 0x0F, be32(e, 4))).collect()
     }
 
-    fn cd_text(&mut self) -> Option<Vec<u8>> {
+    fn cd_text(&mut self, hcs: &mut [Hc]) -> Option<Vec<u8>> {
         let mut c = [0u8; 12];
         c[0] = 0x43;
         c[2] = 5; // CD-Text
         c[7] = 0x10;
         c[8] = 0x00;
-        let d = self.cmd(c, 0x1000, 10_000).ok()?;
+        let d = self.cmd(hcs, c, 0x1000, 10_000).ok()?;
         let len = (u16::from_be_bytes([d[0], d[1]]) as usize + 2).min(d.len());
         (len > 4).then(|| d[..len].to_vec())
     }
 
     /// Whether a DVD has CSS copy protection (READ DVD STRUCTURE, copyright information).
-    fn css(&mut self) -> bool {
+    fn css(&mut self, hcs: &mut [Hc]) -> bool {
         let mut c = [0u8; 12];
         c[0] = 0xAD;
         c[7] = 0x01;
         c[9] = 8;
-        self.cmd(c, 8, 5000).is_ok_and(|d| d[4] == 1)
+        self.cmd(hcs, c, 8, 5000).is_ok_and(|d| d[4] == 1)
     }
 
     /// Open the tray.
-    pub fn eject(&mut self) {
+    pub fn eject(&mut self, hcs: &mut [Hc]) {
         let mut c = [0u8; 12];
         c[0] = 0x1E; // allow removal
-        let _ = self.cmd(c, 0, 2000);
+        let _ = self.cmd(hcs, c, 0, 2000);
         let mut c = [0u8; 12];
         c[0] = 0x1B; // START STOP UNIT: eject
         c[4] = 0x02;
-        let _ = self.cmd(c, 0, 10_000);
+        let _ = self.cmd(hcs, c, 0, 10_000);
     }
 
     /// A disc went in: what's on it.
-    pub fn read_disc(&mut self) -> Vec<Volume> {
-        self.blocks = self.capacity().unwrap_or(0);
-        let toc = self.toc();
+    pub fn read_disc(&mut self, hcs: &mut [Hc]) -> Vec<Volume> {
+        self.blocks = self.capacity(hcs).unwrap_or(0);
+        let toc = self.toc(hcs);
         let mut vols = Vec::new();
         let audio: Vec<Track> = toc
             .windows(2)
@@ -150,15 +190,15 @@ impl Optical {
             .filter(|t| t.sectors > 0)
             .collect();
         if !audio.is_empty() {
-            let (album, artist, titles) = self.cd_text().map(|d| audiocd::parse_cd_text(&d)).unwrap_or_default();
+            let (album, artist, titles) = self.cd_text(hcs).map(|d| audiocd::parse_cd_text(&d)).unwrap_or_default();
             kprintln!("optical: audio CD, {} tracks{}", audio.len(), if album.is_empty() { String::new() } else { alloc::format!(", \"{}\"", album) });
             vols.push(fs::audio_volume(AudioCd { tracks: audio, album, artist, titles }));
         }
         // Data: anything but a disc of music only.
         if toc.is_empty() || toc.iter().any(|t| t.1 & 4 != 0 && t.0 != 0xAA) {
             let blocks = self.blocks;
-            self.protected = self.css();
-            let mut data = fs::probe(self, blocks);
+            self.protected = self.css(hcs);
+            let mut data = fs::probe(&mut DiscIo { o: self, hcs }, blocks);
             if self.protected {
                 kprintln!("optical: a DVD with CSS copy protection");
                 data.iter_mut().for_each(|v| v.hide_dvd_titles());
@@ -170,11 +210,26 @@ impl Optical {
     }
 }
 
-impl BlockDev for Optical {
+/// A drive with what it takes to send it commands, as a block device for the file systems.
+pub struct DiscIo<'a> {
+    pub o: &'a mut Optical,
+    pub hcs: &'a mut [Hc],
+}
+
+impl BlockDev for DiscIo<'_> {
     fn block_size(&self) -> usize {
         2048
     }
     fn read_blocks(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), FsError> {
+        self.o.read_blocks(self.hcs, lba, buf)
+    }
+    fn read_audio(&mut self, lba: u64, count: usize, buf: &mut [u8]) -> Result<(), FsError> {
+        self.o.read_audio(self.hcs, lba, count, buf)
+    }
+}
+
+impl Optical {
+    fn read_blocks(&mut self, hcs: &mut [Hc], lba: u64, buf: &mut [u8]) -> Result<(), FsError> {
         let total = buf.len() / 2048;
         let mut done = 0;
         while done < total {
@@ -183,7 +238,7 @@ impl BlockDev for Optical {
             c[0] = 0xA8; // READ (12)
             c[2..6].copy_from_slice(&((lba + done as u64) as u32).to_be_bytes());
             c[6..10].copy_from_slice(&(n as u32).to_be_bytes());
-            let d = self.cmd(c, n * 2048, 20_000).map_err(|e| {
+            let d = self.cmd(hcs, c, n * 2048, 20_000).map_err(|e| {
                 kprintln!("optical: read error {:#x} at block {}", e, lba + done as u64);
                 FsError::Io
             })?;
@@ -192,7 +247,7 @@ impl BlockDev for Optical {
         }
         Ok(())
     }
-    fn read_audio(&mut self, lba: u64, count: usize, buf: &mut [u8]) -> Result<(), FsError> {
+    fn read_audio(&mut self, hcs: &mut [Hc], lba: u64, count: usize, buf: &mut [u8]) -> Result<(), FsError> {
         let raw = audiocd::RAW;
         let mut done = 0;
         while done < count {
@@ -205,7 +260,7 @@ impl BlockDev for Optical {
             c[7] = (n >> 8) as u8;
             c[8] = n as u8;
             c[9] = 0x10; // the sound only
-            let d = self.cmd(c, n * raw, 20_000).map_err(|e| {
+            let d = self.cmd(hcs, c, n * raw, 20_000).map_err(|e| {
                 kprintln!("optical: audio read error {:#x} at sector {}", e, lba + done as u64);
                 FsError::Io
             })?;

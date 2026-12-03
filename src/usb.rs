@@ -169,7 +169,7 @@ pub struct Usb {
 /// A drive as a block device for the file system code (read only).
 enum Disk<'a> {
     Usb { hc: &'a mut Hc, ms: &'a mut MassStorage },
-    Disc(&'a mut crate::optical::Optical),
+    Disc(crate::optical::DiscIo<'a>),
     Card(&'a mut crate::sdhci::Slot),
 }
 
@@ -177,7 +177,7 @@ impl<'a> Disk<'a> {
     fn of(hcs: &'a mut [Hc], optical: &'a mut [crate::optical::Optical], cards: &'a mut [crate::sdhci::Slot], media: &'a mut Media) -> Disk<'a> {
         match media {
             Media::Usb { ctrl, ms, .. } => Disk::Usb { hc: &mut hcs[*ctrl], ms },
-            Media::Disc(k) => Disk::Disc(&mut optical[*k]),
+            Media::Disc(k) => Disk::Disc(crate::optical::DiscIo { o: &mut optical[*k], hcs }),
             Media::Card(k) => Disk::Card(&mut cards[*k]),
         }
     }
@@ -229,7 +229,7 @@ impl BlockDev for Disk<'_> {
     fn block_size(&self) -> usize {
         match self {
             Disk::Usb { ms, .. } => ms.block_size as usize,
-            Disk::Disc(o) => o.block_size(),
+            Disk::Disc(_) => 2048,
             Disk::Card(c) => c.block_size(),
         }
     }
@@ -728,13 +728,14 @@ impl Usb {
                 hid_plans.push((f.num, dci, mps, HidKind::XInput(Box::default())));
             } else if f.class == 7 || f.class == 0xE0 || bt_plan.is_some_and(|b| b.0 == f.num) || (broadcom && f.class == 0xFF) {
                 // printer, Bluetooth: handled above (a Broadcom adapter's other interfaces aren't used)
-            } else if f.class == 8 && f.sub == 6 && f.proto == 0x50 && msc_plan.is_none() {
+            } else if f.class == 8 && matches!(f.sub, 2 | 5 | 6) && f.proto == 0x50 && msc_plan.is_none() {
+                // (Subclass 6: SCSI; 2 and 5: ATAPI, as many USB CD/DVD drives speak.)
                 let ein = f.eps.iter().find(|e| e.0 & 0x80 != 0 && e.1 & 3 == 2);
                 let eout = f.eps.iter().find(|e| e.0 & 0x80 == 0 && e.1 & 3 == 2);
                 if let (Some(i), Some(o)) = (ein, eout) {
                     eps.push(EpConfig { dci: (i.0 & 0xF) * 2 + 1, kind: EpType::BulkIn, max_packet: i.2, interval: 0, max_burst: i.4 });
                     eps.push(EpConfig { dci: (o.0 & 0xF) * 2, kind: EpType::BulkOut, max_packet: o.2, interval: 0, max_burst: o.4 });
-                    msc_plan = Some((f.num, i.0, o.0));
+                    msc_plan = Some((f.num, i.0, o.0, f.sub));
                 }
             } else {
                 kprintln!("usb:   interface {} class {:02x}/{:02x}/{:02x}: no driver", f.num, f.class, f.sub, f.proto);
@@ -847,11 +848,23 @@ impl Usb {
             return Ok(true);
         }
 
-        if let Some((iface, ein, eout)) = msc_plan {
+        if let Some((iface, ein, eout, sub)) = msc_plan {
             let mut ms = MassStorage::new(slot, iface, ein, eout);
+            ms.pad12 = sub != 6;
             if let Err(e) = ms.start(hc) {
                 kprintln!("usb:   storage did not start: {:?}", e);
                 return Ok(false);
+            }
+            // A CD/DVD drive: looked at for a disc like the ones inside the PC (taking the
+            // place of one that was unplugged).
+            if ms.device_type == 5 {
+                let o = crate::optical::Optical::usb(ci, ms);
+                kprintln!("usb:   CD/DVD drive \"{}\"", o.name);
+                match self.optical.iter().position(|o| o.is_gone()) {
+                    Some(k) => self.optical[k] = o,
+                    None => self.optical.push(o),
+                }
+                return Ok(true);
             }
             let boot_id = self.boot_disk;
             let (volumes, is_boot) = {
@@ -948,6 +961,13 @@ impl Usb {
         self.phones.retain(|p| !p.ctrl_slot().is_some_and(|(c, s)| c == ci && gone.contains(&s)));
         let phone_gone = self.phones.len() != phones_before;
         self.drives.retain(|d| !d.on_usb(ci, &gone));
+        for k in 0..self.optical.len() {
+            if self.optical[k].on_usb(ci, &gone) {
+                kprintln!("optical: {} was unplugged", self.optical[k].name);
+                self.optical[k].unplugged();
+                self.drives.retain(|d| !matches!(d.media, Media::Disc(j) if j == k));
+            }
+        }
         let audio_before = self.audio.len();
         self.audio.retain(|a| !(a.ctrl == ci && gone.contains(&a.slot)));
         let ids: Vec<u32> = self.audio.iter().map(|a| a.id).collect();
@@ -1378,7 +1398,7 @@ impl Usb {
                 continue;
             }
             self.optical[k].next_check = now + HZ * 3 / 2;
-            let ready = self.optical[k].ready();
+            let ready = self.optical[k].ready(&mut self.hcs);
             if ready == self.optical[k].has_disc {
                 continue;
             }
@@ -1386,7 +1406,7 @@ impl Usb {
             changed = true;
             self.drives.retain(|d| !matches!(d.media, Media::Disc(j) if j == k));
             if ready {
-                let volumes = self.optical[k].read_disc();
+                let volumes = self.optical[k].read_disc(&mut self.hcs);
                 if volumes.is_empty() {
                     continue; // blank, or nothing Solon can read
                 }
@@ -1450,7 +1470,7 @@ impl Usb {
     pub fn eject(&mut self, drive: u32) {
         let Some(Media::Disc(k)) = self.drives.iter().find(|d| d.id == drive).map(|d| &d.media) else { return };
         let k = *k;
-        self.optical[k].eject();
+        self.optical[k].eject(&mut self.hcs);
     }
 
     /// Boot option "selftest=card": add a file to the SD card in the computer's slot, read it
