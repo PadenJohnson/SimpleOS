@@ -217,7 +217,7 @@ impl Layer {
         let h = size as usize * 2;
         let mut m = Canvas::new(w, h);
         let top = size as i32 * 3 / 2;
-        m.text_face((size as i32 / 4) * 64, top, s, face, size, 0xff_ffff);
+        m.text_face_wait((size as i32 / 4) * 64, top, s, face, size, 0xff_ffff);
         let ox = x as i32 - size as i32 / 4;
         let oy = base as i32 - top;
         for yy in 0..h {

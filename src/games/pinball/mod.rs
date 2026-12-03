@@ -116,6 +116,9 @@ pub struct Pinball {
     /// The table's artwork takes a moment to make: the first frame says so (the window shows
     /// at once), and the next one makes it.
     art_notice_shown: bool,
+    /// The artwork being made on another core (where there's one free): the size it's for,
+    /// and where it lands when it's done.
+    art_job: Option<(i32, alloc::sync::Arc<spin::Mutex<Option<art::Art>>>)>,
     state: State,
     balls: Vec<Ball>,
     flippers: [Flipper; 2],
@@ -295,6 +298,7 @@ impl Pinball {
             ramp_len: path_len(),
             art: None,
             art_notice_shown: false,
+            art_job: None,
             lamp_defs: Vec::new(),
             intro: None,
             frame: 0,
@@ -739,6 +743,12 @@ impl Pinball {
     }
 
     pub fn tick(&mut self, now: u64, focused: bool, sfx: &mut Sfx) -> bool {
+        // Waiting for the artwork: keep looking (and the dots moving).
+        if self.art_job.is_some() {
+            self.now = now;
+            self.frame += 1;
+            return true;
+        }
         let elapsed = (now.saturating_sub(self.now)).min(3);
         self.now = now;
         if let Some(i) = self.intro.as_mut() {
@@ -926,12 +936,33 @@ impl Pinball {
     pub fn draw(&mut self, c: &mut Canvas, r: Rect) {
         let (s, x0, y0) = Self::scale(r);
         let key = (s * 1000.0) as i32;
-        if self.art.as_ref().is_none_or(|a| a.key != key) && !self.art_notice_shown {
-            self.art_notice_shown = true;
-            c.fill_rect(r.x, r.y, r.w, r.h, rgb(12, 9, 22));
-            c.text_centered(r.x + r.w / 2, r.y + r.h / 2 - 40, "NEON GRILL", Size::Large, true, rgb(255, 80, 170));
-            c.text_centered(r.x + r.w / 2, r.y + r.h / 2 + 16, "Setting up the table...", Size::Small, false, rgb(200, 196, 220));
-            return;
+        // The artwork made on another core has arrived (if the window is still that size).
+        let arrived = self.art_job.as_ref().and_then(|(k, slot)| slot.lock().take().map(|a| (*k, a)));
+        if let Some((k, a)) = arrived {
+            if k == key {
+                self.art = Some(a);
+                self.lamp_defs = art::lamps();
+            }
+            self.art_job = None;
+        }
+        if self.art.as_ref().is_none_or(|a| a.key != key) {
+            // Make it on another core, the window saying so meanwhile (the desktop carries
+            // on); with no core free, here, after one frame that says so.
+            if self.art_job.is_none() {
+                let slot = alloc::sync::Arc::new(spin::Mutex::new(None));
+                let to = slot.clone();
+                if crate::smp::spawn(alloc::boxed::Box::new(move || *to.lock() = Some(art::Art::build(s)))).is_ok() {
+                    self.art_job = Some((key, slot));
+                }
+            }
+            if self.art_job.is_some() || !self.art_notice_shown {
+                self.art_notice_shown = true;
+                c.fill_rect(r.x, r.y, r.w, r.h, rgb(12, 9, 22));
+                c.text_centered(r.x + r.w / 2, r.y + r.h / 2 - 40, "NEON GRILL", Size::Large, true, rgb(255, 80, 170));
+                let dots = ["", ".", "..", "..."][(self.frame / 6 % 4) as usize];
+                c.text(r.x + r.w / 2 - 84, r.y + r.h / 2 + 16, &format!("Setting up the table{}", dots), Size::Small, false, rgb(200, 196, 220));
+                return;
+            }
         }
         self.art_notice_shown = false;
         if self.intro.is_some() {

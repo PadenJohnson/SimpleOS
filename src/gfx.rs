@@ -386,6 +386,26 @@ impl Canvas {
         self.text_face(x * 64, y + size.baseline(), s, face, size.px(), c) / 64
     }
 
+    /// `text_face` for work done on another core (a game's artwork): it waits for the fonts
+    /// if the screen is being drawn with them just now, where `text_face` would leave the
+    /// words out.
+    pub fn text_face_wait(&mut self, x64: i32, base: i32, s: &str, face: Face, px: u16, c: u32) -> i32 {
+        let mut pen = x64;
+        for ch in s.chars() {
+            // (The fonts are let go between letters, so the screen's own words aren't kept
+            // waiting long.)
+            let mut fonts = crate::font::FONTS.lock();
+            let g = fonts.glyph(face, ch, px);
+            if g.w > 0 {
+                let gx = (pen + 32).div_euclid(64) + g.xmin;
+                let gy = base - g.ymin - g.h as i32;
+                self.coverage(gx, gy, g.w, g.h, &g.cov, c);
+            }
+            pen += g.adv;
+        }
+        pen - x64
+    }
+
     /// Draw text in any face and pixel size with its baseline at `base`, starting at x64
     /// (in 1/64 px). Returns the advance in 1/64 px.
     pub fn text_face(&mut self, x64: i32, base: i32, s: &str, face: Face, px: u16, c: u32) -> i32 {
