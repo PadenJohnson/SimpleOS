@@ -228,6 +228,41 @@ are put back; the log (`intel:` lines) says which step and what the registers he
 L tries again. Not yet tried on a real laptop (QEMU has no Intel graphics); the Latitude E6530
 (HD 4000, LVDS panel on pipe A) is the first to try it.
 
+## Laptops with two graphics chips (src/nvidia/optimus.rs)
+
+Many laptops pair Intel's graphics with an NVIDIA chip ("Optimus"). The laptop's own screen
+is always the Intel chip's. The sockets are another matter: on a good number of business
+laptops (Dell's Latitude E6x30 and Precision, ThinkPad T and W models) HDMI, DisplayPort and
+the docking station's digital sockets are wired to the NVIDIA chip only, and VGA to Intel's.
+A second monitor on such a socket needs a driver for the NVIDIA chip's display engine, and
+for chips from before 2018 that engine isn't the "nvdisplay" one the RTX driver above speaks
+but its predecessor (nouveau's nv50 to gf119 display code), with the chip not even started:
+the firmware never runs its VBIOS.
+
+**Stage 1 (2026-12-03), which only looks:**
+1. If the chip is there but its registers read all ones: log its PCI command register, power
+   state and the bridge above it; switch on the register window's decoding and power state
+   D0 (keeping its address registers across that), and read again.
+2. What it is; whether the firmware started it (0x2240c bit 1, nouveau's
+   gf100_devinit_preinit); whether it has a display engine at all (0x22500 bit 0: some
+   chips are for drawing only and have no sockets).
+3. Its VBIOS: from the card's own ROM chip if it has one, else from the laptop's firmware
+   through the ACPI method `_ROM` (4096 bytes a call, run with the same interpreter as the
+   battery's code, on a worker core). Then the VBIOS's table of sockets, as for the RTX cards.
+4. Each socket's hot-plug pin (nouveau gpio/nv50.c: four bits a line; from the last Fermi
+   chips on, gf119.c: a register a line) and its monitor's EDID over the socket's I2C lines,
+   driven a bit at a time (i2c/bit.c over busnv50.c or busgf119.c).
+The log then says which sockets are this chip's ("these sockets are wired to this chip, which
+Solon can't light yet: HDMI 1, ..."), and F12 then S saves the VBIOS, a register snapshot and
+the EDIDs. Checked in QEMU with a table whose `_ROM` is written as the Latitude E6530's
+firmware writes it (boot option `testoptimus`): the image arrives whole and its sockets are
+listed. Nothing on a real chip has run yet.
+
+**Still to come:** starting the chip from its VBIOS scripts, a picture in its memory (its
+video memory window needs page tables first), the older display engine's core and base
+channels, the pixel clock and the HDMI output. Each needs the stage before it tried on the
+laptop.
+
 ## Tested PCs
 
 - **GeForce RTX 3080 Founders Edition 10 GB (GA102, Ampere, 2020)**, 1920x1080: recognised

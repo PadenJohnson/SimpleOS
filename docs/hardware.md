@@ -705,6 +705,33 @@ has been seen in one (most models report them in the touchpad's packets, so the 
 running the processor drew 13.6 W (package 41 degrees C): the cores halt but don't reach the
 deeper idle states yet. The SD slot (O2 Micro 1217:8221) was found, empty.
 
+**The evening's log (build 8209467).** The touchpad is in its own mode ("ALPS (version 3,
+Rushmore) in its own mode, two fingers scroll"). Deep idle was tried and kept ("deep idle works
+here"): the package drew 13.6 W in the first minute and 6.0 to 7.7 W after it, music and the
+sound editor included. The disk reports itself ("T-FORCE 256GB: Health: good, 278 hours of
+use, 0% of its life used"). Start took 2774 ms. The camera, Voice Recorder (built-in
+microphone), Books and reading aloud were used without trouble.
+
+No second monitor was found, on any socket, and the reason is most likely the laptop's
+wiring: the Intel chip's HDMI and DisplayPort ports all read "not on this board", and other
+owners of the E6430 and E6530 with the NVIDIA option find the same under Linux (VGA works
+with the Intel driver, HDMI and the dock's digital sockets don't). Those sockets belong to
+the NVIDIA NVS 5200M, which the firmware leaves untouched. So two things were done:
+- **VGA** (the Intel chip's): the chipset's load test for the VGA socket is switched on (it
+  tells whether a monitor's 75 ohm loads hang on the colour lines), so a monitor that
+  doesn't answer with an EDID (a cable or switch box without the data lines) is still found,
+  and lit at 1024 x 768 after three looks in a row. What the sockets say is logged when it
+  changes and written again whenever the diagnostics are saved (F12, then S), so a log saved
+  with the monitor plugged in shows what Solon saw at that moment.
+- **The NVIDIA chip**: a first stage that only looks (`nvidia/optimus.rs`, see
+  [graphics.md](graphics.md)): why its registers don't answer and whether switching its
+  register window and power state on makes them, whether the firmware started it, and its
+  VBIOS, which such a chip doesn't carry itself: the laptop's firmware hands it out through
+  the ACPI method `_ROM`. From that, the list of sockets the chip really has, each one's
+  hot-plug pin and the monitor's EDID over its I2C lines. Saved with F12, then S
+  (NVVBIOS.ROM, NVREGS.BIN, NVEDIDn.BIN), it is what lighting the HDMI socket will be
+  built from.
+
 ## Touch screens (2026-12-03)
 
 `hid.rs` tells a touch screen (digitizer application usage 0x04) from a touchpad (0x05) and
