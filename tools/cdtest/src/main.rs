@@ -28,7 +28,10 @@ impl DirEntry {
 pub enum FsError {
     Io,
     Corrupt,
+    TooBig,
 }
+/// Largest file read whole (as in Solon).
+pub const MAX_FILE: u64 = 128 * 1024 * 1024;
 pub trait BlockDev {
     fn read_audio(&mut self, _lba: u64, _count: usize, _buf: &mut [u8]) -> Result<(), FsError> {
         Err(FsError::Io)
@@ -40,21 +43,23 @@ pub trait BlockDev {
         Err(FsError::Io)
     }
 }
-/// What udf.rs uses of Solon's sector access (no cache here).
+/// What udf.rs and ntfs.rs use of Solon's sector access (no cache here).
 pub struct VolumeIo {
     start: u64,
+    sector: usize,
     buf: Vec<u8>,
 }
 impl VolumeIo {
-    pub fn new(start: u64, _sector: usize) -> VolumeIo {
-        VolumeIo { start, buf: vec![0; 2048] }
+    pub fn new(start: u64, sector: usize) -> VolumeIo {
+        VolumeIo { start, sector, buf: vec![0; sector] }
     }
     pub fn sector(&mut self, dev: &mut dyn BlockDev, n: u64) -> Result<&[u8], FsError> {
-        dev.read_blocks(self.start + n, &mut self.buf)?;
+        let lba = self.start + n * (self.sector / dev.block_size()) as u64;
+        dev.read_blocks(lba, &mut self.buf)?;
         Ok(&self.buf)
     }
     pub fn read_sectors(&mut self, dev: &mut dyn BlockDev, first: u64, out: &mut [u8]) -> Result<(), FsError> {
-        dev.read_blocks(self.start + first, out)
+        dev.read_blocks(self.start + first * (self.sector / dev.block_size()) as u64, out)
     }
 }
 #[path = "../../../src/fs/audiocd.rs"]
@@ -62,6 +67,105 @@ mod audiocd;
 #[path = "../../../src/fs/udf.rs"]
 #[allow(dead_code)]
 mod udf;
+#[path = "../../../src/fs/ntfs.rs"]
+#[allow(dead_code)]
+mod ntfs;
+
+/// A disk image file with 512-byte blocks (and how many blocks were asked for).
+struct Disk(Vec<u8>, u64);
+impl BlockDev for Disk {
+    fn block_size(&self) -> usize {
+        512
+    }
+    fn read_blocks(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), FsError> {
+        let at = lba as usize * 512;
+        let src = self.0.get(at..at + buf.len()).ok_or(FsError::Io)?;
+        buf.copy_from_slice(src);
+        self.1 += buf.len() as u64 / 512;
+        Ok(())
+    }
+}
+
+/// `cdtest ntfs <image> [folder]`: Solon's NTFS reader on a volume image: every folder
+/// listed and every file read, whole and in pieces, and compared with the folder the image
+/// was filled from (which must then hold nothing the image doesn't, and the other way).
+fn ntfs_test(image: &str, folder: Option<&str>) {
+    let mut dev = Disk(std::fs::read(image).expect("image"), 0);
+    let boot = dev.0[..512].to_vec();
+    println!("NTFS recognised: {}", ntfs::is_ntfs(&boot));
+    let Some((mut fs, mut io, label, size)) = ntfs::Ntfs::mount(&mut dev, 0, &boot) else { return println!("FAIL  not mounted") };
+    println!("label {label:?}, {size} bytes");
+    let (mut bad, mut files, mut folders) = (0, 0, 0);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut todo = vec![(String::new(), fs.root())];
+    while let Some((path, dir)) = todo.pop() {
+        let list = match fs.list(&mut io, &mut dev, &dir) {
+            Ok(l) => l,
+            Err(e) => {
+                println!("FAIL  listing {path:?}: {e:?}");
+                bad += 1;
+                continue;
+            }
+        };
+        folders += 1;
+        for e in list {
+            let p = if path.is_empty() { e.name.clone() } else { format!("{}/{}", path, e.name) };
+            seen.insert(p.clone());
+            if e.is_dir {
+                todo.push((p, e));
+                continue;
+            }
+            files += 1;
+            let data = fs.read_file(&mut io, &mut dev, &e).unwrap_or_default();
+            let mut pieces = Vec::new();
+            let mut at = 0;
+            while at < e.size {
+                let d = fs.read_part(&mut io, &mut dev, &e, at, 70001).unwrap_or_default();
+                if d.is_empty() {
+                    break;
+                }
+                at += d.len() as u64;
+                pieces.extend(d);
+            }
+            let want = folder.map(|f| std::fs::read(format!("{f}/{p}")).ok());
+            let ok = data.len() as u64 == e.size && pieces == data && want.as_ref().is_none_or(|w| w.as_ref() == Some(&data)) && (e.mtime != 0);
+            if !ok {
+                let first = |a: &[u8], b: &[u8]| a.iter().zip(b).position(|(x, y)| x != y);
+                println!(
+                    "FAIL  {p}: listed {} bytes, whole read {}, pieces {} (differ at {:?}); folder has {:?} bytes, differs at {:?}; time {:#x}",
+                    e.size,
+                    data.len(),
+                    pieces.len(),
+                    first(&pieces, &data),
+                    want.as_ref().and_then(|w| w.as_ref().map(|w| w.len())),
+                    want.as_ref().and_then(|w| w.as_ref().and_then(|w| first(w, &data))),
+                    e.mtime
+                );
+                bad += 1;
+            } else if files <= 12 || e.size > 1 << 20 {
+                println!("ok    {p} ({} bytes)", e.size);
+            }
+        }
+    }
+    // Nothing in the folder was left out.
+    if let Some(f) = folder {
+        let mut stack = vec![std::path::PathBuf::from(f)];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let rel = e.path().strip_prefix(f).unwrap().to_string_lossy().into_owned();
+                if !seen.contains(&rel) {
+                    println!("FAIL  not listed: {rel}");
+                    bad += 1;
+                }
+                if e.path().is_dir() {
+                    stack.push(e.path());
+                }
+            }
+        }
+    }
+    println!("{files} file(s) in {folders} folder(s), {} blocks read; {}", dev.1, if bad == 0 { String::from("all as they should be") } else { format!("{bad} wrong") });
+    std::process::exit((bad != 0) as i32);
+}
 
 /// A disc image file, 2048-byte sectors.
 struct Image(Vec<u8>);
@@ -178,6 +282,9 @@ fn cd_text() -> Vec<u8> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("ntfs") {
+        return ntfs_test(&args[2], args.get(3).map(|s| s.as_str()));
+    }
     if args.get(1).map(|s| s.as_str()) == Some("udf") {
         return udf_test(&args[2], args.get(3).map(|s| s.as_str()));
     }
