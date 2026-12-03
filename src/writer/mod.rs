@@ -1,7 +1,7 @@
 //! Writer: a word processor in the spirit of Word. Pages on screen as they'll print, fonts
 //! (Sans and Serif) in any size, bold/italic/underline/strike, colours and highlighting,
-//! headings, alignment, bullets and numbering, indents, page breaks, undo, find-free simple
-//! editing. Opens and saves Word files (.docx), opens plain text, prints and saves as PDF.
+//! headings, alignment, bullets and numbering, indents, page breaks, undo, find and replace.
+//! Opens and saves Word files (.docx), opens plain text, prints and saves as PDF.
 
 pub mod doc;
 pub mod docx;
@@ -59,6 +59,7 @@ enum Tool {
     Read,
     Undo,
     Redo,
+    Find,
     ZoomOut,
     ZoomIn,
     Style,
@@ -101,6 +102,20 @@ enum EditKind {
 
 type Pos = (usize, usize);
 
+/// The Find and Replace bar.
+struct Find {
+    what: String,
+    with: String,
+    /// Typing goes to "Replace with" (else to "Find").
+    in_with: bool,
+    /// What happened last ("3 replaced", "Not found").
+    note: String,
+}
+
+fn low(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
 pub struct WriterEd {
     doc: Doc,
     lay: RefCell<Option<Layout>>,
@@ -126,6 +141,8 @@ pub struct WriterEd {
     note: Option<String>,
     /// Spelling suggestions open for the word (paragraph, start, end).
     spell: Option<(crate::spell::Popup, (usize, usize, usize))>,
+    /// The Find and Replace bar, while it's open.
+    find: Option<Find>,
 }
 
 pub fn new_doc() -> WriterEd {
@@ -150,6 +167,7 @@ pub fn new_doc() -> WriterEd {
         pics: RefCell::new(alloc::collections::BTreeMap::new()),
         note: None,
         spell: None,
+        find: None,
     }
 }
 
@@ -177,7 +195,7 @@ pub fn load(name: &str, b: &[u8]) -> Result<WriterEd, String> {
 }
 
 fn toolbar_row1() -> &'static [(Tool, &'static str)] {
-    &[(Tool::Back, "< Documents"), (Tool::Save, "Save"), (Tool::SaveAs, "Save as"), (Tool::Print, "Print"), (Tool::Pdf, "Save as PDF"), (Tool::Read, "Read aloud"), (Tool::Undo, "Undo"), (Tool::Redo, "Redo"), (Tool::ZoomOut, "-"), (Tool::ZoomIn, "+")]
+    &[(Tool::Back, "< Documents"), (Tool::Save, "Save"), (Tool::SaveAs, "Save as"), (Tool::Print, "Print"), (Tool::Pdf, "Save as PDF"), (Tool::Read, "Read aloud"), (Tool::Undo, "Undo"), (Tool::Redo, "Redo"), (Tool::Find, "Find"), (Tool::ZoomOut, "-"), (Tool::ZoomIn, "+")]
 }
 
 fn toolbar_row2() -> &'static [(Tool, &'static str)] {
@@ -765,6 +783,13 @@ impl WriterEd {
             }
             Tool::Undo => self.do_undo(),
             Tool::Redo => self.do_redo(),
+            Tool::Find => {
+                if self.find.is_some() {
+                    self.find = None;
+                } else {
+                    self.open_find(false);
+                }
+            }
             Tool::ZoomOut | Tool::ZoomIn => {
                 let i = ZOOMS.iter().position(|&z| z >= self.zoom).unwrap_or(3);
                 let i = if t == Tool::ZoomIn { (i + 1).min(ZOOMS.len() - 1) } else { i.saturating_sub(1) };
@@ -871,6 +896,7 @@ impl WriterEd {
                 Tool::Justify => ps.align == Align::Justify,
                 Tool::Bullets => ps.list == List::Bullet,
                 Tool::Numbers => ps.list == List::Number,
+                Tool::Find => self.find.is_some(),
                 _ => false,
             };
             let primary = t == Tool::Save && self.dirty;
@@ -1212,6 +1238,7 @@ impl DocEditor for WriterEd {
         }
         c.set_clip(r);
         self.view_h.set(a.h);
+        self.draw_find(c, r);
         self.draw_tools(c, r);
         // Status bar.
         let sy = r.y + r.h - STATUS_H;
@@ -1220,6 +1247,9 @@ impl DocEditor for WriterEd {
         let (page, pages) = self.with_lay(|lay| (lay.lines[lay.line_of(self.cur.0, self.cur.1)].page + 1, lay.pages));
         let mut status = format!("Page {} of {}     {} words", page, pages, self.word_count());
         if let Some(n) = &self.note {
+            status = format!("{}     {}", status, n);
+        }
+        if let Some(n) = self.find.as_ref().map(|f| &f.note).filter(|n| !n.is_empty()) {
             status = format!("{}     {}", status, n);
         }
         c.text(r.x + 14, sy + 6, &status, Size::Small, false, DIM);
@@ -1268,6 +1298,21 @@ impl DocEditor for WriterEd {
         if let Some((t, _)) = self.tool_rects(r).into_iter().find(|(_, b)| b.contains(x, y)) {
             let a = self.press_tool(t, r);
             return a;
+        }
+        if self.find.is_some() && Self::find_rect(r).contains(x, y) {
+            let parts = Self::find_parts(r);
+            match parts.iter().position(|b| b.contains(x, y)) {
+                Some(0) => self.find.as_mut().unwrap().in_with = false,
+                Some(1) => {
+                    self.find_next(r);
+                }
+                Some(2) => self.find.as_mut().unwrap().in_with = true,
+                Some(3) => self.replace_one(r),
+                Some(4) => self.replace_all(),
+                Some(5) => self.find = None,
+                _ => {}
+            }
+            return EdAction::Redraw;
         }
         let a = Self::area(r);
         if a.contains(x, y) {
@@ -1424,6 +1469,212 @@ impl DocEditor for WriterEd {
 }
 
 
+// ---- Find and Replace -------------------------------------------------------------------
+
+impl WriterEd {
+    fn find_rect(r: Rect) -> Rect {
+        let a = Self::area(r);
+        let w = 668.min(a.w - 16);
+        Rect::new(a.x + a.w - w - 24, a.y + 8, w, 46)
+    }
+
+    /// The bar's parts: the Find box, Next, the Replace box, Replace, All, close.
+    fn find_parts(r: Rect) -> [Rect; 6] {
+        let b = Self::find_rect(r);
+        let (y, h) = (b.y + 7, 32);
+        [
+            Rect::new(b.x + 8, y, 190, h),
+            Rect::new(b.x + 204, y, 62, h),
+            Rect::new(b.x + 278, y, 190, h),
+            Rect::new(b.x + 474, y, 84, h),
+            Rect::new(b.x + 564, y, 50, h),
+            Rect::new(b.x + 624, y, 34, h),
+        ]
+    }
+
+    /// Open the bar (Ctrl+F, or Ctrl+H to start in "Replace with"). A word or two that's
+    /// selected is what it looks for.
+    fn open_find(&mut self, replace: bool) {
+        let picked = match self.selection() {
+            Some((a, b)) if a.0 == b.0 && b.1 - a.1 <= 40 => Some(self.doc.paras[a.0].text[a.1..b.1].iter().filter(|c| !c.is_control()).collect::<String>()),
+            _ => None,
+        };
+        match &mut self.find {
+            Some(f) => f.in_with = replace,
+            None => self.find = Some(Find { what: picked.unwrap_or_default(), with: String::new(), in_with: replace, note: String::new() }),
+        }
+    }
+
+    fn draw_find(&self, c: &mut Canvas, r: Rect) {
+        let Some(f) = &self.find else { return };
+        let b = Self::find_rect(r);
+        c.shadow(b.x, b.y + 2, b.w, b.h, 8, 10, 60);
+        c.round_rect(b.x, b.y, b.w, b.h, 8, rgb(255, 255, 255));
+        let parts = Self::find_parts(r);
+        for (k, (text, hint)) in [(&f.what, "Find"), (&f.with, "Replace with")].into_iter().enumerate() {
+            let p = parts[k * 2];
+            let on = f.in_with == (k == 1);
+            c.round_rect(p.x, p.y, p.w, p.h, 6, if on { ACCENT } else { rgb(200, 205, 214) });
+            c.round_rect(p.x + 1, p.y + 1, p.w - 2, p.h - 2, 5, rgb(255, 255, 255));
+            // The end of long text stays in view.
+            let mut shown: &str = text;
+            while text_width(shown, Size::Small, false) > p.w - 22 {
+                shown = &shown[shown.chars().next().map_or(0, |ch| ch.len_utf8())..];
+            }
+            if text.is_empty() {
+                c.text(p.x + 10, p.y + 7, hint, Size::Small, false, rgb(150, 156, 166));
+            } else {
+                c.text(p.x + 10, p.y + 7, shown, Size::Small, false, INK);
+            }
+            if on {
+                c.fill_rect(p.x + 10 + text_width(shown, Size::Small, false) + 1, p.y + 7, 2, 18, ACCENT);
+            }
+        }
+        for (k, label) in [(1, "Next"), (3, "Replace"), (4, "All"), (5, "x")] {
+            let p = parts[k];
+            c.round_rect(p.x, p.y, p.w, p.h, 6, rgb(232, 236, 243));
+            c.text_centered(p.x + p.w / 2, p.y + 7, label, Size::Small, true, INK);
+        }
+    }
+
+    fn find_key(&mut self, key: Key, r: Rect) {
+        let Some(f) = &mut self.find else { return };
+        let field = if f.in_with { &mut f.with } else { &mut f.what };
+        match key {
+            Key::Esc => self.find = None,
+            Key::Tab => f.in_with = !f.in_with,
+            Key::Backspace => {
+                field.pop();
+                f.note.clear();
+            }
+            Key::Char(ch) if !ch.is_control() => {
+                if field.chars().count() < 80 {
+                    field.push(ch);
+                }
+                f.note.clear();
+            }
+            Key::Enter | Key::F(3) => {
+                if f.in_with && key == Key::Enter {
+                    self.replace_one(r);
+                } else {
+                    self.find_next(r);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// What's being looked for, in small letters.
+    fn needle(&self) -> Vec<char> {
+        self.find.as_ref().map(|f| f.what.chars().map(low).collect()).unwrap_or_default()
+    }
+
+    /// Select the next place the words are, after the cursor (going round to the top).
+    fn find_next(&mut self, r: Rect) -> bool {
+        let needle = self.needle();
+        if needle.is_empty() {
+            return false;
+        }
+        let start = self.selection().map_or(self.cur, |(_, b)| b);
+        let n = self.doc.paras.len();
+        let mut hit = None;
+        'all: for k in 0..=n {
+            let pi = (start.0 + k) % n;
+            let t = &self.doc.paras[pi].text;
+            let from = if k == 0 { start.1 } else { 0 };
+            for p in from..=t.len().saturating_sub(needle.len()) {
+                if p + needle.len() <= t.len() && t[p..p + needle.len()].iter().map(|c| low(*c)).eq(needle.iter().copied()) {
+                    hit = Some((pi, p));
+                    break 'all;
+                }
+            }
+        }
+        let note = match hit {
+            Some((pi, p)) => {
+                self.anchor = Some((pi, p));
+                self.cur = (pi, p + needle.len());
+                self.want_x = None;
+                self.pending = None;
+                self.scroll_to_cursor(r);
+                // Not underneath the bar itself.
+                let (_, y, _) = self.caret_xy(r, self.cur);
+                let top = Self::area(r).y + 70;
+                if y < top {
+                    self.scroll -= top - y;
+                    self.clamp_scroll(r);
+                }
+                String::new()
+            }
+            None => String::from("Not found in this document"),
+        };
+        if let Some(f) = &mut self.find {
+            f.note = note;
+        }
+        hit.is_some()
+    }
+
+    /// Whether the selection is the words being looked for.
+    fn on_a_find(&self) -> bool {
+        let needle = self.needle();
+        match self.selection() {
+            Some((a, b)) if a.0 == b.0 && !needle.is_empty() => self.doc.paras[a.0].text[a.1..b.1].iter().map(|c| low(*c)).eq(needle.iter().copied()),
+            _ => false,
+        }
+    }
+
+    /// Replace the found words that are selected, and go to the next.
+    fn replace_one(&mut self, r: Rect) {
+        if self.on_a_find() {
+            let with: Vec<char> = self.find.as_ref().map(|f| f.with.chars().collect()).unwrap_or_default();
+            self.snapshot(EditKind::None);
+            self.delete_selection();
+            for ch in with {
+                self.insert_char(ch);
+            }
+            self.changed();
+        }
+        self.find_next(r);
+    }
+
+    fn replace_all(&mut self) {
+        let needle = self.needle();
+        if needle.is_empty() {
+            return;
+        }
+        let with: Vec<char> = self.find.as_ref().map(|f| f.with.chars().collect()).unwrap_or_default();
+        let mut paras = self.doc.paras.clone();
+        let mut count = 0;
+        for p in paras.iter_mut().filter(|p| !p.is_page_break()) {
+            let mut i = 0;
+            while i + needle.len() <= p.text.len() {
+                if p.text[i..i + needle.len()].iter().map(|c| low(*c)).eq(needle.iter().copied()) {
+                    let st = p.st[i];
+                    p.text.splice(i..i + needle.len(), with.iter().copied());
+                    p.st.splice(i..i + needle.len(), core::iter::repeat(st).take(with.len()));
+                    i += with.len();
+                    count += 1;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        if count > 0 {
+            self.snapshot(EditKind::None);
+            self.doc.paras = paras;
+            self.anchor = None;
+            self.fix_cursor();
+            self.changed();
+        }
+        if let Some(f) = &mut self.find {
+            f.note = match count {
+                0 => String::from("Not found in this document"),
+                1 => String::from("1 replaced (Undo puts it back)"),
+                n => format!("{} replaced (Undo puts them back)", n),
+            };
+        }
+    }
+}
+
 impl WriterEd {
     /// Open spelling suggestions if the word at `p` is misspelled.
     fn open_spelling(&mut self, r: Rect, p: Pos) {
@@ -1464,6 +1715,20 @@ impl WriterEd {
 
 impl WriterEd {
     fn on_key_inner(&mut self, key: Key, r: Rect) -> EdAction {
+        match key {
+            Key::Ctrl('f') | Key::Ctrl('h') => {
+                self.menu = None;
+                self.open_find(key == Key::Ctrl('h'));
+                return EdAction::Redraw;
+            }
+            // While the bar is open, typing goes to it (Ctrl shortcuts still reach the page).
+            Key::Ctrl(_) => {}
+            _ if self.find.is_some() => {
+                self.find_key(key, r);
+                return EdAction::Redraw;
+            }
+            _ => {}
+        }
         if self.menu.is_some() {
             if key == Key::Esc {
                 self.menu = None;

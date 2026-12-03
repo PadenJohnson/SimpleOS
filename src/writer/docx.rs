@@ -66,6 +66,8 @@ struct PP {
     line: Option<u16>,
     indent: Option<u8>,
     num: Option<(u32, u8)>,
+    /// No space between paragraphs of this same style (Word's list styles ask for that).
+    tight: Option<bool>,
 }
 
 impl PP {
@@ -84,6 +86,9 @@ impl PP {
         }
         if o.num.is_some() {
             self.num = o.num;
+        }
+        if o.tight.is_some() {
+            self.tight = o.tight;
         }
     }
 }
@@ -198,6 +203,17 @@ fn pp_child(pp: &mut PP, name: &str, attrs: &[(&str, String)]) {
                 pp.indent = Some((l.max(0) / 720).min(8) as u8);
             }
         }
+        // A list set by the style itself ("List Bullet", "List Number") or on the paragraph.
+        "ilvl" | "numId" => {
+            let (mut num, mut lvl) = pp.num.unwrap_or((0, 0));
+            if name == "ilvl" {
+                lvl = attr(attrs, "val").and_then(|v| v.parse().ok()).unwrap_or(0u8).min(8);
+            } else {
+                num = attr(attrs, "val").and_then(|v| v.parse().ok()).unwrap_or(0);
+            }
+            pp.num = Some((num, lvl));
+        }
+        "contextualSpacing" => pp.tight = Some(on(attrs)),
         _ => {}
     }
 }
@@ -422,6 +438,12 @@ pub fn read(b: &[u8]) -> Result<(Doc, Option<String>), String> {
             let bullet = numbering.get(&num).map(|l| l[lvl as usize]).unwrap_or(true);
             ps.list = if bullet { List::Bullet } else { List::Number };
             ps.indent = lvl;
+            // Lines of one list sit close together when the style says so.
+            if all.tight == Some(true) {
+                if let Some(prev) = doc.paras.last_mut().filter(|q| q.p.list == ps.list && q.p.block == ps.block && q.row.is_none()) {
+                    prev.p.after = 0;
+                }
+            }
         } else {
             ps.indent = all.indent.unwrap_or(0);
         }
