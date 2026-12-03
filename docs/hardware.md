@@ -202,6 +202,19 @@ are. Nothing is ever written: the volume can't be a backup or copy target.
 `part.rs` also follows an MBR disk's extended partition now (types 05, 0F, 85): each table
 in the chain names one logical drive and the next table.
 
+**The disk inside the PC.** At start, each internal disk's other partitions that hold
+someone's files are mounted and offered to read from, like a USB drive that's always there
+(`Storage::init`, `Usb::add_internal`, `Media::Internal`): on a GPT disk the "basic data"
+partitions, on an MBR disk every partition that mounts; not the firmware's own (a small FAT
+volume with an EFI folder) nor ones labelled System Reserved or Recovery. The log names each
+(`disk: ...: NTFS "Windows" (237 GB) can be read from`). They show up in Files, Import and
+the apps; they are never a copy or backup target, Disks' erase doesn't list them, and the
+one way to a writable device (`usb::writable`) refuses them. The internal disks themselves
+moved to `disk::INTERNAL`, shared by Solon storage (which waits for it) and these readers
+(which report an error if it's in use that moment). In QEMU a disk with an EFI partition
+and an NTFS one showed the NTFS volume in Files, and the image was byte for byte the same
+afterwards.
+
 Checked with `tools/cdtest ntfs` on volumes made by Linux's `mkntfs` and filled through its
 ntfs3 driver: 2,518 files (a 2,500-file folder, Unicode names, two files written in turns so
 their clusters interleave, a file with holes, two LZNT1-compressed files) and, on 1 KiB
