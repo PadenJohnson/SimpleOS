@@ -165,14 +165,14 @@ walk-through, with what to do if a PC won't start from the stick, is in
 
 | Part | What works |
 |---|---|
-| Computers | 64-bit (x86-64) PCs with UEFI (Secure Boot on or off) or an older BIOS, legacy-free ones too; the Raspberry Pi 4 and Pi 400 (64-bit ARM, new: [raspberry-pi.md](docs/raspberry-pi.md)) |
-| Processors | Every core is used; on AMD Ryzen and Intel Core, the live clock, temperature and power; Intel's performance and efficiency cores told apart |
+| Computers | 64-bit (x86-64) PCs with UEFI (Secure Boot on or off; 32-bit UEFI too, Secure Boot off) or an older BIOS, legacy-free ones too; the Raspberry Pi 4 and Pi 400 (64-bit ARM, new: [raspberry-pi.md](docs/raspberry-pi.md)) |
+| Processors | Any 64-bit one, every core used; on AMD Ryzen and Intel Core, the live clock, temperature and power (temperature on older AMD, VIA and Zhaoxin); Intel's performance and efficiency cores told apart |
 | Graphics | Every Intel, AMD and NVIDIA card through the firmware's screen; a second monitor through Solon's own drivers on NVIDIA RTX 30 series cards and on Intel graphics from Sandy Bridge to Comet Lake, 2011-2020 (HDMI; VGA on the oldest) |
 | Disks | NVMe and SATA drives (also with Intel Rapid Storage: RAID and VMD modes), USB drives and SD card readers (FAT and exFAT; Windows' NTFS drives are read, never written) |
 | USB | USB 3, USB 2 and USB 1 controllers (every kind), hubs, keyboards and mice, tablets and touch screens, gamepads, Android phones, iPhones and cameras |
 | Printers | USB printers that speak IPP (AirPrint), PCL, PCL 6 or PostScript, with their ink levels; scanning photos and documents (glass or document feeder, one or both sides, to Photos or as a PDF) with driverless (eSCL) printer-scanners |
 | Sound | HD Audio: speakers, headphones and optical out, and monitor speakers on NVIDIA RTX cards; USB headsets, speakers and headphones (USB Audio Class 1 and 2) |
-| Sensors | Motherboard sensors (fans, temperatures and voltages) on Nuvoton NCT67xx, ITE IT86xx/IT87xx and Fintek F718xx chips |
+| Sensors | Motherboard sensors (fans, temperatures and voltages) on Nuvoton NCT67xx and NCT668x, Winbond W83627/W83667, ITE IT86xx/IT87xx and Fintek F718xx chips |
 | Network | None, on purpose |
 
 Tried on real hardware so far: an AMD Ryzen 7 5800X on an ASUS ROG STRIX B550-F GAMING WIFI II
