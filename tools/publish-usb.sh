@@ -3,18 +3,32 @@
 # PC's and the Raspberry Pi 4's. Run by the pre-push hook (.githooks/pre-push) after
 # tools/make-usb.sh and tools/make-usb.sh --pi; needs the gh CLI, logged in (gh auth login).
 #
+#   tools/publish-usb.sh pack <commit>     compress dist/'s images and folders (the hook does this
+#                                          while the boot tests run)
 #   tools/publish-usb.sh upload <commit>   upload dist/ (built from <commit>) to the release
+#                                          (packing first, unless pack already did)
 #   tools/publish-usb.sh retag <commit>    once <commit> is on GitHub, point the release's tag at it
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-action=${1:?usage: publish-usb.sh upload|retag <commit>}
-sha=${2:?usage: publish-usb.sh upload|retag <commit>}
+action=${1:?usage: publish-usb.sh pack|upload|retag <commit>}
+sha=${2:?usage: publish-usb.sh pack|upload|retag <commit>}
 tag=latest
 # owner/name from the origin remote (https://github.com/o/r(.git) or git@github.com:o/r(.git)).
 repo=$(git remote get-url origin | sed -E 's#^(https://github.com/|git@github.com:)##; s#\.git$##')
 
+# The images are mostly empty space and already-compressed files: xz makes 136 MB about 37.
+pack() {
+  (cd dist && rm -f solon-usb.zip solon.img.xz solon-pi-usb.zip solon-pi.img.xz SHA256SUMS.txt &&
+    zip -qr solon-usb.zip solon-usb && xz -T0 -6 -k solon.img &&
+    zip -qr solon-pi-usb.zip solon-pi-usb && xz -T0 -6 -k solon-pi.img &&
+    sha256sum solon.img.xz solon-usb.zip solon-pi.img.xz solon-pi-usb.zip > SHA256SUMS.txt)
+}
+
 case "$action" in
+pack)
+  pack
+  ;;
 upload)
   [ "$(cat dist/BUILD 2>/dev/null)" = "$sha" ] || {
     echo "dist/solon.img wasn't built from $sha with a clean tree (dist/BUILD: $(cat dist/BUILD 2>/dev/null || echo none)). Run tools/make-usb.sh." >&2
@@ -24,11 +38,10 @@ upload)
     echo "dist/solon-pi.img wasn't built from $sha with a clean tree (dist/BUILD-pi: $(cat dist/BUILD-pi 2>/dev/null || echo none)). Run tools/make-usb.sh --pi." >&2
     exit 1
   }
-  # The images are mostly empty space and already-compressed files: xz makes 136 MB about 37.
-  (cd dist && rm -f solon-usb.zip solon.img.xz solon-pi-usb.zip solon-pi.img.xz &&
-    zip -qr solon-usb.zip solon-usb && xz -T0 -6 -k solon.img &&
-    zip -qr solon-pi-usb.zip solon-pi-usb && xz -T0 -6 -k solon-pi.img &&
-    sha256sum solon.img.xz solon-usb.zip solon-pi.img.xz solon-pi-usb.zip > SHA256SUMS.txt)
+  # Packed already (by `pack`, after both images were made)? Else now.
+  if ! [ dist/SHA256SUMS.txt -nt dist/solon.img ] || ! [ dist/SHA256SUMS.txt -nt dist/solon-pi.img ]; then
+    pack
+  fi
   short=${sha:0:7}
   notes=$(cat <<EOF
 The newest Solon for a real PC, built from commit $short ($(git log -1 --format=%cs "$sha")): $(git log -1 --format=%s "$sha")
@@ -68,5 +81,5 @@ retag)
   echo "$sha didn't reach GitHub within 10 minutes; tag $tag not moved" >&2
   exit 1
   ;;
-*) echo "usage: publish-usb.sh upload|retag <commit>" >&2; exit 2 ;;
+*) echo "usage: publish-usb.sh pack|upload|retag <commit>" >&2; exit 2 ;;
 esac

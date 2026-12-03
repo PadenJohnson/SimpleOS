@@ -55,7 +55,7 @@ mkimg=tools/mkimg/target/$host/release/mkimg
 
 if [ $pi = 1 ]; then
   echo "1/4 Building the kernel for 64-bit ARM (release)..."
-  quiet cargo build --release --target aarch64-unknown-none
+  CARGO_TARGET_DIR=${PI_TARGET_DIR:-target} quiet cargo build --release --target aarch64-unknown-none
   echo "2/4 Building the image tool, getting the Raspberry Pi 4's UEFI firmware..."
   (cd tools/mkimg && quiet cargo build --release --target "$host")
   fw=$(tools/get-pi-firmware.sh)
@@ -66,7 +66,7 @@ if [ $pi = 1 ]; then
   # At the top: the Pi's start files and its UEFI firmware (config.txt says to start it).
   cp -r "$fw"/. "$stage"/
   cp limine/BOOTAA64.EFI "$stage/EFI/BOOT/BOOTAA64.EFI"
-  cp target/aarch64-unknown-none/release/solon "$stage/boot/kernel"
+  cp "${PI_TARGET_DIR:-target}/aarch64-unknown-none/release/solon" "$stage/boot/kernel"
   cp limine.conf "$stage/boot/limine.conf"
   demo_files "$stage"
   sed 's/$/\r/' > "$stage/SOLON-README.txt" <<'README'
