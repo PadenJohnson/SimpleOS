@@ -61,7 +61,9 @@ board's Ethernet and Wi-Fi stay unused.
    MONITOR/MWAIT on their own word with `sleep_on`). A playing video's pictures are decoded
    that way: the PC's log showed VP9 taking 25 ms of every 41 ms frame on the first core,
    between mouse moves and sound top-ups, which is where the mouse lag and the late sound came
-   from; now the first core only reads the file and shows finished pictures.
+   from; now the first core only reads the file and shows finished pictures. Neon Grill's
+   table artwork (a few seconds of painting when the game opens) is made that way too; with
+   no core free it's painted on the first one, as before.
 
 3. **The floating-point and vector unit (done).** The kernel was built for Rust's
    `x86_64-unknown-none`, which leaves the unit off and does every float operation in software

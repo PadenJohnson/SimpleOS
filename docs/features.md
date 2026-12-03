@@ -322,7 +322,8 @@ click.
   donut and pie bumpers, E-A-T lanes, M-E-N-U drop targets, a fries spinner, a see-through
   milkshake ramp, the kitchen window, glowing lamps, food orders to fill and serve, a two-ball
   lunch rush, a dot-matrix score display and a ball saver. Flippers on Shift or by clicking
-  either half of the table.
+  either half of the table. The table's artwork is painted on another core while "Setting up
+  the table" shows, so the pointer and everything else stay lively meanwhile.
 - **Starbase Breach**: an original first-person shooter: three station decks with keycard
   doors, secret walls, three weapons, four kinds of robots and the Warden; easy/normal/hard;
   automap; decks unlock as you clear them.
