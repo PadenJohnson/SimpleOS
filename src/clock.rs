@@ -67,6 +67,8 @@ pub enum ClockAction {
 }
 
 pub struct ClockApp {
+    /// The alarm just deleted (the desktop offers to undo it).
+    deleted: Option<Alarm>,
     pub alarms: Vec<Alarm>,
     tab: Tab,
     dialog: Option<AlarmDialog>,
@@ -120,7 +122,19 @@ fn hms(secs: u64) -> String {
 
 impl ClockApp {
     pub fn new() -> ClockApp {
-        ClockApp { alarms: Vec::new(), tab: Tab::Alarms, dialog: None, loaded: false, timer_set: 300, timer_end: None, timer_left: None, watch_start: None, watch_before: 0, laps: Vec::new(), shown: 0 }
+        ClockApp { deleted: None, alarms: Vec::new(), tab: Tab::Alarms, dialog: None, loaded: false, timer_set: 300, timer_end: None, timer_left: None, watch_start: None, watch_before: 0, laps: Vec::new(), shown: 0 }
+    }
+
+    /// The alarm just deleted, once (the desktop then offers Undo).
+    pub fn take_deleted(&mut self) -> Option<Alarm> {
+        self.deleted.take()
+    }
+
+    /// Undo: a deleted alarm comes back. Returns what to save.
+    pub fn restore(&mut self, a: Alarm) -> String {
+        self.alarms.push(a);
+        self.alarms.sort_by_key(|a| (a.h, a.m));
+        to_text(&self.alarms)
     }
 
     pub fn loaded(&self) -> bool {
@@ -461,7 +475,7 @@ impl ClockApp {
                 let i = d.editing.unwrap();
                 self.dialog = None;
                 if i < self.alarms.len() {
-                    self.alarms.remove(i);
+                    self.deleted = Some(self.alarms.remove(i));
                 }
                 return ClockAction::Save(to_text(&self.alarms));
             } else if hit(13) {

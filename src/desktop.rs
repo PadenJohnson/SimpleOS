@@ -333,6 +333,16 @@ const MENU_HEAD: i32 = 64;
 const MENU_COL: i32 = 124;
 const MENU_ROW: i32 = 110;
 const MENU_FOOT: i32 = 44;
+/// What the notice's Undo button brings back: something sent to the Recycle bin (its name
+/// there), or a note, person, event or alarm that was just deleted.
+enum Undo {
+    Bin(String),
+    Note(crate::notes::Note),
+    Contact(crate::contacts::Contact),
+    Event(crate::calendar::Event),
+    Alarm(crate::clock::Alarm),
+}
+
 /// Something opened lately: its app, its file (name and size), and what to call it.
 #[derive(Clone, PartialEq)]
 struct Recent {
@@ -560,7 +570,7 @@ pub struct Desktop {
     pub fast_minutes: bool,
     /// Something just went to the Recycle bin: its name there, and until when the notice
     /// offers Undo.
-    undo: Option<(String, String, u64)>,
+    undo: Option<(Undo, String, u64)>,
     /// The Applications menu is open (and which item the keyboard is on).
     apps_menu: Option<usize>,
     /// What's typed in the Applications menu to find an app.
@@ -1300,17 +1310,70 @@ impl Desktop {
         }
     }
 
-    /// Undo: what just went to the Recycle bin goes back.
+    /// Undo: what just went to the Recycle bin goes back; a note, person, event or alarm
+    /// just deleted is there again.
     fn undo_recycle(&mut self) {
-        let Some((bin_name, _, _)) = self.undo.take() else { return };
-        let msg = match self.storage.unrecycle(&mut self.usb, &bin_name) {
-            Ok(_) => format!("\"{}\" is back", bin_name),
-            Err(e) => format!("Couldn't put it back: {}", e.message()),
+        let Some((what, _, _)) = self.undo.take() else { return };
+        let now = Self::now();
+        let msg = match what {
+            Undo::Bin(bin_name) => {
+                let msg = match self.storage.unrecycle(&mut self.usb, &bin_name) {
+                    Ok(_) => format!("\"{}\" is back", bin_name),
+                    Err(e) => format!("Couldn't put it back: {}", e.message()),
+                };
+                self.files.refresh(&mut self.storage, &mut self.usb);
+                self.library_changed();
+                msg
+            }
+            Undo::Note(n) => {
+                self.notes.restore(n, now);
+                if let Some(t) = self.notes.tick(None) {
+                    self.save_everyday("Notes.txt", &t, "notes");
+                }
+                String::from("The note is back")
+            }
+            Undo::Contact(p) => {
+                let name = p.name.clone();
+                let t = self.contacts.restore(p);
+                self.save_everyday("Contacts.vcf", &t, "contacts");
+                self.calendar.birthdays = self.contacts.birthdays();
+                format!("{} is back in Contacts", name)
+            }
+            Undo::Event(e) => {
+                let title = e.title.clone();
+                let t = self.calendar.restore(e);
+                self.cal_action(crate::calendar::CalAction::Save(t));
+                format!("\"{}\" is back in the calendar", title)
+            }
+            Undo::Alarm(a) => {
+                let t = self.clock_app.restore(a);
+                self.save_everyday("Clock.txt", &t, "alarms");
+                String::from("The alarm is back")
+            }
         };
-        kprintln!("files: undo: {}", msg);
-        self.toast = Some((msg, Self::now() + 4 * HZ));
-        self.files.refresh(&mut self.storage, &mut self.usb);
-        self.library_changed();
+        kprintln!("undo: {}", msg);
+        self.toast = Some((msg, now + 4 * HZ));
+    }
+
+    /// Something was just deleted in Notes, Contacts, the Calendar or the Clock: the notice
+    /// says so, with Undo beside it for ten seconds.
+    fn offer_undo(&mut self, now: u64) -> bool {
+        let (what, msg) = if let Some(n) = self.notes.take_deleted() {
+            (Undo::Note(n), String::from("Note deleted"))
+        } else if let Some(p) = self.contacts.take_deleted() {
+            let msg = format!("{} deleted from Contacts", p.name);
+            (Undo::Contact(p), msg)
+        } else if let Some(e) = self.calendar.take_deleted() {
+            let msg = format!("\"{}\" deleted from the calendar", e.title);
+            (Undo::Event(e), msg)
+        } else if let Some(a) = self.clock_app.take_deleted() {
+            (Undo::Alarm(a), String::from("Alarm deleted"))
+        } else {
+            return false;
+        };
+        self.toast = Some((msg.clone(), now + 10 * HZ));
+        self.undo = Some((what, msg, now + 10 * HZ));
+        true
     }
 
     // ---- the grown-up PIN -------------------------------------------------------------------
@@ -2008,6 +2071,7 @@ impl Desktop {
             return redraw;
         }
         redraw |= self.tick_scan(now);
+        redraw |= self.offer_undo(now);
         // The menu's search: songs' titles and artists are read a few at a time, and what's
         // found is looked for again as they come in.
         if self.apps_menu.is_some() && self.find_index.as_mut().is_some_and(|i| i.step(&mut self.storage, &mut self.usb)) {
@@ -2745,7 +2809,7 @@ impl Desktop {
             FilesAction::Recycled { msg, bin_name } => {
                 // The notice stays a while, with a big Undo.
                 self.toast = Some((msg.clone(), now + 10 * HZ));
-                self.undo = Some((bin_name, msg, now + 10 * HZ));
+                self.undo = Some((Undo::Bin(bin_name), msg, now + 10 * HZ));
                 self.library_changed();
                 true
             }

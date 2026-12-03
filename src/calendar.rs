@@ -361,11 +361,24 @@ pub struct CalendarApp {
     dialog: Option<EventDialog>,
     last_click: Option<((u16, u8, u8), u64)>,
     loaded: bool,
+    /// The event just deleted (the desktop offers to undo it).
+    deleted: Option<Event>,
 }
 
 impl CalendarApp {
+    /// The event just deleted, once (the desktop then offers Undo).
+    pub fn take_deleted(&mut self) -> Option<Event> {
+        self.deleted.take()
+    }
+
+    /// Undo: a deleted event comes back. Returns what to save.
+    pub fn restore(&mut self, e: Event) -> String {
+        self.events.push(e);
+        to_text(&self.events)
+    }
+
     pub fn new() -> CalendarApp {
-        CalendarApp { events: Vec::new(), birthdays: Vec::new(), year: 2026, month: 1, sel: (2026, 1, 1), today: (2026, 1, 1), dialog: None, last_click: None, loaded: false }
+        CalendarApp { events: Vec::new(), birthdays: Vec::new(), year: 2026, month: 1, sel: (2026, 1, 1), today: (2026, 1, 1), dialog: None, last_click: None, loaded: false, deleted: None }
     }
 
     pub fn loaded(&self) -> bool {
@@ -710,7 +723,7 @@ impl CalendarApp {
                 let i = d.editing.unwrap();
                 self.dialog = None;
                 if i < self.events.len() {
-                    self.events.remove(i);
+                    self.deleted = Some(self.events.remove(i));
                 }
                 return CalAction::Save(to_text(&self.events));
             } else if hit(18) {

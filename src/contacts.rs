@@ -253,11 +253,26 @@ pub struct ContactsApp {
     confirm_delete: bool,
     loaded: bool,
     scroll: usize,
+    /// The person just deleted (the desktop offers to undo it).
+    deleted: Option<Contact>,
 }
 
 impl ContactsApp {
     pub fn new() -> ContactsApp {
-        ContactsApp { list: Vec::new(), sel: 0, search: TextField::any("", 40, false), form: None, confirm_delete: false, loaded: false, scroll: 0 }
+        ContactsApp { list: Vec::new(), sel: 0, search: TextField::any("", 40, false), form: None, confirm_delete: false, loaded: false, scroll: 0, deleted: None }
+    }
+
+    /// The person just deleted, once (the desktop then offers Undo).
+    pub fn take_deleted(&mut self) -> Option<Contact> {
+        self.deleted.take()
+    }
+
+    /// Undo: a deleted person comes back (and is the one shown). Returns what to save.
+    pub fn restore(&mut self, p: Contact) -> String {
+        self.list.push(p.clone());
+        self.sort();
+        self.sel = self.list.iter().position(|o| *o == p).unwrap_or(0);
+        to_vcard(&self.list)
     }
 
     pub fn loaded(&self) -> bool {
@@ -534,7 +549,7 @@ impl ContactsApp {
         if self.confirm_delete {
             let (yes, no) = Self::confirm_btns(r);
             if yes.contains(x, y) && self.sel < self.list.len() {
-                self.list.remove(self.sel);
+                self.deleted = Some(self.list.remove(self.sel));
                 self.sel = self.sel.min(self.list.len().saturating_sub(1));
                 self.confirm_delete = false;
                 return ContactsAction::Save(to_vcard(&self.list));
