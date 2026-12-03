@@ -158,6 +158,10 @@ if [ -z "$boot_stick" ]; then
   [ -n "$music" ] && esp_args+=(--music "$music")
   if [ $no_boot_photos = 1 ]; then esp_args+=(--photos nonexistent-folder)
   else for p in "${photos[@]}"; do esp_args+=(--photos "$p"); done; fi
+  # (Each --out has its own boot folder, so tests can run at the same time.)
+  esp_dir=esp
+  [ "$tout" != test-out ] && esp_dir=$tout/esp
+  esp_args+=(--dir "$esp_dir")
   tools/make-esp.sh "${esp_args[@]}" || exit 1
 fi
 
@@ -237,8 +241,8 @@ fi
 if [ -z "$boot_stick" ] && [ $no_esp = 0 ]; then
   # ARM: "virt" has no IDE; the boot folder goes on a virtio disk (Limine on QEMU's ARM UEFI
   # crashes starting from a USB drive).
-  if [ $arm = 1 ]; then args+=(-drive if=none,id=esp,format=raw,file=fat:rw:esp -device virtio-blk-pci,drive=esp)
-  else args+=(-drive format=raw,file=fat:rw:esp); fi
+  if [ $arm = 1 ]; then args+=(-drive if=none,id=esp,format=raw,file=fat:rw:$esp_dir -device virtio-blk-pci,drive=esp)
+  else args+=(-drive format=raw,file=fat:rw:$esp_dir); fi
 fi
 xhci=0
 [ -n "$rtc" ] && args+=(-rtc "base=$rtc")
