@@ -36,6 +36,197 @@ use doc::sheet::{Content, NumFmt, Workbook};
 
 static mut FAILS: u32 = 0;
 
+/// Putting rows and columns in, taking them out, sorting, joined cells.
+fn rows_and_sorting() {
+    let mut wb = Workbook::new();
+    wb.sheets.push(doc::sheet::Sheet::new("Q4"));
+    let put = |wb: &mut Workbook, s: usize, cell: &str, input: &str| {
+        let (r, c) = doc::sheet::parse_cell(cell).unwrap();
+        wb.set_input(s, r, c, input);
+    };
+    for (cell, input) in [
+        ("A1", "Household budget"),
+        ("A2", "Month"), ("B2", "Income"), ("C2", "Rent"), ("D2", "Left"),
+        ("A3", "March"), ("B3", "2645"), ("C3", "850"), ("D3", "=B3-C3"),
+        ("A4", "January"), ("B4", "2520"), ("C4", "850"), ("D4", "=B4-C4"),
+        ("A5", "February"), ("B5", "2452"), ("C5", "900"), ("D5", "=B5-$C5"),
+        ("A6", "Total"), ("B6", "=SUM(B3:B5)"), ("C6", "=SUM(C3:C5)"), ("D6", "=SUM(D3:D5)"),
+        ("A7", "Share"), ("B7", "=D6/B6"),
+    ] {
+        put(&mut wb, 0, cell, input);
+    }
+    put(&mut wb, 1, "A1", "=Sheet1!B6+'Sheet1'!D4+A2");
+    put(&mut wb, 1, "A2", "5");
+    wb.recalc();
+    let d = |wb: &Workbook, s: usize, cell: &str| {
+        let (r, c) = doc::sheet::parse_cell(cell).unwrap();
+        wb.display(s, r, c)
+    };
+    let f = |wb: &Workbook, s: usize, cell: &str| {
+        let (r, c) = doc::sheet::parse_cell(cell).unwrap();
+        wb.edit_text(s, r, c)
+    };
+    check("before: total", &d(&wb, 0, "B6"), "7617");
+    check("before: other sheet", &d(&wb, 1, "A1"), "9292");
+    // What gets sorted when one cell of the list is picked: the months, not the title,
+    // the headings or the totals.
+    check("sort block", &format!("{:?}", wb.sort_block(0, 3, 1)), "Some((2, 0, 4, 3))");
+    check("sort block from a heading", &format!("{:?}", wb.sort_block(0, 1, 1)), "None");
+    wb.sort_rows(0, 2, 4, 0, 3, 1, false);
+    check("sorted by income", &format!("{} {} {}", d(&wb, 0, "A3"), d(&wb, 0, "A4"), d(&wb, 0, "A5")), "February January March");
+    check("formulas moved with rows", &f(&wb, 0, "D3"), "=B3-$C3");
+    check("row sums right after sort", &format!("{} {} {}", d(&wb, 0, "D3"), d(&wb, 0, "D4"), d(&wb, 0, "D5")), "1552 1670 1795");
+    check("total unchanged by sort", &d(&wb, 0, "D6"), "5017");
+    wb.sort_rows(0, 2, 4, 0, 3, 0, true);
+    check("sorted by name, Z first", &format!("{} {} {}", d(&wb, 0, "A3"), d(&wb, 0, "A4"), d(&wb, 0, "A5")), "March January February");
+    // A row put in inside the list: sums stretch, references below move down.
+    wb.restructure(0, true, 3, 1);
+    check("row in: sum stretches", &f(&wb, 0, "B7"), "=SUM(B3:B6)");
+    check("row in: reference moves", &f(&wb, 0, "B8"), "=D7/B7");
+    check("row in: row formula moves", &f(&wb, 0, "D5"), "=B5-C5");
+    check("row in: other sheet follows", &f(&wb, 1, "A1"), "=Sheet1!B7+'Sheet1'!D5+A2");
+    check("row in: values the same", &format!("{} {}", d(&wb, 0, "B7"), d(&wb, 1, "A1")), "7617 9292");
+    put(&mut wb, 0, "A4", "April");
+    put(&mut wb, 0, "B4", "100");
+    wb.recalc();
+    check("new row counts", &d(&wb, 0, "B7"), "7717");
+    // Taken out again.
+    wb.restructure(0, true, 3, -1);
+    check("row out: sum shrinks", &f(&wb, 0, "B6"), "=SUM(B3:B5)");
+    check("row out: total", &d(&wb, 0, "B6"), "7617");
+    // A column put in before B: everything to the right moves.
+    wb.restructure(0, false, 1, 1);
+    check("column in: formula", &f(&wb, 0, "E3"), "=C3-D3");
+    check("column in: fixed column moves too", &f(&wb, 0, "E5"), "=C5-$D5");
+    check("column in: other sheet", &f(&wb, 1, "A1"), "=Sheet1!C6+'Sheet1'!E4+A2");
+    check("column in: value", &d(&wb, 1, "A1"), "9292");
+    // The Rent column (now D) taken out: what used it shows #REF!.
+    wb.restructure(0, false, 3, -1);
+    check("column out: formula", &f(&wb, 0, "D3"), "=C3-#REF!");
+    check("column out: shows", &d(&wb, 0, "D3"), "#REF!");
+    check("column out: sum of what's left", &f(&wb, 0, "C6"), "=SUM(C3:C5)");
+    // A range that loses its first rows keeps the rest.
+    let mut wb = Workbook::new();
+    for (cell, input) in [("A1", "1"), ("A2", "2"), ("A3", "3"), ("A4", "4"), ("B1", "=SUM(A1:A4)"), ("B2", "=SUM(A2:A3)"), ("C1", "=Q4+LOG10(100)")] {
+        put(&mut wb, 0, cell, input);
+    }
+    wb.restructure(0, true, 1, -2);
+    check("range loses its middle", &f(&wb, 0, "B1"), "=SUM(A1:A2)");
+    check("names that look like cells are left", &f(&wb, 0, "C1"), "=Q2+LOG10(100)");
+    // Joined cells are kept through saving and follow rows put in.
+    let mut wb = Workbook::new();
+    put(&mut wb, 0, "A1", "Title");
+    wb.sheets[0].merges.push((0, 0, 0, 4));
+    wb.sheets[0].merges.push((2, 1, 3, 1));
+    wb.restructure(0, true, 1, 2);
+    check("joins follow rows", &format!("{:?}", wb.sheets[0].merges), "[(0, 0, 0, 4), (4, 1, 5, 1)]");
+    let bytes = doc::xlsx::write(&wb);
+    let back = doc::xlsx::read(&bytes).unwrap();
+    check("joins kept in the file", &format!("{:?}", back.sheets[0].merges), "[(0, 0, 0, 4), (4, 1, 5, 1)]");
+}
+
+/// The second set of functions: looking up, dates, text, statistics, loans, whole columns.
+fn more_functions() {
+    let mut wb = Workbook::new();
+    for (cell, input) in [
+        ("A1", "Fruit"), ("B1", "Price"), ("C1", "Stock"), ("D1", "Bought"),
+        ("A2", "apple"), ("B2", "0.5"), ("C2", "120"), ("D2", "3/9/1984"),
+        ("A3", "banana"), ("B3", "0.25"), ("C3", "80"), ("D3", "12/24/1979"),
+        ("A4", "cherry"), ("B4", "4"), ("C4", "15"), ("D4", "7/2/2015"),
+        ("A5", "damson"), ("B5", "2.5"), ("C5", ""), ("D5", "1/31/2026"),
+        ("F1", "0"), ("G1", "poor"), ("F2", "50"), ("G2", "fair"), ("F3", "80"), ("G3", "good"),
+    ] {
+        let (r, c) = doc::sheet::parse_cell(cell).unwrap();
+        wb.set_input(0, r, c, input);
+    }
+    wb.recalc();
+    let e = |f: &str| eval_text(&wb, 0, f);
+    check("VLOOKUP exact", &e("VLOOKUP(\"cherry\",A2:C5,2,FALSE)"), "4");
+    check("VLOOKUP missing", &e("VLOOKUP(\"plum\",A2:C5,2,FALSE)"), "#N/A");
+    check("VLOOKUP nearest", &e("VLOOKUP(65,F1:G3,2)"), "fair");
+    check("VLOOKUP whole columns", &e("VLOOKUP(\"banana\",A:C,3,0)"), "80");
+    check("VLOOKUP past the table", &e("VLOOKUP(\"banana\",A2:C5,4,0)"), "#REF!");
+    check("HLOOKUP", &e("HLOOKUP(\"Stock\",A1:D5,3,FALSE)"), "80");
+    check("INDEX MATCH", &e("INDEX(A2:A5,MATCH(MAX(B2:B5),B2:B5,0))"), "cherry");
+    check("INDEX row and column", &e("INDEX(A1:C5,4,3)"), "15");
+    check("MATCH nearest", &e("MATCH(60,F1:F3)"), "2");
+    check("XLOOKUP", &e("XLOOKUP(\"damson\",A2:A5,B2:B5)"), "2.5");
+    check("XLOOKUP not there", &e("XLOOKUP(\"plum\",A2:A5,B2:B5,\"none\")"), "none");
+    check("IFNA", &e("IFNA(VLOOKUP(\"plum\",A2:C5,2,0),\"-\")"), "-");
+    check("IFERROR on lookup", &e("IFERROR(MATCH(\"plum\",A2:A5,0),0)"), "0");
+    check("CHOOSE", &e("CHOOSE(2,\"a\",\"b\",\"c\")"), "b");
+    check("YEAR", &e("YEAR(D2)"), "1984");
+    check("MONTH DAY", &e("MONTH(D3)&\"/\"&DAY(D3)"), "12/24");
+    check("WEEKDAY", &e("WEEKDAY(D2)"), "6"); // 9 March 1984 was a Friday
+    check("WEEKDAY from Monday", &e("WEEKDAY(D4,2)"), "4"); // 2 July 2015, a Thursday
+    check("TEXT day name", &e("TEXT(D2,\"dddd\")"), "Friday");
+    check("TEXT long date", &e("TEXT(D2,\"d mmmm yyyy\")"), "9 March 1984");
+    check("TEXT short", &e("TEXT(D3,\"dd-mmm-yy\")"), "24-Dec-79");
+    check("TEXT number", &e("TEXT(1234.5,\"#,##0.00\")"), "1,234.50");
+    check("TEXT percent", &e("TEXT(0.256,\"0.0%\")"), "25.6%");
+    check("TEXT time", &e("TEXT(0.75,\"h:mm AM/PM\")"), "6:00 PM");
+    check("TEXT 24 hours", &e("TEXT(0.5625,\"hh:mm:ss\")"), "13:30:00");
+    check("DATE", &e("DATE(2026,12,3)-DATE(2026,1,1)"), "336");
+    check("DATE month 14", &e("YEAR(DATE(2025,14,1))&\"-\"&MONTH(DATE(2025,14,1))"), "2026-2");
+    check("DAYS", &e("DAYS(D5,D4)"), "3866");
+    check("EDATE month end", &e("TEXT(EDATE(D5,1),\"m/d/yyyy\")"), "2/28/2026");
+    check("EOMONTH", &e("TEXT(EOMONTH(D2,0),\"m/d/yyyy\")"), "3/31/1984");
+    check("DATEDIF years", &e("DATEDIF(D2,DATE(2026,3,8),\"Y\")"), "41");
+    check("DATEDIF months", &e("DATEDIF(D4,D5,\"M\")"), "126");
+    check("HOUR MINUTE", &e("HOUR(0.5625)&\":\"&MINUTE(0.5625)"), "13:30");
+    check("FIND", &e("FIND(\"n\",\"banana\",4)"), "5");
+    check("SEARCH ignores case", &e("SEARCH(\"NAN\",A3)"), "3");
+    check("SUBSTITUTE", &e("SUBSTITUTE(\"a-b-c\",\"-\",\"+\")"), "a+b+c");
+    check("SUBSTITUTE second", &e("SUBSTITUTE(\"a-b-c\",\"-\",\"+\",2)"), "a-b+c");
+    check("REPLACE", &e("REPLACE(\"abcdef\",2,3,\"XY\")"), "aXYef");
+    check("VALUE", &e("VALUE(\"$1,200.50\")+1"), "1201.5");
+    check("PROPER", &e("PROPER(\"anna MILLER-smith\")"), "Anna Miller-Smith");
+    check("REPT", &e("REPT(\"ab\",3)"), "ababab");
+    check("EXACT", &e("EXACT(\"a\",\"A\")"), "FALSE");
+    check("TEXTJOIN", &e("TEXTJOIN(\", \",TRUE,A2:A5)"), "apple, banana, cherry, damson");
+    check("MEDIAN", &e("MEDIAN(B2:B5)"), "1.5");
+    check("LARGE SMALL", &e("LARGE(B2:B5,2)&\" \"&SMALL(B2:B5,2)"), "2.5 0.5");
+    check("RANK", &e("RANK(B5,B2:B5)"), "2");
+    check("STDEV", &e("ROUND(STDEV(C2:C4),3)"), "52.994");
+    check("STDEV.P", &e("ROUND(STDEV.P(C2:C4),3)"), "43.269");
+    check("COUNTBLANK", &e("COUNTBLANK(C2:C6)"), "2");
+    check("AVERAGEIF", &e("AVERAGEIF(B2:B5,\">1\")"), "3.25");
+    check("AVERAGEIF other range", &e("AVERAGEIF(A2:A5,\"banana\",C2:C5)"), "80");
+    check("SUMIFS", &e("SUMIFS(C2:C5,B2:B5,\"<3\",C2:C5,\">50\")"), "200");
+    check("COUNTIFS", &e("COUNTIFS(B2:B5,\">0.3\",C2:C5,\">10\")"), "2");
+    check("MAXIFS MINIFS", &e("MAXIFS(C2:C5,B2:B5,\"<1\")&\" \"&MINIFS(C2:C5,B2:B5,\"<1\")"), "120 80");
+    check("SUMIF whole column", &e("SUMIF(A:A,\"cherry\",C:C)"), "15");
+    check("SUM whole column", &e("SUM(C:C)"), "215");
+    check("SUMPRODUCT", &e("SUMPRODUCT(B2:B4,C2:C4)"), "140");
+    check("PI", &e("ROUND(PI(),4)"), "3.1416");
+    check("FLOOR CEILING", &e("FLOOR(7.8,0.5)&\" \"&CEILING(7.1,0.5)"), "7.5 7.5");
+    check("MROUND", &e("MROUND(17,5)"), "15");
+    check("TRUNC", &e("TRUNC(-3.789,1)"), "-3.7");
+    check("LOG", &e("LOG(1000)&\" \"&LOG(8,2)&\" \"&ROUND(LN(10),3)"), "3 3 2.303");
+    check("SIN", &e("ROUND(SIN(RADIANS(30)),3)"), "0.5");
+    check("RANDBETWEEN in range", &e("AND(RANDBETWEEN(3,5)>=3,RANDBETWEEN(3,5)<=5,RAND()<1)"), "TRUE");
+    check("IFS", &e("IFS(C4>100,\"lots\",C4>10,\"some\",TRUE,\"few\")"), "some");
+    check("SWITCH", &e("SWITCH(WEEKDAY(D2),1,\"Sun\",6,\"Fri\",\"other\")"), "Fri");
+    check("XOR", &e("XOR(TRUE,TRUE,TRUE)"), "TRUE");
+    check("ISBLANK", &e("ISBLANK(C5)&\" \"&ISBLANK(C4)"), "TRUE FALSE");
+    check("ISNUMBER ISTEXT", &e("ISNUMBER(B2)&\" \"&ISTEXT(B2)&\" \"&ISNUMBER(C5)"), "TRUE FALSE FALSE");
+    check("ISERROR ISNA", &e("ISERROR(1/0)&\" \"&ISNA(NA())&\" \"&ISNA(1/0)"), "TRUE TRUE FALSE");
+    check("PMT", &e("ROUND(PMT(0.05/12,360,200000),2)"), "-1073.64");
+    check("PMT no interest", &e("PMT(0,10,1000)"), "-100");
+    check("FV", &e("ROUND(FV(0.04/12,120,-100),2)"), "14724.98");
+    check("PV", &e("ROUND(PV(0.05/12,360,-1073.64),0)"), "199999");
+    check("wrong count of arguments", &e("VLOOKUP(1)"), "#VALUE!");
+    check("still unknown", &e("FROBNICATE(1)"), "#NAME?");
+    // A date format from a file shows as it does in Excel.
+    let (r, c) = doc::sheet::parse_cell("D2").unwrap();
+    wb.restyle(0, r, c, r, c, &|st| st.fmt = NumFmt::from_code("d mmmm yyyy"));
+    check("cell with d mmmm yyyy", &wb.display(0, r, c), "9 March 1984");
+    wb.restyle(0, r, c, r, c, &|st| st.fmt = NumFmt::from_code("[$-409]mmm d, yyyy;@"));
+    check("cell with locale mark", &wb.display(0, r, c), "Mar 9, 1984");
+    wb.restyle(0, r, c, r, c, &|st| st.fmt = NumFmt::from_code("[Red]0.00"));
+    check("colour mark is no date", &wb.display(0, r, c), "30750.00");
+}
+
 fn check(what: &str, got: &str, want: &str) {
     if got == want {
         println!("ok   {:<40} {}", what, got);
@@ -127,7 +318,7 @@ fn main() {
     check("normalize", &doc::formula::normalize("sum(a1:b2)&\"abc\"+Sheet2!a1+'my sheet'!b$3"), "SUM(A1:B2)&\"abc\"+Sheet2!A1+'my sheet'!B$3");
     check("eval text", &eval_text(&wb, 0, "LEN(\"hello\")+1"), "6");
     check("from_code money", NumFmt::from_code("\"$\"#,##0.00").label(), "Money");
-    check("from_code custom date", &NumFmt::from_code("d-mmm-yy").show(46346.0), "11/20/2026");
+    check("from_code custom date", &NumFmt::from_code("d-mmm-yy").show(46346.0), "20-Nov-26");
     check("from_code accounting", &NumFmt::from_code("_(\"$\"* #,##0.00_)").show(1234.5), "$1,234.50");
 
     // Style a few cells, set a width, then write and read back.
@@ -189,6 +380,8 @@ fn main() {
         std::fs::write(format!("{}/solon-written.csv", dir), &csv).unwrap();
         println!("wrote samples to {}", dir);
     }
+    more_functions();
+    rows_and_sorting();
     let fails = unsafe { FAILS };
     println!("{}", if fails == 0 { "ALL PASSED".to_string() } else { format!("{} FAILED", fails) });
     std::process::exit(if fails == 0 { 0 } else { 1 });
