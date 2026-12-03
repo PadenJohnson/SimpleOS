@@ -128,7 +128,8 @@ and the Pi's in QEMU's ARM machine (when `qemu-system-aarch64` is on PATH or in
 [`latest`](https://github.com/PadenJohnson/SimpleOS/releases/tag/latest), so the download always
 matches the code. Then, if a Solon USB stick is plugged in, `tools/update-stick.sh` puts the same
 Solon on it (the PC's or the Pi's, whichever the stick has): only `boot/kernel` on its SOLONBOOT partition is replaced (copied in, checked, then
-renamed over the old one), the user's SOLON partition isn't touched, the log the stick carries
+renamed over the old one; on an older stick whose 64 MiB SOLONBOOT has no room for two kernels,
+written over the old one and checked), the user's SOLON partition isn't touched, the log the stick carries
 (SOLONLOG.TXT and the diagnostics saved with F12 then S) is copied to
 `~/.cache/solon-stick-logs` first, and both partitions are unmounted at the end so the stick can
 be pulled straight out. No stick: nothing happens. The script also works on its own.
