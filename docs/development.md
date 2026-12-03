@@ -67,6 +67,10 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 - `--events ...`: input after boot, e.g. `key:esc move:-560,-300 click shot:after type:Hello`
   (screenshots land in `test-out/`).
 - `--wait-for "solon: desktop ready"`: go on as soon as a line appears in the serial log.
+  Right after it the log says how long starting took, e.g. `solon: started in 545 ms (7475 ms
+  after the computer was switched on)`: the first figure is from Solon's first instruction to
+  the desktop, the second counts from the power button (the firmware and the boot menu come
+  first). It's also in SOLONLOG.TXT on a real PC's stick.
 - `--usb ...`: keyboard, mouse, read-only or writable USB drives, hot-plugging.
 - `--internal nvme:<image>` / `sata:<image>` / `ide:<image>`: internal disks (`mkimg library`
   makes one with Solon storage on it); `cd:<file.iso>` / `ide-cd:<file.iso>`: a CD/DVD drive
