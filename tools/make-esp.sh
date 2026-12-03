@@ -36,6 +36,8 @@ if [ $arm = 1 ]; then
   cp "target/aarch64-unknown-none/$profile/solon" "$esp"/boot/kernel
 else
   cp limine/BOOTX64.EFI "$esp"/EFI/BOOT/BOOTX64.EFI
+  # For PCs whose 64-bit processor comes with 32-bit UEFI firmware.
+  cp limine/BOOTIA32.EFI "$esp"/EFI/BOOT/BOOTIA32.EFI
   cp "target/x86_64-solon/$profile/solon" "$esp"/boot/kernel
 fi
 

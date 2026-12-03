@@ -21,6 +21,8 @@ if (-not $Photos.Count) { $Photos = @("samples") }
 if (Test-Path esp) { Remove-Item -Recurse -Force esp }
 New-Item -ItemType Directory -Force esp\EFI\BOOT, esp\boot, esp\photos | Out-Null
 Copy-Item limine\BOOTX64.EFI esp\EFI\BOOT\BOOTX64.EFI
+# For PCs whose 64-bit processor comes with 32-bit UEFI firmware.
+Copy-Item limine\BOOTIA32.EFI esp\EFI\BOOT\BOOTIA32.EFI
 Copy-Item "target\x86_64-solon\$Profile\solon" esp\boot\kernel
 
 $conf = Get-Content limine.conf -Raw

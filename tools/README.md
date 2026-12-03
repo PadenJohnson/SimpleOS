@@ -6,7 +6,7 @@ computer. The Rust tools are separate crates, built for the computer you work on
 
 | Tool | What it does |
 |---|---|
-| `make-usb.sh`, `make-usb.ps1` | Build the real-PC USB files (`dist/solon-usb/`) and disk image (`dist/solon.img`) |
+| `make-usb.sh`, `make-usb.ps1` | Build the real-PC USB files (`dist/solon-usb/`) and disk image (`dist/solon.img`): loaders for 64-bit UEFI (behind shim, for Secure Boot), 32-bit UEFI and old BIOS PCs |
 | `publish-usb.sh` | Upload `dist/` to the GitHub release `latest` (run by the pre-push hook); the disk image goes up xz-compressed as `solon.img.xz` |
 | `update-stick.sh` | Put the new Solon on a plugged-in Solon stick: only its kernel, the user's files untouched, the stick's log kept, unmounted afterwards (run by the pre-push hook; Linux) |
 | `make-esp.sh`, `make-esp.ps1` | Assemble the boot folder for QEMU (`esp/`) with the kernel, test photos and (optionally) songs |

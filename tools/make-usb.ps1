@@ -92,6 +92,10 @@ Copy-Item secureboot\shimx64.efi "$stage\EFI\BOOT\BOOTX64.EFI"
 Copy-Item secureboot\mmx64.efi "$stage\EFI\BOOT\mmx64.efi"
 Invoke-SolonSecureLoader "limine\BOOTX64.EFI" "$stage\EFI\BOOT\grubx64.efi" $mkimg
 Copy-Item "$stage\EFI\BOOT\grubx64.efi" "$stage\SOLON-SECURE-BOOT.efi"
+# PCs whose 64-bit processor comes with 32-bit UEFI firmware (Bay Trail and Cherry Trail
+# tablets and mini PCs, the first Intel Macs) look for this name instead. There's no signed
+# shim for them: Secure Boot must be off there.
+Copy-Item limine\BOOTIA32.EFI "$stage\EFI\BOOT\BOOTIA32.EFI"
 Copy-Item limine\limine-bios.sys "$stage\boot\limine-bios.sys"
 Copy-Item target\x86_64-solon\release\solon "$stage\boot\kernel"
 # Same boot entry as development, without the test photos.
