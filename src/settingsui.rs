@@ -957,8 +957,10 @@ impl SettingsApp {
         let Some((second, res2)) = crate::display::second().or_else(crate::display::waiting_monitor) else {
             let how = if crate::intel::drives_second() {
                 "Plug a monitor into the HDMI or VGA socket and the desktop spreads onto it"
+            } else if crate::nvidia::present() {
+                "Plug a second monitor into the graphics card and the desktop spreads onto it"
             } else {
-                "With a second monitor on the graphics card (RTX 30 series), the desktop spreads onto it"
+                "A second monitor needs Intel graphics (2011 on) or an NVIDIA RTX 30 card; not this one yet"
             };
             ui.row("One screen", how, ROW + 8);
             ui.end_card();

@@ -137,11 +137,14 @@ impl Mines {
     fn new_button(r: Rect) -> Rect {
         Rect::new(r.x + r.w - 120, r.y + 10, 108, 34)
     }
+    /// The board: as big as the window allows (cells up to 64 pixels), in the middle of the
+    /// room below the buttons.
     fn grid(&self, r: Rect) -> (i32, i32, i32) {
         let top = r.y + 96;
-        let size = ((r.w - 24) / self.w as i32).min((r.h - 110) / self.h as i32).clamp(14, 44);
-        let gw = size * self.w as i32;
-        (r.x + (r.w - gw) / 2, top, size)
+        let room = r.h - 110;
+        let size = ((r.w - 24) / self.w as i32).min(room / self.h as i32).clamp(14, 64);
+        let (gw, gh) = (size * self.w as i32, size * self.h as i32);
+        (r.x + (r.w - gw) / 2, top + ((room - gh) / 2).max(0), size)
     }
 
     pub fn draw(&self, c: &mut Canvas, r: Rect, scores: &Scores) {
@@ -187,9 +190,9 @@ impl Mines {
             let n = cell & 0x0F;
             if n > 0 {
                 let col = [rgb(40, 90, 210), rgb(30, 140, 60), rgb(210, 50, 50), rgb(90, 40, 170), rgb(150, 60, 20), rgb(20, 140, 150), rgb(40, 40, 40), rgb(110, 110, 110)][n as usize - 1];
-                let size = if s >= 30 { Size::Medium } else { Size::Small };
+                let size = if s >= 56 { Size::Large } else if s >= 30 { Size::Medium } else { Size::Small };
                 let txt = format!("{}", n);
-                let th = if s >= 30 { 20 } else { 16 };
+                let th = if s >= 56 { 36 } else if s >= 30 { 20 } else { 16 };
                 c.text_centered(x + s / 2, y + (s - th) / 2, &txt, size, true, col);
             }
         }
