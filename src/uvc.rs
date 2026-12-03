@@ -12,8 +12,9 @@
 //! kept for the app. Motion-JPEG frames usually leave out their Huffman tables, so the
 //! standard ones are added before decoding.
 //!
-//! USB 3 (xHCI) controllers only: cameras on the older USB 2 controllers (EHCI), as on some
-//! laptops from about 2012, would need EHCI's isochronous transfers, which Solon doesn't have.
+//! On USB 3 (xHCI) controllers, and on USB 2 (EHCI) ones for high-speed cameras (built into
+//! laptops from about 2010 to 2014, behind the chipset's own hub), through EHCI's isochronous
+//! transfer descriptors (`ehci.rs`).
 
 use alloc::collections::VecDeque;
 use alloc::string::String;

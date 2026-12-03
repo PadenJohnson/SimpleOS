@@ -134,18 +134,24 @@ impl Hc {
             _ => Err(UsbError::Failed(0)),
         }
     }
-    /// Isochronous packets with an event each (USB 3 controllers only): their TRBs.
+    /// Isochronous packets with an event each: their TRBs (USB 3), or ids for IN packets of a
+    /// high-speed device on a USB 2 controller (`Ehci::isoch_in`).
     pub fn isoch_trbs(&mut self, slot: u8, dci: u8, packets: &[(u64, u32)], each: bool, maxp: u16) -> Result<Vec<u64>, UsbError> {
         match self {
             Hc::X(h) => h.isoch_trbs(slot, dci, packets, each, maxp),
+            Hc::E(h) if dci & 1 == 1 => packets.iter().map(|&(addr, len)| h.isoch_in(slot, dci, addr, len)).collect(),
             _ => Err(UsbError::Failed(0)),
         }
     }
     pub fn take_completions(&mut self, slot: u8, dci: u8) -> Vec<Completion> {
         match self {
             Hc::X(h) => h.take_completions(slot, dci),
+            Hc::E(h) => h.take_iso_completions(slot, dci),
             _ => Vec::new(),
         }
+    }
+    pub fn is_ehci(&self) -> bool {
+        matches!(self, Hc::E(_))
     }
     pub fn is_usb3(&self) -> bool {
         matches!(self, Hc::X(_))

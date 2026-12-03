@@ -1,7 +1,8 @@
 //! USB 2 (EHCI) host controllers, polled: control and bulk transfers on the asynchronous
-//! schedule, interrupt transfers (keyboards, mice) on the periodic one. USB drives, printers,
-//! phones, hubs, keyboards and mice on USB 2 ports (on many laptops some ports only reach the
-//! USB 2 controller, and older PCs have nothing else).
+//! schedule, interrupt transfers (keyboards, mice) and isochronous IN transfers (cameras) on
+//! the periodic one. USB drives, printers, phones, hubs, keyboards, mice and webcams on USB 2
+//! ports (on many laptops some ports only reach the USB 2 controller, and older PCs have
+//! nothing else).
 //!
 //! Each endpoint has a queue head (QH) that stays on its schedule; a transfer is a short
 //! chain of transfer descriptors (qTDs) hung under it. An interrupt endpoint's QH is asked
@@ -10,6 +11,7 @@
 //! straight into a root port they're handed to the USB 1 companion controller that shares
 //! the port (`uhci.rs`, `ohci.rs`).
 
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
@@ -34,6 +36,17 @@ const INT_QTDS: usize = 16;
 const INT_QTD0: usize = N_QTD - INT_QTDS;
 /// Bytes per qTD (4 whole pages).
 const CHUNK: usize = 16 * 1024;
+/// Isochronous transfer descriptors (iTDs: a frame's 8 micro-frames of one high-speed
+/// isochronous endpoint), 96 bytes each with the 64-bit page pointers, between the setup
+/// packets and the frame list.
+const ITD_AREA: usize = 0xB000;
+const ITD_SIZE: usize = 96;
+const N_ITD: usize = 64;
+/// iTDs per isochronous endpoint (how many frames ahead it can be scheduled), and the
+/// bounce buffer each has: 8 micro-frames of up to 3 x 1024 bytes, in its 7 pages.
+const ITD_RING: usize = 16;
+const ITD_BUF: usize = 7 * 4096;
+const ITD_SLOT: usize = 3072;
 const T: u32 = 1; // terminate bit
 
 // Token bits
@@ -86,6 +99,36 @@ struct Dev {
     qh: [Option<usize>; 32],
 }
 
+/// An isochronous IN endpoint of a high-speed device (a camera's stream): a ring of iTDs,
+/// one per frame scheduled, each put in the frame list ahead of the queue heads for its frame
+/// and taken out once that frame is over.
+struct IsoEp {
+    slot: u8,
+    dci: u8,
+    /// Max packet size (11 bits) and transactions per micro-frame (1 to 3).
+    maxp: u32,
+    mult: u32,
+    /// Micro-frames between packets.
+    interval: u64,
+    /// (iTD, its bounce buffer), and the frame each is on the schedule for.
+    ring: Vec<(usize, Dma)>,
+    linked: Vec<Option<u64>>,
+    /// The next micro-frame to use (counted since the controller started).
+    next_uf: u64,
+    pending: VecDeque<IsoPacket>,
+    done: Vec<crate::xhci::Completion>,
+}
+
+/// A packet asked for: which ring entry and micro-frame, and where its bytes go.
+struct IsoPacket {
+    id: u64,
+    ring: usize,
+    uf: usize,
+    frame: u64,
+    dest: u64,
+    len: u32,
+}
+
 /// An interrupt IN endpoint on the periodic schedule.
 struct IntEp {
     slot: u8,
@@ -116,6 +159,15 @@ pub struct Ehci {
     bounce: Option<Dma>,
     /// Queue heads that are on the periodic schedule.
     periodic: Vec<bool>,
+    /// The chain of interrupt queue heads every frame ends in (or T).
+    head: u32,
+    /// Isochronous endpoints, and which iTDs are taken.
+    isos: Vec<IsoEp>,
+    itd_used: Vec<bool>,
+    /// The micro-frame counter carried past FRINDEX's 14 bits.
+    uf_base: u64,
+    last_frindex: u32,
+    next_iso_id: u64,
 }
 
 impl Ehci {
@@ -182,6 +234,12 @@ impl Ehci {
             ints: Vec::new(),
             periodic: alloc::vec![false; N_QH],
             bounce,
+            head: T,
+            isos: Vec::new(),
+            itd_used: alloc::vec![false; N_ITD],
+            uf_base: 0,
+            last_frindex: 0,
+            next_iso_id: 1,
         };
         // The head of the asynchronous schedule: a queue head that never runs anything.
         e.qh_used[0] = true;
@@ -303,15 +361,222 @@ impl Ehci {
         self.qw(0, 0, self.qh_phys(q) | 2);
     }
 
-    /// What every frame points at (a link pointer).
+    /// What every frame ends in: the interrupt queue heads (a link pointer).
     fn first_periodic(&self) -> u32 {
-        r32(self.base() + FRAMES_AREA as u64)
+        self.head
     }
-    fn set_first_periodic(&self, link: u32) {
+    fn set_first_periodic(&mut self, link: u32) {
+        let old = self.head;
+        self.head = link;
         fence(Ordering::SeqCst);
         for f in 0..1024 {
-            w32(self.base() + (FRAMES_AREA + 4 * f) as u64, link);
+            let a = self.base() + (FRAMES_AREA + 4 * f) as u64;
+            let e = r32(a);
+            if e == old {
+                w32(a, link);
+                continue;
+            }
+            // A frame with iTDs in front: the last one's link.
+            let mut p = e;
+            for _ in 0..N_ITD {
+                let Some(i) = self.itd_at(p) else { break };
+                let next = self.ir(i, 0);
+                if next == old {
+                    self.iw(i, 0, link);
+                    break;
+                }
+                p = next;
+            }
         }
+    }
+
+    // ---- isochronous transfers (iTDs) ------------------------------------------------
+
+    fn itd_phys(&self, i: usize) -> u32 {
+        (self.pool.phys() + (ITD_AREA + i * ITD_SIZE) as u64) as u32
+    }
+    /// The iTD a link pointer names, if it's one of ours.
+    fn itd_at(&self, link: u32) -> Option<usize> {
+        if link & T != 0 || link & 6 != 0 {
+            return None;
+        }
+        let off = (link & !0x1F).wrapping_sub(self.pool.phys() as u32).wrapping_sub(ITD_AREA as u32) as usize;
+        (off % ITD_SIZE == 0 && off / ITD_SIZE < N_ITD).then_some(off / ITD_SIZE)
+    }
+    fn iw(&self, i: usize, dw: usize, v: u32) {
+        w32(self.base() + (ITD_AREA + i * ITD_SIZE + dw * 4) as u64, v)
+    }
+    fn ir(&self, i: usize, dw: usize) -> u32 {
+        r32(self.base() + (ITD_AREA + i * ITD_SIZE + dw * 4) as u64)
+    }
+
+    /// The micro-frame now, counted since the controller started (FRINDEX wraps every
+    /// 2048 frames; it's read far more often than that while a camera streams).
+    fn uf_now(&mut self) -> u64 {
+        let v = r32(self.op + 0x0C) & 0x3FFF;
+        if v < self.last_frindex {
+            self.uf_base += 0x4000;
+        }
+        self.last_frindex = v;
+        self.uf_base + v as u64
+    }
+
+    /// Put iTD `i` first in frame-list entry `fi`.
+    fn link_itd(&self, i: usize, fi: usize) {
+        let a = self.base() + (FRAMES_AREA + 4 * fi) as u64;
+        self.iw(i, 0, r32(a));
+        fence(Ordering::SeqCst);
+        w32(a, self.itd_phys(i));
+    }
+
+    /// Take iTD `i` out of frame-list entry `fi` (its frame is over, so the controller isn't
+    /// looking at it).
+    fn unlink_itd(&self, i: usize, fi: usize) {
+        let a = self.base() + (FRAMES_AREA + 4 * fi) as u64;
+        let me = self.itd_phys(i);
+        let next = self.ir(i, 0);
+        if r32(a) == me {
+            w32(a, next);
+            return;
+        }
+        let mut p = r32(a);
+        for _ in 0..N_ITD {
+            let Some(j) = self.itd_at(p) else { return };
+            if self.ir(j, 0) == me {
+                self.iw(j, 0, next);
+                return;
+            }
+            p = self.ir(j, 0);
+        }
+    }
+
+    /// An isochronous IN endpoint of a high-speed device: its iTDs and their buffers.
+    fn new_iso(&mut self, slot: u8, ep: &EpConfig) {
+        let mut ring = Vec::new();
+        for _ in 0..ITD_RING {
+            let Some(i) = (0..N_ITD).find(|&i| !self.itd_used[i] && !ring.iter().any(|r: &(usize, Dma)| r.0 == i)) else { break };
+            let buf = if self.ext64 { Some(Dma::new(ITD_BUF, 4096)) } else { Dma::below_4g(ITD_BUF, 4096) };
+            let Some(buf) = buf else { break };
+            ring.push((i, buf));
+        }
+        if ring.len() < 4 {
+            kprintln!("ehci: no room for another isochronous endpoint");
+            return;
+        }
+        for r in &ring {
+            self.itd_used[r.0] = true;
+        }
+        // bInterval: 2^(n-1) micro-frames (cameras: every one).
+        let interval = 1u64 << (ep.interval.clamp(1, 4) - 1);
+        let n = ring.len();
+        self.isos.push(IsoEp { slot, dci: ep.dci, maxp: ep.max_packet as u32 & 0x7FF, mult: (ep.max_burst as u32 & 3) + 1, interval, ring, linked: alloc::vec![None; n], next_uf: 0, pending: VecDeque::new(), done: Vec::new() });
+    }
+
+    /// Collect the packets whose micro-frame has come (in order), and take the iTDs of
+    /// frames that are over off the schedule.
+    fn reap(&mut self, k: usize, now: u64) {
+        let now_frame = now >> 3;
+        loop {
+            let Some(p) = self.isos[k].pending.front() else { break };
+            let (i, src) = {
+                let e = &self.isos[k];
+                (e.ring[p.ring].0, e.ring[p.ring].1.ptr::<u8>() as usize + p.uf * ITD_SLOT)
+            };
+            let st = self.ir(i, 1 + p.uf);
+            let over = now_frame > p.frame;
+            if st & (1 << 31) != 0 && !over {
+                break;
+            }
+            // Not done by the end of its frame (missed), or an error: nothing came.
+            let got = if st & (0xF << 28) != 0 { 0 } else { (((st >> 16) & 0xFFF) as usize).min(p.len as usize) };
+            if got > 0 {
+                unsafe { core::ptr::copy_nonoverlapping(src as *const u8, crate::hc::virt(p.dest), got) };
+            }
+            let (slot, dci) = (self.isos[k].slot, self.isos[k].dci);
+            let code = if got as u32 == p.len { crate::xhci::CC_SUCCESS } else { crate::xhci::CC_SHORT };
+            let c = crate::xhci::Completion { slot, dci, code, residual: p.len - got as u32, trb: p.id };
+            let e = &mut self.isos[k];
+            e.done.push(c);
+            e.pending.pop_front();
+        }
+        // Frames that are over with nothing left to collect: their iTDs come off.
+        for r in 0..self.isos[k].ring.len() {
+            let e = &self.isos[k];
+            let Some(f) = e.linked[r] else { continue };
+            if f >= now_frame || e.pending.iter().any(|p| p.ring == r) {
+                continue;
+            }
+            let i = e.ring[r].0;
+            self.unlink_itd(i, (f % 1024) as usize);
+            self.isos[k].linked[r] = None;
+        }
+    }
+
+    /// Ask for one isochronous IN packet of up to `len` bytes into `dest`, in the next
+    /// service interval at least two frames from now. Returns its id (as the USB 3 driver
+    /// returns a TRB's address).
+    pub fn isoch_in(&mut self, slot: u8, dci: u8, dest: u64, len: u32) -> Result<u64, UsbError> {
+        let k = self.isos.iter().position(|e| e.slot == slot && e.dci == dci).ok_or(UsbError::NoDevice)?;
+        let now = self.uf_now();
+        self.reap(k, now);
+        let (i, buf, frame, uf, fresh, maxp, mult) = {
+            let e = &mut self.isos[k];
+            if e.next_uf < now + 16 {
+                e.next_uf = (now + 16).next_multiple_of(e.interval);
+            }
+            let uf = e.next_uf;
+            let frame = uf >> 3;
+            let n = e.ring.len() as u64;
+            if frame + 1 >= (now >> 3) + n {
+                return Err(UsbError::Failed(11)); // as far ahead as the ring goes
+            }
+            let r = (frame % n) as usize;
+            let fresh = match e.linked[r] {
+                Some(f) if f == frame => false,
+                Some(_) => return Err(UsbError::Failed(11)), // an earlier frame not collected yet
+                None => true,
+            };
+            e.linked[r] = Some(frame);
+            e.next_uf += e.interval;
+            let id = self.next_iso_id;
+            self.next_iso_id += 1;
+            e.pending.push_back(IsoPacket { id, ring: r, uf: (uf & 7) as usize, frame, dest, len: len.min(ITD_SLOT as u32) });
+            (e.ring[r].0, e.ring[r].1.phys(), frame, (uf & 7) as usize, fresh, e.maxp, e.mult)
+        };
+        if fresh {
+            // A new frame for this iTD: no transactions yet; the pages of its buffer, with
+            // the device, endpoint, direction, packet size and transactions per micro-frame.
+            for dw in 1..9 {
+                self.iw(i, dw, 0);
+            }
+            for p in 0..7u64 {
+                let page = buf + 4096 * p;
+                let extra = match p {
+                    0 => (dci as u32 / 2) << 8 | slot as u32,
+                    1 => 1 << 11 | maxp,
+                    2 => mult,
+                    _ => 0,
+                };
+                self.iw(i, 9 + p as usize, (page as u32 & !0xFFF) | extra);
+                self.iw(i, 16 + p as usize, (page >> 32) as u32);
+            }
+        }
+        let off = uf * ITD_SLOT;
+        let want = len.min(ITD_SLOT as u32).min(maxp * mult);
+        fence(Ordering::SeqCst);
+        self.iw(i, 1 + uf, 1 << 31 | want << 16 | ((off >> 12) as u32) << 12 | (off & 0xFFF) as u32);
+        if fresh {
+            self.link_itd(i, (frame % 1024) as usize);
+        }
+        Ok(self.next_iso_id - 1)
+    }
+
+    /// Finished isochronous packets, in the USB 3 driver's terms.
+    pub fn take_iso_completions(&mut self, slot: u8, dci: u8) -> Vec<crate::xhci::Completion> {
+        let Some(k) = self.isos.iter().position(|e| e.slot == slot && e.dci == dci) else { return Vec::new() };
+        let now = self.uf_now();
+        self.reap(k, now);
+        core::mem::take(&mut self.isos[k].done)
     }
 
     /// A queue head for an interrupt IN endpoint, asked once a frame. Full and low-speed
@@ -454,6 +719,22 @@ impl Ehci {
                 self.qh_used[q] = false;
             }
             self.ints.retain(|e| e.slot != slot);
+            // Its isochronous endpoints' iTDs come off every frame they're in.
+            for e in self.isos.iter().filter(|e| e.slot == slot) {
+                for (r, f) in e.linked.iter().enumerate() {
+                    if let Some(f) = f {
+                        self.unlink_itd(e.ring[r].0, (f % 1024) as usize);
+                    }
+                }
+            }
+            fence(Ordering::SeqCst);
+            wait_until(3, || false);
+            for e in self.isos.iter().filter(|e| e.slot == slot) {
+                for r in &e.ring {
+                    self.itd_used[r.0] = false;
+                }
+            }
+            self.isos.retain(|e| e.slot != slot);
         }
         if let Some(r) = self.reserved.get_mut(slot as usize) {
             *r = false;
@@ -513,8 +794,12 @@ impl Ehci {
                 self.ints.push(IntEp { slot, dci: ep.dci, qh: q, qtd, len: 0, pending: false, buf: 0, low });
                 continue;
             }
+            if matches!(ep.kind, EpType::IsochIn) && speed == Speed::High {
+                self.new_iso(slot, ep);
+                continue;
+            }
             if matches!(ep.kind, EpType::IsochOut | EpType::IsochIn) {
-                continue; // USB sound: USB 3 controllers only
+                continue; // USB sound, and full-speed isochronous: USB 3 controllers only
             }
             let q = self.new_qh(slot, ep.dci / 2, speed, ep.max_packet, false, tt).ok_or(UsbError::Failed(9))?;
             if let Some(d) = self.devs[slot as usize].as_mut() {

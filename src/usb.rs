@@ -637,8 +637,9 @@ impl Usb {
         if let Some(d) = &audio_dev {
             eps.extend(d.endpoints());
         }
-        // Cameras (USB Video Class), on USB 3 controllers.
-        let camera = if self.hcs[ci].is_usb3() { crate::uvc::parse(cfg) } else { None }.map(|info| {
+        // Cameras (USB Video Class), on USB 3 controllers, or high-speed ones on USB 2 (EHCI).
+        let camera_ok = self.hcs[ci].is_usb3() || (self.hcs[ci].is_ehci() && speed == Speed::High);
+        let camera = if camera_ok { crate::uvc::parse(cfg) } else { None }.map(|info| {
             let id = self.next_id;
             self.next_id += 1;
             let name = if product.is_empty() { String::from("USB camera") } else { product.clone() };
