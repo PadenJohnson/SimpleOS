@@ -23,6 +23,10 @@ git diff --quiet HEAD -- || fail "uncommitted changes would end up in the image;
 
 mkdir -p test-out
 start=$SECONDS
+# Incremental release builds: after a small change a kernel builds in about 40 s instead of
+# nearly 5 minutes (the code is split into more pieces, so it may run a few percent slower).
+# SOLON_FULL_BUILD=1 git push builds the usual way.
+if [ "${SOLON_FULL_BUILD:-}" != 1 ]; then export CARGO_INCREMENTAL=1; fi
 took() { echo "pre-push:   ($(( SECONDS - start )) s so far)"; }
 # The two kernels at once (the Pi's in a target folder of its own: two cargo runs in one take
 # turns), then the images from them.
