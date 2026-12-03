@@ -101,6 +101,13 @@ pub struct VideosApp {
     stats: Stats,
     /// What changed since the last look (for the desktop's video-only redraws).
     dirty: Option<Rect>,
+    /// Where each video was stopped part way (name, size, milliseconds), to carry on from
+    /// there; saved as Videos.txt. `resume_changed`: to be saved.
+    resume: Vec<(String, u64, u64)>,
+    resume_loaded: bool,
+    resume_changed: bool,
+    /// A note over the picture until this tick ("Carrying on from 12:34...").
+    notice: Option<(String, u64)>,
 }
 
 /// File names Solon tries as videos (what's inside decides whether it can play them).
@@ -266,7 +273,7 @@ fn item(name: String, place: String, src: Source, size: u64) -> Item {
 
 impl VideosApp {
     pub fn new() -> VideosApp {
-        VideosApp { items: Vec::new(), scroll: 0, player: None, last_click: None, body: Rect::new(0, 0, 0, 0), volume: 80, fullscreen: false, controls_until: 0, last_press: 0, stats: Stats::default(), dirty: None }
+        VideosApp { items: Vec::new(), scroll: 0, player: None, last_click: None, body: Rect::new(0, 0, 0, 0), volume: 80, fullscreen: false, controls_until: 0, last_press: 0, stats: Stats::default(), dirty: None, resume: Vec::new(), resume_loaded: false, resume_changed: false, notice: None }
     }
 
     pub fn playing(&self) -> bool {
@@ -386,6 +393,12 @@ impl VideosApp {
             let (cx, cy) = (pic.x + pic.w / 2, pic.y + pic.h / 2);
             c.circle_alpha(cx, cy, 18, 0, 150);
             c.triangle([(cx - 6, cy - 9), (cx - 6, cy + 9), (cx + 10, cy)], TEXT);
+            // Started before: how far, as a red line under the picture.
+            if let (Some(at), Some(d)) = (self.resume_at(i), it.dur_ms.filter(|&d| d > 0)) {
+                let w = ((pic.w as u64 * at.min(d)) / d) as i32;
+                c.fill_rect(pic.x, pic.y + pic.h - 5, pic.w, 5, rgb(70, 74, 82));
+                c.fill_rect(pic.x, pic.y + pic.h - 5, w.max(4), 5, ACCENT);
+            }
             c.text(t.x + 8, t.y + 140, &ellipsize(&it.name, t.w - 16, Size::Small, true), Size::Small, true, TEXT);
             let info = match (&it.problem, it.dur_ms) {
                 (Some(_), _) => String::from("Can't play this one yet"),
@@ -462,11 +475,52 @@ impl VideosApp {
         let name = ellipsize(&self.items[p.item].name, r.w / 2, Size::Small, true);
         c.round_rect_alpha(r.x + 10, r.y + 10, crate::gfx::text_width(&name, Size::Small, true) + 20, 30, 8, 0, 140);
         c.text(r.x + 20, r.y + 16, &name, Size::Small, true, TEXT);
+        if let Some((m, until)) = &self.notice {
+            if TICKS.load(Relaxed) < *until {
+                let w = crate::gfx::text_width(m, Size::Small, true) + 32;
+                c.round_rect_alpha(r.x + (r.w - w) / 2, b.y - 50, w, 34, 17, 0, 170);
+                c.text_centered(r.x + r.w / 2, b.y - 42, m, Size::Small, true, TEXT);
+            }
+        }
     }
 
     // ---- playing ---------------------------------------------------------------------------------
 
+    /// Where a video was stopped last time, if part way through.
+    fn resume_at(&self, i: usize) -> Option<u64> {
+        let it = self.items.get(i)?;
+        self.resume.iter().find(|r| r.0 == it.name && r.1 == it.size).map(|r| r.2)
+    }
+
+    /// The places from Videos.txt ("milliseconds<TAB>size<TAB>name" a line each).
+    pub fn load_resume(&mut self, text: Option<&str>) {
+        self.resume_loaded = true;
+        self.resume = text
+            .unwrap_or("")
+            .lines()
+            .filter_map(|l| {
+                let mut p = l.splitn(3, '\t');
+                let ms = p.next()?.trim().parse().ok()?;
+                let size = p.next()?.trim().parse().ok()?;
+                Some((String::from(p.next()?), size, ms))
+            })
+            .collect();
+    }
+
+    pub fn resume_loaded(&self) -> bool {
+        self.resume_loaded
+    }
+
+    /// The places to save, if they changed.
+    pub fn take_resume(&mut self) -> Option<String> {
+        if !core::mem::take(&mut self.resume_changed) {
+            return None;
+        }
+        Some(self.resume.iter().map(|(n, s, ms)| format!("{}\t{}\t{}\n", ms, s, n)).collect())
+    }
+
     fn open_player(&mut self, i: usize, storage: &mut Storage, usb: &mut Usb) {
+        let from = self.resume_at(i);
         let mut io = LibIo { storage, usb };
         let it = &mut self.items[i];
         match open_file(&mut io, &it.src, it.size) {
@@ -480,7 +534,12 @@ impl VideosApp {
                 let mut f = f;
                 let elsewhere = f.decode_elsewhere();
                 kprintln!("videos: decoding the pictures {}", if elsewhere { "on a core of their own" } else { "on the first core" });
-                self.player = Some(Player { item: i, file: f, pos: 0, dur, play: None, picture: None, shown: None, dragging: 0, last_bar: (u64::MAX, 0), flash: None, elsewhere });
+                // Stopped part way last time: carry on from there.
+                let pos = from.filter(|&ms| ms < dur).unwrap_or(0);
+                if pos > 0 {
+                    self.notice = Some((format!("Carrying on from {}. Press Home to start from the beginning.", time_text(pos)), TICKS.load(Relaxed) + 6 * HZ));
+                }
+                self.player = Some(Player { item: i, file: f, pos, dur, play: None, picture: None, shown: None, dragging: 0, last_bar: (u64::MAX, 0), flash: None, elsewhere });
                 self.stats = Stats { since_us: crate::cpu::now_us(), ..Stats::default() };
                 self.toggle();
             }
@@ -524,7 +583,21 @@ impl VideosApp {
             if p.play.is_some_and(|pl| pl.sound) {
                 crate::hda::stop(crate::hda::VIDEOS);
             }
+            // Remember the place if it's part way (not the first 15 seconds, nor the end).
+            if let Some(it) = self.items.get(p.item) {
+                let (name, size) = (it.name.clone(), it.size);
+                let before = self.resume.len();
+                self.resume.retain(|r| !(r.0 == name && r.1 == size));
+                if p.pos > 15_000 && p.pos + 30_000 < p.dur {
+                    self.resume.insert(0, (name, size, p.pos));
+                    self.resume.truncate(200);
+                    self.resume_changed = true;
+                } else if self.resume.len() != before {
+                    self.resume_changed = true;
+                }
+            }
         }
+        self.notice = None;
         self.fullscreen = false;
     }
 
@@ -854,6 +927,11 @@ impl VideosApp {
             }
             0x4B => self.seek_to(pos.saturating_sub(10_000)),
             0x4D => self.seek_to(pos + 10_000),
+            // Home: from the beginning; End: near the end.
+            0x47 => {
+                self.notice = None;
+                self.seek_to(0);
+            }
             0x48 => self.change_volume(10),
             0x50 => self.change_volume(-10),
             _ => return None,

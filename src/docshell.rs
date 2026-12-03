@@ -113,6 +113,8 @@ struct Item {
     name: String,
     place: String,
     size: u64,
+    /// Last changed (FAT-style time, 0 if unknown).
+    mtime: u32,
     src: DocSrc,
 }
 
@@ -179,7 +181,7 @@ fn usb_files(usb: &mut Usb, drive: u32, vol: usize, root: DirEntry, label: &str,
                 }
             } else if has_ext(&e.name, exts) {
                 let place = if path.is_empty() { String::from(label) } else { format!("{} / {}", label, path.replace('/', " / ")) };
-                out.push(Item { name: e.name.clone(), place, size: e.size, src: DocSrc::Usb { drive, vol, entry: e } });
+                out.push(Item { name: e.name.clone(), place, size: e.size, mtime: e.mtime, src: DocSrc::Usb { drive, vol, entry: e } });
             }
         }
     }
@@ -190,8 +192,10 @@ fn find_files(storage: &mut Storage, usb: &mut Usb, exts: &[&str]) -> (Vec<Item>
     let mut items = Vec::new();
     for (dir, e) in storage.all_files(usb, &|n| has_ext(n, exts)) {
         let place = if dir.name.is_empty() { String::from("Solon storage") } else { format!("Solon storage / {}", dir.name) };
-        items.push(Item { name: e.name.clone(), place, size: e.size, src: DocSrc::Library { dir, entry: e } });
+        items.push(Item { name: e.name.clone(), place, size: e.size, mtime: e.mtime, src: DocSrc::Library { dir, entry: e } });
     }
+    // The most recently changed first (what you were working on), then by name.
+    items.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| crate::fs::natural_cmp(&a.name, &b.name)));
     let lib = items.len();
     let vols: Vec<(u32, usize, DirEntry, String, bool)> = usb.sources().into_iter().filter_map(|s| Some((s.drive, s.vol, usb.source_root(s.drive, s.vol)?, s.label, s.phone))).collect();
     for (drive, vol, root, label, phone) in vols {
@@ -703,15 +707,49 @@ impl<E: DocEditor> DocShell<E> {
     }
 }
 
+/// A file in the list: its name (without the extension the icon already says), where it is,
+/// when it was last changed and how big it is.
 fn draw_item(c: &mut Canvas, b: Rect, it: &Item) {
+    let when = crate::settings::when_text(it.mtime);
     let size = human(it.size);
-    let sw = text_width(&size, Size::Small, false);
-    let pw = (b.w / 3).min(text_width(&it.place, Size::Small, false));
-    let name = crate::photos::ellipsize(&it.name, b.w - 70 - sw - pw - 30, Size::Small, true);
-    c.text(b.x + 48, b.y + 13, &name, Size::Small, true, INK);
-    let place = crate::photos::ellipsize(&it.place, pw, Size::Small, false);
-    c.text(b.x + b.w - 30 - sw - pw, b.y + 13, &place, Size::Small, false, DIM);
-    c.text(b.x + b.w - 12 - sw, b.y + 13, &size, Size::Small, false, DIM);
+    let right = if when.is_empty() { size } else { format!("{}   {}", when, size) };
+    let rw = text_width(&right, Size::Small, false);
+    let shown = match it.name.rfind('.') {
+        Some(k) if k > 0 => &it.name[..k],
+        _ => &it.name,
+    };
+    let name = crate::photos::ellipsize(shown, b.w - 70 - rw - 30, Size::Small, true);
+    c.text(b.x + 48, b.y + 4, &name, Size::Small, true, INK);
+    let place = match kind_name(&it.name) {
+        Some(k) => format!("{}  \u{b7}  {}", k, it.place),
+        None => it.place.clone(),
+    };
+    let place = crate::photos::ellipsize(&place, b.w - 70 - rw - 30, Size::Small, false);
+    c.text(b.x + 48, b.y + 23, &place, Size::Small, false, DIM);
+    c.text(b.x + b.w - 12 - rw, b.y + 13, &right, Size::Small, false, DIM);
+}
+
+/// What kind of file a name is, in words (the list leaves the extension off the name).
+fn kind_name(name: &str) -> Option<&'static str> {
+    Some(match ext_of(name).as_str() {
+        "docx" => "Word document",
+        "doc" => "Word 97-2003 document",
+        "odt" => "OpenDocument text",
+        "rtf" => "Rich text",
+        "xlsx" | "xlsm" => "Excel spreadsheet",
+        "xls" => "Excel 97-2003 spreadsheet",
+        "ods" => "OpenDocument spreadsheet",
+        "csv" => "Table (CSV)",
+        "pdf" => "PDF",
+        "txt" => "Text",
+        "md" => "Markdown text",
+        "jpg" | "jpeg" => "JPEG picture",
+        "png" => "PNG picture",
+        "bmp" => "Bitmap picture",
+        "gif" => "GIF picture",
+        "webp" => "WebP picture",
+        _ => return None,
+    })
 }
 
 /// Break text into at most `max` lines that fit `w` pixels.

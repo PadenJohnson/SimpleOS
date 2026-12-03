@@ -727,6 +727,12 @@ extern "C" fn kernel_main() -> ! {
     if cmdline.split_whitespace().any(|w| w == "selftest=originals") {
         desktop.self_test_originals();
     }
+    // Boot option "open=<app>": open that app straight away (tests, screenshots).
+    for w in cmdline.split_whitespace() {
+        if let Some(name) = w.strip_prefix("open=") {
+            desktop.open_named(name);
+        }
+    }
     // Boot option "testtouch": pretend touches (tap, tap, swipe) on the desktop.
     if cmdline.split_whitespace().any(|w| w == "testtouch") {
         desktop.test_touch();

@@ -31,6 +31,19 @@ const MIN_SIZE: u64 = 64 * 1024 * 1024;
 const LABEL: &str = "SOLON";
 /// Recycle bin folder (at the top of the library) and its index of where items came from.
 pub const BIN: &str = "Recycle bin";
+
+/// The files Solon keeps at the top of its storage for itself (settings, albums, places in
+/// books, scores...): not shown in Files or offered by the editors, so nobody opens or moves
+/// them by mistake. (Backups still copy them.)
+pub const SOLON_FILES: [&str; 18] = [
+    "Settings.txt", "RecycleBin.txt", "PhoneImports.txt", "Dictionary.txt", "Albums.txt", "Favorites.txt", "Books.txt", "Games.txt",
+    "Bluetooth.txt", "Clock.txt", "Calendar.txt", "Notes.txt", "Contacts.vcf", "Backup.txt", "Wiki.txt", "Kids.txt", "Reminders.txt", "Videos.txt",
+];
+
+/// Whether a file at the top of Solon storage is one of Solon's own.
+pub fn is_solon_file(name: &str) -> bool {
+    SOLON_FILES.iter().any(|f| f.eq_ignore_ascii_case(name))
+}
 const BIN_INDEX: &str = "RecycleBin.txt";
 
 /// A partition, for the Disk manager.
@@ -527,7 +540,7 @@ impl Storage {
                     if !hidden && depth < 8 {
                         stack.push((e, depth + 1));
                     }
-                } else if want(&e.name) {
+                } else if want(&e.name) && !(depth == 0 && is_solon_file(&e.name)) {
                     out.push((dir.clone(), e));
                 }
             }

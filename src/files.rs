@@ -31,7 +31,7 @@ const BTN: u32 = rgb(230, 233, 238);
 const SIDE_BG: u32 = rgb(240, 242, 246);
 
 /// Items at the top of Solon storage that Files doesn't show.
-const HIDDEN: [&str; 6] = [BIN, "Originals", "Settings.txt", "RecycleBin.txt", "PhoneImports.txt", "Dictionary.txt"];
+const HIDDEN: [&str; 2] = [BIN, "Originals"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Place {
@@ -134,7 +134,7 @@ fn list_place(storage: &mut Storage, usb: &mut Usb, place: Place, dir: &DirEntry
         Place::Library => {
             let mut v = storage.list(usb, dir).map_err(|e| e.message())?;
             if top {
-                v.retain(|e| !HIDDEN.iter().any(|h| h.eq_ignore_ascii_case(&e.name)));
+                v.retain(|e| !HIDDEN.iter().any(|h| h.eq_ignore_ascii_case(&e.name)) && !(!e.is_dir && crate::library::is_solon_file(&e.name)));
             }
             Ok(v)
         }

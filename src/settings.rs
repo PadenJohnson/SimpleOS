@@ -370,6 +370,50 @@ impl Settings {
 }
 
 pub const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/// The 24-hour clock setting, for text drawn away from the settings (file lists' times).
+static CLOCK24: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn set_clock24(on: bool) {
+    CLOCK24.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// When a file was last changed, from its FAT-style time, as people say it: "Today, 3:07 PM",
+/// "Yesterday, 9:15 AM", "Mon, 9:15 AM" (this week), "Nov 28" (this year), "Nov 28, 2024";
+/// empty if the file doesn't say.
+pub fn when_text(fat: u32) -> String {
+    if fat == 0 {
+        return String::new();
+    }
+    let (y, mo, d) = (1980 + (fat >> 25) as u16, ((fat >> 21) & 15) as u8, ((fat >> 16) & 31) as u8);
+    let (h, mi) = (((fat >> 11) & 31) as u8, ((fat >> 5) & 63) as u8);
+    if !(1..=12).contains(&mo) || d == 0 {
+        return String::new();
+    }
+    let clock = if CLOCK24.load(core::sync::atomic::Ordering::Relaxed) {
+        format!("{:02}:{:02}", h, mi)
+    } else {
+        format!("{}:{:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, mi, if h < 12 { "AM" } else { "PM" })
+    };
+    let (ty, tm, td) = crate::rtc::date();
+    let days = |y: u16, m: u8, d: u8| -> i64 {
+        // Days since 1970 (civil calendar).
+        let (y, m) = if m <= 2 { (y as i64 - 1, m as i64 + 9) } else { (y as i64, m as i64 - 3) };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let doy = (153 * m + 2) / 5 + d as i64 - 1;
+        era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+    };
+    let ago = days(ty, tm, td) - days(y, mo, d);
+    const SHORT_DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    match ago {
+        0 => format!("Today, {}", clock),
+        1 => format!("Yesterday, {}", clock),
+        2..=6 => format!("{}, {}", SHORT_DAYS[(days(y, mo, d) + 4).rem_euclid(7) as usize], clock),
+        _ if y == ty => format!("{} {}", MONTHS[mo as usize - 1], d),
+        _ => format!("{} {}, {}", MONTHS[mo as usize - 1], d, y),
+    }
+}
 pub const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// Day of the week (0 = Sunday), Sakamoto's method.

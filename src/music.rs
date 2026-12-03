@@ -173,6 +173,10 @@ pub enum MusicAction {
 }
 
 pub struct MusicApp {
+    /// The search box (songs whose title, artist or album have every word typed), and
+    /// whether it has the keys.
+    search: crate::textfield::TextField,
+    search_focus: bool,
     songs: Vec<Song>,
     covers: Vec<Image>,
     /// The covers small, for the player bar (made when first needed).
@@ -223,6 +227,8 @@ impl MusicApp {
             albums: Vec::new(),
             artists: Vec::new(),
             groups_stale: true,
+            search: crate::textfield::TextField::any("", 60, false),
+            search_focus: false,
             view: View::Songs,
             sort: (Sort::Artist, true),
             list: Vec::new(),
@@ -262,17 +268,14 @@ impl MusicApp {
     }
 
     /// Every song that can be played (for the Sound Editor's list): name, place, where.
-    pub fn song_list(&self) -> Vec<(String, String, Source, u64)> {
-        let mut v: Vec<(String, String, Source, u64)> = self
+    pub fn song_list(&self) -> Vec<crate::soundedit::Pick> {
+        let mut v: Vec<crate::soundedit::Pick> = self
             .songs
             .iter()
             .filter(|s| s.problem.is_none())
-            .map(|s| {
-                let shown = if s.artist.is_empty() { s.title.clone() } else { format!("{} - {}", s.title, s.artist) };
-                (shown, s.place.clone(), s.src.clone(), s.size)
-            })
+            .map(|s| crate::soundedit::Pick { title: s.title.clone(), artist: s.artist.clone(), place: s.place.clone(), src: s.src.clone(), dur_ms: s.dur_ms })
             .collect();
-        v.sort_by(|a, b| crate::fs::natural_cmp(&a.0.to_ascii_lowercase(), &b.0.to_ascii_lowercase()));
+        v.sort_by(|a, b| crate::fs::natural_cmp(&a.title.to_ascii_lowercase(), &b.title.to_ascii_lowercase()));
         v
     }
 
@@ -596,6 +599,15 @@ impl MusicApp {
                         o.reverse()
                     }
                 });
+                // The search: every word somewhere in the title, artist or album.
+                let words: Vec<String> = self.search.text.to_lowercase().split_whitespace().map(String::from).collect();
+                if !words.is_empty() {
+                    l.retain(|&i| {
+                        let t = &s[i];
+                        let hay = format!("{} {} {} {}", t.title, t.artist, t.album, t.name).to_lowercase();
+                        words.iter().all(|w| hay.contains(w.as_str()))
+                    });
+                }
                 l
             }
             View::Album(i) => self.albums.get(i).map(|a| a.songs.clone()).unwrap_or_default(),
@@ -955,6 +967,30 @@ impl MusicApp {
         }
         out
     }
+    /// The search box: after the tabs, as wide as there's room for (up to 320).
+    fn search_box(&self, r: Rect) -> Option<Rect> {
+        let tabs = Self::tabs(r);
+        let x = tabs[2].0.x + tabs[2].0.w + 24;
+        let mut right = r.x + r.w - 16;
+        if r.w > 700 {
+            right = Self::edit_button(r).x - 16;
+        }
+        if self.cd.is_some() && r.w > 1000 {
+            right = Self::cd_button(r).x - 16;
+        }
+        let w = (right - x).min(320);
+        (w >= 160).then_some(Rect::new(x, r.y + 10, w, 36))
+    }
+
+    /// What's typed in the search box changed: the songs that match, from the top.
+    fn searched(&mut self) {
+        if !matches!(self.view, View::Songs) {
+            self.view = View::Songs;
+        }
+        self.scroll = 0;
+        self.relist();
+    }
+
     fn edit_button(r: Rect) -> Rect {
         Rect::new(r.x + r.w - 16 - 230, r.y + 10, 230, 36)
     }
@@ -1086,12 +1122,26 @@ impl MusicApp {
             c.round_rect(b.x, b.y, b.w, b.h, 8, if on { ACCENT } else { PANEL });
             c.text_centered(b.x + b.w / 2, b.y + 9, &label, Size::Small, true, if on { WHITE } else { INK });
         }
+        if let Some(sb) = self.search_box(r) {
+            // (The glow of the box with the keys goes behind it.)
+            if self.search_focus {
+                c.round_rect_alpha(sb.x - 3, sb.y - 3, sb.w + 6, sb.h + 6, 9, ACCENT, 90);
+            }
+            self.search.draw(c, sb);
+            if self.search.text.is_empty() && !self.search_focus {
+                c.text(sb.x + 12, sb.y + 8, "Search songs, artists, albums", Size::Small, false, rgb(160, 166, 176));
+            }
+        }
         let a = Self::list_area(r);
         c.set_clip(a);
         if self.songs.is_empty() {
             let msg = if self.scanned { "No music yet." } else { "Looking for music..." };
             c.text_centered(a.x + a.w / 2, a.y + a.h / 2 - 30, msg, Size::Medium, true, INK);
             c.text_centered(a.x + a.w / 2, a.y + a.h / 2 + 4, "Songs in Solon storage, on USB drives and on phones show up here.", Size::Small, false, DIM);
+        } else if matches!(self.view, View::Songs) && self.list.is_empty() && !self.search.text.trim().is_empty() {
+            c.text_centered(a.x + a.w / 2, a.y + a.h / 2 - 30, "No songs match", Size::Medium, true, INK);
+            let hint = format!("Nothing has \"{}\" in its title, artist or album. Esc clears the search.", self.search.text.trim());
+            c.text_centered(a.x + a.w / 2, a.y + a.h / 2 + 4, &hint, Size::Small, false, DIM);
         } else {
             match self.view {
                 View::Songs => self.draw_songs(c, r, a, false),
@@ -1348,6 +1398,13 @@ impl MusicApp {
     pub fn on_press(&mut self, x: i32, y: i32, r: Rect, now: u64, storage: &mut Storage, usb: &mut Usb) -> MusicAction {
         self.body = r;
         let mut io = LibIo { storage, usb };
+        // The search box takes the keys when clicked (and gives them back when you click
+        // anywhere else).
+        let was = self.search_focus;
+        self.search_focus = self.search_box(r).is_some_and(|b| b.contains(x, y));
+        if self.search_focus {
+            return MusicAction::Redraw;
+        }
         // The views.
         for (k, (t, _)) in Self::tabs(r).iter().enumerate() {
             if t.contains(x, y) {
@@ -1355,6 +1412,7 @@ impl MusicApp {
                 return MusicAction::Redraw;
             }
         }
+        let _ = was;
         if self.cd.is_some() && r.w > 1000 && Self::cd_button(r).contains(x, y) {
             if self.copy.is_some() || self.cd_copied {
                 return MusicAction::None;
@@ -1518,8 +1576,40 @@ impl MusicApp {
     }
 
     pub fn on_key(&mut self, sc: u8, storage: &mut Storage, usb: &mut Usb) -> bool {
+        // Typing a letter or number starts a search (Space still plays and pauses).
+        let starts = !self.search_focus && sc & 0x80 == 0 && matches!(sc, 0x02..=0x0B | 0x10..=0x19 | 0x1E..=0x26 | 0x2C..=0x32) && self.search_box(self.body).is_some();
+        if starts {
+            self.search_focus = true;
+        }
+        if self.search_focus {
+            match self.search.on_key(sc) {
+                crate::textfield::TextEvent::Changed => self.searched(),
+                crate::textfield::TextEvent::Cancel => {
+                    self.search = crate::textfield::TextField::any("", 60, false);
+                    self.search_focus = false;
+                    self.searched();
+                }
+                crate::textfield::TextEvent::Submit => {
+                    // Enter: play what was found, from the first.
+                    self.search_focus = false;
+                    if !self.list.is_empty() {
+                        let list = self.list.clone();
+                        let mut io = LibIo { storage, usb };
+                        self.play_queue(list, 0, &mut io);
+                    }
+                }
+                crate::textfield::TextEvent::None => {}
+            }
+            return true;
+        }
         if sc & 0x80 != 0 {
             return false;
+        }
+        // Esc with a search showing: clear it.
+        if sc == 0x01 && !self.search.text.is_empty() {
+            self.search = crate::textfield::TextField::any("", 60, false);
+            self.searched();
+            return true;
         }
         let mut io = LibIo { storage, usb };
         match sc {

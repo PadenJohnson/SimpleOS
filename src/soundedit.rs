@@ -14,6 +14,16 @@ use alloc::vec::Vec;
 use core::sync::atomic::Ordering::Relaxed;
 
 use crate::gfx::{rgb, text_width, Canvas, Rect, Size};
+
+/// A song the editor can open (from the Music app's list).
+#[derive(Clone)]
+pub struct Pick {
+    pub title: String,
+    pub artist: String,
+    pub place: String,
+    pub src: Source,
+    pub dur_ms: Option<u64>,
+}
 use crate::interrupts::{HZ, TICKS};
 use crate::library::Storage;
 use crate::media::Engine;
@@ -133,7 +143,7 @@ pub struct SoundEditor {
     /// Dragging: 1 = selecting (from this frame), 2 = the overview.
     drag: Option<(u8, usize)>,
     /// Choosing a song: (name, place, source, size), and the list's scroll.
-    choosing: Option<Vec<(String, String, Source, u64)>>,
+    choosing: Option<Vec<Pick>>,
     choose_scroll: i32,
     message: Option<(String, u64)>,
     /// Edited since the last save.
@@ -198,9 +208,19 @@ impl SoundEditor {
     }
 
     /// The songs to choose from (from the Music app).
-    pub fn choose_from(&mut self, songs: Vec<(String, String, Source, u64)>) {
+    pub fn choose_from(&mut self, songs: Vec<Pick>) {
         self.choosing = Some(songs);
         self.choose_scroll = 0;
+    }
+
+    /// Which song of the list is at (x, y).
+    fn choose_at(&self, x: i32, y: i32, r: Rect) -> Option<usize> {
+        let area_y = r.y + Self::CHOOSE_TOP;
+        if y <= area_y + 8 || x < r.x + 12 || x > r.x + r.w - 12 {
+            return None;
+        }
+        let k = ((y - area_y - 8 + self.choose_scroll) / Self::CHOOSE_ROW) as usize;
+        (k < self.choosing.as_ref()?.len()).then_some(k)
     }
 
     /// Start opening a song.
@@ -880,30 +900,56 @@ impl SoundEditor {
         c.fill_rect((b - 2).max(a), o.y, 2, o.h, ACCENT);
     }
 
+    /// The song list's top: a heading (and Cancel, when a song is already open).
+    const CHOOSE_TOP: i32 = 72;
+    const CHOOSE_ROW: i32 = 52;
+
     fn draw_choose(&self, c: &mut Canvas, r: Rect, n: usize) {
-        c.text(r.x + 20, r.y + 18, "Choose a song to open", Size::Medium, true, INK);
-        let cancel = Rect::new(r.x + r.w - 130, r.y + 12, 110, 36);
+        c.fill_rect(r.x, r.y, r.w, r.h, BG);
+        c.fill_rect(r.x, r.y, r.w, Self::CHOOSE_TOP, PANEL);
+        c.fill_rect(r.x, r.y + Self::CHOOSE_TOP - 1, r.w, 1, LINE);
+        c.text(r.x + 22, r.y + 12, "Choose a song to open", Size::Medium, true, INK);
+        c.text(r.x + 22, r.y + 42, "Then cut it, fade it in or out, make it louder, and save a copy.", Size::Small, false, DIM);
+        let cancel = Rect::new(r.x + r.w - 130, r.y + 18, 110, 36);
         if !self.pcm.is_empty() {
             c.round_rect(cancel.x, cancel.y, cancel.w, cancel.h, 8, WHITE);
-            c.text_centered(cancel.x + cancel.w / 2, cancel.y + 10, "Cancel", Size::Small, true, INK);
+            c.text_centered(cancel.x + cancel.w / 2, cancel.y + 9, "Cancel", Size::Small, true, INK);
         }
-        let area = Rect::new(r.x, r.y + Self::top_h(), r.w, r.h - Self::top_h());
+        let area = Rect::new(r.x, r.y + Self::CHOOSE_TOP, r.w, r.h - Self::CHOOSE_TOP);
         if n == 0 {
-            c.text_centered(r.x + r.w / 2, area.y + 60, "No songs found. Songs in Solon storage, on USB drives and on phones show up here.", Size::Small, false, DIM);
+            c.text_centered(r.x + r.w / 2, area.y + 60, "No songs yet", Size::Medium, true, INK);
+            c.text_centered(r.x + r.w / 2, area.y + 92, "Songs in Solon storage, on USB drives and phones, and recordings from the Voice Recorder show up here.", Size::Small, false, DIM);
             return;
         }
         c.set_clip(area);
         let list = self.choosing.as_ref().unwrap();
-        for (k, (name, place, _, _)) in list.iter().enumerate() {
-            let y = area.y + 8 + k as i32 * 40 - self.choose_scroll;
-            if y + 40 < area.y || y > area.y + area.h {
+        for (k, p) in list.iter().enumerate() {
+            let y = area.y + 8 + k as i32 * Self::CHOOSE_ROW - self.choose_scroll;
+            if y + Self::CHOOSE_ROW < area.y || y > area.y + area.h {
                 continue;
             }
+            let row = Rect::new(r.x + 12, y, r.w - 24, Self::CHOOSE_ROW - 4);
             if k % 2 == 1 {
-                c.fill_rect(r.x, y, r.w, 40, rgb(240, 241, 245));
+                c.round_rect(row.x, row.y, row.w, row.h, 10, rgb(240, 241, 246));
             }
-            c.text(r.x + 24, y + 11, &ellipsize(name, r.w - 300, Size::Small, true), Size::Small, true, INK);
-            c.text(r.x + r.w - 240, y + 11, &ellipsize(place, 220, Size::Small, false), Size::Small, false, DIM);
+            // A note in a rounded square.
+            c.round_rect(row.x + 10, row.y + 7, 34, 34, 8, ACCENT);
+            c.circle(row.x + 23, row.y + 30, 5, WHITE);
+            c.fill_rect(row.x + 26, row.y + 13, 3, 17, WHITE);
+            c.fill_rect(row.x + 26, row.y + 13, 9, 3, WHITE);
+            c.text(row.x + 58, row.y + 5, &ellipsize(&p.title, row.w - 200, Size::Small, true), Size::Small, true, INK);
+            let mut detail = String::new();
+            if !p.artist.is_empty() {
+                detail.push_str(&p.artist);
+                detail.push_str("   \u{b7}   ");
+            }
+            detail.push_str(&p.place);
+            c.text(row.x + 58, row.y + 25, &ellipsize(&detail, row.w - 200, Size::Small, false), Size::Small, false, DIM);
+            if let Some(ms) = p.dur_ms {
+                let s = ms / 1000;
+                let t = format!("{}:{:02}", s / 60, s % 60);
+                c.text(row.x + row.w - 16 - crate::gfx::text_width(&t, Size::Small, false), row.y + 15, &t, Size::Small, false, DIM);
+            }
         }
         c.reset_clip();
     }
@@ -912,8 +958,8 @@ impl SoundEditor {
 
     pub fn scroll_info(&self, r: Rect) -> Option<(Rect, i32, i32)> {
         let list = self.choosing.as_ref()?;
-        let area = Rect::new(r.x, r.y + Self::top_h(), r.w, r.h - Self::top_h());
-        let max = (list.len() as i32 * 40 + 16 - area.h).max(0);
+        let area = Rect::new(r.x, r.y + Self::CHOOSE_TOP, r.w, r.h - Self::CHOOSE_TOP);
+        let max = (list.len() as i32 * Self::CHOOSE_ROW + 16 - area.h).max(0);
         (max > 0).then_some((area, max, self.choose_scroll))
     }
     pub fn set_scroll(&mut self, v: i32) {
@@ -923,8 +969,8 @@ impl SoundEditor {
     pub fn on_wheel(&mut self, wheel: i8, x: i32, r: Rect) -> bool {
         self.body = r;
         if let Some(list) = &self.choosing {
-            let area_h = r.h - Self::top_h();
-            let max = (list.len() as i32 * 40 + 16 - area_h).max(0);
+            let area_h = r.h - Self::CHOOSE_TOP;
+            let max = (list.len() as i32 * Self::CHOOSE_ROW + 16 - area_h).max(0);
             self.choose_scroll = (self.choose_scroll - wheel as i32 * 80).clamp(0, max);
             return true;
         }
@@ -939,17 +985,16 @@ impl SoundEditor {
         self.body = r;
         let mut io = LibIo { storage, usb };
         if self.choosing.is_some() {
-            let cancel = Rect::new(r.x + r.w - 130, r.y + 12, 110, 36);
+            let cancel = Rect::new(r.x + r.w - 130, r.y + 18, 110, 36);
             if cancel.contains(x, y) && !self.pcm.is_empty() {
                 self.choosing = None;
                 return EditAction::Redraw;
             }
-            let area_y = r.y + Self::top_h();
-            if y > area_y {
-                let k = (y - area_y - 8 + self.choose_scroll) / 40;
-                let pick = self.choosing.as_ref().and_then(|l| l.get(k.max(0) as usize).cloned());
-                if let Some((name, _, src, _)) = pick.filter(|_| k >= 0) {
-                    self.open(src, name, &mut io);
+            if let Some(k) = self.choose_at(x, y, r) {
+                let pick = self.choosing.as_ref().and_then(|l| l.get(k).cloned());
+                if let Some(p) = pick {
+                    let name = if p.artist.is_empty() { p.title } else { format!("{} - {}", p.title, p.artist) };
+                    self.open(p.src, name, &mut io);
                     return EditAction::Redraw;
                 }
             }

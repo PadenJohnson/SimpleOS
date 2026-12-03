@@ -848,12 +848,12 @@ impl Photos {
             }
         }
         let sb = Self::search_box(r);
+        if self.search_focus {
+            c.round_rect_alpha(sb.x - 3, sb.y - 3, sb.w + 6, sb.h + 6, 9, ACCENT, 90);
+        }
         self.search.draw(c, sb);
         if self.search.text.is_empty() && !self.search_focus {
             c.text(sb.x + 12, sb.y + 8, "Search photos", Size::Small, false, rgb(160, 166, 176));
-        }
-        if self.search_focus {
-            c.round_rect_alpha(sb.x - 2, sb.y - 2, sb.w + 4, sb.h + 4, 9, ACCENT, 60);
         }
     }
 

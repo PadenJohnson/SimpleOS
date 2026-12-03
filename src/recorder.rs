@@ -93,9 +93,9 @@ impl Recorder {
 
     fn input_name(&self) -> String {
         if self.choice == crate::hda::AUTO {
-            return String::from("Chosen by itself");
+            return String::from("Automatic");
         }
-        self.inputs.iter().find(|i| i.key == self.choice).map(|i| i.name.clone()).unwrap_or_else(|| String::from("Chosen by itself"))
+        self.inputs.iter().find(|i| i.key == self.choice).map(|i| i.name.clone()).unwrap_or_else(|| String::from("Automatic"))
     }
 
     fn seconds(&self) -> usize {

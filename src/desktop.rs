@@ -1036,6 +1036,7 @@ impl Desktop {
         crate::clicks::set(settings::DOUBLE_CLICK[n.dbl_speed].1, n.one_click, n.steady);
         crate::speak::set_voice(n.speech_voice());
         crate::gfx::set_bold_all(n.bold_text);
+        settings::set_clock24(n.clock24);
         crate::library::set_kids_lock(n.kids);
         if n.kids && !old.kids {
             // Kids mode: the grown-ups' apps and menus close.
@@ -1716,6 +1717,14 @@ impl Desktop {
     pub fn tick_videos(&mut self, now: u64) -> bool {
         let Some(win) = self.windows.iter().find(|w| w.app == App::Videos) else { return false };
         let visible = !win.minimized || self.videos.fullscreen();
+        // Where a video was stopped: saved for next time.
+        if let Some(t) = self.videos.take_resume() {
+            if self.storage.library.is_some() {
+                if let Err(e) = self.storage.write_root_file(&mut self.usb, "Videos.txt", t.as_bytes()) {
+                    kprintln!("videos: couldn't save Videos.txt: {:?}", e);
+                }
+            }
+        }
         matches!(self.videos.tick(now, &mut self.storage, &mut self.usb, visible), VideosAction::Redraw)
     }
 
@@ -3847,8 +3856,10 @@ impl Desktop {
         } else {
             ((work.w * 82 / 100).clamp(560.min(work.w), work.w), (work.h * 86 / 100).clamp(360.min(work.h), work.h))
         };
-        let x = work.x + ((work.w - w) / 2 + (n % 6) * 28 - 70).clamp(0, (work.w - w).max(0));
-        let y = work.y + ((work.h - h) / 2 + (n % 6) * 28 - 50).clamp(0, (work.h - h).max(0));
+        // Centred; each further window a step down and to the right, so none hides another.
+        let step = (n % 6) * 28;
+        let x = work.x + ((work.w - w) / 2 + step).clamp(0, (work.w - w).max(0));
+        let y = work.y + ((work.h - h) / 2 + step).clamp(0, (work.h - h).max(0));
         self.windows.push(Window { app, x, y, w, h, minimized: false, restore: None });
         self.order.push(app);
         if app == App::Recorder {
@@ -3912,6 +3923,10 @@ impl Desktop {
             self.movie.opened(&mut self.storage, &mut self.usb);
         }
         if app == App::Videos {
+            if !self.videos.resume_loaded() {
+                let t = self.storage.read_root_file(&mut self.usb, "Videos.txt");
+                self.videos.load_resume(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
+            }
             self.videos.opened(&mut self.storage, &mut self.usb);
         }
         if app == App::Music {
@@ -3956,6 +3971,11 @@ impl Desktop {
         }
         if app == App::Videos {
             self.videos.closed();
+            if let Some(t) = self.videos.take_resume() {
+                if self.storage.library.is_some() {
+                    let _ = self.storage.write_root_file(&mut self.usb, "Videos.txt", t.as_bytes());
+                }
+            }
         }
         if app == App::Music {
             self.music.closed();
@@ -4195,6 +4215,24 @@ impl Desktop {
                 found.into_iter().map(|(_, _, a)| MenuEntry::App(a)).collect()
             }
             None => self.top_entries(),
+        }
+    }
+
+    /// Boot option "open=<app>" (for tests and screenshots): open an app by its name, spaces
+    /// as underscores, e.g. "open=Sound_Editor".
+    pub fn open_named(&mut self, name: &str) {
+        let want = name.replace('_', " ");
+        let mut all = Vec::new();
+        for e in APPS {
+            match e {
+                MenuEntry::App(a) => all.push(a),
+                MenuEntry::Folder(f) => all.extend_from_slice(f.apps()),
+                MenuEntry::Back => {}
+            }
+        }
+        match all.into_iter().find(|a| a.name().eq_ignore_ascii_case(&want)) {
+            Some(a) => self.open(a),
+            None => kprintln!("solon: no app called {:?}", want),
         }
     }
 
