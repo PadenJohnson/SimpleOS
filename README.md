@@ -78,7 +78,7 @@ below are measured, not estimated.
 |---|---|
 | **One program, 21 MB** | The kernel, every driver, the desktop, 33 apps, every photo, video and sound decoder, the fonts and the spelling dictionary. |
 | **A 42 MB download** | The whole system as a USB image, with seven songs and ten books already on it. |
-| **Half a second to the desktop** | From Solon's first instruction to a working desktop: 0.55 s on a Raspberry Pi 4's processor (in a virtual machine using the processor's own virtualization). A real PC adds the time its USB devices take to answer, 1.7 s on a 2012 laptop. Every start logs its own time. |
+| **At the desktop in 2.6 seconds** | From Solon's first instruction to a working desktop on a 2012 laptop (Dell Latitude E6530), 1.7 s of it waiting for USB devices to answer. With no real devices to wait for, a Raspberry Pi 4's processor does it in 0.55 s (in a virtual machine). Every start logs its own time. |
 | **Every core** | Work that can be shared is: a job in 16 parts took 80 ms on one core and 10 ms on the eight threads of a 2012 Core i7 laptop. A playing video decodes on a core of its own, so the pointer and the sound never wait for it. |
 | **All of the memory, none wasted** | The whole of the computer's memory is one pool (13 GB of the 16 on that laptop), with small blocks handed out in a few instructions. |
 | **Quiet when idle** | With nothing to do, the cores sleep in the processor's low-power states between interrupts. |
