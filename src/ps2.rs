@@ -100,6 +100,7 @@ pub fn pop() -> Option<Event> {
                 }
             }
             Event::Touch { n, pts, ms } => {
+                crate::touch::set_seen();
                 let p = [touch_place(pts[0]), touch_place(pts[1])];
                 let acts = TOUCH.lock().feed(n as usize, p, ms, &crate::touch::kind_at);
                 touch_do(acts);
@@ -138,6 +139,13 @@ fn touch_do(acts: Vec<crate::touch::Act>) {
             Act::Key(sc) => without_interrupts(|| {
                 push(Event::Key(sc));
                 push(Event::Key(sc | 0x80));
+            }),
+            // Ctrl and = (zoom in) or - (out).
+            Act::Zoom(inward) => without_interrupts(|| {
+                let k = if inward { 0x0D } else { 0x0C };
+                for sc in [0x1D, k, k | 0x80, 0x9D] {
+                    push(Event::Key(sc));
+                }
             }),
         }
     }

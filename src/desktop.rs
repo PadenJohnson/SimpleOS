@@ -373,6 +373,8 @@ enum DockItem {
     Gather,
     /// Kids mode: the padlock a grown-up clicks (with the PIN) to turn it off.
     Lock,
+    /// The on-screen keyboard (shown once a touch screen has been used).
+    Keyboard,
     /// A laptop's battery: its charge, beside the clock.
     Battery,
     Power,
@@ -664,6 +666,7 @@ pub struct Desktop {
     clock_app: crate::clock::ClockApp,
     recorder: crate::recorder::Recorder,
     camera: crate::camera::Camera,
+    osk: crate::osk::Osk,
     notes: crate::notes::NotesApp,
     contacts: crate::contacts::ContactsApp,
     /// An alarm or a timer is ringing: chime again every few seconds until this tick (or until
@@ -874,6 +877,7 @@ impl Desktop {
             clock_app: crate::clock::ClockApp::new(),
             recorder: crate::recorder::Recorder::new(),
             camera: crate::camera::Camera::new(),
+            osk: crate::osk::Osk::new(),
             notes: crate::notes::NotesApp::new(),
             contacts: crate::contacts::ContactsApp::new(),
             ring_until: 0,
@@ -4018,7 +4022,15 @@ impl Desktop {
         if self.settings.kids {
             v.push(DockItem::Lock);
         }
+        if crate::touch::seen() || self.osk.open {
+            v.push(DockItem::Keyboard);
+        }
         v
+    }
+
+    /// Where the on-screen keyboard is (at the bottom of the screen with the taskbar).
+    fn osk_rect(&self) -> Rect {
+        crate::osk::Osk::rect(self.dock_screen(), BAR_H)
     }
 
     /// The gap (with a divider in it) between the Applications button and open apps.
@@ -4038,6 +4050,7 @@ impl Desktop {
             DockItem::Entry(e) => Some(String::from(e.name())),
             DockItem::Battery => self.power.as_ref().map(crate::battery::status_text),
             DockItem::Gather => Some(String::from("Bring all windows back")),
+            DockItem::Keyboard => Some(String::from(if self.osk.open { "Hide the on-screen keyboard" } else { "On-screen keyboard" })),
             DockItem::Lock => Some(String::from("Kids mode (grown-ups: click to turn it off)")),
             DockItem::Power => Some(String::from("Turn off or restart")),
         }
@@ -4307,6 +4320,18 @@ impl Desktop {
                     if let Some(p) = &self.power {
                         draw_battery(c, r, p);
                     }
+                }
+                DockItem::Keyboard => {
+                    // A keyboard: its outline and three rows of keys.
+                    let bg = if self.osk.open { rgb(214, 226, 248) } else { rgb(234, 237, 242) };
+                    c.round_rect(r.x + 2, r.y + 8, r.w - 4, r.h - 16, 10, bg);
+                    c.round_rect(r.x + 7, r.y + 12, r.w - 14, r.h - 24, 4, INK_DIM);
+                    for row in 0..2 {
+                        for k in 0..5 {
+                            c.fill_rect(r.x + 10 + k * 5, r.y + 15 + row * 5, 3, 3, rgb(255, 255, 255));
+                        }
+                    }
+                    c.fill_rect(r.x + 14, r.y + 25, 14, 3, rgb(255, 255, 255));
                 }
                 DockItem::Gather => {
                     // Two windows, one in front of the other.
@@ -4597,6 +4622,10 @@ impl Desktop {
         }
         self.draw_handoff(c);
         self.draw_reminder(c);
+        if self.osk.open {
+            let r = self.osk_rect();
+            self.osk.draw(c, r);
+        }
         self.draw_apps_menu(c);
         self.draw_hint(c);
         self.draw_desk_menu(c);
@@ -5432,6 +5461,19 @@ impl Desktop {
             self.pin_click(x, y);
             return true;
         }
+        // The on-screen keyboard: its keys go to the window in front, as typed ones do.
+        if self.osk.open && self.apps_menu.is_none() && self.osk_rect().contains(x, y) {
+            let r = self.osk_rect();
+            match self.osk.press(x, y, r) {
+                crate::osk::OskAction::Keys(keys) => {
+                    for sc in keys {
+                        crate::ps2::inject(crate::ps2::Event::Key(sc));
+                    }
+                }
+                crate::osk::OskAction::None | crate::osk::OskAction::Redraw | crate::osk::OskAction::Hide => {}
+            }
+            return true;
+        }
         if let Some(r) = self.handoff_click(x, y, now) {
             return r;
         }
@@ -5482,6 +5524,7 @@ impl Desktop {
                 }
                 Some(DockItem::Battery) => self.open_settings(Page::ThisPc, false),
                 Some(DockItem::Gather) => self.gather(),
+                Some(DockItem::Keyboard) => self.osk.open = !self.osk.open,
                 Some(DockItem::Lock) => self.pin_pad = Some(PinPad::new(PinFor::Unlock)),
                 None => {
                     // The clock and date open the Calendar.

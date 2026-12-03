@@ -23,6 +23,9 @@ pub enum Act {
     Point { x: i32, y: i32, buttons: u8 },
     Wheel { x: i32, y: i32, notches: i8 },
     Key(u8),
+    /// A pinch: zoom in (fingers apart) or out (Ctrl and + or -, which Photos, PDF and Paint
+    /// zoom with).
+    Zoom(bool),
 }
 
 /// How a place on the desktop takes a finger moving.
@@ -39,6 +42,17 @@ pub enum Kind {
 /// The places that aren't plain drags, top window first: (x, y, w, h, kind); the first that
 /// holds a point decides (a window over a list covers it: add it as Drag).
 static AREAS: Mutex<Vec<(i32, i32, i32, i32, Kind)>> = Mutex::new(Vec::new());
+
+/// A touch screen has been used since start (the taskbar then offers the on-screen keyboard).
+static SEEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn seen() -> bool {
+    SEEN.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_seen() {
+    SEEN.store(true, core::sync::atomic::Ordering::Relaxed);
+}
 
 pub fn set_areas(a: Vec<(i32, i32, i32, i32, Kind)>) {
     *AREAS.lock() = a;
@@ -78,7 +92,20 @@ pub struct Touch {
     kind: Kind,
     /// Scrolling left over below a notch.
     rest: i32,
+    /// Two fingers: their distance at the last zoom step, and whether they're pinching (Some
+    /// true) or scrolling (Some false), once that's clear.
+    dist: i32,
+    pinch: Option<bool>,
 }
+
+/// How far apart two fingers are (pixels, roughly: the larger difference plus half the other).
+fn apart(a: (i32, i32), b: (i32, i32)) -> i32 {
+    let (dx, dy) = ((a.0 - b.0).abs(), (a.1 - b.1).abs());
+    dx.max(dy) + dx.min(dy) / 2
+}
+
+/// A zoom step: this much closer or further apart.
+const PINCH_STEP: i32 = 40;
 
 impl Default for Touch {
     fn default() -> Self {
@@ -87,7 +114,7 @@ impl Default for Touch {
 }
 
 impl Touch {
-    pub const INIT: Touch = Touch { mode: Mode::Idle, start: (0, 0), start_ms: 0, last: (0, 0), kind: Kind::Drag, rest: 0 };
+    pub const INIT: Touch = Touch { mode: Mode::Idle, start: (0, 0), start_ms: 0, last: (0, 0), kind: Kind::Drag, rest: 0, dist: 0, pinch: None };
 
     pub fn new() -> Touch {
         Self::INIT
@@ -181,21 +208,50 @@ impl Touch {
                     self.mode = Mode::Two(false);
                     self.last = centre;
                     self.rest = 0;
+                    self.dist = apart(pts[0], pts[1]);
+                    self.pinch = None;
                 }
                 Mode::Drag => {
                     // A second finger during a drag: the drag ends there.
                     out.push(Act::Point { x: self.last.0, y: self.last.1, buttons: 0 });
                     self.mode = Mode::Two(true);
                     self.last = centre;
+                    self.dist = apart(pts[0], pts[1]);
+                    self.pinch = Some(false);
                 }
                 Mode::Two(moved) => {
                     let (dx, dy) = (centre.0 - self.last.0, centre.1 - self.last.1);
-                    if moved || dx.abs() > SLOP || dy.abs() > SLOP {
-                        if !moved {
-                            self.mode = Mode::Two(true);
+                    let dd = apart(pts[0], pts[1]) - self.dist;
+                    if self.pinch.is_none() {
+                        if dd.abs() > SLOP * 2 {
+                            self.pinch = Some(true);
+                        } else if dx.abs() > SLOP || dy.abs() > SLOP {
+                            self.pinch = Some(false);
                         }
-                        self.scroll(dy, centre, &mut out);
-                        self.last = centre;
+                    }
+                    match self.pinch {
+                        Some(true) => {
+                            self.mode = Mode::Two(true);
+                            let mut dd = dd;
+                            while dd >= PINCH_STEP {
+                                out.push(Act::Zoom(true));
+                                self.dist += PINCH_STEP;
+                                dd -= PINCH_STEP;
+                            }
+                            while dd <= -PINCH_STEP {
+                                out.push(Act::Zoom(false));
+                                self.dist -= PINCH_STEP;
+                                dd += PINCH_STEP;
+                            }
+                        }
+                        Some(false) => {
+                            if !moved {
+                                self.mode = Mode::Two(true);
+                            }
+                            self.scroll(dy, centre, &mut out);
+                            self.last = centre;
+                        }
+                        None => {}
                     }
                 }
                 Mode::Held => {}

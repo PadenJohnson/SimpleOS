@@ -137,6 +137,8 @@ impl Photos {
         match self.mode {
             _ if self.editor.is_some() => crate::touch::Kind::Drag,
             Mode::Grid => crate::touch::Kind::Scroll,
+            // Zoomed in, a finger moves the photo around.
+            Mode::View(_) if self.zoom > 100 => crate::touch::Kind::Drag,
             Mode::View(_) => crate::touch::Kind::Pages,
         }
     }
@@ -151,6 +153,11 @@ pub struct Photos {
     visible: (usize, usize),
     /// The viewed photo scaled to the current view area: (index, w, h, image).
     view_cache: Option<(usize, i32, i32, Image)>,
+    /// The viewer's zoom (100: the whole photo fits; up to 800), the point of the photo at the
+    /// middle of the view (its own pixels), and where a drag to move it started.
+    zoom: u32,
+    centre: (i32, i32),
+    pan_from: Option<(i32, i32, (i32, i32))>,
     last_click: Option<(usize, u64)>,
     /// Where these photos came from, e.g. "VACATION / DCIM".
     origin: String,
@@ -228,6 +235,9 @@ impl Photos {
             scroll: 0,
             visible: (0, 0),
             view_cache: None,
+            zoom: 100,
+            centre: (0, 0),
+            pan_from: None,
             last_click: None,
             origin: String::new(),
             max_w,
@@ -395,13 +405,59 @@ impl Photos {
         }
     }
 
-    /// Mouse moved with the left button held (editor sliders and crop box).
+    /// Mouse moved with the left button held (editor sliders and crop box; a zoomed photo
+    /// moved around).
     pub fn on_drag(&mut self, x: i32, y: i32, r: Rect) -> bool {
+        if self.editor.is_none() {
+            if let (Some((x0, y0, c0)), Mode::View(i)) = (self.pan_from, self.mode) {
+                let Some((w, _)) = self.image_size(i) else { return false };
+                let zw = self.zoomed_width(i, r).max(1);
+                self.centre = (c0.0 - (x - x0) * w / zw, c0.1 - (y - y0) * w / zw);
+                self.clamp_centre(i);
+                return true;
+            }
+        }
         self.editor.as_mut().map(|e| e.on_drag(x, y, r)).unwrap_or(false)
     }
 
     pub fn on_release(&mut self) -> bool {
+        self.pan_from = None;
         self.editor.as_mut().map(|e| e.on_release()).unwrap_or(false)
+    }
+
+    /// The viewed photo's loaded size.
+    fn image_size(&self, i: usize) -> Option<(i32, i32)> {
+        match &self.photos.get(i)?.state {
+            State::Ready { image: Some(img), .. } => Some((img.w as i32, img.h as i32)),
+            _ => None,
+        }
+    }
+
+    /// How wide the photo is on screen at this zoom.
+    fn zoomed_width(&self, i: usize, r: Rect) -> i32 {
+        let Some((w, h)) = self.image_size(i) else { return 1 };
+        let ia = Self::image_area(r);
+        let fit = (ia.w as i64 * 1000 / w.max(1) as i64).min(ia.h as i64 * 1000 / h.max(1) as i64);
+        (w as i64 * fit / 1000 * self.zoom as i64 / 100) as i32
+    }
+
+    fn clamp_centre(&mut self, i: usize) {
+        if let Some((w, h)) = self.image_size(i) {
+            self.centre = (self.centre.0.clamp(0, w), self.centre.1.clamp(0, h));
+        }
+    }
+
+    /// Zoom in (true) or out, keeping the middle where it is; out to 100 fits it again.
+    fn zoom_by(&mut self, inward: bool) -> bool {
+        let Mode::View(i) = self.mode else { return false };
+        let Some((w, h)) = self.image_size(i) else { return false };
+        if self.zoom == 100 {
+            self.centre = (w / 2, h / 2);
+        }
+        let z = if inward { (self.zoom * 5 / 4).min(800) } else { (self.zoom * 4 / 5).max(100) };
+        let changed = z != self.zoom;
+        self.zoom = if z < 110 { 100 } else { z };
+        changed
     }
 
     fn editor_action(&mut self, a: EditorAction) -> bool {
@@ -974,7 +1030,32 @@ impl Photos {
                     let scaled = img.shrink_to_fit(ia.w.max(1) as usize, ia.h.max(1) as usize);
                     self.view_cache = Some((i, ia.w, ia.h, scaled));
                 }
-                if let Some((_, _, _, s)) = &self.view_cache {
+                if self.zoom > 100 {
+                    // Zoomed: the part of the photo around `centre`, enlarged (each screen
+                    // pixel from the nearest photo pixel), clipped to the view.
+                    let (w, h) = (img.w as i32, img.h as i32);
+                    let fit = (ia.w as i64 * 1000 / w.max(1) as i64).min(ia.h as i64 * 1000 / h.max(1) as i64);
+                    let scale = fit * self.zoom as i64 / 100; // screen pixels per photo pixel, x1000
+                    let (cx, cy) = (ia.x + ia.w / 2, ia.y + ia.h / 2);
+                    let (cw, chh) = (c.w as i32, c.px.len() as i32 / (c.w as i32).max(1));
+                    for sy in ia.y.max(0)..(ia.y + ia.h).min(chh) {
+                        let py = self.centre.1 as i64 + (sy - cy) as i64 * 1000 / scale.max(1);
+                        if py < 0 || py >= h as i64 {
+                            continue;
+                        }
+                        let row = &img.px[py as usize * img.w..][..img.w];
+                        let line = sy as usize * c.w;
+                        for sx in ia.x.max(0)..(ia.x + ia.w).min(cw) {
+                            let px = self.centre.0 as i64 + (sx - cx) as i64 * 1000 / scale.max(1);
+                            if px >= 0 && px < w as i64 {
+                                c.px[line + sx as usize] = row[px as usize] & 0xFF_FFFF;
+                            }
+                        }
+                    }
+                    let label = format!("{}%", self.zoom);
+                    c.round_rect(ia.x + ia.w - 80, ia.y + 8, 70, 30, 10, rgb(30, 32, 40));
+                    c.text_centered(ia.x + ia.w - 45, ia.y + 13, &label, Size::Small, true, VIEW_TEXT);
+                } else if let Some((_, _, _, s)) = &self.view_cache {
                     let (x, y) = (ia.x + (ia.w - s.w as i32) / 2, ia.y + (ia.h - s.h as i32) / 2);
                     if !s.opaque {
                         // Light checkerboard behind transparent images
@@ -1079,6 +1160,8 @@ impl Photos {
 
     fn open_view(&mut self, i: usize) {
         self.mode = Mode::View(i);
+        self.zoom = 100;
+        self.pan_from = None;
         self.selected = Some(i);
         kprintln!("solon: view photo {}", self.photos[i].name);
     }
@@ -1206,6 +1289,11 @@ impl Photos {
                 if Self::arrow(r, false).contains(x, y) {
                     return self.step(-1);
                 }
+                // Zoomed: pressing the photo starts moving it around.
+                if self.zoom > 100 && Self::image_area(r).contains(x, y) {
+                    self.pan_from = Some((x, y, self.centre));
+                    return false;
+                }
                 if Self::arrow(r, true).contains(x, y) {
                     return self.step(1);
                 }
@@ -1294,6 +1382,15 @@ impl Photos {
         }
         match self.mode {
             Mode::View(i) => Some(match sc {
+                // + (or =) and -: zoom (a pinch on a touch screen sends these, with Ctrl);
+                // 0: fit again.
+                0x0D | 0x4E => self.zoom_by(true),
+                0x0C | 0x4A => self.zoom_by(false),
+                0x0B => {
+                    self.zoom = 100;
+                    true
+                }
+                0x1D => false,
                 0x19 => {
                     // P: print
                     self.pending = Some(PhotoAction::Print(i));

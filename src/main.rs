@@ -115,6 +115,7 @@ mod printers;
 mod printlang;
 mod printui;
 mod ps2;
+mod osk;
 mod touch;
 mod sdhci;
 mod pstouch;
