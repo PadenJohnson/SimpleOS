@@ -47,6 +47,9 @@
 #   --resolution WxH    screen mode (development boot only), e.g. "1920x1080"
 #   --memory SIZE       the PC's memory, e.g. "6G" (default 1G; above 4G the heap lies past
 #                       4 GiB, where 32-bit USB controllers need buffers below)
+#   --out DIR           where the log, screenshots and QEMU's files go (default test-out), so
+#                       several tests can run at once (the pre-push hook's boot tests do)
+#   --no-build          don't build the kernel first (with --boot-stick, which brings its own)
 #   --rtc WHEN          start the PC's clock at this local time, e.g. "2026-03-08T01:57:00"
 #                       (daylight saving time changes; the default is the time now)
 #   --smp N             N processor cores (threads) instead of one
@@ -76,7 +79,7 @@ set -uo pipefail
 cd "$(dirname "$0")"
 root=$(pwd)
 
-seconds=8 wait_for="" qemu=qemu-system-x86_64 boot_stick="" cmdline="" resolution="" smp="" cpu="" music="" acpi_table="" usb_bus=xhci memory=1G rtc=""
+tout=test-out no_build=0 seconds=8 wait_for="" qemu=qemu-system-x86_64 boot_stick="" cmdline="" resolution="" smp="" cpu="" music="" acpi_table="" usb_bus=xhci memory=1G rtc=""
 arm=0 tcg=0 mic=0 qemu_set=0 no_boot_photos=0 legacy_bios=0 stick_on_usb2=0 no_esp=0 sound=0 expect_exit=0 secure_boot=0 reset_sb=0
 expect=() events=() photos=() usb=() internal=() expect_set=0
 
@@ -102,6 +105,8 @@ while [ $# -gt 0 ]; do
     usbbus) usb_bus=${1:?}; shift ;;
     memory) memory=${1:?}; shift ;;
     rtc) rtc=${1:?}; shift ;;
+    out) tout=${1:?}; shift ;;
+    nobuild) no_build=1 ;;
     expect|events|event|photos|usb|internal)
       take "$@"; shift ${#list[@]}
       [ ${#list[@]} -gt 0 ] || die "--$opt needs a value"
@@ -140,9 +145,11 @@ q() { printf '%s' "${1//,/,,}"; }
 
 # 1. Build
 target_args=(); [ $arm = 1 ] && target_args=(--target aarch64-unknown-none)
-out=$(cargo build "${target_args[@]}" 2>&1); code=$?
-if [ $code -ne 0 ]; then printf '%s\n' "$out"; echo "cargo build failed" >&2; exit 1; fi
-printf '%s\n' "$out" | grep -E '^(warning|error)' || true
+if [ $no_build = 0 ]; then
+  out=$(cargo build "${target_args[@]}" 2>&1); code=$?
+  if [ $code -ne 0 ]; then printf '%s\n' "$out"; echo "cargo build failed" >&2; exit 1; fi
+  printf '%s\n' "$out" | grep -E '^(warning|error)' || true
+fi
 
 # 2. Boot folder
 if [ -z "$boot_stick" ]; then
@@ -154,11 +161,11 @@ if [ -z "$boot_stick" ]; then
   tools/make-esp.sh "${esp_args[@]}" || exit 1
 fi
 
-mkdir -p test-out
-out_dir=$root/test-out
-log=test-out/serial.log
+mkdir -p "$tout"
+out_dir=$root/$tout
+log=$tout/serial.log
 # COM2 output (the hidden test printer's print jobs) lands in test-out/printjob.bin.
-rm -f "$log" test-out/*.png test-out/*.ppm test-out/printjob.bin test-out/qmp.sock
+rm -f "$log" $tout/*.png $tout/*.ppm $tout/printjob.bin $tout/qmp.sock
 
 # 3. Firmware
 find_fw() { for c in "$@"; do [ -f "$c" ] && { echo "$c"; return; }; done; }
@@ -177,26 +184,26 @@ if [ $arm = 1 ]; then
     args+=(-accel tcg,thread=multi); [ -n "$cpu" ] || cpu=cortex-a72
   fi
 else
-  args+=(-serial file:test-out/printjob.bin)
+  args+=(-serial file:$tout/printjob.bin)
 fi
 [ -n "$smp" ] && args+=(-smp "$smp")
 [ -n "$cpu" ] && args+=(-cpu "$cpu")
 # Environment: QEMU_EXTRA adds QEMU options (e.g. "-accel tcg,thread=multi").
 [ -n "${QEMU_EXTRA:-}" ] && read -r -a extra <<< "$QEMU_EXTRA" && args+=("${extra[@]}")
 if [ $secure_boot = 1 ]; then
-  mkdir -p test-out/sb
-  if [ -f test-out/sb/OVMF_CODE.secboot.fd ]; then
-    sb_code=test-out/sb/OVMF_CODE.secboot.fd sb_vars=test-out/sb/OVMF_VARS.secboot.fd
+  mkdir -p $tout/sb
+  if [ -f $tout/sb/OVMF_CODE.secboot.fd ]; then
+    sb_code=$tout/sb/OVMF_CODE.secboot.fd sb_vars=$tout/sb/OVMF_VARS.secboot.fd
   else
     sb_code=$(find_fw /usr/share/OVMF/OVMF_CODE_4M.secboot.fd /usr/share/edk2/ovmf/OVMF_CODE.secboot.fd)
     sb_vars=$(find_fw /usr/share/OVMF/OVMF_VARS_4M.ms.fd /usr/share/edk2/ovmf/OVMF_VARS.secboot.fd)
   fi
-  [ -n "$sb_code" ] && [ -f "$sb_vars" ] || die "Secure Boot firmware not found: put Fedora's OVMF_CODE.secboot.fd and OVMF_VARS.secboot.fd in test-out/sb/ (or Debian: sudo apt install ovmf)"
-  if [ $reset_sb = 1 ] || [ ! -f test-out/sb/vars.fd ]; then cp "$sb_vars" test-out/sb/vars.fd; fi
+  [ -n "$sb_code" ] && [ -f "$sb_vars" ] || die "Secure Boot firmware not found: put Fedora's OVMF_CODE.secboot.fd and OVMF_VARS.secboot.fd in $tout/sb/ (or Debian: sudo apt install ovmf)"
+  if [ $reset_sb = 1 ] || [ ! -f $tout/sb/vars.fd ]; then cp "$sb_vars" $tout/sb/vars.fd; fi
   args[1]=q35,smm=on
   args+=(-global driver=cfi.pflash01,property=secure,value=on
          -drive "if=pflash,format=raw,unit=0,readonly=on,file=$(q "$sb_code")"
-         -drive if=pflash,format=raw,unit=1,file=test-out/sb/vars.fd)
+         -drive if=pflash,format=raw,unit=1,file=$tout/sb/vars.fd)
 elif [ $arm = 1 ]; then
   code_fd=${AAVMF_CODE:-$(find_fw "$(dirname "$(command -v "$qemu")")/../share/AAVMF/AAVMF_CODE.fd" /usr/share/AAVMF/AAVMF_CODE.fd \
                            "$qemu_share/edk2-aarch64-code.fd" /usr/share/edk2/aarch64/QEMU_EFI-pflash.raw)}
@@ -207,9 +214,9 @@ elif [ $arm = 1 ]; then
   vars_fd=${AAVMF_VARS:-$vars_def}
   [ -n "$code_fd" ] && [ -f "$code_fd" ] && [ -f "$vars_fd" ] ||
     die "ARM UEFI firmware not found (Debian: sudo apt install qemu-efi-aarch64), or set AAVMF_CODE and AAVMF_VARS"
-  cp "$vars_fd" test-out/vars.fd
+  cp "$vars_fd" $tout/vars.fd
   args+=(-drive "if=pflash,format=raw,unit=0,readonly=on,file=$(q "$code_fd")"
-         -drive if=pflash,format=raw,unit=1,file=test-out/vars.fd)
+         -drive if=pflash,format=raw,unit=1,file=$tout/vars.fd)
 elif [ $legacy_bios = 0 ]; then
   code_fd=${OVMF_CODE:-$(find_fw "$qemu_share/edk2-x86_64-code.fd" /usr/share/OVMF/OVMF_CODE_4M.fd \
                           /usr/share/edk2/ovmf/OVMF_CODE.fd /usr/share/edk2-ovmf/x64/OVMF_CODE.fd \
@@ -221,9 +228,9 @@ elif [ $legacy_bios = 0 ]; then
   vars_fd=${OVMF_VARS:-$vars_def}
   [ -n "$code_fd" ] && [ -f "$code_fd" ] && [ -f "$vars_fd" ] ||
     die "UEFI firmware not found (Debian: sudo apt install ovmf), or set OVMF_CODE and OVMF_VARS"
-  cp "$vars_fd" test-out/vars.fd
+  cp "$vars_fd" $tout/vars.fd
   args+=(-drive "if=pflash,format=raw,unit=0,readonly=on,file=$(q "$code_fd")"
-         -drive if=pflash,format=raw,unit=1,file=test-out/vars.fd)
+         -drive if=pflash,format=raw,unit=1,file=$tout/vars.fd)
 fi
 
 # 4. Disks and devices
@@ -240,12 +247,12 @@ if [ -n "$acpi_table" ]; then
   args+=(-acpitable "file=$(q "$acpi_table")")
 fi
 if [ $sound = 1 ]; then
-  rm -f test-out/sound.wav
+  rm -f $tout/sound.wav
   if [ $mic = 1 ]; then
     # (QEMU's wav backend can't record: "none" records silence, and plays to nowhere.)
     args+=(-audiodev none,id=snd0 -device intel-hda -device hda-micro,audiodev=snd0)
   else
-    args+=(-audiodev wav,id=snd0,path=test-out/sound.wav -device intel-hda -device hda-output,audiodev=snd0)
+    args+=(-audiodev wav,id=snd0,path=$tout/sound.wav -device intel-hda -device hda-output,audiodev=snd0)
   fi
 fi
 if [ -n "$boot_stick" ] && [ $stick_on_usb2 = 1 ]; then
@@ -303,12 +310,12 @@ if [ ${#usb[@]} -gt 0 ]; then
       tablet) args+=(-device "usb-tablet,bus=$bus$ver") ;;
       audio)
         # A USB sound device (Audio Class 1); what it plays lands in test-out/usb-sound.wav.
-        rm -f test-out/usb-sound.wav
-        args+=(-audiodev wav,id=usbsnd,path=test-out/usb-sound.wav -device "usb-audio,bus=$bus,audiodev=usbsnd") ;;
+        rm -f $tout/usb-sound.wav
+        args+=(-audiodev wav,id=usbsnd,path=$tout/usb-sound.wav -device "usb-audio,bus=$bus,audiodev=usbsnd") ;;
       disk)
         # Writable copy: the firmware (OVMF) crashes on read-only USB disks at boot.
         # Comparing the copy afterwards proves Solon never wrote to the drive.
-        copy=test-out/usb-disk$n.img
+        copy=$tout/usb-disk$n.img
         cp "$rest" "$copy" || exit 1
         disk_checks+=("$rest" "$copy")
         args+=(-drive "if=none,id=disk$n,format=raw,file=$(q "$copy")"
@@ -328,7 +335,7 @@ if [ ${#usb[@]} -gt 0 ]; then
 fi
 
 # 5. Boot and drive it
-"$qemu" "${args[@]}" > test-out/qemu.log 2>&1 &
+"$qemu" "${args[@]}" > $tout/qemu.log 2>&1 &
 qpid=$!
 trap 'kill -9 $qpid 2>/dev/null' EXIT
 
@@ -463,10 +470,10 @@ PY
 drive_rc=$?
 kill -9 $qpid 2>/dev/null; wait $qpid 2>/dev/null
 trap - EXIT
-if [ -s test-out/qemu.log ]; then echo "---- qemu output ----"; cat test-out/qemu.log; fi
+if [ -s $tout/qemu.log ]; then echo "---- qemu output ----"; cat $tout/qemu.log; fi
 
 # 6. Convert PPM screenshots -> PNG so they can be viewed easily.
-python3 - test-out/*.ppm <<'PY'
+python3 - $tout/*.ppm <<'PY'
 import os, struct, sys, zlib
 for path in sys.argv[1:]:
     if not os.path.exists(path): continue
