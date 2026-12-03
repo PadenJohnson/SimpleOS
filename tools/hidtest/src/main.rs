@@ -11,6 +11,9 @@ mod hid;
 #[path = "../../../src/pstouch.rs"]
 #[allow(dead_code)]
 mod pstouch;
+#[path = "../../../src/touch.rs"]
+#[allow(dead_code)]
+mod touch;
 
 use hid::{Media, Out};
 
@@ -19,6 +22,15 @@ fn check(name: &str, got: Vec<Out>, want: &[Out], bad: &mut u32) {
         println!("ok    {name}");
     } else {
         println!("FAIL  {name}\n      got  {got:?}\n      want {want:?}");
+        *bad += 1;
+    }
+}
+
+fn check_b(name: &str, ok: bool, detail: impl std::fmt::Debug, bad: &mut u32) {
+    if ok {
+        println!("ok    {name}");
+    } else {
+        println!("FAIL  {name}\n      {detail:?}");
         *bad += 1;
     }
 }
@@ -210,6 +222,79 @@ fn main() {
     s.packet(&syn(3000, 3000, 60, 0, 0), 1000);
     check("Synaptics: two fingers up scroll down", s.packet(&syn(3000, 3300, 60, 0, 0), 1012), &[mv(0, 0, 0, 1)], &mut bad);
     check("Synaptics: the left button", s.packet(&syn(1, 1, 0, 4, 1), 2000), &[mv(0, 0, 1, 0)], &mut bad);
+
+    // A touch screen (Windows' multi-touch kind): two finger collections (tip, contact ID, X and
+    // Y 0..4095), then the contact count; report ID 1.
+    let finger: Vec<u8> = vec![
+        0x05, 0x0D, 0x09, 0x22, 0xA1, 0x02, 0x09, 0x42, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, 0x95, 0x07, 0x81,
+        0x03, 0x09, 0x51, 0x75, 0x08, 0x95, 0x01, 0x26, 0xFF, 0x00, 0x81, 0x02, 0x05, 0x01, 0x09, 0x30, 0x26, 0xFF, 0x0F, 0x75, 0x10,
+        0x81, 0x02, 0x09, 0x31, 0x81, 0x02, 0xC0,
+    ];
+    let mut ts = vec![0x05, 0x0D, 0x09, 0x04, 0xA1, 0x01, 0x85, 0x01];
+    ts.extend_from_slice(&finger);
+    ts.extend_from_slice(&finger);
+    ts.extend_from_slice(&[0x05, 0x0D, 0x09, 0x54, 0x25, 0x0A, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02, 0xC0]);
+    let desc = hid::parse(&ts);
+    println!("      touch screen is a {}", hid::describe(&desc));
+    let mut d = hid::Device::new(desc);
+    let f = |tip: u8, id: u8, x: u16, y: u16| -> Vec<u8> { let mut v = vec![tip, id]; v.extend_from_slice(&x.to_le_bytes()); v.extend_from_slice(&y.to_le_bytes()); v };
+    let mut r = vec![1u8];
+    r.extend(f(1, 3, 2048, 1024));
+    r.extend(f(0, 0, 0, 0));
+    r.push(1);
+    check("touch screen: one finger, scaled", d.report(&r), &[Out::Touch { n: 1, pts: [(32775, 16387), (0, 0)] }], &mut bad);
+    let mut r = vec![1u8];
+    r.extend(f(1, 5, 4095, 4095));
+    r.extend(f(1, 3, 0, 0));
+    r.push(2);
+    check("touch screen: two fingers, by contact ID", d.report(&r), &[Out::Touch { n: 2, pts: [(0, 0), (65535, 65535)] }], &mut bad);
+    let mut r = vec![1u8];
+    r.extend(f(0, 5, 0, 0));
+    r.extend(f(0, 3, 0, 0));
+    r.push(0);
+    check("touch screen: lifted", d.report(&r), &[Out::Touch { n: 0, pts: [(0, 0), (0, 0)] }], &mut bad);
+
+    // The gestures (touch.rs), in desktop pixels.
+    use touch::{Act, Kind as TKind, Touch};
+    let pt = |x, y, buttons| Act::Point { x, y, buttons };
+    let none = [(0, 0), (0, 0)];
+    let drag = |_: i32, _: i32| TKind::Drag;
+    let list = |_: i32, _: i32| TKind::Scroll;
+    let pages = |_: i32, _: i32| TKind::Pages;
+    let mut t = Touch::new();
+    check_b("touch: a finger down moves the pointer there", t.feed(1, [(100, 100), (0, 0)], 1000, &drag) == vec![pt(100, 100, 0)], "", &mut bad);
+    let a = t.feed(0, none, 1100, &drag);
+    check_b("touch: a tap is a click", a == vec![pt(100, 100, 1), pt(100, 100, 0)], "", &mut bad);
+    t.feed(1, [(200, 200), (0, 0)], 2000, &drag);
+    let a = t.tick(2700);
+    check_b("touch: a long press is a right click", a == vec![pt(200, 200, 2), pt(200, 200, 0)], "", &mut bad);
+    check_b("touch: and nothing when it lifts", t.feed(0, none, 2800, &drag).is_empty(), "", &mut bad);
+    t.feed(1, [(100, 100), (0, 0)], 3000, &drag);
+    let a = t.feed(1, [(130, 100), (0, 0)], 3050, &drag);
+    check_b("touch: moving where things drag: a mouse drag", a == vec![pt(100, 100, 1), pt(130, 100, 1)], "", &mut bad);
+    check_b("touch: and it lets go", t.feed(0, none, 3100, &drag) == vec![pt(130, 100, 0)], "", &mut bad);
+    t.feed(1, [(100, 300), (0, 0)], 4000, &list);
+    let a1 = t.feed(1, [(100, 280), (0, 0)], 4050, &list);
+    let a2 = t.feed(1, [(100, 250), (0, 0)], 4100, &list);
+    check_b("touch: a finger moving up in a list scrolls it down", a1.is_empty() && a2 == vec![Act::Wheel { x: 100, y: 300, notches: 1 }], (a1, a2.clone()), &mut bad);
+    check_b("touch: no click after scrolling", t.feed(0, none, 4200, &list).is_empty(), "", &mut bad);
+    t.feed(1, [(100, 100), (0, 0)], 5000, &list);
+    t.feed(1, [(102, 100), (0, 0)], 5400, &list);
+    let a = t.feed(1, [(140, 100), (0, 0)], 5450, &list);
+    check_b("touch: holding first, then moving in a list: a drag", a == vec![pt(100, 100, 1), pt(140, 100, 1)], "", &mut bad);
+    t.feed(0, none, 5500, &list);
+    t.feed(2, [(300, 300), (340, 300)], 6000, &drag);
+    let a = t.feed(0, none, 6100, &drag);
+    check_b("touch: a two-finger tap is a right click", a == vec![pt(320, 300, 2), pt(320, 300, 0)], "", &mut bad);
+    t.feed(2, [(300, 300), (340, 300)], 7000, &drag);
+    t.feed(2, [(300, 360), (340, 360)], 7050, &drag);
+    let a = t.feed(2, [(300, 400), (340, 400)], 7100, &drag);
+    check_b("touch: two fingers moving down scroll up, anywhere", a == vec![Act::Wheel { x: 320, y: 400, notches: -1 }], "", &mut bad);
+    t.feed(0, none, 7200, &drag);
+    t.feed(1, [(500, 300), (0, 0)], 8000, &pages);
+    t.feed(1, [(420, 305), (0, 0)], 8050, &pages);
+    let a = t.feed(0, none, 8100, &pages);
+    check_b("touch: a swipe left on a photo shows the next one", a == vec![Act::Key(0x4D)], "", &mut bad);
 
     println!("{}", if bad == 0 { String::from("all passed") } else { format!("{bad} failed") });
     std::process::exit(if bad == 0 { 0 } else { 1 });
