@@ -31,9 +31,9 @@ pub fn partitions(dev: &mut dyn BlockDev, total: u64) -> Vec<(u64, u64)> {
     if exfat::is_exfat(&b0) || fat::is_fat(&b0) {
         return vec![(0, total)];
     }
-    // A CD or DVD, or an .iso image written to a stick (its partition table, if any, is
-    // there only so PCs boot from it).
-    if super::iso::is_iso(dev, 0) {
+    // A CD or DVD (ISO 9660 or UDF), or an .iso image written to a stick (its partition
+    // table, if any, is there only so PCs boot from it).
+    if super::iso::is_iso(dev, 0) || super::udf::is_udf(dev, 0) {
         return vec![(0, total)];
     }
     if b0[510] != 0x55 || b0[511] != 0xAA {
