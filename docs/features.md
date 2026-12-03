@@ -45,6 +45,13 @@ hardware, but haven't been confirmed on a real PC yet.
   vibrance, saturation, black & white), Effects (clarity, vignette, sharpen, fade), 12 presets
   with live previews, before/after, crop with print shapes, rotate and straighten, undo; save
   as a copy, or replace with the original kept for Revert.
+- **By date**: your library shows the newest photos first under a heading for each month
+  ("November 2026"), by the day each photo was taken (read from the photo itself, as cameras
+  and phones write it; else the file's date). "By date" / "By name" switches to the order by
+  folder and name and back. **On this day** appears when you have photos taken on today's
+  date in earlier years, and shows just those. The viewer's title says when the photo was
+  taken. (The dates found are kept in PhotoDates.txt, so the order is right from the start
+  next time.)
 - Opens every common photo type: JPEG, PNG, HEIC/HEIF (iPhone), WebP, GIF (first frame), TIFF,
   BMP, camera RAW (CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2, PEF and more, via the full-size
   preview inside), Photoshop PSD, TGA, ICO and PBM/PGM/PPM. Photos taken sideways are turned
