@@ -138,8 +138,12 @@ What makes it quicker (since 2026-12-03): the two kernels build at the same time
 own kernels (`test.sh --no-build`) all at once, each in its own folder (`--out`, 768 MB each);
 the images are compressed for the release while they're boot-tested; and the build script no
 longer watches `.git/index` (which `git status` rewrites), which made kernels build from scratch
-when nothing had changed. Each step logs to `test-out/` and the hook says how long it has taken
-so far.
+when nothing had changed. The release kernels build incrementally (`CARGO_INCREMENTAL=1`):
+after a small change one takes about 40 seconds instead of nearly 5 minutes (measured on the
+Raspberry Pi 4 the hook runs on), at the cost of code split into more pieces, which may run a
+few percent slower; `SOLON_FULL_BUILD=1 git push` builds the usual way. Building release
+kernels by hand, set `CARGO_INCREMENTAL=1` too, or the next push starts from scratch. Each step
+logs to `test-out/` and the hook says how long it has taken so far.
 
 ## Trying it on a real PC
 
