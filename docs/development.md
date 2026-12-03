@@ -86,6 +86,8 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 - `--events power`: press the power button; `wake`: wake from deep sleep (QEMU offers S3
   with OVMF); `status`: print QEMU's run state ("suspended" while in deep sleep).
 - `--cmdline "..."`: boot options, below.
+- `--out DIR`: the log, screenshots, QEMU's files and the development boot folder go there, so
+  several tests (with different boot options) can run at the same time.
 - `QEMU_EXTRA="-machine pit=off"` (or `hpet=off`, `pic=off,pit=off`): a PC without the old
   timer, the HPET or the 8259 interrupt controllers, as "legacy-free" PCs are.
 - `--arm`: the 64-bit ARM build in QEMU's `virt` machine (USB keyboard and mouse, a plain
@@ -97,6 +99,7 @@ Boot options (`--cmdline`):
 
 | Option | What it does |
 |---|---|
+| `open=<app>` | Open an app straight away, by its name with underscores for spaces (`open=Sound_Editor`, `open=Neon_Grill`): a screenshot of any app in one boot |
 | `testprinter=ipp` (or `urf`, `pcl`, `pclmono`, `pclxl`, `ps`) | A pretend printer whose jobs are captured for checking (the driverless kinds show pretend ink levels) |
 | `testscanner` | A pretend scanner with a glass and a two-sided document feeder holding two sheets; with `testprinter` too, the two are one printer-scanner (the Print and Scan tabs). The log shows what each scan asked for ("testscanner: scan from Feeder (both sides), ...") |
 | `testphone` | A pretend phone with photos, a video and a document |

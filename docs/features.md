@@ -64,7 +64,10 @@ seconds to 1 minute per photo; mixed up or in order). Move the mouse or press a 
 
 ## Documents
 
-A folder in the Applications menu.
+A folder in the Applications menu. Each app starts with a list of the files it opens, in Solon
+storage and on USB drives: the most recently changed first, each with what kind of file it is,
+where it is, when it was last changed ("Today, 3:07 PM", "Yesterday", "Nov 28") and its size.
+Solon's own files (its settings, albums, places in books) aren't listed.
 
 - **Writer**: a word processor that opens and saves Word (.docx) files: fonts and sizes, bold,
   italic, underline, colours, highlighting, headings, alignment, bullets and numbering, page
@@ -96,6 +99,10 @@ A folder in the Applications menu.
   phone, camera, computer, DVD/TV and web videos with sound: click the picture to pause or play
   (a big sign shows which; double-click for full screen), drag along the bar to jump, arrow
   keys for 10 seconds, volume.
+- Carries on where you stopped: a video left part way (past the first 15 seconds, before the
+  last 30) starts from there next time, with a note saying so (Home starts it from the
+  beginning), and its picture in the list has a red line showing how far you got. The places
+  are kept in Solon storage (Videos.txt).
 - Smooth playback: the pictures are decoded on a processor core of their own, a few ahead of
   time, so the mouse and the sound never wait for them; only the picture is drawn again and
   sent to the screen, converted and scaled on every other core. Sound and picture keep to the
@@ -125,6 +132,9 @@ A folder in the Applications menu.
   Forever, Canon in D, Morning Mood, In the Hall of the Mountain King, Rachmaninoff playing the
   Minute Waltz (1923) and Gershwin playing Rhapsody in Blue (1924), all public domain; see
   `tools/make-demo-music.sh` for where they come from.
+- A search box: type a few letters of a song's title, its artist or its album (just start
+  typing; Space still plays and pauses) and the list shows only those; Enter plays them, Esc
+  clears the search.
 - Songs by title, artist, album or length (click a heading to sort); albums with their
   covers; artists. Titles, artists, albums, years, track numbers and covers come from the
   files' own tags (ID3 in MP3s, MP4 tags in M4As from iTunes and phones, Vorbis comments in
@@ -269,8 +279,9 @@ Paste, Delete or "Keep only this"; Fade in, Fade out, Louder, Quieter (3 dB at a
 out" (the loudest part brought up to just below full) or Silence. Undo and redo (Ctrl+Z,
 Ctrl+Y), play from the cursor or just the chosen part, zoom with the mouse wheel and move
 around in the overview below. "Save a copy" writes FLAC (lossless) or WAV into the Music folder
-in Solon storage; the original is never changed. Open it from the Applications menu or with
-"Open in Sound Editor" in Music.
+in Solon storage; the original is never changed. Open it from the Applications menu (it lists
+your songs with their artists and lengths to choose from) or with "Open in Sound Editor" in
+Music.
 
 ## Video Editor
 
