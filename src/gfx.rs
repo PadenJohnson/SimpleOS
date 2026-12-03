@@ -67,6 +67,21 @@ pub fn text_width(s: &str, size: Size, bold: bool) -> i32 {
     crate::font::width(s, ui_face(bold), size.px())
 }
 
+/// A mark in a canvas pixel's top byte: this pixel is part of a picture (a photo, a video's
+/// frame, the desktop's background, an icon, a game's scene) and keeps its own colours when
+/// the screen's colours are changed (`Canvas::filter`: Dark, Stronger). Pictures set it
+/// (`draw_image`, the desktop's background); plain fills clear it; words drawn over a picture
+/// keep it, so they stay as they were chosen to show on that picture; see-through shapes keep
+/// it where they're faint and clear it where they're mostly themselves.
+pub const KEEP: u32 = 0x0100_0000;
+
+/// A see-through shape's colour laid over `dst`: mixed, and still part of the picture
+/// underneath only where it's faint.
+#[inline]
+fn lay(dst: u32, c: u32, alpha: u32) -> u32 {
+    mix(dst, c, alpha) | if alpha < 128 { dst & KEEP } else { 0 }
+}
+
 /// How the whole picture's colours are shown (Settings > Appearance > Colours).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Filter {
@@ -147,6 +162,10 @@ impl Canvas {
         };
         for y in y0..y1 {
             for p in &mut self.px[y * self.w + x0..y * self.w + x1.max(x0)] {
+                // Pictures keep their own colours.
+                if *p & KEEP != 0 {
+                    continue;
+                }
                 let (r, g, b) = ((*p >> 16) & 255, (*p >> 8) & 255, *p & 255);
                 let l = (r * 77 + g * 150 + b * 29) >> 8;
                 let d = lut[l as usize] as i32 - l as i32;
@@ -193,15 +212,16 @@ impl Canvas {
             let dst = &mut self.px[row * self.w + x0..row * self.w + x1];
             if img.opaque {
                 for (d, s) in dst.iter_mut().zip(src) {
-                    *d = s & 0xFF_FFFF;
+                    *d = (s & 0xFF_FFFF) | KEEP;
                 }
             } else {
                 for (d, &s) in dst.iter_mut().zip(src) {
                     let a = s >> 24;
                     if a == 255 {
-                        *d = s & 0xFF_FFFF;
+                        *d = (s & 0xFF_FFFF) | KEEP;
                     } else if a > 0 {
-                        *d = mix(*d, s & 0xFF_FFFF, a);
+                        // (An edge: the picture's where it's mostly the picture.)
+                        *d = mix(*d, s & 0xFF_FFFF, a) | if a >= 128 { KEEP } else { *d & KEEP };
                     }
                 }
             }
@@ -211,7 +231,7 @@ impl Canvas {
     #[inline]
     pub fn blend(&mut self, x: i32, y: i32, c: u32, alpha: u32) {
         if let Some(i) = self.idx(x, y) {
-            self.px[i] = if alpha >= 255 { c } else { mix(self.px[i], c, alpha) };
+            self.px[i] = if alpha >= 255 { c } else { lay(self.px[i], c, alpha) };
         }
     }
 
@@ -241,7 +261,7 @@ impl Canvas {
         if let Some((x0, y0, x1, y1)) = self.clip(x, y, w, h) {
             for row in y0..y1 {
                 for p in &mut self.px[row * self.w + x0..row * self.w + x1] {
-                    *p = mix(*p, c, alpha);
+                    *p = lay(*p, c, alpha);
                 }
             }
         }
@@ -390,11 +410,12 @@ impl Canvas {
             let sy = (row as i32 - y) as usize;
             let src = &cov[sy * w + (x0 as i32 - x) as usize..sy * w + (x1 as i32 - x) as usize];
             let dst = &mut self.px[row * self.w + x0..row * self.w + x1];
+            // (Words over a picture stay part of it: their colour was chosen for it.)
             for (d, &a) in dst.iter_mut().zip(src) {
                 if a == 255 {
-                    *d = c;
+                    *d = c | (*d & KEEP);
                 } else if a > 0 {
-                    *d = mix(*d, c, a as u32);
+                    *d = mix(*d, c, a as u32) | (*d & KEEP);
                 }
             }
         }

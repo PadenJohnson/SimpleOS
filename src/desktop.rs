@@ -2844,6 +2844,8 @@ impl Desktop {
             for y in 0..s.h.min(h - s.y).max(0) {
                 let (src, dst) = ((y * s.w) as usize, ((s.y + y) * w + s.x) as usize);
                 px[dst..dst + n].copy_from_slice(&wall.px[src..src + n]);
+                // (The background is a picture: it keeps its colours in Dark and Stronger.)
+                px[dst..dst + n].iter_mut().for_each(|p| *p = (*p & 0xFF_FFFF) | crate::gfx::KEEP);
             }
             self.screen_walls.push(wall);
         }

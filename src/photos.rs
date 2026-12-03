@@ -1291,7 +1291,7 @@ impl Photos {
                         for sx in ia.x.max(0)..(ia.x + ia.w).min(cw) {
                             let px = self.centre.0 as i64 + (sx - cx) as i64 * 1000 / scale.max(1);
                             if px >= 0 && px < w as i64 {
-                                c.px[line + sx as usize] = row[px as usize] & 0xFF_FFFF;
+                                c.px[line + sx as usize] = (row[px as usize] & 0xFF_FFFF) | crate::gfx::KEEP;
                             }
                         }
                     }

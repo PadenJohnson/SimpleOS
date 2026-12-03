@@ -1509,7 +1509,7 @@ impl Shooter {
                         continue;
                     }
                     let o = base + xx as usize;
-                    c.px[o..o + scale].fill(p);
+                    c.px[o..o + scale].fill((p & 0xFF_FFFF) | crate::gfx::KEEP);
                 }
             }
         }
