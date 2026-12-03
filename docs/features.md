@@ -381,7 +381,8 @@ click.
 - **Files**: browse Solon storage and USB drives; new folder, rename, move; Delete goes to a
   Recycle bin (restore, delete forever, empty), and the notice that says so has a big Undo
   button for ten seconds that puts it straight back; copy folders and files from USB drives
-  into Solon and from Solon onto USB drives.
+  into Solon and from Solon onto USB drives. Each file shows when it was last changed and its
+  size, with an icon for what it is (photo, song, video, Word, Excel, PDF, e-book).
 - **Disks**: every disk inside the PC and plugged in, with its partitions, sizes and free
   space; set up Solon storage; a storage health check with a safe repair; erase and format a
   USB drive (never an internal disk or the SimpleOS stick).
