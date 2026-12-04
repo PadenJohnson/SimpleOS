@@ -57,6 +57,7 @@ summary of what it does.
 | `videos.rs`, `movie.rs`, `movieui.rs` | Videos and the Video Editor |
 | `music.rs`, `soundedit.rs` | Music (songs, albums, artists and the player) and the Sound Editor |
 | `paint.rs`, `calendar.rs`, `calculator.rs` | Paint, Calendar, Calculator |
+| `g3d/`, `viewer3d.rs` | The 3D graphics core (Vulkan's rules, drawn by every processor core: vertex stage, clipping, rasterizer, depth, blending, textures; STL and OBJ models) and the 3D Viewer app |
 | `clock.rs`, `contacts.rs`, `notes.rs`, `textarea.rs` | Clock (alarms, timer, stopwatch), Contacts (vCard), Notes, and the several-line text box Notes and Contacts type in |
 | `books.rs`, `epub.rs`, `html.rs`, `reader.rs` | Books: the shelf and reader, EPUB files, reading HTML, and laying text out in pages |
 | `sleep.rs`, `intel.rs` | Deep sleep (S3): the wake-up code and the processor's state; Intel graphics: the chip, its outputs, monitors and the panel after sleep |

@@ -15,6 +15,8 @@ mod serial; // must come first so kprintln! is visible to later modules
 mod backup;
 mod bootscreen;
 mod calculator;
+mod g3d;
+mod viewer3d;
 mod calendar;
 mod clock;
 mod camera;
@@ -537,6 +539,8 @@ extern "C" fn kernel_main() -> ! {
         }
     }
     smp::bench();
+    // 3D drawing is spread over the same cores.
+    g3d::set_runner(smp::run, smp::threads());
     // From here another core keeps the boot screen's bar moving.
     bootscreen::animate();
     cpu::sample(); // starts the clock and power counters

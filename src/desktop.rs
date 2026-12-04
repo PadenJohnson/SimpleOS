@@ -63,6 +63,7 @@ pub enum App {
     Contacts,
     Recorder,
     Camera,
+    Viewer3d,
 }
 
 /// The app with this name (as the Applications menu shows it), any case.
@@ -92,6 +93,7 @@ impl App {
             App::Pdf => "PDF",
             App::TextEdit => "Text Editor",
             App::Calculator => "Calculator",
+            App::Viewer3d => "3D Viewer",
             App::Calendar => "Calendar",
             App::Paint => "Paint",
             App::Books => "Books",
@@ -133,6 +135,7 @@ impl App {
             App::Pdf => ("Read and print PDF files", "acrobat document"),
             App::TextEdit => ("Plain text files", "notepad txt"),
             App::Calculator => ("Add up sums, and work out percentages", "sums maths math add"),
+            App::Viewer3d => ("Turn 3D models round and look at them (STL and OBJ files)", "3d model stl obj print printer solid shape"),
             App::Calendar => ("Birthdays, appointments and holidays", "dates diary appointment"),
             App::Paint => ("Draw and paint pictures", "draw drawing colour color"),
             App::Books => ("Read e-books", "ebook epub reading"),
@@ -235,7 +238,7 @@ const INK_DIM: u32 = rgb(96, 104, 116);
 const WIN_BG: u32 = rgb(251, 251, 253);
 
 /// The Applications menu, in order (folders open in place).
-const APPS: [MenuEntry; 25] = [
+const APPS: [MenuEntry; 26] = [
     MenuEntry::App(App::Photos),
     MenuEntry::App(App::PhotoFrame),
     MenuEntry::App(App::Camera),
@@ -248,6 +251,7 @@ const APPS: [MenuEntry; 25] = [
     MenuEntry::App(App::Recorder),
     MenuEntry::App(App::Movie),
     MenuEntry::App(App::Paint),
+    MenuEntry::App(App::Viewer3d),
     MenuEntry::Folder(Folder::Games),
     MenuEntry::App(App::Calendar),
     MenuEntry::App(App::Clock),
@@ -699,6 +703,7 @@ pub struct Desktop {
     doc_apps: Vec<(App, alloc::boxed::Box<dyn crate::docshell::DocApp>)>,
     movie: MovieApp,
     calculator: crate::calculator::Calculator,
+    viewer3d: crate::viewer3d::Viewer3d,
     printers_app: crate::printers::PrintersApp,
     backup: crate::backup::BackupApp,
     frame_app: crate::frame::FrameApp,
@@ -922,6 +927,7 @@ impl Desktop {
             doc_apps: crate::docapps::all(),
             movie: MovieApp::new(),
             calculator: crate::calculator::Calculator::new(),
+            viewer3d: crate::viewer3d::Viewer3d::new(),
             printers_app: crate::printers::PrintersApp::new(),
             backup: crate::backup::BackupApp::new(),
             frame_app: crate::frame::FrameApp::new(),
@@ -2242,6 +2248,9 @@ impl Desktop {
             let visible = !win.minimized;
             let a = self.sound_edit.tick(now, &mut self.storage, &mut self.usb, visible);
             redraw |= self.edit_action(a);
+        }
+        if let Some(win) = self.windows.iter().find(|w| w.app == App::Viewer3d) {
+            redraw |= self.viewer3d.tick(now, !win.minimized);
         }
         // (Videos ticks on its own: `tick_videos`.)
         // Started in a resolution being tried? Ask whether to keep it; go back if nobody answers.
@@ -4150,6 +4159,9 @@ impl Desktop {
         if app == App::Recorder {
             self.recorder.opened();
         }
+        if app == App::Viewer3d {
+            self.viewer3d.opened(&mut self.storage, &mut self.usb);
+        }
         if app == App::Camera {
             self.camera.opened();
         }
@@ -5076,6 +5088,7 @@ impl Desktop {
                 App::Guide => self.guide.draw(c, body),
                 App::SoundEditor => self.sound_edit.draw(c, body),
                 App::Calculator => self.calculator.draw(c, body),
+                App::Viewer3d => self.viewer3d.draw(c, body),
                 App::Printers => {
                     let v = self.printer_views();
                     let s = self.scan_view();
@@ -5241,6 +5254,7 @@ impl Desktop {
             }
             App::Encyclopedia => self.wiki.on_wheel(wheel, body),
             App::SoundEditor => self.sound_edit.on_wheel(wheel, x, body),
+            App::Viewer3d => self.viewer3d.on_wheel(wheel, x, body),
             App::Calendar => self.calendar.on_wheel(wheel),
             App::Notes => self.notes.on_wheel(wheel, x, body),
             App::Contacts => self.contacts.on_wheel(wheel, x, body),
@@ -5422,6 +5436,10 @@ impl Desktop {
             }
             App::Calculator => {
                 redraw |= self.calculator.on_press(x, y, body);
+                self.capture = true;
+            }
+            App::Viewer3d => {
+                redraw |= self.viewer3d.on_press(x, y, body, &mut self.storage, &mut self.usb);
                 self.capture = true;
             }
             App::Calendar => {
@@ -5840,6 +5858,7 @@ impl Desktop {
                         App::Music => self.music.on_release(&mut self.storage, &mut self.usb),
                         App::SoundEditor => self.sound_edit.on_release(),
                         App::Calculator => self.calculator.on_release(),
+                        App::Viewer3d => self.viewer3d.on_release(),
                         app if app.game().is_some() => self.games.release(app.game().unwrap(), body),
                         _ => self.photos.on_release(),
                     };
@@ -5855,6 +5874,7 @@ impl Desktop {
                         App::Videos => self.videos.on_drag(x, y, body),
                         App::Music => self.music.on_drag(x, y, body),
                         App::SoundEditor => self.sound_edit.on_drag(x, y, body),
+                        App::Viewer3d => self.viewer3d.on_drag(x, y, body),
                         app if app.game().is_some() => self.games.drag(app.game().unwrap(), x, y),
                         _ => self.photos.on_drag(x, y, body),
                     };

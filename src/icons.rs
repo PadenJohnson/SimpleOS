@@ -24,6 +24,7 @@ pub fn tile_colors(app: App) -> (u32, u32) {
         App::Contacts => (rgb(150, 210, 90), rgb(60, 150, 50)),
         App::Notes => (rgb(255, 230, 100), rgb(250, 188, 30)),
         App::Calculator => (rgb(255, 175, 60), rgb(240, 110, 10)),
+        App::Viewer3d => (rgb(92, 104, 226), rgb(52, 58, 168)),
         App::Printers => (rgb(200, 120, 230), rgb(130, 55, 170)),
         App::Backup => (rgb(70, 130, 245), rgb(25, 60, 180)),
         App::Disks => (rgb(160, 178, 90), rgb(92, 112, 42)),
@@ -120,6 +121,17 @@ pub fn draw(c: &mut Canvas, app: App, x: i32, y: i32) {
             c.line_thick(x + 32, y + 32, x + 23, y + 26, 3, rgb(40, 44, 56));
             c.line_thick(x + 32, y + 32, x + 43, y + 22, 2, rgb(40, 44, 56));
             c.circle(x + 32, y + 32, 3, rgb(230, 70, 60));
+        }
+        App::Viewer3d => {
+            // A cube seen from a corner: its top lit, one side in half shade, one in shade.
+            let p = |dx: i32, dy: i32| (x + 32 + dx, y + 32 + dy);
+            let quad = |c: &mut Canvas, q: [(i32, i32); 4], col: u32| {
+                c.triangle([q[0], q[1], q[2]], col);
+                c.triangle([q[0], q[2], q[3]], col);
+            };
+            quad(c, [p(0, -21), p(19, -10), p(0, 1), p(-19, -10)], WHITE);
+            quad(c, [p(-19, -10), p(0, 1), p(0, 22), p(-19, 11)], rgb(205, 212, 255));
+            quad(c, [p(0, 1), p(19, -10), p(19, 11), p(0, 22)], rgb(150, 162, 240));
         }
         App::Notes => {
             // A sticky note with lines on it, its corner turned up.
