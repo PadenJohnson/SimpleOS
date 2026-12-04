@@ -42,6 +42,63 @@ fn be32(b: &[u8], p: usize) -> u32 {
     b.get(p..p + 4).map_or(0, |s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
 }
 
+/// Undo an NTFS record's "fixups" (the last two bytes of each 512 were swapped for a check
+/// value when it was written). False if a check value is wrong (a half-written record).
+fn ntfs_fixup(b: &mut [u8]) -> bool {
+    let (at, n) = (le16(b, 4) as usize, le16(b, 6) as usize);
+    if n < 2 || at + 2 * n > b.len() {
+        return n < 2;
+    }
+    let stride = b.len() / (n - 1);
+    if stride < 2 || stride * (n - 1) != b.len() {
+        return false;
+    }
+    let check = [b[at], b[at + 1]];
+    for i in 1..n {
+        let end = i * stride;
+        if b[end - 2..end] != check {
+            return false;
+        }
+        b[end - 2] = b[at + 2 * i];
+        b[end - 1] = b[at + 2 * i + 1];
+    }
+    true
+}
+
+/// An NTFS run list (from an attribute): pieces as (first file cluster, count, where on the
+/// volume; a hole has none).
+fn ntfs_runs(b: &[u8]) -> Vec<(u64, u64, Option<u64>)> {
+    let mut out = Vec::new();
+    let (mut p, mut vcn, mut lcn) = (0usize, 0u64, 0i64);
+    while p < b.len() && b[p] != 0 {
+        let (ls, os) = ((b[p] & 15) as usize, (b[p] >> 4) as usize);
+        if ls == 0 || ls > 8 || os > 8 || p + 1 + ls + os > b.len() {
+            break;
+        }
+        let len = b[p + 1..p + 1 + ls].iter().rev().fold(0u64, |a, &x| a << 8 | x as u64);
+        let o = &b[p + 1 + ls..p + 1 + ls + os];
+        p += 1 + ls + os;
+        if os == 0 {
+            out.push((vcn, len, None));
+        } else {
+            let mut d = o.iter().rev().fold(0i64, |a, &x| a << 8 | x as i64);
+            if o[os - 1] & 0x80 != 0 && os < 8 {
+                d -= 1i64 << (8 * os);
+            }
+            lcn += d;
+            if lcn < 0 {
+                break;
+            }
+            out.push((vcn, len, Some(lcn as u64)));
+        }
+        vcn = vcn.saturating_add(len);
+        if out.len() > 1_000_000 {
+            break;
+        }
+    }
+    out
+}
+
 /// A photo or video found: its name, and where it is on the drive (its pieces: byte offset
 /// and length, in order).
 #[derive(Clone, Debug)]
@@ -491,6 +548,8 @@ enum Kind {
     Fat16,
     Fat32,
     ExFat,
+    /// Windows' NTFS: deleted files are brought back from the Master File Table.
+    Ntfs,
     /// No file system Solon knows: every sector is looked at.
     Raw,
 }
@@ -510,8 +569,12 @@ pub struct Scan {
     clusters: u64,
     /// FAT: each cluster's entry (0: free). exFAT: the next cluster in a chain.
     fat: Vec<u32>,
-    /// exFAT: the allocation bitmap.
+    /// exFAT's allocation bitmap, or NTFS's $Bitmap (a bit per cluster, set = in use).
     bitmap: Vec<u8>,
+    /// NTFS: the Master File Table's pieces (first cluster, count, where; a hole has none),
+    /// and the size of one record.
+    mft: Vec<(u64, u64, Option<u64>)>,
+    rec: u64,
     /// Found and not handed out yet.
     pub found: Vec<Found>,
     /// Parts of the drive already found (bytes), not looked at again.
@@ -529,7 +592,7 @@ impl Scan {
     /// are looked through for deleted files straight away.
     pub fn new(dev: &mut dyn BlockDev, start: u64, blocks: u64) -> Scan {
         let bs = dev.block_size() as u64;
-        let mut s = Scan { kind: Kind::Raw, start: start * bs, len: blocks * bs, cluster: 512, heap: 0, root: (0, 0), root_cluster: 0, clusters: blocks * bs / 512, fat: Vec::new(), bitmap: Vec::new(), found: Vec::new(), claimed: Vec::new(), next: 0, photos: 0, videos: 0, names: 0, done: false };
+        let mut s = Scan { kind: Kind::Raw, start: start * bs, len: blocks * bs, cluster: 512, heap: 0, root: (0, 0), root_cluster: 0, clusters: blocks * bs / 512, fat: Vec::new(), bitmap: Vec::new(), mft: Vec::new(), rec: 0, found: Vec::new(), claimed: Vec::new(), next: 0, photos: 0, videos: 0, names: 0, done: false };
         let mut boot = vec![0u8; bs.max(512) as usize];
         if dev.read_blocks(start, &mut boot).is_ok() && s.geometry(dev, &boot).is_ok() {
             kprintln!("recover: {:?} volume, {} clusters of {} bytes", s.kind, s.clusters, s.cluster);
@@ -577,6 +640,9 @@ impl Scan {
             }
             return Ok(());
         }
+        if &b[3..11] == b"NTFS    " {
+            return self.ntfs_setup(dev, b);
+        }
         let bps = le16(b, 11) as u64;
         let spc = b[13] as u64;
         if !(512..=4096).contains(&bps) || spc == 0 || b[510..512] != [0x55, 0xAA] {
@@ -622,6 +688,195 @@ impl Scan {
         Ok(())
     }
 
+    /// NTFS: read the Master File Table's own pieces and the cluster $Bitmap, so deleted
+    /// files can be found. (Solon only reads the drive, here as everywhere.)
+    fn ntfs_setup(&mut self, dev: &mut dyn BlockDev, b: &[u8]) -> Result<(), FsError> {
+        let bps = le16(b, 11) as u64;
+        let spc = b[13];
+        // A huge cluster is stored as a negative power of two (2^(256-x)); usually it's 8.
+        let spc = if spc < 0x80 { spc as u64 } else { 1u64 << (0u8.wrapping_sub(spc)) };
+        self.cluster = bps * spc;
+        if !(256..=(1 << 20)).contains(&self.cluster) {
+            return Err(FsError::Corrupt);
+        }
+        self.clusters = le64(b, 0x28) * bps / self.cluster;
+        self.kind = Kind::Ntfs;
+        let rr = b[0x40] as i8;
+        self.rec = if rr > 0 { rr as u64 * self.cluster } else { 1u64 << (-(rr as i32)) };
+        if !(256..=(1 << 20)).contains(&self.rec) {
+            return Err(FsError::Corrupt);
+        }
+        // Record 0 is the $MFT itself, at a place the boot sector gives; its $DATA says where
+        // the rest of the table is (the table can be in pieces).
+        let mut r0 = self.read(dev, le64(b, 0x30) * self.cluster, self.rec as usize)?;
+        if &r0[..4] != b"FILE" || !ntfs_fixup(&mut r0) {
+            return Err(FsError::Corrupt);
+        }
+        let a = self.ntfs_attr(&r0, 0x80).ok_or(FsError::Corrupt)?;
+        self.mft = ntfs_runs(&r0[a + le16(&r0, a + 0x20) as usize..]);
+        if self.mft.is_empty() {
+            return Err(FsError::Corrupt);
+        }
+        // $Bitmap (record 6): a bit per cluster, set when the cluster is in use.
+        let r6 = self.read_record(dev, 6).ok_or(FsError::Corrupt)?;
+        let a = self.ntfs_attr(&r6, 0x80).ok_or(FsError::Corrupt)?;
+        let runs = ntfs_runs(&r6[a + le16(&r6, a + 0x20) as usize..]);
+        let size = le64(&r6, a + 0x30).min(self.clusters.div_ceil(8)) as usize;
+        self.bitmap = self.read_run_bytes(dev, &runs, 0, size)?;
+        Ok(())
+    }
+
+    /// Bytes `at..at+len` of something stored in NTFS runs (a hole reads as zeros).
+    fn read_run_bytes(&self, dev: &mut dyn BlockDev, runs: &[(u64, u64, Option<u64>)], at: u64, len: usize) -> Result<Vec<u8>, FsError> {
+        let mut out = vec![0u8; len];
+        let end = at + len as u64;
+        for &(vcn, count, lcn) in runs {
+            let (r0, r1) = (vcn * self.cluster, (vcn + count) * self.cluster);
+            if r1 <= at || r0 >= end {
+                continue;
+            }
+            let (a, z) = (at.max(r0), end.min(r1));
+            if let Some(lcn) = lcn {
+                let piece = self.read(dev, lcn * self.cluster + (a - r0), (z - a) as usize)?;
+                out[(a - at) as usize..(z - at) as usize].copy_from_slice(&piece);
+            }
+        }
+        Ok(out)
+    }
+
+    /// One MFT record, read through the table's pieces, with its fixups undone.
+    fn read_record(&self, dev: &mut dyn BlockDev, n: u64) -> Option<Vec<u8>> {
+        let mut r = self.read_run_bytes(dev, &self.mft, n * self.rec, self.rec as usize).ok()?;
+        (r.len() >= 4 && &r[..4] == b"FILE" && ntfs_fixup(&mut r)).then_some(r)
+    }
+
+    /// Where the first unnamed attribute of a kind starts in a record (None if it has none).
+    fn ntfs_attr(&self, rec: &[u8], typ: u32) -> Option<usize> {
+        let mut a = le16(rec, 0x14) as usize;
+        while a + 8 <= rec.len() {
+            let t = le32(rec, a);
+            if t == 0xFFFF_FFFF {
+                break;
+            }
+            let len = le32(rec, a + 4) as usize;
+            if len < 8 || a + len > rec.len() {
+                break;
+            }
+            if t == typ && rec[a + 9] == 0 {
+                return Some(a);
+            }
+            a += len;
+        }
+        None
+    }
+
+    /// A deleted record's best file name (a real one over its short "8.3" twin).
+    fn ntfs_name(&self, rec: &[u8]) -> Option<String> {
+        let mut a = le16(rec, 0x14) as usize;
+        let mut best: Option<String> = None;
+        let mut best_dos = true;
+        while a + 8 <= rec.len() {
+            let t = le32(rec, a);
+            if t == 0xFFFF_FFFF {
+                break;
+            }
+            let len = le32(rec, a + 4) as usize;
+            if len < 24 || a + len > rec.len() {
+                break;
+            }
+            // $FILE_NAME (0x30), resident: a name structure inside the attribute.
+            if t == 0x30 && rec[a + 8] == 0 {
+                let co = a + le16(rec, a + 0x14) as usize;
+                if co + 0x42 <= rec.len() {
+                    let nlen = rec[co + 0x40] as usize;
+                    let dos = rec[co + 0x41] == 2; // the short "8.3" name
+                    if co + 0x42 + 2 * nlen <= rec.len() && (best.is_none() || best_dos && !dos) {
+                        let units: Vec<u16> = rec[co + 0x42..co + 0x42 + 2 * nlen].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                        best = Some(char::decode_utf16(units).map(|c| c.unwrap_or('?')).collect());
+                        best_dos = dos;
+                    }
+                }
+            }
+            a += len;
+        }
+        best
+    }
+
+    /// Whether NTFS cluster `c` is free now (its $Bitmap bit clear).
+    fn ntfs_free(&self, c: u64) -> bool {
+        self.bitmap.get((c / 8) as usize).is_some_and(|b| b >> (c % 8) & 1 == 0)
+    }
+
+    /// Every record in the Master File Table looked at; a deleted photo or video whose
+    /// clusters are all still free is brought back.
+    fn ntfs_deleted(&mut self, dev: &mut dyn BlockDev) {
+        let records = (self.mft.iter().map(|r| r.1).sum::<u64>() * self.cluster / self.rec).min(4_000_000);
+        for n in 0..records {
+            let Some(r) = self.read_record(dev, n) else { continue };
+            let flags = le16(&r, 0x16);
+            // In use (bit 0) means a live file; a folder (bit 1) holds no photo data.
+            if flags & 1 != 0 || flags & 2 != 0 {
+                continue;
+            }
+            let Some(name) = self.ntfs_name(&r) else { continue };
+            let Some(video) = media_name(&name) else { continue };
+            self.ntfs_recover(dev, &r, name, video);
+        }
+        if !self.found.is_empty() {
+            kprintln!("recover: {} deleted photos and videos brought back from the file table", self.found.len());
+        }
+    }
+
+    /// A deleted NTFS file: brought back if its $DATA clusters are all still free and its
+    /// first bytes fit its name.
+    fn ntfs_recover(&mut self, dev: &mut dyn BlockDev, rec: &[u8], name: String, video: bool) {
+        let Some(a) = self.ntfs_attr(rec, 0x80) else { return };
+        if rec[a + 8] == 0 {
+            return; // a tiny file kept inside its record: not a photo.
+        }
+        let size = le64(rec, a + 0x30);
+        if size == 0 || size > MAX_FILE {
+            return;
+        }
+        let runs = ntfs_runs(&rec[a + le16(rec, a + 0x20) as usize..]);
+        let mut parts: Vec<(u64, u64)> = Vec::new();
+        let mut left = size;
+        for &(_, count, lcn) in &runs {
+            let Some(lcn) = lcn else {
+                return; // a hole: can't be put back together.
+            };
+            for k in 0..count {
+                if left == 0 {
+                    break;
+                }
+                let c = lcn + k;
+                if c >= self.clusters || !self.ntfs_free(c) {
+                    kprintln!("recover: \"{}\" was deleted, but part of it has been used since", name);
+                    return;
+                }
+                let at = self.start + c * self.cluster;
+                let len = self.cluster.min(left);
+                left -= len;
+                match parts.last_mut() {
+                    Some(p) if p.0 + p.1 == at => p.1 += len,
+                    _ => parts.push((at, len)),
+                }
+            }
+        }
+        if left > 0 || parts.is_empty() {
+            return; // the runs didn't cover the whole file.
+        }
+        let Ok(head) = self.read(dev, parts[0].0 - self.start, 16) else { return };
+        if !fits(&name, &head) {
+            kprintln!("recover: \"{}\" was deleted, and its place holds something else now", name);
+            return;
+        }
+        for &(at, len) in &parts {
+            self.claimed.push((at, at + len.div_ceil(self.cluster) * self.cluster));
+        }
+        self.add(Found { name, parts, len: size, video, deleted: true });
+    }
+
     fn offset(&self, cluster: u64) -> u64 {
         self.heap + (cluster - 2) * self.cluster
     }
@@ -664,12 +919,16 @@ impl Scan {
         Ok(out)
     }
 
-    /// Look through every folder for deleted photos and videos.
+    /// Look through every folder (NTFS: every file-table record) for deleted photos and videos.
     fn deleted_files(&mut self, dev: &mut dyn BlockDev) {
+        if self.kind == Kind::Ntfs {
+            self.ntfs_deleted(dev);
+            return;
+        }
         let root = match self.kind {
             Kind::Fat12 | Kind::Fat16 => self.read(dev, self.root.0, self.root.1 as usize).unwrap_or_default(),
             Kind::Fat32 | Kind::ExFat => self.chain(dev, self.root_cluster, None).unwrap_or_default(),
-            Kind::Raw => return,
+            Kind::Ntfs | Kind::Raw => return,
         };
         let mut todo = vec![(root, 0u32)];
         let mut seen = 0;
@@ -898,6 +1157,9 @@ impl Scan {
 
     /// How far the search has got, in percent.
     pub fn percent(&self) -> u32 {
+        if self.kind == Kind::Ntfs {
+            return if self.done { 100 } else { 0 };
+        }
         let total = if self.kind == Kind::Raw { self.len } else { self.clusters + 2 };
         (self.next * 100 / total.max(1)).min(100) as u32
     }
@@ -905,6 +1167,13 @@ impl Scan {
     /// Search about `budget` bytes more of free space (true when the whole drive is done).
     pub fn step(&mut self, dev: &mut dyn BlockDev, budget: u64) -> bool {
         if self.done {
+            return true;
+        }
+        // NTFS recovery is all done when the volume is read (from the file table), not by
+        // searching free space.
+        if self.kind == Kind::Ntfs {
+            self.done = true;
+            kprintln!("recover: done: {} photos and {} videos", self.photos, self.videos);
             return true;
         }
         let raw = self.kind == Kind::Raw;

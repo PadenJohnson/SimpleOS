@@ -1843,8 +1843,9 @@ impl Usb {
     /// block, blocks), or else the whole drive.
     pub fn recover_span(&self, drive: u32) -> Option<(u64, u64)> {
         let d = self.drives.iter().find(|d| d.id == drive)?;
-        let fat = d.volumes.iter().find(|v| matches!(v.kind, fs::FsKind::Fat12 | fs::FsKind::Fat16 | fs::FsKind::Fat32 | fs::FsKind::ExFat));
-        Some(match fat {
+        // A camera's card (FAT/exFAT) or a Windows drive (NTFS); else the whole drive.
+        let vol = d.volumes.iter().find(|v| matches!(v.kind, fs::FsKind::Fat12 | fs::FsKind::Fat16 | fs::FsKind::Fat32 | fs::FsKind::ExFat | fs::FsKind::Ntfs));
+        Some(match vol {
             Some(v) => (v.start(), (v.size / d.block_size as u64).min(d.blocks - v.start())),
             None => (0, d.blocks),
         })
