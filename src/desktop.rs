@@ -2122,6 +2122,7 @@ impl Desktop {
         crate::hda::poll(now);
         // A RAID volume that was written: marked clean again a few seconds after.
         crate::library::Storage::settle_raid(now, false);
+        self.usb.files_test_tick(now);
         // Reading aloud: keep the voice going; notices read out when asked for (not over a
         // book being read).
         crate::speak::say_test_tick(now);

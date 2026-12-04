@@ -43,6 +43,8 @@ enum Op {
     Install(usize),
     FindUpdate(usize),
     Update(usize),
+    /// Look for deleted photos on a USB drive or card.
+    Recover(u32),
 }
 
 enum Dialog {
@@ -60,6 +62,12 @@ enum Dialog {
     Installed(String),
     UpdateConfirm { disk: usize, label: String, build: Build, older: bool, same: bool },
     Updated(String),
+    /// Look for deleted photos on this drive?
+    Recover1 { drive: u32, name: String },
+    /// Looking: what's been found and saved, how far.
+    Recovering { name: String, photos: usize, videos: usize, pct: u32 },
+    /// Done: what was found, and where it is.
+    Recovered(Vec<String>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,6 +77,7 @@ enum Btn {
     Erase,
     Install,
     Update,
+    Recover,
 }
 
 pub struct DiskMgr {
@@ -85,6 +94,21 @@ pub struct DiskMgr {
     pub boot_internal: Option<usize>,
     /// The kernel found for updating (waiting for the user to confirm).
     update_data: Option<Vec<u8>>,
+    /// Looking for deleted photos.
+    recovery: Option<Recovery>,
+}
+
+/// Looking for deleted photos on a drive, and copying what's found into Solon storage.
+struct Recovery {
+    drive: u32,
+    name: String,
+    scan: crate::recover::Scan,
+    folder: Option<crate::fs::DirEntry>,
+    /// A file being copied: what, its piece-by-piece writer, how much is copied.
+    copying: Option<(crate::recover::Found, crate::fs::exfat::Pending, u64)>,
+    saved: (usize, usize),
+    failed: usize,
+    stop: bool,
 }
 
 fn card_h(v: &DiskView) -> i32 {
@@ -147,7 +171,7 @@ fn usb_views(storage: &Storage, usb: &mut Usb) -> Vec<DiskView> {
 
 impl DiskMgr {
     pub fn new() -> DiskMgr {
-        DiskMgr { views: Vec::new(), scroll: 0, dialog: Dialog::None, pending: None, from_stick: false, install: None, stick_unseen: false, boot_internal: None, update_data: None }
+        DiskMgr { views: Vec::new(), scroll: 0, dialog: Dialog::None, pending: None, from_stick: false, install: None, stick_unseen: false, boot_internal: None, update_data: None, recovery: None }
     }
 
     /// Re-read every disk (opening the window, plug/unplug, after changes).
@@ -161,7 +185,7 @@ impl DiskMgr {
     }
 
     pub fn busy(&self) -> bool {
-        self.pending.is_some() || self.install.is_some()
+        self.pending.is_some() || self.install.is_some() || self.recovery.is_some()
     }
 
     fn holds_library(v: &DiskView) -> bool {
@@ -185,6 +209,7 @@ impl DiskMgr {
         }
         if v.usb.is_some() && !v.boot {
             b.push((Btn::Erase, "Erase and format..."));
+            b.push((Btn::Recover, "Find deleted photos"));
         }
         b
     }
@@ -265,6 +290,7 @@ impl DiskMgr {
                     Btn::Setup => (ACCENT, rgb(255, 255, 255)),
                     Btn::Check => (rgb(230, 233, 238), INK),
                     Btn::Erase => (rgb(252, 232, 230), DANGER),
+                    Btn::Recover => (rgb(230, 233, 238), INK),
                     Btn::Install => (rgb(39, 174, 96), rgb(255, 255, 255)),
                     Btn::Update => (ACCENT, rgb(255, 255, 255)),
                 };
@@ -420,6 +446,25 @@ impl DiskMgr {
                 Vec::from([format!("Solon {} is ready.", build), String::from("Restart the computer to start it.")]),
                 Vec::from([("Restart now", false), ("Later", false)]),
             ),
+            Dialog::Recover1 { name, .. } => (
+                String::from("Find deleted photos?"),
+                Vec::from([
+                    format!("Solon will look on {} for photos and videos that were", name),
+                    String::from("deleted, or left behind when it was formatted. The drive is only"),
+                    String::from("read; what's found is copied into Photos. Large cards take a while."),
+                ]),
+                Vec::from([("Look now", false), ("Cancel", false)]),
+            ),
+            Dialog::Recovering { name, photos, videos, .. } => (
+                String::from("Finding deleted photos"),
+                Vec::from([
+                    format!("Looking on {}. Found so far: {} photo{} and {} video{}.", name, photos, if *photos == 1 { "" } else { "s" }, videos, if *videos == 1 { "" } else { "s" }),
+                    String::from("Don't unplug the drive."),
+                    String::new(),
+                ]),
+                Vec::from([("Stop", false)]),
+            ),
+            Dialog::Recovered(lines) => (String::from("Finding deleted photos"), lines.clone(), Vec::from([("OK", false)])),
             Dialog::Installed(name) => (
                 String::from("Solon is installed"),
                 Vec::from([
@@ -456,7 +501,11 @@ impl DiskMgr {
             let l = crate::photos::ellipsize(l, d.w - 48, Size::Small, false);
             c.text(d.x + 24, d.y + 62 + i as i32 * 24, &l, Size::Small, false, DIM);
         }
-        if let Dialog::Progress(_, pct) = &self.dialog {
+        let pct = match &self.dialog {
+            Dialog::Progress(_, p) | Dialog::Recovering { pct: p, .. } => Some(*p),
+            _ => None,
+        };
+        if let Some(pct) = pct.as_ref() {
             let bar = Rect::new(d.x + 24, d.y + 62 + 2 * 24 + 6, d.w - 48, 14);
             c.round_rect(bar.x, bar.y, bar.w, bar.h, 7, rgb(228, 231, 236));
             let w = (bar.w * (*pct).min(100) as i32 / 100).max(14);
@@ -497,6 +546,15 @@ impl DiskMgr {
             }
             (Dialog::Installed(_), 0) => DiskAction::Restart,
             (Dialog::Updated(_), 0) => DiskAction::Restart,
+            (Dialog::Recover1 { drive, name }, 0) => self.start(Op::Recover(drive), &format!("Looking at {}...", name)),
+            (Dialog::Recovering { name, photos, videos, pct }, _) => {
+                // Stop: what's been found and copied stays.
+                if let Some(r) = &mut self.recovery {
+                    r.stop = true;
+                }
+                self.dialog = Dialog::Recovering { name, photos, videos, pct };
+                DiskAction::Redraw
+            }
             (Dialog::UpdateConfirm { disk, .. }, 0) => self.start(Op::Update(disk), "Updating Solon..."),
             (Dialog::Progress(m, p), _) => {
                 self.dialog = Dialog::Progress(m, p);
@@ -510,6 +568,112 @@ impl DiskMgr {
         }
     }
 
+    /// One step of finding deleted photos: copy a piece of a file that's been found, or
+    /// look a little further.
+    fn recover_step(&mut self, storage: &mut Storage, usb: &mut Usb) -> DiskAction {
+        let Some(r) = self.recovery.as_mut() else { return DiskAction::None };
+        const PIECE: u64 = 4 << 20;
+        let mut finished = r.stop && r.copying.is_none();
+        if !finished {
+            if let Some((f, pending, done)) = r.copying.take() {
+                let n = PIECE.min(f.len - done);
+                let data = usb.with_drive(r.drive, |dev| {
+                    let bs = dev.block_size() as u64;
+                    let first = (f.at + done) / bs;
+                    let skip = ((f.at + done) % bs) as usize;
+                    let mut b = alloc::vec![0u8; ((skip as u64 + n).div_ceil(bs) * bs) as usize];
+                    dev.read_blocks(first, &mut b).map(|_| b[skip..skip + n as usize].to_vec())
+                });
+                let wrote = match data {
+                    Some(Ok(d)) => storage.write_part(usb, &pending, done, &d),
+                    _ => Err(crate::fs::FsError::Io),
+                };
+                match wrote {
+                    Ok(()) if done + n >= f.len => match storage.finish_file(usb, pending) {
+                        Ok(e) => {
+                            kprintln!("recover: saved \"{}\" ({} bytes, {})", e.name, f.len, if f.deleted { "a deleted file" } else { "found by searching" });
+                            if f.video {
+                                r.saved.1 += 1;
+                            } else {
+                                r.saved.0 += 1;
+                            }
+                        }
+                        Err(_) => r.failed += 1,
+                    },
+                    Ok(()) => r.copying = Some((f, pending, done + n)),
+                    Err(e) => {
+                        kprintln!("recover: couldn't copy \"{}\": {:?}", f.name, e);
+                        let _ = storage.abort_file(usb, pending);
+                        r.failed += 1;
+                        if e == crate::fs::FsError::Full {
+                            r.stop = true;
+                        }
+                    }
+                }
+            } else if !r.scan.found.is_empty() {
+                let f = r.scan.found.remove(0);
+                if r.folder.is_none() {
+                    r.folder = storage.import_folder(usb, &format!("Recovered from {}", r.name)).ok();
+                }
+                let begun = match &r.folder {
+                    Some(dir) => {
+                        let existing: Vec<(String, u64)> = storage.names_in(usb, dir).unwrap_or_default();
+                        let name = crate::library::unique_name(&existing, &f.name, u64::MAX).unwrap_or(f.name.clone());
+                        storage.begin_file(usb, dir, &name, f.len)
+                    }
+                    None => Err(crate::fs::FsError::Io),
+                };
+                match begun {
+                    Ok(p) => r.copying = Some((f, p, 0)),
+                    Err(e) => {
+                        kprintln!("recover: couldn't start copying \"{}\": {:?}", f.name, e);
+                        r.failed += 1;
+                        if e == crate::fs::FsError::Full {
+                            r.stop = true;
+                        }
+                    }
+                }
+            } else if !r.scan.done {
+                usb.with_drive(r.drive, |dev| r.scan.step(dev, 16 << 20));
+                if usb.with_drive(r.drive, |_| ()).is_none() {
+                    // The drive was unplugged.
+                    r.stop = true;
+                }
+            } else {
+                finished = true;
+            }
+        }
+        if !finished {
+            let (name, pct) = (r.name.clone(), r.scan.percent());
+            let (photos, videos) = (r.scan.photos, r.scan.videos);
+            let changed = !matches!(&self.dialog, Dialog::Recovering { pct: p, photos: ph, videos: v, .. } if *p == pct && *ph == photos && *v == videos);
+            self.dialog = Dialog::Recovering { name, photos, videos, pct };
+            return if changed { DiskAction::Redraw } else { DiskAction::None };
+        }
+        let r = self.recovery.take().unwrap();
+        let (photos, videos) = r.saved;
+        let mut lines = Vec::new();
+        if photos + videos == 0 {
+            lines.push(format!("No deleted photos or videos were found on {}.", r.name));
+            lines.push(String::from("(Ones written over since can't come back.)"));
+        } else {
+            lines.push(format!("Found {} photo{} and {} video{} on {}.", photos, if photos == 1 { "" } else { "s" }, videos, if videos == 1 { "" } else { "s" }, r.name));
+            if let Some(f) = &r.folder {
+                lines.push(format!("They're in Photos, in \"{}\".", f.name));
+            }
+            lines.push(String::from("Some may be damaged, if part of them was written over."));
+        }
+        if r.failed > 0 {
+            lines.push(format!("{} couldn't be copied (Solon storage may be full).", r.failed));
+        }
+        if r.stop && !r.scan.done {
+            lines.push(String::from("(Stopped before the end of the drive.)"));
+        }
+        kprintln!("recover: finished: {} photos and {} videos saved, {} failed", photos, videos, r.failed);
+        self.dialog = Dialog::Recovered(lines);
+        DiskAction::Changed(String::from("Deleted photos looked for"))
+    }
+
     fn start(&mut self, op: Op, msg: &str) -> DiskAction {
         self.pending = Some(op);
         self.dialog = Dialog::Busy(String::from(msg));
@@ -518,6 +682,9 @@ impl DiskMgr {
 
     /// Run the pending operation (called from the desktop's tick, after "Please wait" is shown).
     pub fn step(&mut self, storage: &mut Storage, usb: &mut Usb) -> Option<DiskAction> {
+        if self.recovery.is_some() {
+            return Some(self.recover_step(storage, usb));
+        }
         if let Some(job) = &mut self.install {
             return Some(match job.step(storage, usb) {
                 Ok(()) if job.finished() => {
@@ -642,6 +809,22 @@ impl DiskMgr {
                 }
                 DiskAction::Redraw
             }
+            Op::Recover(drive) => {
+                let name = self.views.iter().find(|v| v.usb == Some(drive)).map(|v| v.name.clone()).unwrap_or_else(|| String::from("the drive"));
+                if storage.library.is_none() {
+                    self.dialog = Dialog::Message(String::from("Set up Solon storage first: what's found is copied there."));
+                    return Some(DiskAction::Redraw);
+                }
+                let Some((start, blocks)) = usb.recover_span(drive) else {
+                    self.dialog = Dialog::Message(String::from("That drive isn't plugged in any more."));
+                    return Some(DiskAction::Redraw);
+                };
+                let Some(scan) = usb.with_drive(drive, |dev| crate::recover::Scan::new(dev, start, blocks)) else { return Some(DiskAction::Redraw) };
+                kprintln!("recover: looking on \"{}\"", name);
+                self.dialog = Dialog::Recovering { name: name.clone(), photos: scan.photos, videos: scan.videos, pct: 0 };
+                self.recovery = Some(Recovery { drive, name, scan, folder: None, copying: None, saved: (0, 0), failed: 0, stop: false });
+                DiskAction::Redraw
+            }
             Op::Update(disk) => match self.update_data.take().map(|d| (update::kernel_build(&d), update::apply(storage, disk, &d))) {
                 Some((new, Ok(()))) => {
                     self.dialog = Dialog::Updated(new.map(|b| b.label()).unwrap_or_default());
@@ -695,6 +878,7 @@ impl DiskMgr {
                         return self.start(Op::Check(false), "Checking Solon storage...");
                     }
                     Btn::Erase => Dialog::Erase1 { drive: v.usb.unwrap(), name: v.name.clone(), bytes: v.bytes },
+                    Btn::Recover => Dialog::Recover1 { drive: v.usb.unwrap(), name: v.name.clone() },
                     Btn::Update => {
                         let disk = v.internal.unwrap();
                         return self.start(Op::FindUpdate(disk), "Looking for a Solon update on USB drives...");
@@ -739,7 +923,7 @@ impl DiskMgr {
         }
         match (&self.dialog, sc) {
             (Dialog::None, _) => None,
-            (Dialog::Busy(_) | Dialog::Progress(..), _) => Some(DiskAction::None),
+            (Dialog::Busy(_) | Dialog::Progress(..) | Dialog::Recovering { .. }, _) => Some(DiskAction::None),
             // Erasing needs a click, never just a key.
             (Dialog::Erase1 { .. } | Dialog::Erase2 { .. } | Dialog::Install1 { .. } | Dialog::Install2 { .. }, 0x1C) => Some(DiskAction::None),
             (_, 0x1C) => Some(self.dialog_choice(0)),

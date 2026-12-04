@@ -223,12 +223,13 @@ impl Storage {
         for (i, d) in disks.iter_mut().enumerate() {
             let total = d.blocks;
             let places: Vec<(u64, u64)> = match part::layout(d, total) {
-                part::Layout::Gpt(g) => g.parts.iter().filter(|p| p.type_guid == part::BASIC_DATA).map(|p| (p.first, p.last - p.first + 1)).collect(),
+                part::Layout::Gpt(g) => g.parts.iter().filter(|p| part::DATA_TYPES.contains(&p.type_guid)).map(|p| (p.first, p.last - p.first + 1)).collect(),
                 _ => part::partitions(d, total),
             };
             let mut volumes = Vec::new();
             for (start, len) in places {
-                let Some(mut v) = fs::mount(d, start, len) else { continue };
+                // (A BitLocker one is offered locked, for its recovery key.)
+                let Some(mut v) = fs::mount_any(d, start, len) else { continue };
                 // Not the firmware's own partition (a small FAT one with an EFI folder),
                 // nor Windows' start-up and repair partitions.
                 let small_fat = v.kind != fs::FsKind::Ntfs && v.size < 2 << 30;
@@ -468,7 +469,7 @@ impl Storage {
             for (start, len) in part::partitions(d, total) {
                 let active = matches!(lib, Some((Backend::Internal(li), ls, _)) if li == i && ls == start);
                 let mut pv = PartView { start, blocks: len, format: String::from("Unknown"), label: String::new(), free: None, solon: solon.contains(&start), active };
-                if let Some(mut v) = fs::mount(d, start, len) {
+                if let Some(mut v) = fs::mount_any(d, start, len) {
                     pv.format = String::from(v.kind.name());
                     pv.label = v.label.clone();
                     pv.free = match lib {

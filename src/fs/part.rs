@@ -11,6 +11,14 @@ use super::{exfat, fat, le32, le64, utf16_name, BlockDev, FsError};
 pub const SOLON_TYPE: [u8; 16] = guid(0x5010A1B5, 0x2026, 0x4A4C, [0x9C, 0x4E, 0x53, 0x4F, 0x4C, 0x4F, 0x4E, 0x4C]);
 /// GPT partition type of ordinary data partitions (Windows' C: and D:, shared data).
 pub const BASIC_DATA: [u8; 16] = guid(0xEBD0A0A2, 0xB9E5, 0x4433, [0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7]);
+/// Partitions that hold someone's files: Windows' (basic data, also BitLocker's), Linux's
+/// (its data and home partitions) and the Mac's (HFS+).
+pub const DATA_TYPES: [[u8; 16]; 4] = [
+    BASIC_DATA,
+    guid(0x0FC63DAF, 0x8483, 0x4772, [0x8E, 0x79, 0x3D, 0x69, 0xD8, 0x47, 0x7D, 0xE4]),
+    guid(0x933AC7E1, 0x2EB4, 0x4F13, [0xB8, 0x44, 0x0E, 0x14, 0xE2, 0xAE, 0xF9, 0x15]),
+    guid(0x48465300, 0x0000, 0x11AA, [0xAA, 0x11, 0x00, 0x30, 0x65, 0x43, 0xEC, 0xAC]),
+];
 const ENTRY_COUNT: usize = 128;
 const ENTRY_SIZE: usize = 128;
 
@@ -29,14 +37,28 @@ pub fn partitions(dev: &mut dyn BlockDev, total: u64) -> Vec<(u64, u64)> {
     if dev.read_blocks(0, &mut b0).is_err() {
         return Vec::new();
     }
-    // Many USB sticks and cards have a file system right at block 0, no partition table.
-    if exfat::is_exfat(&b0) || fat::is_fat(&b0) || super::ntfs::is_ntfs(&b0) {
+    // Many USB sticks and cards have a file system right at block 0, no partition table
+    // (BitLocker's too).
+    if exfat::is_exfat(&b0) || fat::is_fat(&b0) || super::ntfs::is_ntfs(&b0) || b0.get(3..11) == Some(b"-FVE-FS-") {
         return vec![(0, total)];
     }
     // A CD or DVD (ISO 9660 or UDF), or an .iso image written to a stick (its partition
     // table, if any, is there only so PCs boot from it).
     if super::iso::is_iso(dev, 0) || super::udf::is_udf(dev, 0) {
         return vec![(0, total)];
+    }
+    // A drive formatted on Linux or a Mac with no partition table (ext2/3/4 or HFS+ at
+    // the start), when there's no PC partition table either.
+    if b0.get(510..512) != Some(&[0x55, 0xAA]) {
+        if let Some(head) = super::head_2k(dev, 0) {
+            if super::ext4::is_ext(&head[1024..2048]) || super::hfsplus::is_hfs(&head[1024..1536]) {
+                return vec![(0, total)];
+            }
+        }
+    }
+    // An older Mac's disk: the Apple Partition Map.
+    if b0.get(0..2) == Some(b"ER") {
+        return apple_partitions(dev, total);
     }
     if b0[510] != 0x55 || b0[511] != 0xAA {
         return Vec::new();
@@ -108,6 +130,42 @@ pub struct Gpt {
     backup_lba: u64,
     /// Header and entry checksums are correct (we refuse to modify a table that isn't).
     pub valid: bool,
+}
+
+/// The Apple Partition Map (Macs before 2006, and their external drives and CDs): a
+/// "driver descriptor" in block 0 says the map's block size; an entry ("PM") per block
+/// from block 1 says where each partition is and what's in it.
+fn apple_partitions(dev: &mut dyn BlockDev, total: u64) -> Vec<(u64, u64)> {
+    let bs = dev.block_size() as u64;
+    let be32 = |b: &[u8], p: usize| u32::from_be_bytes([b[p], b[p + 1], b[p + 2], b[p + 3]]) as u64;
+    let mut b0 = vec![0u8; bs as usize];
+    if dev.read_blocks(0, &mut b0).is_err() {
+        return Vec::new();
+    }
+    let apm = (u16::from_be_bytes([b0[2], b0[3]]) as u64).max(512);
+    let mut out = Vec::new();
+    let mut count = 1u64;
+    let mut k = 1u64;
+    while k <= count && k < 64 {
+        let byte = k * apm;
+        let mut b = vec![0u8; bs.max(512) as usize];
+        if dev.read_blocks(byte / bs, &mut b).is_err() {
+            break;
+        }
+        let e = &b[(byte % bs) as usize..];
+        if e.len() < 80 || &e[0..2] != b"PM" {
+            break;
+        }
+        count = be32(e, 4);
+        let (start, len) = (be32(e, 8) * apm / bs, be32(e, 12) * apm / bs);
+        let kind = &e[48..80];
+        let kind = &kind[..kind.iter().position(|&c| c == 0).unwrap_or(32)];
+        if (kind.starts_with(b"Apple_HFS") || kind.starts_with(b"DOS_FAT") || kind == b"Apple_UNIX_SVR2") && start > 0 && start < total {
+            out.push((start, len.min(total - start)));
+        }
+        k += 1;
+    }
+    out
 }
 
 pub fn crc32(data: &[u8]) -> u32 {

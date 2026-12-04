@@ -180,6 +180,22 @@ pub struct Usb {
     /// SD card slots built into the computer; the card in one shows up in `drives`.
     pub cards: Vec<crate::sdhci::Slot>,
     boot_disk: Option<[u8; 16]>,
+    /// USB card reader slots (and other removable media) with nothing in yet: asked every
+    /// two seconds; a card that goes in becomes a drive, and one taken out comes back here.
+    waiting: Vec<Waiting>,
+    next_slot_check: u64,
+}
+
+/// Boot option "selftest=files": when (ticks) and with what to unlock BitLocker volumes.
+pub static FILES_TEST_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static FILES_TEST_SECRET: spin::Mutex<String> = spin::Mutex::new(String::new());
+
+/// A USB card reader's empty slot.
+struct Waiting {
+    ctrl: usize,
+    slot: u8,
+    ms: MassStorage,
+    name: String,
 }
 
 /// A drive as a block device for the file system code (read only).
@@ -429,6 +445,8 @@ impl Usb {
             bt_save: None,
             next_id: 1,
             next_hub_poll: 0,
+            waiting: Vec::new(),
+            next_slot_check: 0,
             optical: crate::optical::take(),
             cards: crate::sdhci::take(),
             boot_disk,
@@ -482,6 +500,10 @@ impl Usb {
         self.poll_bt();
         changed |= self.poll_discs(false);
         changed |= self.poll_cards(false);
+        if now >= self.next_slot_check {
+            self.next_slot_check = now + 2 * HZ;
+            changed |= self.poll_slots();
+        }
         // Sound to USB devices: keep their packets coming.
         for k in 0..self.audio.len() {
             let ci = self.audio[k].ctrl;
@@ -877,61 +899,143 @@ impl Usb {
         }
 
         if let Some((iface, ein, eout, sub)) = msc_plan {
-            let mut ms = MassStorage::new(slot, iface, ein, eout);
-            ms.pad12 = sub != 6;
-            if let Err(e) = ms.start(hc) {
-                kprintln!("usb:   storage did not start: {:?}", e);
-                return Ok(false);
+            let mut first = MassStorage::new(slot, iface, ein, eout);
+            first.pad12 = sub != 6;
+            // A card reader's slots are logical units of one device.
+            let units = first.units(hc);
+            if units > 1 {
+                kprintln!("usb:   {} slots (logical units)", units);
             }
-            // A CD/DVD drive: looked at for a disc like the ones inside the PC (taking the
-            // place of one that was unplugged).
-            if ms.device_type == 5 {
-                let o = crate::optical::Optical::usb(ci, ms);
-                kprintln!("usb:   CD/DVD drive \"{}\"", o.name);
-                match self.optical.iter().position(|o| o.is_gone()) {
-                    Some(k) => self.optical[k] = o,
-                    None => self.optical.push(o),
+            let mut used = false;
+            for lun in 0..units {
+                let mut ms = first.unit(lun);
+                let hc = &mut self.hcs[ci];
+                // One unit (a stick, or a one-slot reader): waited for as before. Several (a
+                // card reader): each asked once; an empty slot is asked again later.
+                let started = if units == 1 {
+                    ms.start(hc)
+                } else {
+                    ms.inquire(hc).and_then(|_| if ms.device_type == 5 || ms.ready(hc) || ms.ready(hc) { Ok(()) } else { Err(crate::msc::IoError::NotReady) }).and_then(|_| if ms.device_type == 5 { Ok(()) } else { ms.capacity(hc) })
+                };
+                let name = drive_name(&product, &ms, units);
+                match started {
+                    Ok(()) => {}
+                    Err(crate::msc::IoError::NotReady) if ms.removable || units > 1 => {
+                        kprintln!("usb:   \"{}\" has nothing in yet (watched for a card)", name);
+                        ms.watch = true;
+                        self.waiting.push(Waiting { ctrl: ci, slot, ms, name });
+                        used = true;
+                        continue;
+                    }
+                    Err(e) => {
+                        kprintln!("usb:   storage did not start: {:?}", e);
+                        continue;
+                    }
                 }
-                return Ok(true);
+                // A CD/DVD drive: looked at for a disc like the ones inside the PC (taking the
+                // place of one that was unplugged).
+                if ms.device_type == 5 {
+                    let o = crate::optical::Optical::usb(ci, ms);
+                    kprintln!("usb:   CD/DVD drive \"{}\"", o.name);
+                    match self.optical.iter().position(|o| o.is_gone()) {
+                        Some(k) => self.optical[k] = o,
+                        None => self.optical.push(o),
+                    }
+                    used = true;
+                    continue;
+                }
+                // A card reader's slot is watched for its card coming out (a USB stick isn't:
+                // most call themselves removable too).
+                ms.watch = ms.removable && (units > 1 || card_reader(&product, &ms));
+                self.add_usb_drive(ci, slot, ms, name);
+                used = true;
             }
-            let boot_id = self.boot_disk;
-            let (volumes, is_boot) = {
-                let blocks = ms.blocks;
-                let mut disk = Disk::Usb { hc, ms: &mut ms };
-                let mut lba1 = alloc::vec![0u8; disk.block_size()];
-                let is_boot = boot_id.is_some()
-                    && disk.read_blocks(1, &mut lba1).is_ok()
-                    && &lba1[0..8] == b"EFI PART"
-                    && Some(&lba1[56..72]) == boot_id.as_ref().map(|g| &g[..]);
-                (fs::probe(&mut disk, blocks), is_boot)
-            };
-            if is_boot {
-                kprintln!("usb:   this is the stick Solon booted from");
-            }
-            let name = if !product.is_empty() {
-                product.clone()
-            } else if !ms.product.is_empty() {
-                format!("{} {}", ms.vendor, ms.product)
-            } else {
-                String::from("USB drive")
-            };
-            kprintln!(
-                "usb:   storage \"{}\": {} MiB, {}-byte blocks, {} volume(s)",
-                name,
-                ms.size_bytes() >> 20,
-                ms.block_size,
-                volumes.len()
-            );
-            for v in &volumes {
-                kprintln!("usb:     {} \"{}\" {} MiB", v.kind.name(), v.label, v.size >> 20);
-            }
-            let id = self.next_id;
-            self.next_id += 1;
-            let (block_size, blocks) = (ms.block_size as usize, ms.blocks);
-            self.drives.push(Drive { id, is_boot, name, media: Media::Usb { ctrl: ci, slot, ms }, block_size, blocks, volumes });
-            return Ok(true);
+            return Ok(used);
         }
         Ok(false)
+    }
+
+    /// A USB drive (or a card reader slot with a card in) that's ready: its volumes found
+    /// and the drive listed.
+    fn add_usb_drive(&mut self, ci: usize, slot: u8, mut ms: MassStorage, name: String) {
+        let boot_id = self.boot_disk;
+        let hc = &mut self.hcs[ci];
+        let (volumes, is_boot) = {
+            let blocks = ms.blocks;
+            let mut disk = Disk::Usb { hc, ms: &mut ms };
+            let mut lba1 = alloc::vec![0u8; disk.block_size()];
+            let is_boot = boot_id.is_some()
+                && disk.read_blocks(1, &mut lba1).is_ok()
+                && &lba1[0..8] == b"EFI PART"
+                && Some(&lba1[56..72]) == boot_id.as_ref().map(|g| &g[..]);
+            (fs::probe(&mut disk, blocks), is_boot)
+        };
+        if is_boot {
+            kprintln!("usb:   this is the stick Solon booted from");
+        }
+        kprintln!(
+            "usb:   storage \"{}\": {} MiB, {}-byte blocks, {} volume(s)",
+            name,
+            ms.size_bytes() >> 20,
+            ms.block_size,
+            volumes.len()
+        );
+        for v in &volumes {
+            kprintln!("usb:     {} \"{}\" {} MiB", v.kind.name(), v.label, v.size >> 20);
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let (block_size, blocks) = (ms.block_size as usize, ms.blocks);
+        self.drives.push(Drive { id, is_boot, name, media: Media::Usb { ctrl: ci, slot, ms }, block_size, blocks, volumes });
+    }
+
+    /// Card reader slots: a card that went into an empty one becomes a drive; a card that
+    /// was taken out (its slot no longer ready) puts the slot back to waiting.
+    fn poll_slots(&mut self) -> bool {
+        let mut changed = false;
+        // Taken out: removable USB media that's no longer ready (not Solon's own stick).
+        let mut k = 0;
+        while k < self.drives.len() {
+            let d = &mut self.drives[k];
+            let Media::Usb { ctrl, ms, .. } = &mut d.media else {
+                k += 1;
+                continue;
+            };
+            if d.is_boot || !ms.watch {
+                k += 1;
+                continue;
+            }
+            let hc = &mut self.hcs[*ctrl];
+            if !hc.has_slot(ms.slot) || ms.ready(hc) || ms.ready(hc) {
+                k += 1;
+                continue;
+            }
+            let d = self.drives.remove(k);
+            kprintln!("usb: the card in \"{}\" was taken out", d.name);
+            if let Media::Usb { ctrl, slot, ms } = d.media {
+                self.waiting.push(Waiting { ctrl, slot, ms, name: d.name });
+            }
+            changed = true;
+        }
+        // Put in.
+        let mut k = 0;
+        while k < self.waiting.len() {
+            let w = &mut self.waiting[k];
+            let hc = &mut self.hcs[w.ctrl];
+            if !hc.has_slot(w.slot) {
+                self.waiting.remove(k);
+                continue;
+            }
+            if !(w.ms.ready(hc) && w.ms.capacity(hc).is_ok()) {
+                k += 1;
+                continue;
+            }
+            let w = self.waiting.remove(k);
+            kprintln!("usb: a card went into \"{}\"", w.name);
+            self.add_usb_drive(w.ctrl, w.slot, w.ms, w.name);
+            changed = true;
+        }
+        changed
     }
 
     fn setup_hub(&mut self, ci: usize, slot: u8, speed: Speed, place: Place) -> Result<(), UsbError> {
@@ -989,6 +1093,7 @@ impl Usb {
         self.phones.retain(|p| !p.ctrl_slot().is_some_and(|(c, s)| c == ci && gone.contains(&s)));
         let phone_gone = self.phones.len() != phones_before;
         self.drives.retain(|d| !d.on_usb(ci, &gone));
+        self.waiting.retain(|w| !(w.ctrl == ci && gone.contains(&w.slot)));
         for k in 0..self.optical.len() {
             if self.optical[k].on_usb(ci, &gone) {
                 kprintln!("optical: {} was unplugged", self.optical[k].name);
@@ -1590,7 +1695,32 @@ impl Usb {
     /// RAID volume's among them), with its size and CRC-32, for comparing with the files
     /// they were made from.
     pub fn self_test_raid(&mut self) -> usize {
-        let drives: Vec<(u32, String, usize)> = self.drives.iter().filter(|d| d.is_internal()).map(|d| (d.id, d.name.clone(), d.volumes.len())).collect();
+        self.self_test_files(true)
+    }
+
+    /// Boot option "selftest=files": when it's due (ticks; 0: not asked for), and the secret
+    /// to unlock BitLocker volumes with first.
+    pub fn files_test_tick(&mut self, now: u64) {
+        let at = FILES_TEST_AT.load(Relaxed);
+        if at == 0 || now < at {
+            return;
+        }
+        FILES_TEST_AT.store(0, Relaxed);
+        let secret = FILES_TEST_SECRET.lock().clone();
+        if !secret.is_empty() {
+            let locked: Vec<(u32, usize)> = self.drives.iter().flat_map(|d| (0..d.volumes.len()).filter(|&i| d.volumes[i].locked().is_some()).map(move |i| (d.id, i))).collect();
+            for (d, v) in locked {
+                let r = self.unlock(d, v, &secret);
+                kprintln!("selftest: unlock drive {} volume {}: {}", d, v, if r.is_ok() { "unlocked" } else { "not unlocked" });
+            }
+        }
+        self.self_test_files(false);
+    }
+
+    /// Boot option "selftest=files": the same for every drive but Solon's own stick (USB
+    /// drives, card readers' slots, discs, internal disks' other partitions).
+    pub fn self_test_files(&mut self, internal_only: bool) -> usize {
+        let drives: Vec<(u32, String, usize)> = self.drives.iter().filter(|d| !d.is_boot && (d.is_internal() || !internal_only)).map(|d| (d.id, d.name.clone(), d.volumes.len())).collect();
         let mut files = 0;
         for (id, name, vols) in drives {
             for v in 0..vols {
@@ -1618,6 +1748,70 @@ impl Usb {
         }
         kprintln!("selftest: raid read {} files", files);
         files
+    }
+
+    /// Run `f` with a drive as a block device (read only: for finding deleted photos).
+    pub fn with_drive<R>(&mut self, drive: u32, f: impl FnOnce(&mut dyn BlockDev) -> R) -> Option<R> {
+        let Usb { hcs, drives, optical, cards, .. } = self;
+        let d = drives.iter_mut().find(|d| d.id == drive)?;
+        let mut disk = Disk::of(hcs, optical, cards, &mut d.media);
+        Some(f(&mut disk))
+    }
+
+    /// Where to look for deleted photos on a drive: its first FAT or exFAT volume (first
+    /// block, blocks), or else the whole drive.
+    pub fn recover_span(&self, drive: u32) -> Option<(u64, u64)> {
+        let d = self.drives.iter().find(|d| d.id == drive)?;
+        let fat = d.volumes.iter().find(|v| matches!(v.kind, fs::FsKind::Fat12 | fs::FsKind::Fat16 | fs::FsKind::Fat32 | fs::FsKind::ExFat));
+        Some(match fat {
+            Some(v) => (v.start(), (v.size / d.block_size as u64).min(d.blocks - v.start())),
+            None => (0, d.blocks),
+        })
+    }
+
+    /// A volume locked with BitLocker: (its recovery key's ID, what Windows called it,
+    /// what opens it).
+    pub fn locked_info(&self, drive: u32, vol: usize) -> Option<(String, String, Vec<&'static str>)> {
+        let l = self.drives.iter().find(|d| d.id == drive)?.volumes.get(vol)?.locked()?;
+        Some((fs::bitlocker::short_id(&l.id), l.description.clone(), l.needs()))
+    }
+
+    /// Unlock a BitLocker volume with what was typed (its recovery key or password).
+    pub fn unlock(&mut self, drive: u32, vol: usize, text: &str) -> Result<(), FsError> {
+        self.unlock_with(drive, vol, fs::bitlocker::Secret::Typed(text))
+    }
+
+    fn unlock_with(&mut self, drive: u32, vol: usize, secret: fs::bitlocker::Secret) -> Result<(), FsError> {
+        let Usb { hcs, drives, optical, cards, .. } = self;
+        let d = drives.iter_mut().find(|d| d.id == drive).ok_or(FsError::Io)?;
+        let v = d.volumes.get_mut(vol).ok_or(FsError::Io)?;
+        let mut disk = Disk::of(hcs, optical, cards, &mut d.media);
+        v.unlock(&mut disk, secret)
+    }
+
+    /// Unlock a BitLocker volume with its startup key file (Windows saves it as
+    /// "<number>.BEK" on a USB stick), if one is at the top of another drive.
+    pub fn unlock_with_key_file(&mut self, drive: u32, vol: usize) -> bool {
+        let names = match self.drives.iter().find(|d| d.id == drive).and_then(|d| d.volumes.get(vol)).and_then(|v| v.locked()) {
+            Some(l) => l.bek_names(),
+            None => return false,
+        };
+        if names.is_empty() {
+            return false;
+        }
+        let others: Vec<(u32, usize)> = self.drives.iter().filter(|d| d.id != drive).flat_map(|d| (0..d.volumes.len()).map(move |i| (d.id, i))).collect();
+        for (id, i) in others {
+            let Some(root) = self.source_root(id, i) else { continue };
+            let Ok(list) = self.list(id, i, &root) else { continue };
+            for e in list.iter().filter(|e| !e.is_dir && e.size < 4096 && names.iter().any(|n| n.eq_ignore_ascii_case(&e.name))) {
+                let Ok(data) = self.read_file(id, i, e) else { continue };
+                if self.unlock_with(drive, vol, fs::bitlocker::Secret::File(&data)).is_ok() {
+                    kprintln!("bitlocker: unlocked with the key file \"{}\"", e.name);
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// An SD card in one of the computer's own slots.
@@ -1673,6 +1867,31 @@ fn keyboard_report(prev: &[u8; 8], now: &[u8; 8]) {
                 ps2::inject(ps2::Event::Key(sc));
             }
         }
+    }
+}
+
+/// Whether a one-slot device is a card reader, by what it calls itself.
+fn card_reader(product: &str, ms: &MassStorage) -> bool {
+    let all = format!("{} {} {}", product, ms.vendor, ms.product).to_ascii_uppercase();
+    ["SD", "MMC", "CARD", "READER", "CRW", "CF ", "XD"].iter().any(|w| all.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| t == w.trim()) || (w.len() > 3 && all.contains(w)))
+}
+
+/// A USB drive's name: the device's own (or what INQUIRY says); a card reader's slots by
+/// what each says it takes ("Card Reader (SD/MMC)").
+fn drive_name(product: &str, ms: &MassStorage, units: u8) -> String {
+    let base = if !product.is_empty() {
+        String::from(product)
+    } else if !ms.product.is_empty() {
+        format!("{} {}", ms.vendor, ms.product)
+    } else {
+        String::from("USB drive")
+    };
+    if units > 1 && !ms.product.is_empty() && ms.product != base {
+        format!("{} ({})", base, ms.product)
+    } else if units > 1 {
+        format!("{} (slot {})", base, ms.lun + 1)
+    } else {
+        base
     }
 }
 

@@ -66,6 +66,8 @@ pub enum FilesAction {
 enum NameFor {
     NewFolder,
     Rename,
+    /// A drive locked with BitLocker: its recovery key or password.
+    Unlock,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -107,6 +109,10 @@ pub struct Files {
     scroll: i32,
     last_click: Option<(usize, u64)>,
     dialog: Dialog,
+    /// The locked drive already asked about (asked once each time it's opened).
+    unlock_asked: Option<Place>,
+    /// The last try at unlocking didn't work.
+    unlock_failed: bool,
 }
 
 fn button(c: &mut Canvas, b: Rect, label: &str, primary: bool, enabled: bool) {
@@ -166,7 +172,7 @@ fn root_of(storage: &mut Storage, usb: &mut Usb, place: Place) -> Option<DirEntr
 
 impl Files {
     pub fn new() -> Files {
-        Files { place: Place::Library, path: Vec::new(), entries: Vec::new(), origins: Vec::new(), selected: None, scroll: 0, last_click: None, dialog: Dialog::None }
+        Files { place: Place::Library, path: Vec::new(), entries: Vec::new(), origins: Vec::new(), selected: None, scroll: 0, last_click: None, dialog: Dialog::None, unlock_asked: None, unlock_failed: false }
     }
 
     fn top(&self) -> bool {
@@ -209,6 +215,21 @@ impl Files {
                 }
             }
         }
+        // A drive locked with BitLocker: a startup key file on another drive opens it, or
+        // else its recovery key or password is asked for (once each time it's opened).
+        if let Place::Usb { drive, vol } = self.place {
+            if usb.locked_info(drive, vol).is_some() && self.unlock_asked != Some(self.place) {
+                self.unlock_asked = Some(self.place);
+                if usb.unlock_with_key_file(drive, vol) {
+                    self.path.clear();
+                    return self.refresh(storage, usb);
+                }
+                if matches!(self.dialog, Dialog::None) {
+                    self.unlock_failed = false;
+                    self.dialog = Dialog::Name(NameFor::Unlock, TextField::any("", 120, false));
+                }
+            }
+        }
         let dir = self.path.last().unwrap().clone();
         let top = self.top();
         self.entries = list_place(storage, usb, self.place, &dir, top).unwrap_or_default();
@@ -222,6 +243,7 @@ impl Files {
         self.selected = None;
         self.scroll = 0;
         self.dialog = Dialog::None;
+        self.unlock_asked = None;
         self.refresh(storage, usb);
     }
 
@@ -260,6 +282,18 @@ impl Files {
         let w = 560.min(r.w - 40);
         let h = if tall { (r.h - 60).min(460) } else { 210 };
         Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h)
+    }
+    /// The open dialog's box (the unlock one has room for where to find the key).
+    fn dialog_box(&self, r: Rect) -> Rect {
+        match &self.dialog {
+            Dialog::Pick(_) => Self::dialog(r, true),
+            Dialog::Name(NameFor::Unlock, _) => {
+                let w = 620.min(r.w - 40);
+                let h = 330.min(r.h - 20);
+                Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h)
+            }
+            _ => Self::dialog(r, false),
+        }
     }
     fn dlg_ok(d: Rect) -> Rect {
         Rect::new(d.x + d.w - 24 - 150, d.y + d.h - 58, 150, 38)
@@ -450,6 +484,7 @@ impl Files {
             Dialog::None => return,
             Dialog::Name(NameFor::NewFolder, _) => (false, String::from("New folder"), String::from("Name for the new folder:"), "Create"),
             Dialog::Name(NameFor::Rename, _) => (false, String::from("Rename"), String::from("New name:"), "Rename"),
+            Dialog::Name(NameFor::Unlock, _) => (false, String::from("Unlock this drive"), String::from("It's locked with BitLocker. Type its recovery key or password:"), "Unlock"),
             Dialog::Pick(p) => (
                 true,
                 String::from(if p.purpose == PickFor::Move { "Move to..." } else { "Copy to..." }),
@@ -462,7 +497,8 @@ impl Files {
             Dialog::Message(m) => (false, String::from("Files"), m.clone(), "OK"),
         };
         c.fill_rect_alpha(r.x, r.y, r.w, r.h, 0, 110);
-        let d = Self::dialog(r, tall);
+        let _ = tall;
+        let d = self.dialog_box(r);
         c.round_rect_alpha(d.x + 3, d.y + 6, d.w, d.h, 12, 0, 90);
         c.round_rect(d.x, d.y, d.w, d.h, 12, rgb(255, 255, 255));
         c.text(d.x + 24, d.y + 20, &title, Size::Medium, true, INK);
@@ -473,6 +509,26 @@ impl Files {
             Dialog::Name(_, f) => f.draw(c, Rect::new(d.x + 24, d.y + 88, d.w - 48, 38)),
             Dialog::Pick(p) => self.draw_picker(c, d, p, usb),
             _ => {}
+        }
+        // Where the recovery key is: the drive's key number, and the places Windows keeps it.
+        if let (Dialog::Name(NameFor::Unlock, _), Place::Usb { drive, vol }) = (&self.dialog, self.place) {
+            let (id, desc, _) = usb.locked_info(drive, vol).unwrap_or_default();
+            let mut y = d.y + 138;
+            if self.unlock_failed {
+                c.text(d.x + 24, y, "That didn't open it. Check it and try again.", Size::Small, true, rgb(210, 70, 60));
+                y += 26;
+            }
+            let lines = [
+                format!("Recovery key ID: {}{}", id, if desc.is_empty() { String::new() } else { format!("  ({})", desc) }),
+                String::from("The recovery key is 48 digits. Look it up on a phone at aka.ms/myrecoverykey"),
+                String::from("(the Microsoft account the PC was set up with), or on the printout or"),
+                String::from("USB stick saved when BitLocker was turned on."),
+            ];
+            for (k, l) in lines.iter().enumerate() {
+                let l = crate::photos::ellipsize(l, d.w - 48, Size::Small, k == 0);
+                c.text(d.x + 24, y, &l, Size::Small, k == 0, if k == 0 { INK } else { DIM });
+                y += 22;
+            }
         }
         let danger = matches!(self.dialog, Dialog::Confirm(Confirm::DeleteForever | Confirm::EmptyBin));
         if !matches!(self.dialog, Dialog::Message(_)) {
@@ -667,6 +723,29 @@ impl Files {
                     return FilesAction::Redraw;
                 }
                 match kind {
+                    NameFor::Unlock => {
+                        let Place::Usb { drive, vol } = self.place else { return FilesAction::Redraw };
+                        return match usb.unlock(drive, vol, &name) {
+                            Ok(()) => {
+                                self.path.clear();
+                                self.refresh(storage, usb);
+                                FilesAction::Changed(String::from("Unlocked"))
+                            }
+                            Err(crate::fs::FsError::NeedsKey) => {
+                                // Asked again, saying it didn't work.
+                                self.unlock_failed = true;
+                                self.dialog = Dialog::Name(NameFor::Unlock, TextField::any(&name, 120, false).selected());
+                                FilesAction::Redraw
+                            }
+                            Err(e) => {
+                                self.dialog = Dialog::Message(String::from(match e {
+                                    crate::fs::FsError::Corrupt => "Solon can't read this BitLocker drive (it may be in the middle of being encrypted).",
+                                    _ => e.message(),
+                                }));
+                                FilesAction::Redraw
+                            }
+                        };
+                    }
                     NameFor::NewFolder => storage.mkdir_in(usb, &parent, &name).map(|_| format!("Created \"{}\"", name)).map_err(|e| e.message()),
                     NameFor::Rename => match sel {
                         Some(e) if e.name != name => storage.rename(usb, &e, &parent, &name).map(|_| format!("Renamed to \"{}\"", name)).map_err(|e| e.message()),
@@ -731,8 +810,7 @@ impl Files {
     pub fn on_press(&mut self, x: i32, y: i32, r: Rect, now: u64, storage: &mut Storage, usb: &mut Usb) -> FilesAction {
         // Dialogs first.
         if !matches!(self.dialog, Dialog::None) {
-            let tall = matches!(self.dialog, Dialog::Pick(_));
-            let d = Self::dialog(r, tall);
+            let d = self.dialog_box(r);
             if Self::dlg_ok(d).contains(x, y) {
                 return self.confirm_dialog(storage, usb);
             }

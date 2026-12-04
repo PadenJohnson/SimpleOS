@@ -1,6 +1,6 @@
 //! File systems on block devices: partition tables, FAT12/16/32 and exFAT (read-only),
-//! plus exFAT writing for Solon's own library partition; NTFS (Windows drives, read-only);
-//! ISO 9660 and UDF for discs.
+//! plus exFAT writing for Solon's own library partition; NTFS (Windows drives), ext2/3/4
+//! (Linux) and HFS+ (Macs), all read-only; ISO 9660 and UDF for discs.
 
 pub mod exfat;
 pub mod fat;
@@ -8,6 +8,9 @@ pub mod part;
 pub mod iso;
 pub mod udf;
 pub mod ntfs;
+pub mod ext4;
+pub mod hfsplus;
+pub mod bitlocker;
 pub mod audiocd;
 
 use alloc::collections::VecDeque;
@@ -45,6 +48,8 @@ pub enum FsError {
     Exists,
     /// Kids mode: family files can't be changed or removed.
     Locked,
+    /// Locked with BitLocker: its recovery key or password is needed.
+    NeedsKey,
 }
 
 impl FsError {
@@ -57,6 +62,7 @@ impl FsError {
             FsError::Full => "Solon storage is full",
             FsError::Exists => "A file with that name already exists",
             FsError::Locked => "Kids mode keeps the family's files as they are",
+            FsError::NeedsKey => "This drive is locked with BitLocker",
         }
     }
 }
@@ -75,6 +81,14 @@ pub enum FsKind {
     AudioCd,
     /// Windows' own file system (read-only here).
     Ntfs,
+    /// Linux's (read-only here).
+    Ext2,
+    Ext3,
+    Ext4,
+    /// The Mac's "Mac OS Extended" (read-only here).
+    HfsPlus,
+    /// Locked with BitLocker (until it's unlocked: then it's what's inside).
+    BitLocker,
 }
 
 impl FsKind {
@@ -88,6 +102,11 @@ impl FsKind {
             FsKind::Udf => "UDF",
             FsKind::AudioCd => "Audio CD",
             FsKind::Ntfs => "NTFS",
+            FsKind::Ext2 => "ext2",
+            FsKind::Ext3 => "ext3",
+            FsKind::Ext4 => "ext4",
+            FsKind::HfsPlus => "HFS+",
+            FsKind::BitLocker => "BitLocker (locked)",
         }
     }
 }
@@ -124,13 +143,23 @@ pub struct VolumeIo {
     /// File system sector size in bytes.
     pub sector: usize,
     cache: VecDeque<(u64, Vec<u8>)>,
+    /// An unlocked BitLocker volume: read through its key (and never written).
+    pub crypt: Option<alloc::sync::Arc<bitlocker::Key>>,
 }
 
 const CACHE_SECTORS: usize = 64;
 
 impl VolumeIo {
     pub fn new(start: u64, sector: usize) -> Self {
-        VolumeIo { start, sector, cache: VecDeque::new() }
+        VolumeIo { start, sector, cache: VecDeque::new(), crypt: None }
+    }
+
+    /// Sectors from `first` into `buf`, decrypted if the volume is BitLocker's.
+    fn raw(&self, dev: &mut dyn BlockDev, first: u64, buf: &mut [u8]) -> Result<(), FsError> {
+        match &self.crypt {
+            Some(k) => k.read(dev, self.start, first * self.sector as u64, buf),
+            None => dev.read_blocks(self.dev_lba(dev, first), buf),
+        }
     }
 
     fn dev_lba(&self, dev: &dyn BlockDev, sector: u64) -> u64 {
@@ -143,7 +172,7 @@ impl VolumeIo {
             return Ok(&self.cache[i].1);
         }
         let mut buf = vec![0u8; self.sector];
-        dev.read_blocks(self.dev_lba(dev, n), &mut buf)?;
+        self.raw(dev, n, &mut buf)?;
         if self.cache.len() == CACHE_SECTORS {
             self.cache.pop_front();
         }
@@ -168,12 +197,14 @@ impl VolumeIo {
 
     /// Many consecutive sectors straight into `out`, bypassing the cache (file data).
     pub fn read_sectors(&mut self, dev: &mut dyn BlockDev, first: u64, out: &mut [u8]) -> Result<(), FsError> {
-        let lba = self.dev_lba(dev, first);
-        dev.read_blocks(lba, out)
+        self.raw(dev, first, out)
     }
 
     /// Write whole sectors (bypassing the cache, but dropping stale cached copies).
     pub fn write_sectors(&mut self, dev: &mut dyn BlockDev, first: u64, data: &[u8]) -> Result<(), FsError> {
+        if self.crypt.is_some() {
+            return Err(FsError::ReadOnly);
+        }
         let n = (data.len() / self.sector) as u64;
         self.cache.retain(|(s, _)| *s < first || *s >= first + n);
         let lba = self.dev_lba(dev, first);
@@ -182,6 +213,9 @@ impl VolumeIo {
 
     /// Write bytes at any offset (read-modify-write of the sectors involved).
     pub fn write_at(&mut self, dev: &mut dyn BlockDev, offset: u64, data: &[u8]) -> Result<(), FsError> {
+        if self.crypt.is_some() {
+            return Err(FsError::ReadOnly);
+        }
         let ss = self.sector as u64;
         let mut done = 0;
         while done < data.len() {
@@ -209,6 +243,10 @@ pub enum FsImpl {
     Udf(udf::Udf),
     Audio(audiocd::AudioCd),
     Ntfs(ntfs::Ntfs),
+    Ext(ext4::Ext),
+    Hfs(hfsplus::Hfs),
+    /// A BitLocker volume not unlocked yet (and how many blocks it has).
+    Locked(alloc::boxed::Box<bitlocker::Locked>, u64),
 }
 
 /// A mounted volume. Read-only unless `enable_writes` succeeded (Solon's exFAT library only).
@@ -230,7 +268,9 @@ impl Volume {
             FsImpl::Iso(i) => return i.root(),
             FsImpl::Udf(u) => return u.root(),
             FsImpl::Ntfs(n) => return n.root(),
-            FsImpl::Audio(_) => 0,
+            FsImpl::Ext(x) => return x.root(),
+            FsImpl::Hfs(h) => return h.root(),
+            FsImpl::Audio(_) | FsImpl::Locked(..) => 0,
         };
         DirEntry::dir(String::new(), first_cluster)
     }
@@ -238,10 +278,13 @@ impl Volume {
     /// Prepare for writing (exFAT loads its allocation bitmap; FAT needs nothing).
     /// The device passed to write calls decides whether writing is actually possible.
     pub fn enable_writes(&mut self, dev: &mut dyn BlockDev) -> Result<(), FsError> {
+        if self.io.crypt.is_some() {
+            return Err(FsError::ReadOnly);
+        }
         match &mut self.fs {
             FsImpl::ExFat(e) => e.enable_writes(&mut self.io, dev)?,
             FsImpl::Fat(_) => {}
-            FsImpl::Iso(_) | FsImpl::Udf(_) | FsImpl::Audio(_) | FsImpl::Ntfs(_) => return Err(FsError::ReadOnly),
+            FsImpl::Iso(_) | FsImpl::Udf(_) | FsImpl::Audio(_) | FsImpl::Ntfs(_) | FsImpl::Ext(_) | FsImpl::Hfs(_) | FsImpl::Locked(..) => return Err(FsError::ReadOnly),
         }
         self.writes_ready = true;
         Ok(())
@@ -332,6 +375,9 @@ impl Volume {
             FsImpl::Iso(i) => i.list(&mut self.io, dev, dir)?,
             FsImpl::Udf(u) => u.list(&mut self.io, dev, dir)?,
             FsImpl::Ntfs(n) => n.list(&mut self.io, dev, dir)?,
+            FsImpl::Ext(x) => x.list(&mut self.io, dev, dir)?,
+            FsImpl::Hfs(h) => h.list(&mut self.io, dev, dir)?,
+            FsImpl::Locked(..) => return Err(FsError::NeedsKey),
             // Tracks in their order on the disc.
             FsImpl::Audio(a) => return Ok(a.list()),
         };
@@ -350,6 +396,9 @@ impl Volume {
             FsImpl::Iso(i) => i.read_file(&mut self.io, dev, file),
             FsImpl::Udf(u) => u.read_file(&mut self.io, dev, file),
             FsImpl::Ntfs(n) => n.read_file(&mut self.io, dev, file),
+            FsImpl::Ext(x) => x.read_file(&mut self.io, dev, file),
+            FsImpl::Hfs(h) => h.read_file(&mut self.io, dev, file),
+            FsImpl::Locked(..) => Err(FsError::NeedsKey),
             FsImpl::Audio(a) => a.read_part(dev, file, 0, file.size as usize),
         }
     }
@@ -374,6 +423,22 @@ pub fn mount(dev: &mut dyn BlockDev, start: u64, size_hint: u64) -> Option<Volum
         let (fs, io, label, size) = ntfs::Ntfs::mount(dev, start, &boot)?;
         return Some(Volume { kind: FsKind::Ntfs, label, size, writes_ready: false, io, fs: FsImpl::Ntfs(fs) });
     }
+    // Linux's ext2/3/4 and the Mac's HFS+ keep their description 1024 bytes in.
+    if let Some(head) = head_2k(dev, start) {
+        if ext4::is_ext(&head[1024..2048]) {
+            let (fs, io, label, size) = ext4::Ext::mount(dev, start)?;
+            let kind = match fs.version() {
+                2 => FsKind::Ext2,
+                3 => FsKind::Ext3,
+                _ => FsKind::Ext4,
+            };
+            return Some(Volume { kind, label, size, writes_ready: false, io, fs: FsImpl::Ext(fs) });
+        }
+        if hfsplus::is_hfs(&head[1024..1536]) {
+            let (fs, io, label, size) = hfsplus::Hfs::mount(dev, start)?;
+            return Some(Volume { kind: FsKind::HfsPlus, label, size, writes_ready: false, io, fs: FsImpl::Hfs(fs) });
+        }
+    }
     if iso::is_iso(dev, start) {
         let (fs, io, label, size) = iso::Iso::mount(dev, start)?;
         return Some(Volume { kind: FsKind::Iso9660, label, size, writes_ready: false, io, fs: FsImpl::Iso(fs) });
@@ -387,6 +452,14 @@ pub fn mount(dev: &mut dyn BlockDev, start: u64, size_hint: u64) -> Option<Volum
     None
 }
 
+/// The first 2 KiB of a volume (where ext2/3/4 and HFS+ describe themselves).
+pub fn head_2k(dev: &mut dyn BlockDev, start: u64) -> Option<Vec<u8>> {
+    let bs = dev.block_size();
+    let mut head = vec![0u8; 2048usize.div_ceil(bs) * bs];
+    dev.read_blocks(start, &mut head).ok()?;
+    Some(head)
+}
+
 /// An audio CD's tracks as a volume.
 pub fn audio_volume(cd: audiocd::AudioCd) -> Volume {
     let label = if cd.album.is_empty() { String::from("Audio CD") } else { cd.album.clone() };
@@ -394,15 +467,66 @@ pub fn audio_volume(cd: audiocd::AudioCd) -> Volume {
     Volume { kind: FsKind::AudioCd, label, size, writes_ready: false, io: VolumeIo::new(0, 2048), fs: FsImpl::Audio(cd) }
 }
 
-/// Find and mount every readable volume on a device.
+/// Find and mount every readable volume on a device (a BitLocker one as locked, unless it
+/// opens by itself).
 pub fn probe(dev: &mut dyn BlockDev, total_blocks: u64) -> Vec<Volume> {
     let mut vols = Vec::new();
     for (start, len) in part::partitions(dev, total_blocks) {
-        if let Some(v) = mount(dev, start, len) {
+        if let Some(v) = mount_any(dev, start, len) {
             vols.push(v);
         }
     }
     vols
+}
+
+/// `mount`, or a BitLocker volume: unlocked straight away when its protection is suspended
+/// (a clear key), otherwise as a locked volume waiting for its key.
+pub fn mount_any(dev: &mut dyn BlockDev, start: u64, len: u64) -> Option<Volume> {
+    // (First: a BitLocker To Go drive looks like a small FAT volume to anything else.)
+    let Some(locked) = bitlocker::detect(dev, start) else { return mount(dev, start, len) };
+    if locked.has_clear_key() {
+        if let Some(key) = locked.unlock(bitlocker::Secret::None) {
+            if let Some(v) = mount_unlocked(dev, start, len, key) {
+                return Some(v);
+            }
+        }
+    }
+    let size = locked.unusual.map_or(len * dev.block_size() as u64, |_| len * dev.block_size() as u64);
+    Some(Volume { kind: FsKind::BitLocker, label: String::from("Locked drive"), size, writes_ready: false, io: VolumeIo::new(start, dev.block_size()), fs: FsImpl::Locked(alloc::boxed::Box::new(locked), len) })
+}
+
+/// Mount what's inside an unlocked BitLocker volume.
+pub fn mount_unlocked(dev: &mut dyn BlockDev, start: u64, len: u64, key: bitlocker::Key) -> Option<Volume> {
+    let key = alloc::sync::Arc::new(key);
+    let mut d = bitlocker::Decrypting { dev, start, key: &key };
+    let mut v = mount(&mut d, 0, len)?;
+    v.io.start = start;
+    v.io.crypt = Some(key.clone());
+    kprintln!("bitlocker: inside, {} \"{}\" ({} bytes)", v.kind.name(), v.label, v.size);
+    Some(v)
+}
+
+impl Volume {
+    /// A BitLocker volume that's still locked.
+    pub fn locked(&self) -> Option<&bitlocker::Locked> {
+        match &self.fs {
+            FsImpl::Locked(l, _) => Some(l),
+            _ => None,
+        }
+    }
+
+    /// Unlock a BitLocker volume (in place: it then reads as what's inside).
+    pub fn unlock(&mut self, dev: &mut dyn BlockDev, secret: bitlocker::Secret) -> Result<(), FsError> {
+        let FsImpl::Locked(l, len) = &self.fs else { return Ok(()) };
+        if let Some(why) = l.unusual {
+            kprintln!("bitlocker: not opened: {}", why);
+            return Err(FsError::Corrupt);
+        }
+        let key = l.unlock(secret).ok_or(FsError::NeedsKey)?;
+        let v = mount_unlocked(dev, self.io.start, *len, key).ok_or(FsError::Corrupt)?;
+        *self = v;
+        Ok(())
+    }
 }
 
 /// "IMG_2.jpg" before "IMG_10.jpg"; case-insensitive.
@@ -501,6 +625,9 @@ impl Volume {
             FsImpl::Iso(i) => i.read_part(&mut self.io, dev, file, offset, len),
             FsImpl::Udf(u) => u.read_part(&mut self.io, dev, file, offset, len),
             FsImpl::Ntfs(n) => n.read_part(&mut self.io, dev, file, offset, len),
+            FsImpl::Ext(x) => x.read_part(&mut self.io, dev, file, offset, len),
+            FsImpl::Hfs(h) => h.read_part(&mut self.io, dev, file, offset, len),
+            FsImpl::Locked(..) => Err(FsError::NeedsKey),
             FsImpl::Audio(a) => a.read_part(dev, file, offset, len),
         }
     }

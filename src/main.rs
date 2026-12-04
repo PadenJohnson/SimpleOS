@@ -58,6 +58,7 @@ mod laptop;
 mod desktop;
 mod disk;
 mod raid;
+mod recover;
 mod display;
 mod doc;
 mod diskmgr;
@@ -810,6 +811,15 @@ extern "C" fn kernel_main() -> ! {
     // Boot option "selftest=kids": kids mode's lock on family files.
     if cmdline.split_whitespace().any(|w| w == "selftest=kids") {
         desktop.self_test_kids();
+    }
+    // Boot option "selftest=files" (with "unlock=<recovery key or password>"): every file on
+    // every drive read and its CRC-32 logged, BitLocker volumes unlocked first.
+    // ("selftest-delay=<seconds>": that long after start, for drives plugged in later.)
+    if cmdline.split_whitespace().any(|w| w == "selftest=files") {
+        let secret = cmdline.split_whitespace().find_map(|w| w.strip_prefix("unlock=")).unwrap_or("");
+        *usb::FILES_TEST_SECRET.lock() = alloc::string::String::from(secret);
+        let delay: u64 = cmdline.split_whitespace().find_map(|w| w.strip_prefix("selftest-delay=")).and_then(|s| s.parse().ok()).unwrap_or(0);
+        usb::FILES_TEST_AT.store(TICKS.load(Relaxed) + delay * HZ + 1, Relaxed);
     }
     // Boot options "selftest=raid", "selftest=raidwrite": RAID volumes' files read (and
     // Solon storage set up on one, written and read back).

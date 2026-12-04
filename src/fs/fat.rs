@@ -72,7 +72,11 @@ impl Fat {
             return None;
         }
         let clusters = ((total - data_start) / spc) as u32;
-        let kind = if clusters < 4085 {
+        // FAT32 says so by its 16-bit FAT size and root size being 0 (Linux makes small
+        // FAT32 volumes with fewer clusters than the rule by count expects).
+        let kind = if le16(b, 22) == 0 && root_entries == 0 {
+            FsKind::Fat32
+        } else if clusters < 4085 {
             FsKind::Fat12
         } else if clusters < 65525 {
             FsKind::Fat16

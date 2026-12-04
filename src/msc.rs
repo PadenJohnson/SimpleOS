@@ -2,6 +2,10 @@
 //! no write command is ever sent, so a plugged-in drive is never modified. USB CD and DVD
 //! drives are found here too and handed to `optical.rs`, which sends their commands through
 //! `packet`.
+//!
+//! A card reader with several slots (SD, CompactFlash, Memory Stick...) shows each slot as
+//! a "logical unit" (LUN) of the same device: each becomes a drive of its own. A slot with no
+//! card in says "not ready" until one goes in; `usb.rs` keeps asking.
 
 use alloc::string::String;
 
@@ -19,6 +23,12 @@ pub struct MassStorage {
     ep_in_addr: u8,
     ep_out_addr: u8,
     interface: u8,
+    /// Which logical unit (a card reader's slot) this is.
+    pub lun: u8,
+    /// INQUIRY says the medium can be taken out (cards, and most sticks too).
+    pub removable: bool,
+    /// A card reader's slot: watched for its card being taken out.
+    pub watch: bool,
     tag: u32,
     pub block_size: u32,
     pub blocks: u64,
@@ -62,6 +72,9 @@ impl MassStorage {
             ep_in_addr: ep_in,
             ep_out_addr: ep_out,
             interface,
+            lun: 0,
+            removable: false,
+            watch: false,
             tag: 1,
             block_size: 512,
             blocks: 0,
@@ -75,6 +88,52 @@ impl MassStorage {
         }
     }
 
+    /// How many logical units (slots) the device has: GET MAX LUN, plus one. A device that
+    /// doesn't know the request has one.
+    pub fn units(&self, hc: &mut Hc) -> u8 {
+        let buf = dma_buf(16);
+        match hc.control(self.slot, 0xA1, 0xFE, 0, self.interface as u16, Some((&buf, 1))) {
+            Ok(_) => (buf.bytes()[0] & 0x0F) + 1,
+            Err(_) => {
+                // (A stall here is normal; the control endpoint takes the next request.)
+                1
+            }
+        }
+    }
+
+    /// The same device's logical unit `lun` (its own buffers; the endpoints are shared).
+    pub fn unit(&self, lun: u8) -> MassStorage {
+        let mut m = MassStorage::new(self.slot, self.interface, self.ep_in_addr, self.ep_out_addr);
+        m.lun = lun;
+        m.pad12 = self.pad12;
+        m
+    }
+
+    /// INQUIRY only: what the unit is called and what kind it is.
+    pub fn inquire(&mut self, hc: &mut Hc) -> Result<(), IoError> {
+        let mut cb = [0u8; 6];
+        cb[0] = 0x12;
+        cb[4] = 36;
+        let n = self.command(hc, &cb, true, 36)?;
+        if n >= 32 {
+            let d = self.data.bytes();
+            self.device_type = d[0] & 0x1F;
+            self.removable = d[1] & 0x80 != 0;
+            self.vendor = ascii(&d[8..16]);
+            self.product = ascii(&d[16..32]);
+        }
+        Ok(())
+    }
+
+    /// TEST UNIT READY: whether there's a medium in and ready (a card in the slot).
+    pub fn ready(&mut self, hc: &mut Hc) -> bool {
+        if self.command(hc, &[0u8; 6], false, 0).is_ok() {
+            return true;
+        }
+        self.request_sense(hc);
+        false
+    }
+
     /// Identify the drive and wait until it's ready.
     pub fn start(&mut self, hc: &mut Hc) -> Result<(), IoError> {
         // INQUIRY: vendor + product names.
@@ -85,6 +144,7 @@ impl MassStorage {
         if n >= 32 {
             let d = self.data.bytes();
             self.device_type = d[0] & 0x1F;
+            self.removable = d[1] & 0x80 != 0;
             self.vendor = ascii(&d[8..16]);
             self.product = ascii(&d[16..32]);
         }
@@ -106,7 +166,11 @@ impl MassStorage {
         if !ready {
             return Err(IoError::NotReady);
         }
+        self.capacity(hc)
+    }
 
+    /// READ CAPACITY: the medium's size and block size.
+    pub fn capacity(&mut self, hc: &mut Hc) -> Result<(), IoError> {
         // READ CAPACITY (10), falling back to (16) for drives over 2 TiB.
         let mut cb = [0u8; 10];
         cb[0] = 0x25;
@@ -274,7 +338,7 @@ impl MassStorage {
             w[4..8].copy_from_slice(&tag.to_le_bytes());
             w[8..12].copy_from_slice(&(len as u32).to_le_bytes());
             w[12] = if dir_in { 0x80 } else { 0 };
-            w[13] = 0; // LUN 0
+            w[13] = self.lun & 0x0F;
             w[14] = cb.len() as u8;
             w[15..15 + cb.len()].copy_from_slice(cb);
         }
