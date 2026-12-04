@@ -416,7 +416,22 @@ click.
   colours, a checkered pattern, turning by itself. It is drawn by Solon's own 3D graphics
   core, which follows Vulkan's rules pixel for pixel and uses every processor core (no
   graphics driver needed); the line under the picture says how long each one took. See
-  [3d-graphics.md](3d-graphics.md) for what that core is and isn't.
+  [3d-graphics.md](3d-graphics.md) for what that core is and isn't. Edit hands the model to
+  the 3D Editor.
+- **3D Editor** (new): make and change 3D models the way Blender does, so the same habits
+  work in both. Add a plane, cube, ball, cylinder, cone or ring; click to choose (Shift
+  adds), drag the Move, Rotate and Scale handles, or press G, R or S, then X, Y or Z for one
+  direction and a number for an exact amount; Shift+D copies, X deletes, H hides. Tab
+  edits a thing's points: click a point or a face, B for a box, A for all; move, turn and
+  resize them, E pulls faces out (extrude), and the side panel subdivides, merges, flips and
+  deletes. The view turns by dragging empty space (or with the middle button), moves with
+  Shift+drag, zooms with the wheel, and looks from the front, side or top with the axis
+  balls or the number pad (5: flat, orthographic). The side panel lists the scene (the eye
+  hides a thing) and the chosen thing's name, place, turning and size (drag a number or
+  click to type one), its colour and smooth or flat faces. Solid and wireframe views,
+  undo and redo (48 steps). Open brings in OBJ and STL files from Solon storage; Save writes
+  the scene to Models/ as OBJ (Blender and nearly every 3D program open it, with names and
+  colours), 3D print as STL. *Waiting for a try on a real PC* (QEMU shows it working).
 
 ## Storage, files and backup
 
