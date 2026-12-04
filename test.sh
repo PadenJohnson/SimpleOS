@@ -36,6 +36,7 @@
 #                       and compared afterwards), "rwdisk:<image>" (used in place, writable),
 #                       "hot:<id>=<image>" (ready to plug in later with "plug:<id>")
 #   --internal D...     internal disks, used in place: "nvme:<image>", "sata:<image>", "ide:<image>"
+#                       ("sata=<serial>:<image>" or "nvme=<serial>:<image>": with that serial number)
 #                       and CD/DVD drives with a disc in: "cd:<file.iso>" (SATA), "ide-cd:<file.iso>"
 #                       (an old IDE controller, as a laptop's SATA set to "ATA" mode looks),
 #                       and an SD card in a laptop's card slot: "sd:<image>" (QEMU's SD host
@@ -270,23 +271,33 @@ elif [ -n "$boot_stick" ]; then
          -device usb-storage,bus=xhci.0,drive=bootstick,bootindex=0)
   xhci=1
 fi
-i=0 pata=0 pata_n=0
+i=0 pata=0 pata_n=0 sata_n=0
 for d in "${internal[@]}"; do
-  kind=${d%%:*} file=${d#*:}
+  kind=${d%%:*} file=${d#*:} serial=""
+  case "$kind" in *=*) serial=${kind#*=} kind=${kind%%=*} ;; esac
   [ $arm = 1 ] && [ "$kind" != nvme ] && [ "$kind" != sd ] && die "--arm: internal disks can only be nvme: or sd: (QEMU's ARM machine has no IDE or SATA)"
   case "$kind" in
     cd|ide-cd) args+=(-drive "if=none,id=int$i,format=raw,media=cdrom,readonly=on,file=$(q "$file")") ;;
     *) args+=(-drive "if=none,id=int$i,format=raw,file=$(q "$file")") ;;
   esac
-  if [ "$kind" = nvme ]; then args+=(-device "nvme,serial=SOLONTEST$i,drive=int$i")
+  if [ "$kind" = nvme ]; then args+=(-device "nvme,serial=${serial:-SOLONTEST$i},drive=int$i")
   elif [ "$kind" = sd ]; then args+=(-device "sdhci-pci,id=sdhci$i" -device "sd-card,drive=int$i")
   elif [ "$kind" = ide ] || [ "$kind" = ide-cd ]; then
     [ $pata = 1 ] || args+=(-device piix3-ide,id=pata)
     dev=ide-hd; [ "$kind" = ide-cd ] && dev=ide-cd
     args+=(-device "$dev,drive=int$i,bus=pata.$((pata_n / 2)),unit=$((pata_n % 2))")
     pata=1 pata_n=$((pata_n + 1))
-  elif [ "$kind" = cd ]; then args+=(-device "ide-cd,drive=int$i,bus=ide.$((i + 2))")
-  else args+=(-device "ide-hd,drive=int$i,bus=ide.$((i + 2))"); fi
+  else
+    # The machine's own SATA ports 2 to 5, then a second controller's.
+    port=$((sata_n + 2)) bus=ide
+    if [ $port -ge 6 ]; then
+      [ $port = 6 ] && args+=(-device ich9-ahci,id=sata2)
+      port=$((port - 6)) bus=sata2
+    fi
+    dev=ide-hd; [ "$kind" = cd ] && dev=ide-cd
+    args+=(-device "$dev,drive=int$i,bus=$bus.$port${serial:+,serial=$serial}")
+    sata_n=$((sata_n + 1))
+  fi
   i=$((i + 1))
 done
 disk_checks=()   # pairs: original, copy
