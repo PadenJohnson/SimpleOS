@@ -13,6 +13,16 @@ the order they're worth doing.
 - **Linux (ext2/3/4) and Mac (HFS+) drives** read, Time Machine backups' folders included.
 - **BitLocker drives** unlocked with their recovery key, password or startup key file.
 
+Then what those left undone:
+
+- **Copies added to Linux and Mac drives** (Files' Copy to and Backup), and to cards in USB
+  card readers.
+- **Deleted photos stored in pieces**, and **cameras' raw photos** (CR2, CR3, NEF, ARW, ORF,
+  RW2, RAF, PEF, DNG), found.
+- **BitLocker with the PC's security chip (TPM)**: explained instead of done, because it
+  can't be: the chip opens the drive only for that PC's own Windows, and that's the point.
+  Solon asks for the recovery key and says why.
+
 See features.md and hardware.md for what each does and how it was checked.
 
 ## Next: worth it, and not too big
@@ -47,12 +57,15 @@ See features.md and hardware.md for what each does and how it was checked.
 | **ext4's journal** | A little: only after a power cut on Linux. | Replay the journal's committed transactions in memory before reading. |
 | **BitLocker being converted, "encrypt on write"** | A little. | The conversion's boundary from the metadata (encrypted below, not above); cryptsetup doesn't open these either. |
 | **Linux RAID written to; AMD RAIDXpert; Storage Spaces** | Little to some. | md writes need its write-intent bitmap kept; AMD's format isn't published; Windows Storage Spaces' is only partly worked out by others. |
-| **Photo search: fragmented files and raw photos** | Some, for photographers. | Fragmented JPEGs need checking the picture data as it's followed; raw files (CR2, NEF, ARW) need their TIFF structure followed to the last strip. |
+| **Photo search: files in pieces on a formatted card** | Some, for photographers. | With no folder entry left there's nothing saying where a file's next piece is: JPEGs would need their picture data decoded as it's followed, to tell where a piece stops making sense (as PhotoRec does), videos their boxes. |
+| **Linux and Mac drives: what Solon doesn't write** | A little. | A file that needs more than eight pieces on a Mac drive (its extents-overflow tree); a third index level in a huge Linux folder ("largedir", over about 50,000 files on 4 KiB blocks); drives with 64 KiB blocks; Linux drives with quotas or bigalloc. Each is refused cleanly now. |
+| **BitLocker written to** | A little. | Encrypting on the way out (AES-XTS the same way as reading; AES-CBC with the diffuser run forwards), then NTFS writing (above). |
 
 ## Left out on purpose
 
 - **Network storage and cloud drives** (a NAS over the network, OneDrive, Google Drive):
   SimpleOS is offline by design.
 - **USB network adapters and tethering**: the same.
-- **Writing to Mac and Linux drives**: little need (people bring those drives to copy files
-  off), and a mistake would damage a drive another computer depends on.
+- **Opening BitLocker with the PC's security chip (TPM)**: by design the chip gives the key
+  only to that PC's own Windows, started its usual way; that's what keeps a stolen laptop's
+  disk closed. The recovery key is the way in for anything else.

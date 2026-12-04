@@ -107,11 +107,98 @@ board's Ethernet and Wi-Fi stay unused.
    never finish link training (front-panel cabling, probably); Solon gives up on them after a
    warm reset each, which costs boot time. The board's RGB lights (an ASUS Aura USB device).
 
+## Writing to Linux and Mac drives; cards in card readers; photos in pieces (2026-12-04)
+
+What the storage round left undone: Linux and Mac drives were only read, a card in a USB
+card reader couldn't be written to, and the photo search missed files stored in pieces and
+cameras' raw photos.
+
+- **ext2/3/4 written** (`fs/ext4w.rs`): files and folders added, never anything changed or
+  deleted. Only on a volume Linux put away clean, with no journal to replay and nothing Solon
+  can't keep right (quotas, bigalloc, encryption, case-folding, block sizes over 32 KiB...);
+  it's marked not clean while Solon writes. Bitmaps and free counts in each group and the
+  superblock; groups never used ("uninit") get their bitmaps made as the kernel would; with
+  metadata_csum every checksum (inode, bitmaps, group descriptor, folder blocks and their
+  tail, extent blocks, index blocks, superblock), with gdt_csum the old CRC-16. Data in as
+  few runs as the free space allows (extents of up to 32,768 blocks, a leaf block past four;
+  ext2/3 block maps up to triple indirect). Names go into the folder's first block with
+  room or a new block at its end; in an indexed folder (htree: legacy, half-MD4 or TEA hash,
+  signed or unsigned) into the block the index picks, which is split by hash when full as
+  Linux's `do_split` does, the index block itself split or a second level added when it
+  fills. Where a name will go, and the blocks it needs, are checked before anything is
+  taken, so a refusal changes nothing. Big files go a piece at a time (Backup): their
+  blocks are taken first and the name added at the end; one given up gets its blocks back.
+- **HFS+ written** (`fs/hfsw.rs`): a file is a catalog record under its folder and name plus
+  a thread record under its own number, inserted into the catalog B-tree in order; full
+  nodes are split (the parent's key fixed when a node's first key changes, sibling links
+  kept, a new root when the root splits) and the catalog file grows by its clump size when
+  it runs out of nodes. Data in at most eight pieces from the allocation bitmap; the
+  folder's item and subfolder counts, the volume's file and folder counts, next number and
+  free blocks, and both copies of the volume header (the second 1 KiB before the end).
+  Names are decomposed by Unicode 3.2's rules (as macOS has since 10.3; Hangul by formula)
+  and ordered by Apple's case-folding table from Technote 1150, or code by code on
+  case-sensitive HFSX (`fs/hfs_tables.rs`, made by `tools/hfs-tables/make.py`); the reader now
+  uses the same table, and puts decomposed names back together with Unicode's pairs instead
+  of a list of common accents. Journaled volumes (nearly all) are written to directly, as
+  Linux does, only when the journal is empty, with the volume marked "not unmounted" while
+  Solon writes; the last-mounted signature becomes "SOLN", which makes macOS start the
+  journal afresh rather than replay it. Refused: not put away, locked, Mac OS 9 wrapped
+  volumes, a catalog or bitmap in more than eight pieces, file numbers used up once.
+- **Files and Backup**: one check, `Usb::can_write`, says which drives take copies (FAT,
+  exFAT, and Linux and Mac drives Solon may write to; not discs, internal disks, phones,
+  NTFS or BitLocker). Before, Backup listed Linux and Mac drives and failed on them. Backup
+  writes big files to Linux and Mac drives a piece at a time, as to exFAT.
+- **Cards in card readers written**: the write itself worked, but the SYNCHRONIZE CACHE
+  after it was given two seconds, and a card (or QEMU writing to a slow disk) can take
+  longer: it now has 30 seconds, as Linux gives every command, and writes 20.
+- **BitLocker and the security chip**: a drive Windows opens with the TPM asks for the
+  recovery key and says why. The TPM gives the key only when the PC started exactly as it
+  did for Windows (the measurements of firmware, boot loader and Secure Boot settings in its
+  registers must match); Solon starting instead changes them, so no other system can open
+  it, which is the point (a stolen laptop's disk stays closed). Not a gap that can be filled.
+- **Photos in pieces, and raw photos** (`recover.rs`): a deleted file whose clusters weren't
+  one run is followed on exFAT through its FAT chain (when it kept one) and otherwise
+  through the free clusters after its first, and kept only when its own structure says it
+  ends where its size says. The search knows Canon CR2 and CR3, Nikon NEF, Sony ARW, Olympus
+  ORF, Panasonic RW2, Fuji RAF, Pentax PEF and DNG: a TIFF-shaped file's length is the end of
+  its furthest strip, tile or preview, through sub-IFDs, EXIF and maker notes (Canon's
+  trailing data block, Panasonic's fixed-size raw data); RAF's from its header. Still not:
+  a file in pieces on a formatted card (nothing says where its next piece is).
+
+**Checked** (on the Pi; `tools/cdtest`, the Debian virtual machine of `tools/raidtest`):
+
+- ext: 1,514 files (12 MB; Japanese and accented names, a 5 MB video, a file with holes,
+  1,500 files in one folder) copied by Solon onto ext2, ext3, ext4, ext4 with 1 KiB blocks,
+  64-bit with meta_bg, and inline data: `e2fsck -fn` finds nothing, the volumes are clean,
+  every file reads back. Into folders Linux had indexed (3,000 files; half-MD4 unsigned and
+  TEA signed) 300 more: leaf blocks split, `e2fsck` clean, Linux's kernel finds every new
+  file by name, adds 200 of its own and deletes some, `e2fsck` clean again. 5,000 files into
+  one folder on 1 KiB blocks: the index got its second level and split its index blocks;
+  clean, and Linux finds all 5,000. A 6 MB volume filled up: the copy stops with "full",
+  Linux's reserved blocks untouched, clean.
+- HFS+: the same 1,514 files onto plain, journaled, case-sensitive (HFSX) and 512-byte-block
+  volumes: Apple's `fsck_hfs` (hfsprogs 540.1) finds nothing on each, the catalog grew twice.
+  Names in Korean, Japanese, Greek, with accents, a ligature, an emoji and a colon: `fsck_hfs`
+  is happy with their decomposition and order; Linux's hfsplus driver mounts the volume and
+  every file's MD5 matches (it shows the emoji as "??", its own limit), and after it adds 300
+  files of its own `fsck_hfs` still finds nothing. A volume with an unfinished journal and
+  one not put away are refused; a 4 MB one filled up stops cleanly.
+- A file given up part way (3 MB) on each kind: the checkers find no lost space.
+- In QEMU (`selftest=copyto`): an ext4, an ext2, an HFS+ (journaled) and an exFAT USB drive
+  each took a folder, four files and a 3.2 MB file a megabyte at a time through the same code
+  as Files and Backup; all read back, and `e2fsck`, `fsck_hfs` and `fsck.exfat` found nothing
+  afterwards. A FAT32 card put into a card reader's slot took the same files (it failed
+  before the flush fix).
+- Photos: the nine test cards (FAT32 in three pieces, exFAT in five and three, raw photos
+  deleted and on a formatted card) give back every file byte for byte; in QEMU, Disks'
+  "Find deleted photos" on the exFAT card saved the photo in five pieces and the video in
+  three into Solon storage, matching their originals.
+
 ## Linux, Mac and BitLocker drives; card readers; deleted photos (2026-12-04)
 
 Four storage things a household runs into (the rest are in storage-plans.md):
 
-- **ext2, ext3 and ext4** (`fs/ext4.rs`, read-only): block groups and their descriptors (32-
+- **ext2, ext3 and ext4** (`fs/ext4.rs`; read-only then, written since: above): block groups and their descriptors (32-
   and 64-byte, "meta_bg" placement), inodes of any size, extent trees (ext4, unwritten extents
   read as zeros) and block maps (ext2/3, holes), folders read straight through (the htree
   index isn't needed for that), inline data (small files and folders inside the inode and its
@@ -119,7 +206,7 @@ Four storage things a household runs into (the rest are in storage-plans.md):
   links are left out. The journal isn't replayed (a volume Linux didn't put away is read as it
   is, with a note in the log). Linux's partition types (data and home) are offered on internal
   disks, and a drive formatted with no partition table is found too.
-- **HFS+ and HFSX** (`fs/hfsplus.rs`, read-only): the catalog and extents-overflow B-trees
+- **HFS+ and HFSX** (`fs/hfsplus.rs`; read-only then, written since: above): the catalog and extents-overflow B-trees
   (TN1150), files in more than eight pieces, HFSX's case-sensitive names, journaled volumes,
   the HFS wrapper of Mac OS 8.1-9 volumes, the Apple Partition Map (`part.rs`, Macs before
   2006), hard links to files (the hidden "HFS+ Private Data" folder) and to folders (Time

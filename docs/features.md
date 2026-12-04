@@ -466,7 +466,8 @@ click.
 - **Files**: browse Solon storage and USB drives; new folder, rename, move; Delete goes to a
   Recycle bin (restore, delete forever, empty), and the notice that says so has a big Undo
   button for ten seconds that puts it straight back; copy folders and files from USB drives
-  into Solon and from Solon onto USB drives. Each file shows when it was last changed and its
+  into Solon and from Solon onto USB drives and cards (FAT, exFAT, and Linux and Mac drives).
+  Each file shows when it was last changed and its
   size, with an icon for what it is (photo, song, video, Word, Excel, PDF, e-book).
 - **Disks**: every disk inside the PC and plugged in, with its partitions, sizes and free
   space; set up Solon storage; a storage health check with a safe repair; erase and format a
@@ -478,7 +479,8 @@ click.
   Every copy is read back and checked, and nothing already on the drive is changed or deleted.
   Restore copies a chosen backup back into Solon without replacing anything (a changed file
   comes back as "Name (restored)"). The desktop reminds you when the last backup is over 30
-  days old, and when a backup drive is plugged in.
+  days old, and when a backup drive is plugged in. The drive can be one formatted on Windows
+  (FAT or exFAT), Linux or a Mac (new; not Windows' NTFS, which Solon only reads).
 
 ## Bluetooth
 
@@ -525,9 +527,18 @@ click.
   disks, and a home NAS's disks moved to the PC) and on a Mac (HFS+, "Mac OS Extended": Macs
   from 1998 to 2017, external drives, and Time Machine backup drives, whose backed-up folders
   show their files) are read like any other drive, also the Mac's older partition map and
-  Mac OS 9's wrapped volumes. Never written to. Hidden files (names starting with a dot) aren't
-  shown. *Checked against volumes made by Linux's own tools; waiting for a try with a real
-  Mac or NAS drive.*
+  Mac OS 9's wrapped volumes. Hidden files (names starting with a dot) aren't shown.
+  **Copies can be added to them** (new): Files' "Copy to USB" and Backup add files and folders
+  to a Linux or Mac USB drive the way they do to any other; as everywhere, nothing that's on
+  the drive is changed or deleted. Names keep their accents and any language (stored the way
+  a Mac stores them), new files belong to whoever owns the drive's folders, and a big folder
+  (thousands of files) takes more as Linux's own index would. Solon writes only to a drive
+  that was put away properly (Linux's "clean", a Mac's journal empty) and marks it "in use"
+  while it writes, so if the power goes out part way, Linux or the Mac checks it before using
+  it. Not written to: a drive left in use or locked, Linux drives using quotas and alike, and
+  Mac OS 9 volumes. *Checked with Linux's and Apple's own checkers (e2fsck, fsck_hfs) after
+  copying 1,514 files to each kind, and with Linux reading every file back; waiting for a try
+  with a real Mac or NAS drive.*
 - **BitLocker** (new): a drive or partition Windows encrypted with BitLocker (many Windows 11
   PCs' own disks, "BitLocker To Go" USB sticks) shows up as a locked drive. Opening it asks
   for its 48-digit recovery key or its password, and says where the recovery key is (the
@@ -535,19 +546,26 @@ click.
   turned on), with the key's ID to find the right one. A startup key file (.BEK) on another
   USB drive opens it by itself, and so does a drive whose protection is suspended. Then it's
   read like any NTFS or FAT drive; nothing is ever written. Every kind Windows has made since
-  Vista: XTS-AES, AES-CBC and the old "diffuser". *Checked against the volumes Linux's
-  cryptsetup is tested with, made on Windows.*
+  Vista: XTS-AES, AES-CBC and the old "diffuser". A PC's own disk that Windows opens with its
+  security chip (TPM) needs the recovery key too, and Solon says so: the chip opens the drive
+  only for that PC's own Windows, started its usual way. That's what keeps a stolen laptop's
+  files safe, so no other system can use it (Linux can't either). *Checked against the
+  volumes Linux's cryptsetup is tested with, made on Windows.*
 - **Card readers** (new): a USB card reader with several slots (SD, CompactFlash, Memory
   Stick...) shows each card as a drive of its own, and a card put in or taken out while
-  Solon runs appears or goes away within a couple of seconds.
+  Solon runs appears or goes away within a couple of seconds. Files can add copies to a card
+  in a card reader (Solon now waits as long as Linux does for a card to finish writing, where
+  before it gave up after two seconds).
 - **Find deleted photos** (new): Disks' "Find deleted photos" looks on a camera's card or a
   USB stick for photos and videos that were deleted, or were left behind when the card was
   formatted, and copies what it finds into Photos ("2026-12-04 Recovered from ..."). Deleted
   files come back with their names (FAT loses the first letter of a short name) when nothing
-  has been written over them; on a formatted card the photos and videos (JPEG, PNG, HEIC, MP4,
-  MOV, AVI) are found by searching. The card is only ever read. *Checked on FAT16, FAT32 and
-  exFAT cards made by Linux, with deleted files and a formatted card: every file came back
-  byte for byte.*
+  has been written over them, also when a file was stored in pieces scattered over the card
+  (as on a nearly full card). On a formatted card the photos and videos (JPEG, PNG, HEIC, MP4,
+  MOV, AVI) and cameras' raw photos (Canon CR2 and CR3, Nikon NEF, Sony ARW, Olympus ORF,
+  Panasonic RW2, Fuji RAF, Pentax PEF, Adobe DNG) are found by searching. The card is only
+  ever read. *Checked on FAT16, FAT32 and exFAT cards made by Linux, with deleted files, files
+  in up to five pieces and formatted cards: every file came back byte for byte.*
 - **SD card slots and eMMC** (new): the card slot built into most laptops (SD host
   controllers, "SDHCI": O2 Micro, Ricoh, Intel, Broadcom and others) works like a USB card
   reader: put a camera's card in and it shows up in Import and Files (with an SD card
