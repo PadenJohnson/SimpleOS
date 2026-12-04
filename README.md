@@ -145,7 +145,8 @@ below are measured, not estimated.
   speakers and USB headsets.
 - **Laptops too.** The battery beside the clock (charge, time left, a warning when it runs
   low), read by running the laptop's own firmware code as Windows does, and internal disks
-  in every SATA mode laptops ship with (AHCI, RAID and the older ATA/IDE mode).
+  in every SATA mode laptops ship with (AHCI, RAID and the older ATA/IDE mode). Disks that
+  make up a RAID volume are put back together into one.
 - **Offline by design.** No network, no accounts, no ads, nothing collected, nothing to update
   from the internet. Updates come on a USB stick.
 
@@ -177,6 +178,7 @@ walk-through, with what to do if a PC won't start from the stick, is in
 | Processors | Any 64-bit one, every core used; on AMD Ryzen and Intel Core, the live clock, temperature and power (temperature on older AMD, VIA and Zhaoxin); Intel's performance and efficiency cores told apart |
 | Graphics | Every Intel, AMD and NVIDIA card through the firmware's screen; a second monitor through Solon's own drivers on NVIDIA RTX 30 series cards and on Intel graphics from Sandy Bridge to Comet Lake, 2011-2020 (HDMI; VGA on the oldest) |
 | Disks | NVMe and SATA drives (also with Intel Rapid Storage: RAID and VMD modes), USB drives and SD card readers (FAT and exFAT; Windows' NTFS drives are read, never written) |
+| RAID | Intel Rapid Storage volumes (RAID 0, 1, 5, 10) and Linux's software RAID (linear, RAID 0, 1, 4, 5, 6, 10), put back together and read, also with a disk missing; Solon storage on an Intel RAID 0, 1 or 10 volume (new) |
 | USB | USB 3, USB 2 and USB 1 controllers (every kind), hubs, keyboards and mice, tablets and touch screens, gamepads, Android phones, iPhones and cameras |
 | Printers | USB printers that speak IPP (AirPrint), PCL, PCL 6 or PostScript, with their ink levels; scanning photos and documents (glass or document feeder, one or both sides, to Photos or as a PDF) with driverless (eSCL) printer-scanners |
 | Sound | HD Audio: speakers, headphones and optical out, and monitor speakers on NVIDIA RTX cards; USB headsets, speakers and headphones (USB Audio Class 1 and 2) |
