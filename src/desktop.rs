@@ -773,7 +773,7 @@ struct ImportJob {
     failed: usize,
     /// From a phone: its serial (to remember what was imported) and the big file in progress.
     serial: Option<String>,
-    stream: Option<(crate::fs::exfat::Pending, DirEntry, u64)>,
+    stream: Option<(crate::fs::Pending, DirEntry, u64)>,
     keys: Vec<String>,
     /// Phone items left out because they were imported before.
     seen_before: usize,

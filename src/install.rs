@@ -48,7 +48,7 @@ pub struct Install {
     /// (file or folder in the stick's storage, folder on the disk)
     queue: VecDeque<(DirEntry, DirEntry)>,
     /// A big file being copied: (source, space on the disk, next offset)
-    stream: Option<(DirEntry, crate::fs::exfat::Pending, u64)>,
+    stream: Option<(DirEntry, crate::fs::Pending, u64)>,
     /// (old first cluster, size) -> new first cluster, to re-link edited photos' originals.
     moved: Vec<((u32, u64), u32)>,
     pub files_done: usize,

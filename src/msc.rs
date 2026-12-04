@@ -15,6 +15,8 @@ use crate::xhci::{dma_buf, UsbError};
 
 /// Largest single READ: one DMA buffer, which must not cross a 64 KiB boundary.
 pub const MAX_XFER: usize = 64 * 1024;
+/// How long a write may take (data and status): slow sticks and cards pause now and then.
+const WRITE_MS: u64 = 20_000;
 
 pub struct MassStorage {
     pub slot: u8,
@@ -263,13 +265,13 @@ impl MassStorage {
                     cb[0] = 0x2A; // WRITE (10)
                     cb[2..6].copy_from_slice(&(at as u32).to_be_bytes());
                     cb[7..9].copy_from_slice(&(n as u16).to_be_bytes());
-                    self.command(hc, &cb, false, n * bs)
+                    self.command_t(hc, &cb, false, n * bs, WRITE_MS)
                 } else {
                     let mut cb = [0u8; 16];
                     cb[0] = 0x8A; // WRITE (16)
                     cb[2..10].copy_from_slice(&at.to_be_bytes());
                     cb[10..14].copy_from_slice(&(n as u32).to_be_bytes());
-                    self.command(hc, &cb, false, n * bs)
+                    self.command_t(hc, &cb, false, n * bs, WRITE_MS)
                 };
                 match r {
                     Ok(_) => break,
@@ -288,11 +290,13 @@ impl MassStorage {
         Ok(())
     }
 
-    /// SYNCHRONIZE CACHE: make sure written data is really on the stick.
+    /// SYNCHRONIZE CACHE: make sure written data is really on the stick. (Given 30 seconds,
+    /// as Linux gives every command: a slow card or stick can take seconds to write out what
+    /// it holds.)
     pub fn flush(&mut self, hc: &mut Hc) -> Result<(), IoError> {
         let mut cb = [0u8; 10];
         cb[0] = 0x35;
-        match self.command(hc, &cb, false, 0) {
+        match self.command_t(hc, &cb, false, 0, 30_000) {
             Err(IoError::CommandFailed) => Ok(()), // some sticks don't support it; they write through
             r => r.map(|_| ()),
         }
@@ -349,7 +353,7 @@ impl MassStorage {
 
         let mut got = 0;
         if len > 0 && !dir_in {
-            // Data out (writes; only ever used for Solon's own boot stick).
+            // Data out (writes: Solon's own stick, and drives and cards it adds files to).
             match hc.bulk(self.slot, self.dci_out, self.data.phys(), len, ms) {
                 Ok(n) => got = n,
                 Err(UsbError::Stall) => self.clear_halt(hc, self.dci_out, self.ep_out_addr),

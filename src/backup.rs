@@ -17,7 +17,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::fs::{exfat::Pending, DirEntry, FsError, FsKind};
+use crate::fs::{DirEntry, FsError, FsKind, Pending};
 use crate::gfx::{rgb, Canvas, Rect, Size};
 use crate::library::Storage;
 use crate::settings::Settings;
@@ -384,7 +384,8 @@ impl Job {
             }
         }
         kprintln!("backup: to drive {} vol {}, {} files in the last backup", drive, vol, prev.len());
-        let fat = usb.volume_kind(drive, vol) != Some(FsKind::ExFat);
+        // (Big files go a piece at a time on exFAT, Linux and Mac drives; FAT's are kept whole.)
+        let fat = !matches!(usb.volume_kind(drive, vol), Some(FsKind::ExFat | FsKind::Ext2 | FsKind::Ext3 | FsKind::Ext4 | FsKind::HfsPlus));
         Ok(Job {
             mode: Mode::Backup,
             drive,
@@ -448,7 +449,8 @@ impl Job {
             todo.push_back((None, r));
         }
         kprintln!("backup: restoring \"{}\" from drive {}: {} files", index, drive, todo.len());
-        let fat = usb.volume_kind(drive, vol) != Some(FsKind::ExFat);
+        // (Big files go a piece at a time on exFAT, Linux and Mac drives; FAT's are kept whole.)
+        let fat = !matches!(usb.volume_kind(drive, vol), Some(FsKind::ExFat | FsKind::Ext2 | FsKind::Ext3 | FsKind::Ext4 | FsKind::HfsPlus));
         Ok(Job {
             mode: Mode::Restore,
             drive,
@@ -1137,11 +1139,12 @@ impl BackupApp {
                     if many {
                         name = format!("{} (part {})", name, i + 1);
                     }
-                    // (Read-only places: discs, and internal disks' other partitions.)
-                    (d.id, i, name, v.size, v.kind.name(), d.is_disc() || d.is_internal())
+                    (d.id, i, name, v.size, v.kind.name(), false)
                 })
             })
             .collect();
+        // (Read-only places: discs, internal disks' other partitions, Windows and Mac drives.)
+        let vols: Vec<_> = vols.into_iter().map(|(drive, vol, name, size, kind, _)| (drive, vol, name, size, kind, !usb.can_write(drive, vol))).collect();
         for (drive, vol, name, size, kind, disc) in vols {
             let free = usb.volume_free(drive, vol);
             let mut backups = Vec::new();
@@ -1155,9 +1158,9 @@ impl BackupApp {
                     }
                 }
             }
-            // A disc can't take a backup (nor a Windows NTFS drive: Solon only reads those),
-            // but one that's on it can be restored.
-            if (disc || kind == "NTFS") && backups.is_empty() {
+            // A disc can't take a backup (nor a drive Solon only reads), but one that's on it
+            // can be restored.
+            if disc && backups.is_empty() {
                 continue;
             }
             out.push(DriveInfo { drive, vol, name, size, free, kind, backups });

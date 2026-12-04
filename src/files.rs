@@ -132,8 +132,9 @@ fn usb_places(usb: &Usb) -> Vec<(Place, String)> {
 
 /// Where copies can go: USB drives (phones are only read).
 fn copy_targets(usb: &Usb) -> Vec<(Place, String)> {
-    // (Not phones, discs or Windows' NTFS drives: Solon only reads those.)
-    usb.sources().into_iter().filter(|s| !s.phone && !s.disc && !s.internal && usb.volume_kind(s.drive, s.vol) != Some(crate::fs::FsKind::Ntfs)).map(|s| (Place::Usb { drive: s.drive, vol: s.vol }, s.label)).collect()
+    // (Not phones, discs, Windows drives, BitLocker ones, or Linux and Mac drives that weren't
+    // put away properly: Solon only reads those.)
+    usb.sources().into_iter().filter(|s| !s.phone && usb.can_write(s.drive, s.vol)).map(|s| (Place::Usb { drive: s.drive, vol: s.vol }, s.label)).collect()
 }
 
 /// A document's app and the letter on its icon.
@@ -289,7 +290,7 @@ impl Files {
             Dialog::Pick(_) => Self::dialog(r, true),
             Dialog::Name(NameFor::Unlock, _) => {
                 let w = 620.min(r.w - 40);
-                let h = 330.min(r.h - 20);
+                let h = 360.min(r.h - 20);
                 Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h)
             }
             _ => Self::dialog(r, false),
@@ -484,7 +485,22 @@ impl Files {
             Dialog::None => return,
             Dialog::Name(NameFor::NewFolder, _) => (false, String::from("New folder"), String::from("Name for the new folder:"), "Create"),
             Dialog::Name(NameFor::Rename, _) => (false, String::from("Rename"), String::from("New name:"), "Rename"),
-            Dialog::Name(NameFor::Unlock, _) => (false, String::from("Unlock this drive"), String::from("It's locked with BitLocker. Type its recovery key or password:"), "Unlock"),
+            Dialog::Name(NameFor::Unlock, _) => {
+                // What opens it: a password can be typed; the PC's security chip (TPM) only
+                // opens it for that PC's own Windows, so then it's the recovery key.
+                let needs = match self.place {
+                    Place::Usb { drive, vol } => usb.locked_info(drive, vol).map(|i| i.2).unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                let body = if needs.contains(&"password") {
+                    "It's locked with BitLocker. Type its recovery key or password:"
+                } else if needs.iter().any(|n| n.starts_with("TPM")) {
+                    "Windows opens it with its PC's security chip. Type its recovery key:"
+                } else {
+                    "It's locked with BitLocker. Type its recovery key:"
+                };
+                (false, String::from("Unlock this drive"), String::from(body), "Unlock")
+            }
             Dialog::Pick(p) => (
                 true,
                 String::from(if p.purpose == PickFor::Move { "Move to..." } else { "Copy to..." }),
@@ -512,18 +528,24 @@ impl Files {
         }
         // Where the recovery key is: the drive's key number, and the places Windows keeps it.
         if let (Dialog::Name(NameFor::Unlock, _), Place::Usb { drive, vol }) = (&self.dialog, self.place) {
-            let (id, desc, _) = usb.locked_info(drive, vol).unwrap_or_default();
+            let (id, desc, needs) = usb.locked_info(drive, vol).unwrap_or_default();
+            let tpm = !needs.contains(&"password") && needs.iter().any(|n| n.starts_with("TPM"));
             let mut y = d.y + 138;
             if self.unlock_failed {
                 c.text(d.x + 24, y, "That didn't open it. Check it and try again.", Size::Small, true, rgb(210, 70, 60));
                 y += 26;
             }
-            let lines = [
+            let mut lines = alloc::vec![
                 format!("Recovery key ID: {}{}", id, if desc.is_empty() { String::new() } else { format!("  ({})", desc) }),
                 String::from("The recovery key is 48 digits. Look it up on a phone at aka.ms/myrecoverykey"),
                 String::from("(the Microsoft account the PC was set up with), or on the printout or"),
                 String::from("USB stick saved when BitLocker was turned on."),
             ];
+            if tpm {
+                // (The chip checks the PC started Windows' own way; that's what keeps a stolen
+                // PC's files safe, and why it won't open the drive for Solon.)
+                lines.push(String::from("The chip opens it only for Windows on that PC, so Solon needs the key."));
+            }
             for (k, l) in lines.iter().enumerate() {
                 let l = crate::photos::ellipsize(l, d.w - 48, Size::Small, k == 0);
                 c.text(d.x + 24, y, &l, Size::Small, k == 0, if k == 0 { INK } else { DIM });
@@ -1045,7 +1067,7 @@ pub struct CopyJob {
     pub top_name: String,
     stop: bool,
     /// A big file from a phone being copied a piece at a time: (space, source, next offset).
-    stream: Option<(crate::fs::exfat::Pending, DirEntry, u64)>,
+    stream: Option<(crate::fs::Pending, DirEntry, u64)>,
 }
 
 impl CopyJob {

@@ -12,8 +12,15 @@
 //!   followed to its end by its own structure (JPEG markers, PNG chunks, MP4/MOV/HEIC boxes,
 //!   the size in an AVI's or BMP's header). This finds photos on a card that was formatted.
 //!
-//! Raw camera files (CR2, NEF, ARW...) come back as deleted files, but aren't searched for
-//! (where they end can't be told from their contents).
+//! A deleted file in pieces (a card that was nearly full when it was written): on exFAT its
+//! chain of clusters is often still recorded, and is followed; on FAT the chain is wiped, so
+//! its pieces are taken to be the next free clusters (skipping the ones files written since
+//! are using), and kept only if the file's own structure ends where its size says.
+//!
+//! Raw camera files are searched for too: the TIFF-based ones (Canon CR2, Nikon NEF, Sony
+//! ARW, Pentax PEF, Olympus ORF, Panasonic RW2, DNG) end where the furthest piece of data their
+//! directories point to ends; Fujifilm's RAF says where its parts are in its header; Canon's
+//! CR3 is made of boxes like an MP4.
 
 use alloc::format;
 use alloc::string::String;
@@ -35,15 +42,32 @@ fn be32(b: &[u8], p: usize) -> u32 {
     b.get(p..p + 4).map_or(0, |s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-/// A photo or video found: its name, and where it is on the drive (bytes).
+/// A photo or video found: its name, and where it is on the drive (its pieces: byte offset
+/// and length, in order).
 #[derive(Clone, Debug)]
 pub struct Found {
     pub name: String,
-    pub at: u64,
+    pub parts: Vec<(u64, u64)>,
     pub len: u64,
     pub video: bool,
     /// A deleted file (name and size from its folder entry), or found by searching.
     pub deleted: bool,
+}
+
+impl Found {
+    /// Where bytes `offset` to `offset + n` of the file are on the drive.
+    pub fn place(&self, offset: u64, n: u64) -> Vec<(u64, u64)> {
+        let mut out = Vec::new();
+        let (mut pos, end) = (0u64, offset + n);
+        for &(at, len) in &self.parts {
+            let (a, z) = (offset.max(pos), end.min(pos + len));
+            if a < z {
+                out.push((at + (a - pos), z - a));
+            }
+            pos += len;
+        }
+        out
+    }
 }
 
 /// The largest photo or video searched for (a video's end must be found before this).
@@ -64,6 +88,7 @@ fn signature(b: &[u8]) -> Option<(&'static str, bool)> {
         let brand = &b[8..12];
         return Some(match brand {
             b"heic" | b"heix" | b"mif1" | b"msf1" | b"hevc" => ("heic", false),
+            b"crx " => ("cr3", false),
             b"qt  " => ("mov", true),
             b"3gp4" | b"3gp5" | b"3gp6" | b"3g2a" => ("3gp", true),
             _ => ("mp4", true),
@@ -74,6 +99,17 @@ fn signature(b: &[u8]) -> Option<(&'static str, bool)> {
     }
     if &b[0..2] == b"BM" && matches!(le32(b, 14), 12 | 40 | 56 | 108 | 124) {
         return Some(("bmp", false));
+    }
+    // Raw camera files (the exact kind is told from inside them: see `tiff_length`).
+    if &b[0..4] == b"II*\0" || &b[0..4] == b"MM\0*" || &b[0..4] == b"IIRO" || &b[0..4] == b"IIRS" || &b[0..4] == b"MMOR" || &b[0..4] == b"IIU\0" {
+        // (The first directory follows the header closely in every camera's file.)
+        let first = if b[0] == b'I' { le32(b, 4) } else { be32(b, 4) };
+        if (8..=4096).contains(&first) {
+            return Some(("tif", false));
+        }
+    }
+    if &b[0..16] == b"FUJIFILMCCD-RAW " {
+        return Some(("raf", false));
     }
     None
 }
@@ -108,12 +144,11 @@ fn fits(name: &str, b: &[u8]) -> bool {
     }
 }
 
-/// Reading forward from a place on the drive, a megabyte at a time.
+/// Reading a file's bytes in order from its pieces on the drive, a megabyte at a time.
 struct Reader<'a> {
     dev: &'a mut dyn BlockDev,
-    base: u64,
-    /// The end of the drive (bytes): not read past.
-    end: u64,
+    /// Its pieces (byte offset on the drive, length).
+    parts: Vec<(u64, u64)>,
     buf: Vec<u8>,
     buf_at: u64,
 }
@@ -122,18 +157,42 @@ impl Reader<'_> {
     fn byte(&mut self, off: u64) -> Option<u8> {
         if off < self.buf_at || off >= self.buf_at + self.buf.len() as u64 {
             let bs = self.dev.block_size() as u64;
-            let abs = self.base + off;
-            let first = abs / bs;
-            let n = ((1u64 << 20) / bs).min(self.end.saturating_sub(first * bs) / bs);
-            if n == 0 {
+            // The piece `off` is in, and how much of it is left from there.
+            let mut pos = 0u64;
+            let (mut abs, mut left) = (0, 0);
+            for &(at, len) in &self.parts {
+                if off < pos + len {
+                    abs = at + (off - pos);
+                    left = len - (off - pos);
+                    break;
+                }
+                pos += len;
+            }
+            if left == 0 {
                 return None;
             }
-            let mut b = vec![0u8; (n * bs) as usize];
+            // Whole blocks from the block `abs` is in.
+            let first = abs / bs;
+            let skip = abs - first * bs;
+            let want = (skip + left.min(1 << 20)).div_ceil(bs);
+            let mut b = vec![0u8; (want * bs) as usize];
             self.dev.read_blocks(first, &mut b).ok()?;
-            self.buf_at = first * bs - self.base;
+            b.truncate((skip + left.min(1 << 20)) as usize);
+            b.drain(..skip as usize);
+            self.buf_at = off;
             self.buf = b;
         }
         self.buf.get((off - self.buf_at) as usize).copied()
+    }
+
+    fn u16_at(&mut self, off: u64, le: bool) -> Option<u64> {
+        let [a, b] = self.bytes::<2>(off)?;
+        Some(if le { u16::from_le_bytes([a, b]) } else { u16::from_be_bytes([a, b]) } as u64)
+    }
+
+    fn u32_at(&mut self, off: u64, le: bool) -> Option<u64> {
+        let b = self.bytes::<4>(off)?;
+        Some(if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) } as u64)
     }
 
     fn bytes<const N: usize>(&mut self, off: u64) -> Option<[u8; N]> {
@@ -145,9 +204,170 @@ impl Reader<'_> {
     }
 }
 
-/// Where a file found by searching ends (its length), from its own structure; None if its
-/// end isn't there.
-fn length(r: &mut Reader, ext: &str, limit: u64) -> Option<u64> {
+/// A TIFF-based raw file's length (the end of the furthest piece of data its directories
+/// point to: the raw picture's strips or tiles, previews, maker notes) and its kind, told by
+/// its maker or a DNG tag.
+fn tiff_length(r: &mut Reader, limit: u64) -> Option<(u64, &'static str)> {
+    let h = r.bytes::<16>(0)?;
+    let le = h[0] == b'I';
+    let kind_by_magic = match &h[0..4] {
+        b"IIRO" | b"IIRS" | b"MMOR" => Some("orf"),
+        b"IIU\0" => Some("rw2"),
+        _ if &h[8..10] == b"CR" => Some("cr2"),
+        _ => None,
+    };
+    let mut end = 8u64;
+    let mut make = Vec::new();
+    let mut dng = false;
+    // Panasonic: the sensor's size and the raw data's compression (its length isn't kept).
+    let (mut width, mut height, mut pana) = (0u64, 0u64, 0u64);
+    // Directories still to read: (offset, base that offsets in it count from, its chain).
+    let mut todo = vec![(r.u32_at(4, le)?, 0u64, true)];
+    let mut seen = Vec::new();
+    while let Some((off, base, chain)) = todo.pop() {
+        let at = base + off;
+        if off < 8 || at >= limit || seen.contains(&at) || seen.len() > 64 {
+            continue;
+        }
+        seen.push(at);
+        let n = r.u16_at(at, le)?;
+        if n == 0 || n > 1000 {
+            continue;
+        }
+        end = end.max(at + 2 + 12 * n + 4);
+        let mut offsets: [(Vec<u64>, Vec<u64>); 3] = Default::default();
+        for i in 0..n {
+            let e = at + 2 + 12 * i;
+            let (tag, typ, count) = (r.u16_at(e, le)?, r.u16_at(e + 2, le)?, r.u32_at(e + 4, le)?);
+            let unit = match typ {
+                1 | 2 | 6 | 7 => 1,
+                3 | 8 => 2,
+                4 | 9 | 11 | 13 => 4,
+                5 | 10 | 12 => 8,
+                _ => continue,
+            };
+            let size = count.saturating_mul(unit);
+            let data = if size <= 4 { e + 8 } else { base + r.u32_at(e + 8, le)? };
+            if size > 4 && data + size <= limit {
+                end = end.max(data + size);
+            }
+            let values = |r: &mut Reader| -> Vec<u64> {
+                (0..count.min(4096)).filter_map(|k| if unit == 2 { r.u16_at(data + 2 * k, le) } else { r.u32_at(data + 4 * k, le) }).collect()
+            };
+            let canon = make.len() >= 5 && make[..5].eq_ignore_ascii_case(b"CANON");
+            match tag {
+                0x010F => make = (0..count.min(32)).filter_map(|k| r.byte(data + k)).collect(),
+                0xC612 => dng = true,
+                0x0002 if kind_by_magic == Some("rw2") => width = values(r).first().copied().unwrap_or(0),
+                0x0003 if kind_by_magic == Some("rw2") => height = values(r).first().copied().unwrap_or(0),
+                0x000B if kind_by_magic == Some("rw2") => pana = values(r).first().copied().unwrap_or(0),
+                // Canon's "original decision data" (an image-verification record at the end of
+                // the file, found from its maker note): 32 bytes and 32 for each record.
+                0x0083 if canon && base == 0 && !chain => {
+                    if let Some(odd) = values(r).first().copied() {
+                        if odd > 8 && r.u32_at(odd, le) == Some(0xFFFF_FFFF) {
+                            if let Some(n) = r.u32_at(odd + 28, le).filter(|&n| n < 64) {
+                                end = end.max(odd + 32 + 32 * n);
+                            }
+                        }
+                    }
+                }
+                0x0111 | 0x0118 => offsets[0].0 = values(r),
+                0x0117 => offsets[0].1 = values(r),
+                0x0144 => offsets[1].0 = values(r),
+                0x0145 => offsets[1].1 = values(r),
+                0x0201 => offsets[2].0 = values(r),
+                0x0202 => offsets[2].1 = values(r),
+                0x014A | 0x8769 => {
+                    for v in values(r) {
+                        todo.push((v, base, false));
+                    }
+                }
+                // Canon's maker note is a directory whose offsets count from the file's start.
+                0x927C if canon && size > 18 => todo.push((data, 0, false)),
+                // A maker note with its own TIFF header (Nikon's, Olympus's): its directories'
+                // offsets count from that header.
+                0x927C if size > 18 => {
+                    let head: Vec<u8> = (0..18).filter_map(|k| r.byte(data + k)).collect();
+                    for skip in [10u64, 12, 8, 0] {
+                        let t = &head[skip as usize..(skip as usize + 4).min(head.len())];
+                        if t == b"II*\0" || t == b"MM\0*" || t == b"II\x03\0" {
+                            let tle = t[0] == b'I';
+                            if let Some(first) = r.u32_at(data + skip + 4, tle) {
+                                if tle == le {
+                                    todo.push((first, data + skip, false));
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (k, (offs, counts)) in offsets.iter().enumerate() {
+            for (o, c) in offs.iter().zip(counts.iter()) {
+                // (Panasonic's compressed raw data: the count is what it would be uncompressed.)
+                let fixed = k == 0 && kind_by_magic == Some("rw2") && pana == 34316;
+                if *c > 0 && base + o + c <= limit && !fixed {
+                    end = end.max(base + o + c);
+                } else if fixed && width > 0 && height > 0 && *o < limit {
+                    // Panasonic's compression is fixed: 14 pixels in 16 bytes, in 16 KiB blocks.
+                    let n = (width * height).div_ceil(14) * 16;
+                    let n = n.div_ceil(0x4000) * 0x4000;
+                    if base + o + n <= limit {
+                        end = end.max(base + o + n);
+                    }
+                }
+            }
+        }
+        if chain {
+            if let Some(next) = r.u32_at(at + 2 + 12 * n, le) {
+                todo.push((next, base, true));
+            }
+        }
+    }
+    let make = String::from_utf8_lossy(&make).to_ascii_uppercase();
+    let kind = kind_by_magic.unwrap_or(if dng {
+        "dng"
+    } else if make.starts_with("NIKON") {
+        "nef"
+    } else if make.starts_with("SONY") {
+        "arw"
+    } else if make.starts_with("PENTAX") || make.starts_with("RICOH") {
+        "pef"
+    } else if make.starts_with("SAMSUNG") {
+        "srw"
+    } else if make.starts_with("CANON") {
+        "cr2"
+    } else {
+        "tif"
+    });
+    (end > 8).then_some((end, kind))
+}
+
+/// Where a file found by searching ends (its length), from its own structure, and what it
+/// is (a raw file's kind is told from inside it); None if its end isn't there.
+fn length(r: &mut Reader, ext: &'static str, limit: u64) -> Option<(u64, &'static str)> {
+    match ext {
+        "tif" => tiff_length(r, limit),
+        "raf" => {
+            // Big-endian offsets and lengths: the preview JPEG, the raw data's header, the
+            // raw data.
+            let mut end = 0;
+            for k in 0..3 {
+                let (o, n) = (r.u32_at(84 + 8 * k, false)?, r.u32_at(88 + 8 * k, false)?);
+                if o + n <= limit {
+                    end = end.max(o + n);
+                }
+            }
+            (end > 108).then_some((end, "raf"))
+        }
+        _ => length_of(r, ext, limit).map(|n| (n, ext)),
+    }
+}
+
+fn length_of(r: &mut Reader, ext: &str, limit: u64) -> Option<u64> {
     match ext {
         "jpg" => {
             let mut pos = 2u64;
@@ -212,7 +432,7 @@ fn length(r: &mut Reader, ext: &str, limit: u64) -> Option<u64> {
             }
             None
         }
-        "mp4" | "mov" | "3gp" | "heic" => {
+        "mp4" | "mov" | "3gp" | "heic" | "cr3" => {
             // Top-level boxes, until one that doesn't look like a box (or a second file).
             let mut pos = 0u64;
             let (mut moov, mut mdat, mut meta) = (false, false, false);
@@ -253,6 +473,16 @@ fn length(r: &mut Reader, ext: &str, limit: u64) -> Option<u64> {
         }
         _ => None,
     }
+}
+
+/// What the file at byte `at` of `dev` is and how long, as the search would find it (for
+/// `tools/cdtest`).
+#[allow(dead_code)]
+pub fn identify(dev: &mut dyn BlockDev, at: u64, limit: u64) -> Option<(u64, &'static str)> {
+    let mut r = Reader { dev, parts: vec![(at, limit)], buf: Vec::new(), buf_at: 0 };
+    let head = r.bytes::<16>(0)?;
+    let (ext, _) = signature(&head)?;
+    length(&mut r, ext, limit)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -559,26 +789,102 @@ impl Scan {
         subs
     }
 
-    /// A deleted file: brought back if its clusters are all still free and its first bytes
-    /// fit its name.
+    /// A deleted file: brought back if its first bytes fit its name and its clusters are all
+    /// still free: in one piece, or (checked against its own structure) in pieces.
     fn consider(&mut self, dev: &mut dyn BlockDev, name: String, first: u64, size: u64) {
         let Some(video) = media_name(&name) else { return };
-        if first < 2 || size == 0 || size > MAX_FILE {
+        if first < 2 || first >= self.clusters + 2 || size == 0 || size > MAX_FILE || !self.free(first) {
+            if first >= 2 {
+                kprintln!("recover: \"{}\" was deleted, and its start has been used since", name);
+            }
             return;
         }
-        let n = size.div_ceil(self.cluster);
-        if first + n > self.clusters + 2 || !(first..first + n).all(|c| self.free(c)) {
-            kprintln!("recover: \"{}\" was deleted, but part of it has been used since", name);
-            return;
-        }
-        let at = self.start + self.offset(first);
         let Ok(head) = self.read(dev, self.offset(first), 16) else { return };
         if !fits(&name, &head) {
             kprintln!("recover: \"{}\" was deleted, and its place holds something else now", name);
             return;
         }
-        self.claimed.push((at, at + n * self.cluster));
-        self.add(Found { name, at, len: size, video, deleted: true });
+        let n = size.div_ceil(self.cluster);
+        let whole = first + n <= self.clusters + 2 && (first..first + n).all(|c| self.free(c));
+        let clusters = if whole {
+            (first..first + n).collect()
+        } else {
+            // exFAT's chain may still be recorded; FAT's is wiped: the next free clusters.
+            let chain = if self.kind == Kind::ExFat { self.exfat_chain(first, n) } else { None };
+            let Some(list) = chain.or_else(|| self.free_following(first, n)) else {
+                kprintln!("recover: \"{}\" was deleted, but part of it has been used since", name);
+                return;
+            };
+            list
+        };
+        let parts = self.parts_of(&clusters, size);
+        if !whole {
+            // Kept only if it ends where its size says (or can't be checked: then it's not
+            // trusted either).
+            let ext = signature(&head).map(|s| s.0);
+            let mut r = Reader { dev: &mut *dev, parts: parts.clone(), buf: Vec::new(), buf_at: 0 };
+            let ends = ext.and_then(|e| length(&mut r, e, size)).map(|(l, _)| l);
+            let ok = ends.is_some_and(|l| l <= size && size - l < self.cluster.max(4096));
+            if !ok {
+                kprintln!("recover: \"{}\" was deleted in pieces that couldn't be put back together", name);
+                return;
+            }
+            kprintln!("recover: \"{}\" was in {} pieces, put back together", name, parts.len());
+        }
+        for &(at, len) in &parts {
+            self.claimed.push((at, at + len.div_ceil(self.cluster) * self.cluster));
+        }
+        self.add(Found { name, parts, len: size, video, deleted: true });
+    }
+
+    /// exFAT: a deleted file's chain, if it's still there and all free.
+    fn exfat_chain(&self, first: u64, n: u64) -> Option<Vec<u64>> {
+        let mut out = Vec::new();
+        let mut c = first;
+        for i in 0..n {
+            if !self.free(c) || out.contains(&c) {
+                return None;
+            }
+            out.push(c);
+            if i + 1 < n {
+                c = *self.fat.get(c as usize)? as u64;
+                if c < 2 || c >= self.clusters + 2 {
+                    return None;
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// The next `n` free clusters from `first` (a FAT file's pieces, with the files written
+    /// since in between), not looking too far.
+    fn free_following(&self, first: u64, n: u64) -> Option<Vec<u64>> {
+        let mut out = Vec::new();
+        let mut c = first;
+        let far = first + n * 8 + 65536;
+        while (out.len() as u64) < n && c < self.clusters + 2 && c < far {
+            if self.free(c) {
+                out.push(c);
+            }
+            c += 1;
+        }
+        ((out.len() as u64) == n).then_some(out)
+    }
+
+    /// Clusters as pieces on the drive (runs of neighbouring clusters), `size` bytes in all.
+    fn parts_of(&self, clusters: &[u64], size: u64) -> Vec<(u64, u64)> {
+        let mut parts: Vec<(u64, u64)> = Vec::new();
+        let mut left = size;
+        for &c in clusters {
+            let at = self.start + self.offset(c);
+            let len = self.cluster.min(left);
+            left -= len;
+            match parts.last_mut() {
+                Some(p) if p.0 + p.1 == at => p.1 += len,
+                _ => parts.push((at, len)),
+            }
+        }
+        parts
     }
 
     fn add(&mut self, f: Found) {
@@ -634,8 +940,8 @@ impl Scan {
                 let Some((ext, video)) = signature(head) else { continue };
                 // Followed to its end; all of it must be in free space.
                 let limit = (self.start + self.len - abs).min(MAX_FILE);
-                let mut r = Reader { dev: &mut *dev, base: abs, end: self.start + self.len, buf: Vec::new(), buf_at: 0 };
-                let Some(len) = length(&mut r, ext, limit) else { continue };
+                let mut r = Reader { dev: &mut *dev, parts: vec![(abs, limit)], buf: Vec::new(), buf_at: 0 };
+                let Some((len, ext)) = length(&mut r, ext, limit) else { continue };
                 let n = len.div_ceil(unit);
                 let c = self.next + k;
                 if !raw && !(c..c + n).all(|x| self.free(x)) {
@@ -644,7 +950,7 @@ impl Scan {
                 self.names += 1;
                 let name = format!("Recovered {} {:04}.{}", if video { "video" } else { "photo" }, self.names, ext);
                 self.claimed.push((abs, abs + n * unit));
-                self.add(Found { name, at: abs, len, video, deleted: false });
+                self.add(Found { name, parts: vec![(abs, len)], len, video, deleted: false });
                 skip_to = Some(c + n);
                 break;
             }

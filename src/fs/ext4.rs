@@ -1,7 +1,7 @@
-//! ext2, ext3 and ext4, read-only: Linux's own file systems. USB drives formatted on Linux,
-//! the disks of a Linux PC, and the disks of a home NAS (a Synology or QNAP box set up with
-//! ext4, usually inside a Linux RAID: see `raid.rs`). Solon lists folders and reads files;
-//! it never writes to one.
+//! ext2, ext3 and ext4: Linux's own file systems. USB drives formatted on Linux, the disks
+//! of a Linux PC, and the disks of a home NAS (a Synology or QNAP box set up with ext4,
+//! usually inside a Linux RAID: see `raid.rs`). This is the reading half: folders listed,
+//! files read. Adding files to USB drives is in `ext4w.rs`.
 //!
 //! The volume is split into block groups, each with a table of inodes (one per file or
 //! folder: its kind, size, times and where its data is). A file's data is found through an
@@ -50,19 +50,24 @@ pub fn is_ext(sb: &[u8]) -> bool {
 }
 
 pub struct Ext {
-    block: usize,
-    inode_size: usize,
-    inodes_per_group: u32,
-    blocks_per_group: u32,
-    first_data_block: u64,
-    desc_size: usize,
-    incompat: u32,
-    ro_compat: u32,
-    compat: u32,
-    first_meta_bg: u64,
-    groups: u64,
+    // (The writer, `ext4w.rs`, uses these too.)
+    pub(super) block: usize,
+    pub(super) inode_size: usize,
+    pub(super) inodes_per_group: u32,
+    pub(super) blocks_per_group: u32,
+    pub(super) first_data_block: u64,
+    pub(super) desc_size: usize,
+    pub(super) incompat: u32,
+    pub(super) ro_compat: u32,
+    pub(super) compat: u32,
+    pub(super) first_meta_bg: u64,
+    pub(super) groups: u64,
     /// The last file's runs (reading a big file a piece at a time).
-    last: Option<(u32, Vec<Run>)>,
+    pub(super) last: Option<(u32, Vec<Run>)>,
+    /// Why Solon won't add files to it (None: it will), worked out when mounted.
+    pub(super) refusal: Option<&'static str>,
+    /// Files being added a piece at a time (the volume stays marked "not clean" meanwhile).
+    pub(super) staging: u32,
 }
 
 /// Seconds since 1970 as a FAT time (what DirEntry keeps).
@@ -130,6 +135,8 @@ impl Ext {
             first_meta_bg: le32(&sb, 0x104) as u64,
             groups,
             last: None,
+            refusal: None,
+            staging: 0,
         };
         Some((fs, io, label, blocks * block as u64))
     }
@@ -149,12 +156,12 @@ impl Ext {
         DirEntry { name: String::new(), is_dir: true, size: 0, first_cluster: ROOT, contiguous: false, loc: vec![ROOT as u64], mtime: 0 }
     }
 
-    fn number(e: &DirEntry) -> u32 {
+    pub(super) fn number(e: &DirEntry) -> u32 {
         e.loc.first().map_or(e.first_cluster, |&n| n as u32)
     }
 
     /// Bytes anywhere on the volume.
-    fn read_volume(&self, io: &mut VolumeIo, dev: &mut dyn BlockDev, at: u64, len: usize) -> Result<Vec<u8>, FsError> {
+    pub(super) fn read_volume(&self, io: &mut VolumeIo, dev: &mut dyn BlockDev, at: u64, len: usize) -> Result<Vec<u8>, FsError> {
         let ss = io.sector as u64;
         let first = at / ss;
         let sectors = (at + len as u64).div_ceil(ss) - first;
@@ -169,7 +176,7 @@ impl Ext {
     }
 
     /// Whether group `g` keeps a copy of the superblock (and so of the descriptors).
-    fn has_super(&self, g: u64) -> bool {
+    pub(super) fn has_super(&self, g: u64) -> bool {
         if self.ro_compat & SPARSE_SUPER == 0 || g <= 1 {
             return true;
         }
@@ -186,7 +193,7 @@ impl Ext {
     }
 
     /// The first block of group `g`'s inode table.
-    fn inode_table(&self, io: &mut VolumeIo, dev: &mut dyn BlockDev, g: u64) -> Result<u64, FsError> {
+    pub(super) fn inode_table(&self, io: &mut VolumeIo, dev: &mut dyn BlockDev, g: u64) -> Result<u64, FsError> {
         if g >= self.groups {
             return Err(FsError::Corrupt);
         }
@@ -206,7 +213,7 @@ impl Ext {
         Ok(le32(&d, 0x08) as u64 | hi)
     }
 
-    fn inode(&self, io: &mut VolumeIo, dev: &mut dyn BlockDev, n: u32) -> Result<Vec<u8>, FsError> {
+    pub(super) fn inode(&self, io: &mut VolumeIo, dev: &mut dyn BlockDev, n: u32) -> Result<Vec<u8>, FsError> {
         if n == 0 {
             return Err(FsError::Corrupt);
         }
@@ -217,12 +224,12 @@ impl Ext {
         Ok(ino)
     }
 
-    fn size_of(ino: &[u8]) -> u64 {
+    pub(super) fn size_of(ino: &[u8]) -> u64 {
         le32(ino, 0x04) as u64 | (le32(ino, 0x6C) as u64) << 32
     }
 
     /// The file's blocks, as runs.
-    fn runs(&self, io: &mut VolumeIo, dev: &mut dyn BlockDev, ino: &[u8]) -> Result<Vec<Run>, FsError> {
+    pub(super) fn runs(&self, io: &mut VolumeIo, dev: &mut dyn BlockDev, ino: &[u8]) -> Result<Vec<Run>, FsError> {
         let mut out = Vec::new();
         if le32(ino, 0x20) & FL_EXTENTS != 0 {
             self.extents(io, dev, &ino[0x28..0x28 + 60], &mut out, 0)?;

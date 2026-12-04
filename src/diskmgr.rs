@@ -105,7 +105,7 @@ struct Recovery {
     scan: crate::recover::Scan,
     folder: Option<crate::fs::DirEntry>,
     /// A file being copied: what, its piece-by-piece writer, how much is copied.
-    copying: Option<(crate::recover::Found, crate::fs::exfat::Pending, u64)>,
+    copying: Option<(crate::recover::Found, crate::fs::Pending, u64)>,
     saved: (usize, usize),
     failed: usize,
     stop: bool,
@@ -579,10 +579,14 @@ impl DiskMgr {
                 let n = PIECE.min(f.len - done);
                 let data = usb.with_drive(r.drive, |dev| {
                     let bs = dev.block_size() as u64;
-                    let first = (f.at + done) / bs;
-                    let skip = ((f.at + done) % bs) as usize;
-                    let mut b = alloc::vec![0u8; ((skip as u64 + n).div_ceil(bs) * bs) as usize];
-                    dev.read_blocks(first, &mut b).map(|_| b[skip..skip + n as usize].to_vec())
+                    let mut out = Vec::new();
+                    for (at, len) in f.place(done, n) {
+                        let (first, skip) = (at / bs, (at % bs) as usize);
+                        let mut b = alloc::vec![0u8; ((skip as u64 + len).div_ceil(bs) * bs) as usize];
+                        dev.read_blocks(first, &mut b)?;
+                        out.extend_from_slice(&b[skip..skip + len as usize]);
+                    }
+                    Ok::<Vec<u8>, crate::fs::FsError>(out)
                 });
                 let wrote = match data {
                     Some(Ok(d)) => storage.write_part(usb, &pending, done, &d),

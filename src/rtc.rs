@@ -179,6 +179,14 @@ pub fn date() -> (u16, u8, u8) {
     (2000 + y as u16, mo.clamp(1, 12), d.clamp(1, 31))
 }
 
+/// Seconds since 1970, by the clock (for file systems that count time that way).
+pub fn unix_seconds() -> u32 {
+    let (y, mo, d) = date();
+    let (h, mi, s) = time();
+    let days = crate::calendar::day_number(y, mo, d) - crate::calendar::day_number(1970, 1, 1);
+    (days * 86_400 + h as i64 * 3600 + mi as i64 * 60 + s as i64).max(0) as u32
+}
+
 /// Date and time packed the way FAT/exFAT timestamps store them.
 pub fn fat_timestamp() -> u32 {
     let (y, mo, d) = date();

@@ -1,6 +1,6 @@
-//! HFS+ ("Mac OS Extended"), read-only: the file system of Macs from 1998 until 2017, of
-//! external drives formatted on a Mac, and of Time Machine backup drives made before macOS
-//! Big Sur. Solon lists folders and reads files; it never writes to one.
+//! HFS+ ("Mac OS Extended"): the file system of Macs from 1998 until 2017, of external
+//! drives formatted on a Mac, and of Time Machine backup drives made before macOS Big Sur.
+//! This is the reading half: folders listed, files read. Adding files is in `hfsw.rs`.
 //!
 //! Everything is found through B-trees (Apple's TN1150): the catalog holds every file and
 //! folder under its parent folder's number and its name; a file's first eight pieces
@@ -10,7 +10,7 @@
 //! Hard links are followed, to files (kept in a hidden folder as "iNode<number>") and to
 //! folders (Time Machine's backups are made of these), so a backup drive's folders show
 //! their files. Names are stored decomposed (an accent as its own character after the
-//! letter) and are put back together for the common accented letters.
+//! letter) and are put back together for showing (Unicode 3.2's rules, as macOS uses).
 //!
 //! Not shown: names starting with a dot, files the Finder hides, and the Mac's own hidden
 //! folders. Not read: files macOS compressed (mostly its own apps' files; they show as
@@ -22,21 +22,21 @@ use alloc::vec::Vec;
 
 use super::{BlockDev, DirEntry, FsError, VolumeIo};
 
-fn be16(b: &[u8], p: usize) -> u16 {
+pub(super) fn be16(b: &[u8], p: usize) -> u16 {
     b.get(p..p + 2).map_or(0, |s| u16::from_be_bytes([s[0], s[1]]))
 }
-fn be32(b: &[u8], p: usize) -> u32 {
+pub(super) fn be32(b: &[u8], p: usize) -> u32 {
     b.get(p..p + 4).map_or(0, |s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
 }
-fn be64(b: &[u8], p: usize) -> u64 {
+pub(super) fn be64(b: &[u8], p: usize) -> u64 {
     (be32(b, p) as u64) << 32 | be32(b, p + 4) as u64
 }
 
-const ROOT: u32 = 2;
+pub(super) const ROOT: u32 = 2;
 const EXTENTS_FILE: u32 = 3;
 const CATALOG_FILE: u32 = 4;
 /// Seconds from 1904 (the Mac's epoch) to 1970.
-const MAC_EPOCH: i64 = 2_082_844_800;
+pub(super) const MAC_EPOCH: i64 = 2_082_844_800;
 
 /// Whether these bytes (the volume's bytes 1024 on) start an HFS+ or HFSX volume header,
 /// or an old HFS volume with one inside.
@@ -50,13 +50,13 @@ pub fn is_hfs(b: &[u8]) -> bool {
 
 /// A fork (a file's data): its length and its extents (first allocation block, count).
 #[derive(Clone, Default)]
-struct Fork {
-    size: u64,
-    total_blocks: u64,
-    extents: Vec<(u64, u64)>,
+pub(super) struct Fork {
+    pub(super) size: u64,
+    pub(super) total_blocks: u64,
+    pub(super) extents: Vec<(u64, u64)>,
 }
 
-fn fork_at(b: &[u8], p: usize) -> Fork {
+pub(super) fn fork_at(b: &[u8], p: usize) -> Fork {
     let mut extents = Vec::new();
     for k in 0..8 {
         let (s, c) = (be32(b, p + 16 + 8 * k) as u64, be32(b, p + 20 + 8 * k) as u64);
@@ -68,65 +68,76 @@ fn fork_at(b: &[u8], p: usize) -> Fork {
 }
 
 /// A B-tree (the catalog or the extents-overflow tree).
-struct Tree {
-    fork: Fork,
-    node_size: usize,
-    root: u32,
+pub(super) struct Tree {
+    pub(super) fork: Fork,
+    pub(super) node_size: usize,
+    pub(super) root: u32,
 }
 
 pub struct Hfs {
     /// Where the HFS+ volume starts (bytes into the partition: past an HFS wrapper).
-    base: u64,
-    block: u64,
-    catalog: Tree,
-    extents: Tree,
+    pub(super) base: u64,
+    pub(super) block: u64,
+    pub(super) catalog: Tree,
+    pub(super) extents: Tree,
     /// HFSX with case-sensitive names (compared as they are).
-    binary: bool,
+    pub(super) binary: bool,
     /// The hidden folders hard links point into: for files, and for folders.
     file_links: Option<u32>,
     /// The last file's extents (reading a big file a piece at a time).
-    last: Option<(u32, Fork)>,
+    pub(super) last: Option<(u32, Fork)>,
     /// A few B-tree nodes kept (catalog or extents, node number).
-    nodes: Vec<((bool, u32), Vec<u8>)>,
+    pub(super) nodes: Vec<((bool, u32), Vec<u8>)>,
+    /// Why Solon won't add files to it (None: it will), worked out when mounted.
+    pub(super) refusal: Option<&'static str>,
+    /// Files being added a piece at a time (the volume stays marked "not put away").
+    pub(super) staging: u32,
 }
 
 /// A catalog key: (parent folder, name).
-fn cat_key(rec: &[u8]) -> (u32, &[u8]) {
+pub(super) fn cat_key(rec: &[u8]) -> (u32, &[u8]) {
     let n = be16(rec, 6) as usize;
     (be32(rec, 2), rec.get(8..8 + 2 * n).unwrap_or(&[]))
 }
 
-/// HFS+ name order: case doesn't matter (for the plain ASCII letters; enough to find
-/// Solon's own lookups, which are ASCII names), and NUL sorts after everything (as Apple's
-/// table has it: the hidden folder hard links point into starts with four); HFSX: code by
-/// code.
-fn name_cmp(a: &[u8], b: &[u8], binary: bool) -> core::cmp::Ordering {
-    let fold = |u: u16| match u {
-        _ if binary => u,
-        0 => 0xFFFF,
-        0x41..=0x5A => u + 32,
-        _ => u,
-    };
-    let x = a.chunks_exact(2).map(|c| fold(u16::from_be_bytes([c[0], c[1]])));
-    let y = b.chunks_exact(2).map(|c| fold(u16::from_be_bytes([c[0], c[1]])));
+/// HFS+ name order, Apple's FastUnicodeCompare: each character through the case-folding
+/// table of Technote 1150 (so case doesn't matter, NUL sorts after everything, and a few
+/// characters are ignored); HFSX with case-sensitive names: code by code.
+pub(super) fn name_cmp(a: &[u8], b: &[u8], binary: bool) -> core::cmp::Ordering {
+    let units = |s: &[u8]| s.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<u16>>();
+    if binary {
+        return units(a).cmp(&units(b));
+    }
+    let x = units(a).into_iter().map(fold).filter(|&u| u != 0);
+    let y = units(b).into_iter().map(fold).filter(|&u| u != 0);
     x.cmp(y)
 }
 
-/// Common accented letters, put back together: (letter, accent) -> one character.
-fn compose(base: char, mark: u16) -> Option<char> {
-    let table: &[(u16, &str, &str)] = &[
-        (0x0300, "AEIOUaeiou", "ÀÈÌÒÙàèìòù"),
-        (0x0301, "AEIOUYaeiouyCcNnSsZz", "ÁÉÍÓÚÝáéíóúýĆćŃńŚśŹź"),
-        (0x0302, "AEIOUaeiou", "ÂÊÎÔÛâêîôû"),
-        (0x0303, "ANOano", "ÃÑÕãñõ"),
-        (0x0308, "AEIOUaeiouy", "ÄËÏÖÜäëïöüÿ"),
-        (0x030A, "Aa", "Åå"),
-        (0x0327, "Cc", "Çç"),
-        (0x030C, "CcSsZzEeRrNn", "ČčŠšŽžĚěŘřŇň"),
-    ];
-    let (_, from, to) = table.iter().find(|t| t.0 == mark)?;
-    let k = from.chars().position(|c| c == base)?;
-    to.chars().nth(k)
+/// A character as a case-insensitive HFS+ catalog compares it (0: ignored).
+pub(super) fn fold(u: u16) -> u16 {
+    match super::hfs_tables::FOLD.binary_search_by_key(&u, |p| p.0) {
+        Ok(i) => super::hfs_tables::FOLD[i].1,
+        Err(_) => u,
+    }
+}
+
+/// Two characters put back together as one (a letter and its accent, a Korean syllable's
+/// parts), the way Unicode 3.2's NFC does: what a decomposed Mac name is shown as.
+fn compose(first: char, second: char) -> Option<char> {
+    let (a, b) = (first as u32, second as u32);
+    // Hangul by formula: a leading consonant and a vowel, then a trailing consonant.
+    if (0x1100..0x1113).contains(&a) && (0x1161..0x1176).contains(&b) {
+        return char::from_u32(0xAC00 + ((a - 0x1100) * 21 + (b - 0x1161)) * 28);
+    }
+    if (0xAC00..=0xD7A3).contains(&a) && (a - 0xAC00) % 28 == 0 && (0x11A8..0x11C3).contains(&b) {
+        return char::from_u32(a + (b - 0x11A7));
+    }
+    if a > 0xFFFF || b > 0xFFFF {
+        return None;
+    }
+    let t = &super::hfs_tables::COMPOSE;
+    let i = t.binary_search_by_key(&(a as u16, b as u16), |p| (p.0, p.1)).ok()?;
+    char::from_u32(t[i].2 as u32)
 }
 
 /// A name from the catalog (UTF-16, big-endian, decomposed) as Solon shows it.
@@ -135,15 +146,10 @@ fn name_of(raw: &[u8]) -> String {
     let mut out = String::new();
     for c in char::decode_utf16(units.iter().copied()) {
         let c = c.unwrap_or('?');
-        if (0x0300..=0x036F).contains(&(c as u32)) {
-            if let Some(last) = out.pop() {
-                match compose(last, c as u16) {
-                    Some(k) => out.push(k),
-                    None => {
-                        out.push(last);
-                        out.push(c);
-                    }
-                }
+        if let Some(last) = out.chars().next_back() {
+            if let Some(k) = compose(last, c) {
+                out.pop();
+                out.push(k);
                 continue;
             }
         }
@@ -178,7 +184,7 @@ impl Hfs {
             kprintln!("hfs: the volume wasn't put away properly; its newest changes may still be in its journal");
         }
         let empty = Tree { fork: Fork::default(), node_size: 512, root: 0 };
-        let mut fs = Hfs { base, block, catalog: Tree { fork: fork_at(&vh, 272), ..empty }, extents: Tree { fork: fork_at(&vh, 192), node_size: 512, root: 0 }, binary: false, file_links: None, last: None, nodes: Vec::new() };
+        let mut fs = Hfs { base, block, catalog: Tree { fork: fork_at(&vh, 272), ..empty }, extents: Tree { fork: fork_at(&vh, 192), node_size: 512, root: 0 }, binary: false, file_links: None, last: None, nodes: Vec::new(), refusal: None, staging: 0 };
         // Each tree's header node: its node size and root.
         for cat in [false, true] {
             let fork = if cat { fs.catalog.fork.clone() } else { fs.extents.fork.clone() };
@@ -217,7 +223,7 @@ impl Hfs {
     }
 
     /// Bytes of a fork.
-    fn read_fork(&self, io: &mut VolumeIo, dev: &mut dyn BlockDev, fork: &Fork, at: u64, len: usize) -> Result<Vec<u8>, FsError> {
+    pub(super) fn read_fork(&self, io: &mut VolumeIo, dev: &mut dyn BlockDev, fork: &Fork, at: u64, len: usize) -> Result<Vec<u8>, FsError> {
         let mut out = vec![0u8; len];
         let bs = self.block;
         let end = at + len as u64;
@@ -247,7 +253,7 @@ impl Hfs {
     }
 
     /// A node of the catalog (`cat`) or the extents tree.
-    fn node(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, cat: bool, n: u32) -> Result<Vec<u8>, FsError> {
+    pub(super) fn node(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, cat: bool, n: u32) -> Result<Vec<u8>, FsError> {
         if let Some(i) = self.nodes.iter().position(|(k, _)| *k == (cat, n)) {
             let hit = self.nodes.remove(i);
             let data = hit.1.clone();
@@ -269,7 +275,7 @@ impl Hfs {
     }
 
     /// The records of a node: their places in it.
-    fn records(node: &[u8]) -> Vec<(usize, usize)> {
+    pub(super) fn records(node: &[u8]) -> Vec<(usize, usize)> {
         let (size, n) = (node.len(), be16(node, 10) as usize);
         let mut offs: Vec<usize> = (0..=n).map(|i| be16(node, size - 2 * (i + 1)) as usize).collect();
         // (The last offset is where free space begins: the end of the last record.)
@@ -326,7 +332,7 @@ impl Hfs {
     }
 
     /// The catalog record of the item called `name` in folder `parent` (its data, past the key).
-    fn lookup(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, parent: u32, name: &[u8]) -> Result<Option<Vec<u8>>, FsError> {
+    pub(super) fn lookup(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, parent: u32, name: &[u8]) -> Result<Option<Vec<u8>>, FsError> {
         let binary = self.binary;
         let cmp = |r: &[u8]| {
             let (p, n) = cat_key(r);
@@ -486,7 +492,7 @@ impl Hfs {
 }
 
 /// A file's data fork kept in its DirEntry: [number, length, total blocks, (start, count)...].
-fn fork_loc(id: u32, f: &Fork) -> Vec<u64> {
+pub(super) fn fork_loc(id: u32, f: &Fork) -> Vec<u64> {
     let mut v = vec![id as u64, f.size, f.total_blocks];
     for &(s, c) in &f.extents {
         v.push(s);

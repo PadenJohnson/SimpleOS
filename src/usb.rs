@@ -189,6 +189,8 @@ pub struct Usb {
 /// Boot option "selftest=files": when (ticks) and with what to unlock BitLocker volumes.
 pub static FILES_TEST_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static FILES_TEST_SECRET: spin::Mutex<String> = spin::Mutex::new(String::new());
+/// When (in ticks) "selftest=copyto" with "selftest-delay" runs: for cards put in later.
+pub static COPY_TEST_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// A USB card reader's empty slot.
 struct Waiting {
@@ -311,13 +313,13 @@ impl BlockDev for BootDisk<'_> {
             return Err(FsError::Io);
         }
         self.ms.write(self.hc, lba, buf).map_err(|e| {
-            kprintln!("usb: boot stick write error at block {}: {:?}", lba, e);
+            kprintln!("usb: write error at block {}: {:?}", lba, e);
             FsError::Io
         })
     }
     fn flush(&mut self) -> Result<(), FsError> {
         self.ms.flush(self.hc).map_err(|e| {
-            kprintln!("usb: boot stick flush error: {:?}", e);
+            kprintln!("usb: flush (synchronize cache) error: {:?}", e);
             FsError::Io
         })
     }
@@ -1256,18 +1258,18 @@ impl Usb {
 
     /// Start adding a big file to another USB drive in pieces (exFAT drives only). Like
     /// `usb_create` it only adds: the name must be new.
-    pub fn usb_begin_file(&mut self, drive: u32, vol: usize, dir: &DirEntry, name: &str, len: u64) -> Result<fs::exfat::Pending, FsError> {
+    pub fn usb_begin_file(&mut self, drive: u32, vol: usize, dir: &DirEntry, name: &str, len: u64) -> Result<fs::Pending, FsError> {
         self.with_writable(drive, vol, |v, dev| v.begin_file(dev, dir, name, len))
     }
-    pub fn usb_write_part(&mut self, drive: u32, vol: usize, p: &fs::exfat::Pending, offset: u64, data: &[u8]) -> Result<(), FsError> {
+    pub fn usb_write_part(&mut self, drive: u32, vol: usize, p: &fs::Pending, offset: u64, data: &[u8]) -> Result<(), FsError> {
         self.with_writable(drive, vol, |v, dev| v.write_part(dev, p, offset, data))
     }
-    pub fn usb_finish_file(&mut self, drive: u32, vol: usize, p: fs::exfat::Pending) -> Result<DirEntry, FsError> {
+    pub fn usb_finish_file(&mut self, drive: u32, vol: usize, p: fs::Pending) -> Result<DirEntry, FsError> {
         let r = self.with_writable(drive, vol, |v, dev| v.finish_file(dev, p));
         kprintln!("usb: wrote big file to drive {}: {}", drive, if r.is_ok() { "ok" } else { "failed" });
         r
     }
-    pub fn usb_abort_file(&mut self, drive: u32, vol: usize, p: fs::exfat::Pending) -> Result<(), FsError> {
+    pub fn usb_abort_file(&mut self, drive: u32, vol: usize, p: fs::Pending) -> Result<(), FsError> {
         self.with_writable(drive, vol, |v, dev| v.abort_file(dev, p))
     }
 
@@ -1283,6 +1285,14 @@ impl Usb {
     /// The kind of file system on a USB drive volume.
     pub fn volume_kind(&self, drive: u32, vol: usize) -> Option<fs::FsKind> {
         self.drives.iter().find(|d| d.id == drive)?.volumes.get(vol).map(|v| v.kind)
+    }
+
+    /// Whether Copy to USB and Backup may add files to this volume: a USB drive or memory
+    /// card other than Solon's own stick, with a file system Solon writes (FAT, exFAT, or a
+    /// Linux drive put away properly). Never discs or internal disks' partitions.
+    pub fn can_write(&self, drive: u32, vol: usize) -> bool {
+        let Some(d) = self.drives.iter().find(|d| d.id == drive) else { return false };
+        !d.is_boot && !d.is_disc() && !d.is_internal() && !self.is_phone(drive) && d.volumes.get(vol).is_some_and(|v| v.read_only_reason().is_none())
     }
 
     /// Erase a USB drive and format it as one exFAT volume. Never the boot stick.
@@ -1677,6 +1687,72 @@ impl Usb {
         self.optical[k].eject(&mut self.hcs);
     }
 
+    /// Boot option "selftest=copyto": on every USB drive and card Solon may add files to, a
+    /// folder "Solon copy test" with a few files in it (the way Files' Copy to adds them),
+    /// each read back and compared. Drives Solon only reads say why. Returns how many failed.
+    pub fn self_test_copy_to(&mut self) -> usize {
+        let vols: Vec<(u32, usize, String, &'static str, Option<&'static str>)> = self
+            .drives
+            .iter()
+            .filter(|d| !d.is_boot && !d.is_disc() && !d.is_internal())
+            .flat_map(|d| d.volumes.iter().enumerate().map(move |(i, v)| (d.id, i, d.name.clone(), v.kind.name(), v.read_only_reason())))
+            .collect();
+        let mut bad = 0;
+        let mut tried = 0;
+        for (id, vol, name, kind, why) in vols {
+            if let Some(why) = why {
+                kprintln!("selftest: copyto {} ({}): read only: {}", name, kind, why);
+                continue;
+            }
+            tried += 1;
+            let Some(root) = self.source_root(id, vol) else { continue };
+            let folder = match self.usb_create(id, vol, &root, "Solon copy test", None) {
+                Ok(f) => f,
+                Err(e) => {
+                    kprintln!("selftest: copyto {} ({}): folder FAILED: {:?}", name, kind, e);
+                    bad += 1;
+                    continue;
+                }
+            };
+            let big: Vec<u8> = (0..300_000u32).map(|k| (k.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+            let files: [(&str, Vec<u8>); 4] = [
+                ("Hello.txt", b"Hello from Solon\n".to_vec()),
+                ("Empty file", Vec::new()),
+                ("Picture data.bin", big),
+                ("Caf\u{e9} r\u{e9}sum\u{e9}.txt", b"accents\n".to_vec()),
+            ];
+            for (fname, data) in &files {
+                if let Err(e) = self.usb_create(id, vol, &folder, fname, Some(data)) {
+                    kprintln!("selftest: copyto {} ({}): {} FAILED: {:?}", name, kind, fname, e);
+                    bad += 1;
+                    continue;
+                }
+                let back = self.list(id, vol, &folder).ok().and_then(|l| l.into_iter().find(|e| e.name == *fname)).and_then(|e| self.read_file(id, vol, &e).ok());
+                let ok = back.as_deref() == Some(&data[..]);
+                kprintln!("selftest: copyto {} ({}): {} ({} bytes) {}", name, kind, fname, data.len(), if ok { "ok" } else { "FAILED" });
+                bad += !ok as usize;
+            }
+            // A big file a megabyte at a time, as Backup adds one (FAT drives keep files whole).
+            if !matches!(self.volume_kind(id, vol), Some(fs::FsKind::Fat12 | fs::FsKind::Fat16 | fs::FsKind::Fat32)) {
+                let big: Vec<u8> = (0..3_200_000u32).map(|k| (k.wrapping_mul(40_503) >> 7) as u8).collect();
+                let r = (|| -> Result<(), FsError> {
+                    let p = self.usb_begin_file(id, vol, &folder, "Big video.bin", big.len() as u64)?;
+                    for (k, piece) in big.chunks(1 << 20).enumerate() {
+                        self.usb_write_part(id, vol, &p, (k << 20) as u64, piece)?;
+                    }
+                    self.usb_finish_file(id, vol, p)?;
+                    Ok(())
+                })();
+                let back = self.list(id, vol, &folder).ok().and_then(|l| l.into_iter().find(|e| e.name == "Big video.bin")).and_then(|e| self.read_file(id, vol, &e).ok());
+                let ok = r.is_ok() && back.as_deref() == Some(&big[..]);
+                kprintln!("selftest: copyto {} ({}): Big video.bin ({} bytes, in pieces) {}{}", name, kind, big.len(), if ok { "ok" } else { "FAILED" }, r.err().map(|e| format!(" {:?}", e)).unwrap_or_default());
+                bad += !ok as usize;
+            }
+        }
+        kprintln!("selftest: copyto {} ({} drive(s) written, {} wrong)", if bad == 0 && tried > 0 { "PASSED" } else { "FAILED" }, tried, bad);
+        bad
+    }
+
     /// Boot option "selftest=card": add a file to the SD card in the computer's slot, read it
     /// back and compare.
     pub fn self_test_card(&mut self) -> Result<(), String> {
@@ -1701,6 +1777,11 @@ impl Usb {
     /// Boot option "selftest=files": when it's due (ticks; 0: not asked for), and the secret
     /// to unlock BitLocker volumes with first.
     pub fn files_test_tick(&mut self, now: u64) {
+        let copy_at = COPY_TEST_AT.load(Relaxed);
+        if copy_at != 0 && now >= copy_at {
+            COPY_TEST_AT.store(0, Relaxed);
+            self.self_test_copy_to();
+        }
         let at = FILES_TEST_AT.load(Relaxed);
         if at == 0 || now < at {
             return;
@@ -1925,8 +2006,6 @@ pub struct UsbSource {
     pub phone: bool,
     /// A CD or DVD (read only, like a phone).
     pub disc: bool,
-    /// Another partition of a disk inside the computer (read only, and never unplugged).
-    pub internal: bool,
 }
 
 impl Usb {
@@ -1936,13 +2015,13 @@ impl Usb {
         for d in self.drives.iter().filter(|d| !d.is_boot) {
             for (i, vol) in d.volumes.iter().enumerate() {
                 let label = if vol.label.is_empty() { d.name.clone() } else { vol.label.clone() };
-                v.push(UsbSource { drive: d.id, vol: i, label, phone: false, disc: d.is_disc(), internal: d.is_internal() });
+                v.push(UsbSource { drive: d.id, vol: i, label, phone: false, disc: d.is_disc() });
             }
         }
         for p in &self.phones {
             for (i, s) in p.storages.iter().enumerate() {
                 let label = if p.storages.len() == 1 { p.name.clone() } else { alloc::format!("{}: {}", p.name, s.label) };
-                v.push(UsbSource { drive: p.id, vol: i, label, phone: true, disc: false, internal: false });
+                v.push(UsbSource { drive: p.id, vol: i, label, phone: true, disc: false });
             }
         }
         v

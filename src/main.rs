@@ -782,6 +782,17 @@ extern "C" fn kernel_main() -> ! {
             kprintln!("selftest: {}", e);
         }
     }
+    // Boot option "selftest=copyto": files added to every USB drive Solon may write to (FAT,
+    // exFAT, Linux, Mac), read back and compared ("selftest-delay=<seconds>": that long after
+    // start, for cards put in later).
+    if cmdline.split_whitespace().any(|w| w == "selftest=copyto") {
+        match cmdline.split_whitespace().find_map(|w| w.strip_prefix("selftest-delay=")).and_then(|s| s.parse::<u64>().ok()) {
+            Some(delay) => usb::COPY_TEST_AT.store(TICKS.load(Relaxed) + delay * HZ + 1, Relaxed),
+            None => {
+                desktop.usb_mut().self_test_copy_to();
+            }
+        }
+    }
     // Boot option "selftest=originals": check edited-photo originals survive rename/move/bin.
     if cmdline.split_whitespace().any(|w| w == "selftest=originals") {
         desktop.self_test_originals();
