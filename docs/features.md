@@ -563,9 +563,13 @@ click.
   has been written over them, also when a file was stored in pieces scattered over the card
   (as on a nearly full card). On a formatted card the photos and videos (JPEG, PNG, HEIC, MP4,
   MOV, AVI) and cameras' raw photos (Canon CR2 and CR3, Nikon NEF, Sony ARW, Olympus ORF,
-  Panasonic RW2, Fuji RAF, Pentax PEF, Adobe DNG) are found by searching. The card is only
-  ever read. *Checked on FAT16, FAT32 and exFAT cards made by Linux, with deleted files, files
-  in up to five pieces and formatted cards: every file came back byte for byte.*
+  Panasonic RW2, Fuji RAF, Pentax PEF, Adobe DNG) are found by searching. On a **Windows drive
+  (NTFS)** (new) a deleted photo comes back by its full name from the drive's file table, as
+  long as its space hasn't been written over since — the way Windows' own recovery programs
+  do it. The drive is only ever read. *Checked on FAT16, FAT32 and exFAT cards and NTFS drives
+  made by Linux, with deleted files (photos, videos and all nine raw kinds), files in up to
+  five pieces, and formatted cards: every file came back byte for byte; files not deleted, and
+  deleted files written over since, are left alone.*
 - **SD card slots and eMMC** (new): the card slot built into most laptops (SD host
   controllers, "SDHCI": O2 Micro, Ricoh, Intel, Broadcom and others) works like a USB card
   reader: put a camera's card in and it shows up in Import and Files (with an SD card

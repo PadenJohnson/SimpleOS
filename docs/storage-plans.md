@@ -19,6 +19,7 @@ Then what those left undone:
   card readers.
 - **Deleted photos stored in pieces**, and **cameras' raw photos** (CR2, CR3, NEF, ARW, ORF,
   RW2, RAF, PEF, DNG), found.
+- **Deleted photos on Windows (NTFS) drives**, found from the drive's file table.
 - **BitLocker with the PC's security chip (TPM)**: explained instead of done, because it
   can't be: the chip opens the drive only for that PC's own Windows, and that's the point.
   Solon asks for the recovery key and says why.
@@ -44,7 +45,7 @@ See features.md and hardware.md for what each does and how it was checked.
 | **Faster external SSDs (UASP)** | Somewhat: twice the speed for a fast USB 3 SSD; sticks and hard disks gain little. | USB Attached SCSI where a drive offers it. | Medium: xHCI bulk streams (UAS on USB 3 uses four endpoints with stream IDs), the UAS command/status IUs; Bulk-Only stays for the rest. |
 | **USB floppy drives** | Somewhat, and it fits SimpleOS: old documents and photos on floppies. | A USB floppy drive works like a USB stick (FAT12, which Solon reads). | Small to medium: the UFI command set over CBI transport (control endpoint + interrupt status), 2,880-sector disks, a disk put in and taken out. |
 | **Copying an old disk to a new one** | Somewhat: moving to a new SSD. | "Copy this disk to..." in Disks: everything, partitions grown to fill a bigger disk. | Medium: block copy with progress; GPT's backup header moved to the new end; the last partition grown (NTFS needs its own resize). |
-| **NTFS: deleted photos found** | Somewhat: photos deleted from a Windows drive. | The same search as for cards, on NTFS: deleted files' MFT records (name, size, where their clusters were). | Medium: `ntfs.rs` reads MFT records already; deleted ones are records not in use, whose clusters the bitmap shows free. |
+| **NTFS: deleted photos found by searching free space** | A little more than the file-table way now done. | Carving an NTFS drive's free clusters as for a formatted card (the file-table search is done; this would also find photos whose record is gone). | Small: the carve engine exists; it needs NTFS's cluster numbering (from 0, not FAT's +2) wired into the free-space step. |
 
 ## The readers made in December: what they still leave out
 

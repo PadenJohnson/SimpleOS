@@ -164,6 +164,13 @@ cameras' raw photos.
   its furthest strip, tile or preview, through sub-IFDs, EXIF and maker notes (Canon's
   trailing data block, Panasonic's fixed-size raw data); RAF's from its header. Still not:
   a file in pieces on a formatted card (nothing says where its next piece is).
+- **Deleted photos on Windows (NTFS) drives** (`recover.rs`): the Master File Table is read
+  through its own pieces (and fixups undone) and every record walked; one marked no longer in
+  use, for a photo or video (the long name taken over the short "8.3" twin), is brought back
+  when its $DATA runs are whole and every cluster is still free in the volume's $Bitmap, and
+  its first bytes fit its name. The drive is only ever read. Finding deleted files on NTFS by
+  searching free space (as for a formatted card) isn't done yet; `recover_span` now starts the
+  search at the drive's NTFS volume, wherever the partition table puts it.
 
 **Checked** (on the Pi; `tools/cdtest`, the Debian virtual machine of `tools/raidtest`):
 
@@ -193,6 +200,13 @@ cameras' raw photos.
   deleted and on a formatted card) give back every file byte for byte; in QEMU, Disks'
   "Find deleted photos" on the exFAT card saved the photo in five pieces and the video in
   three into Solon storage, matching their originals.
+- Deleted photos on NTFS: an NTFS drive (mkntfs, filled and emptied with ntfs-3g) with 19
+  deleted files — seven JPEGs, an MP4, a MOV, a PNG and all nine raw kinds (one in two pieces)
+  — gives back every one byte for byte; files still there, and a deleted file whose space a
+  new 120 MB file took, are left alone. In QEMU, a partitioned NTFS USB drive (the volume at
+  sector 2048): Disks' "Find deleted photos" found the four deleted files from the file table,
+  saved them into Solon storage matching their originals (a Linux VM read them back), and the
+  drive was unchanged.
 
 ## Linux, Mac and BitLocker drives; card readers; deleted photos (2026-12-04)
 
@@ -234,8 +248,10 @@ Four storage things a household runs into (the rest are in storage-plans.md):
   clear) are brought back when all their clusters are still free and their first bytes fit
   their name. Then free clusters (every sector when there's no known file system) are searched
   for JPEG, PNG, HEIC, MP4, MOV, 3GP, AVI and BMP starts, followed to their end by their own
-  structure; all of a file found must be in free space. What's found is copied into
-  "Photos/<date> Recovered from <drive>" a few megabytes at a time; the card is never written.
+  structure; all of a file found must be in free space. On NTFS (Windows drives) it reads the
+  Master File Table instead: records no longer in use whose $DATA clusters are still free in
+  $Bitmap (free-space searching isn't done there yet). What's found is copied into
+  "Photos/<date> Recovered from <drive>" a few megabytes at a time; the drive is never written.
 
 Found on the way: small FAT32 volumes made by Linux (`mkfs.vfat -F 32` on a few hundred
 megabytes) have fewer clusters than the cluster-count rule allows FAT32, and were read as
