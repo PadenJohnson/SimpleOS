@@ -25,7 +25,8 @@
 #                       "move:-560,-300" (relative mouse move), "click", "rclick" (right button),
 #                       "dblclick", "down", "up", "shake" (side to side, quickly),
 #                       "wheel:down", "hold:w,1500", "wait:500" (ms), "shot:name" (test-out/name.png),
-#                       "plug:<id>", "unplug:<id>", "power" (press the power button), "wake" (out of deep sleep), "status" (print
+#                       "plug:<id>", "unplug:<id>", "insert:<slot>=<image>" (a copy of a card into a reader's slot),
+#                       "eject:<slot>" (and out again), "power" (press the power button), "wake" (out of deep sleep), "status" (print
 #                       QEMU's run state: "suspended" in deep sleep)
 #   --photos DIR...     photo folders to put on the boot drive (default: ./samples)
 #   --music DIR         songs for the boot drive's "music" folder (as the demo songs on a stick;
@@ -34,6 +35,9 @@
 #                       screen), "audio" (a USB sound device whose output is
 #                       saved to test-out/usb-sound.wav), "disk:<image>" (read-only check: a copy is used
 #                       and compared afterwards), "rwdisk:<image>" (used in place, writable),
+#                       "reader:<img>,<img>,..." (a card reader with a slot for each, read-only
+#                       copies; an empty item is an empty slot, its drive "rd<slot>" for "insert:";
+#                       plugged in by the "plugreader" event: QEMU's firmware hangs on one at start),
 #                       "hot:<id>=<image>" (ready to plug in later with "plug:<id>")
 #   --internal D...     internal disks, used in place: "nvme:<image>", "sata:<image>", "ide:<image>"
 #                       ("sata=<serial>:<image>" or "nvme=<serial>:<image>": with that serial number)
@@ -344,6 +348,24 @@ if [ ${#usb[@]} -gt 0 ]; then
       hot)
         id=${rest%%=*} file=${rest#*=}
         args+=(-drive "if=none,id=$id,format=raw,readonly=on,file=$(q "$file")") ;;
+      reader)
+        # A card reader: one USB device, a slot (SCSI logical unit) for each image, plugged
+        # in by the "plugreader" event (QEMU's UEFI firmware hangs on one at start).
+        IFS=',' read -r -a slots <<< "$rest"
+        [ "${rest: -1}" = "," ] && slots+=("")
+        lun=0
+        for s in "${slots[@]}"; do
+          if [ -n "$s" ]; then
+            copy=$tout/usb-card$lun.img
+            cp "$s" "$copy" || exit 1
+            disk_checks+=("$s" "$copy")
+            args+=(-drive "if=none,id=rd$lun,format=raw,file=$(q "$copy")")
+          else
+            args+=(-drive "if=none,id=rd$lun")
+          fi
+          lun=$((lun + 1))
+        done
+        export READER_SLOTS=$lun ;;
       *) die "unknown USB device: $u" ;;
     esac
   done
@@ -459,6 +481,20 @@ try:
             hmp(f"mouse_move 0 0 {1 if arg == 'up' else -1}"); ms(100)
         elif kind == "plug": Q("device_add", driver="usb-storage", bus=os.environ.get("USB_BUS", "xhci.0"), drive=arg, id="dev-" + arg)
         elif kind == "unplug": Q("device_del", id="dev-" + arg)
+        elif kind == "plugreader":                  # the card reader of --usb reader:...
+            bus = os.environ.get("USB_BUS", "xhci.0")
+            Q("device_add", driver="usb-bot", bus=bus, id="reader")
+            for lun in range(int(os.environ.get("READER_SLOTS", "0"))):
+                Q("device_add", driver="scsi-hd", bus="reader.0", **{"scsi-id": 0, "lun": lun, "drive": "rd%d" % lun, "removable": True})
+            # (Hot-plugged, it waits for its slots, then has to be connected.)
+            Q("qom-set", path="/machine/peripheral/reader", property="attached", value=True)
+        elif kind == "insert":                      # insert:rd1=card.img: a card (a copy of it) into a reader's slot
+            slot, img = arg.split("=", 1)
+            copy = os.path.join(out, "inserted-%s.img" % slot)
+            import shutil; shutil.copyfile(img, copy)
+            r = Q("blockdev-change-medium", device=slot, filename=copy, format="raw")
+            if "error" in r: print("insert:", r["error"].get("desc"))
+        elif kind == "eject": Q("eject", device=arg, force=True)
         elif kind == "power": Q("system_powerdown")     # press the power button
         elif kind == "wake": Q("system_wakeup")         # wake from deep sleep (S3)
         elif kind == "status": print("qemu status:", Q("query-status").get("return", {}).get("status"))

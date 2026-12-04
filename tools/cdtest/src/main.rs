@@ -43,10 +43,10 @@ pub trait BlockDev {
         Err(FsError::Io)
     }
 }
-/// What udf.rs and ntfs.rs use of Solon's sector access (no cache here).
+/// What udf.rs, ntfs.rs, ext4.rs and hfsplus.rs use of Solon's sector access (no cache here).
 pub struct VolumeIo {
-    start: u64,
-    sector: usize,
+    pub start: u64,
+    pub sector: usize,
     buf: Vec<u8>,
 }
 impl VolumeIo {
@@ -61,6 +61,19 @@ impl VolumeIo {
     pub fn read_sectors(&mut self, dev: &mut dyn BlockDev, first: u64, out: &mut [u8]) -> Result<(), FsError> {
         dev.read_blocks(self.start + first * (self.sector / dev.block_size()) as u64, out)
     }
+    pub fn read_at(&mut self, dev: &mut dyn BlockDev, offset: u64, out: &mut [u8]) -> Result<(), FsError> {
+        let ss = self.sector as u64;
+        let first = offset / ss;
+        let n = (offset + out.len() as u64).div_ceil(ss) - first;
+        let mut buf = vec![0u8; (n * ss) as usize];
+        self.read_sectors(dev, first, &mut buf)?;
+        let skip = (offset - first * ss) as usize;
+        out.copy_from_slice(&buf[skip..skip + out.len()]);
+        Ok(())
+    }
+}
+macro_rules! kprintln {
+    ($($t:tt)*) => { println!($($t)*) };
 }
 #[path = "../../../src/fs/audiocd.rs"]
 mod audiocd;
@@ -70,6 +83,22 @@ mod udf;
 #[path = "../../../src/fs/ntfs.rs"]
 #[allow(dead_code)]
 mod ntfs;
+#[path = "../../../src/fs/ext4.rs"]
+#[allow(dead_code)]
+mod ext4;
+#[path = "../../../src/fs/hfsplus.rs"]
+#[allow(dead_code)]
+mod hfsplus;
+#[path = "../../../src/fs/bitlocker.rs"]
+#[allow(dead_code)]
+mod bitlocker;
+/// What recover.rs uses of Solon's fs module.
+mod fs {
+    pub use crate::{BlockDev, FsError};
+}
+#[path = "../../../src/recover.rs"]
+#[allow(dead_code)]
+mod recover;
 
 /// A disk image file with 512-byte blocks (and how many blocks were asked for).
 struct Disk(Vec<u8>, u64);
@@ -86,14 +115,61 @@ impl BlockDev for Disk {
     }
 }
 
-/// `cdtest ntfs <image> [folder]`: Solon's NTFS reader on a volume image: every folder
-/// listed and every file read, whole and in pieces, and compared with the folder the image
-/// was filled from (which must then hold nothing the image doesn't, and the other way).
-fn ntfs_test(image: &str, folder: Option<&str>) {
+/// What the walk needs of a file system reader (NTFS, ext2/3/4, HFS+).
+trait Tree {
+    fn root(&self) -> DirEntry;
+    fn list(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, dir: &DirEntry) -> Result<Vec<DirEntry>, FsError>;
+    fn read_file(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, file: &DirEntry) -> Result<Vec<u8>, FsError>;
+    fn read_part(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, file: &DirEntry, at: u64, len: usize) -> Result<Vec<u8>, FsError>;
+}
+macro_rules! tree {
+    ($t:ty) => {
+        impl Tree for $t {
+            fn root(&self) -> DirEntry {
+                <$t>::root(self)
+            }
+            fn list(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, dir: &DirEntry) -> Result<Vec<DirEntry>, FsError> {
+                <$t>::list(self, io, dev, dir)
+            }
+            fn read_file(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, file: &DirEntry) -> Result<Vec<u8>, FsError> {
+                <$t>::read_file(self, io, dev, file)
+            }
+            fn read_part(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, file: &DirEntry, at: u64, len: usize) -> Result<Vec<u8>, FsError> {
+                <$t>::read_part(self, io, dev, file, at, len)
+            }
+        }
+    };
+}
+tree!(ntfs::Ntfs);
+tree!(ext4::Ext);
+tree!(hfsplus::Hfs);
+
+/// `cdtest ntfs|ext4|hfs <image> [folder]`: Solon's NTFS, ext2/3/4 or HFS+ reader on a
+/// volume image: every folder listed and every file read, whole and in pieces, and compared
+/// with the folder the image was filled from (which must then hold nothing the image
+/// doesn't, and the other way; names starting with a dot are hidden on ext and HFS+).
+fn fs_test(kind: &str, image: &str, folder: Option<&str>) {
     let mut dev = Disk(std::fs::read(image).expect("image"), 0);
     let boot = dev.0[..512].to_vec();
-    println!("NTFS recognised: {}", ntfs::is_ntfs(&boot));
-    let Some((mut fs, mut io, label, size)) = ntfs::Ntfs::mount(&mut dev, 0, &boot) else { return println!("FAIL  not mounted") };
+    let mounted: Option<(Box<dyn Tree>, VolumeIo, String, u64)> = match kind {
+        "ntfs" => {
+            println!("NTFS recognised: {}", ntfs::is_ntfs(&boot));
+            ntfs::Ntfs::mount(&mut dev, 0, &boot).map(|(f, i, l, s)| (Box::new(f) as Box<dyn Tree>, i, l, s))
+        }
+        "ext4" => {
+            println!("ext recognised: {}", ext4::is_ext(&dev.0[1024..2048]));
+            ext4::Ext::mount(&mut dev, 0).map(|(f, i, l, s)| {
+                println!("version: ext{}", f.version());
+                (Box::new(f) as Box<dyn Tree>, i, l, s)
+            })
+        }
+        _ => {
+            println!("HFS+ recognised: {}", hfsplus::is_hfs(&dev.0[1024..1536]));
+            hfsplus::Hfs::mount(&mut dev, 0).map(|(f, i, l, s)| (Box::new(f) as Box<dyn Tree>, i, l, s))
+        }
+    };
+    let Some((mut fs, mut io, label, size)) = mounted else { return println!("FAIL  not mounted") };
+    let hide_dots = kind != "ntfs";
     println!("label {label:?}, {size} bytes");
     let (mut bad, mut files, mut folders) = (0, 0, 0);
     let mut seen = std::collections::BTreeSet::new();
@@ -116,6 +192,10 @@ fn ntfs_test(image: &str, folder: Option<&str>) {
                 continue;
             }
             files += 1;
+            if std::env::var("SHOWLOC").is_ok() && e.name.starts_with("frag") {
+                let listed: u64 = e.loc.iter().skip(3).skip(1).step_by(2).sum();
+                println!("loc {p}: {} extents listed in the catalog, {listed} of {} blocks", (e.loc.len().saturating_sub(3)) / 2, e.loc.get(2).copied().unwrap_or(0));
+            }
             let data = fs.read_file(&mut io, &mut dev, &e).unwrap_or_default();
             let mut pieces = Vec::new();
             let mut at = 0;
@@ -153,11 +233,17 @@ fn ntfs_test(image: &str, folder: Option<&str>) {
         while let Some(d) = stack.pop() {
             for e in std::fs::read_dir(&d).unwrap().flatten() {
                 let rel = e.path().strip_prefix(f).unwrap().to_string_lossy().into_owned();
-                if !seen.contains(&rel) {
+                let hidden = hide_dots && rel.split('/').any(|c| c.starts_with('.'));
+                let link = e.path().is_symlink();
+                if !seen.contains(&rel) && !hidden && !link {
                     println!("FAIL  not listed: {rel}");
                     bad += 1;
                 }
-                if e.path().is_dir() {
+                if hidden && seen.contains(&rel) {
+                    println!("FAIL  hidden but listed: {rel}");
+                    bad += 1;
+                }
+                if e.path().is_dir() && !link {
                     stack.push(e.path());
                 }
             }
@@ -165,6 +251,135 @@ fn ntfs_test(image: &str, folder: Option<&str>) {
     }
     println!("{files} file(s) in {folders} folder(s), {} blocks read; {}", dev.1, if bad == 0 { String::from("all as they should be") } else { format!("{bad} wrong") });
     std::process::exit((bad != 0) as i32);
+}
+
+/// `cdtest bitlocker <folder>`: every image of cryptsetup's BitLocker test set (made on
+/// Windows; the folder holds images.conf with each one's password, recovery key and the
+/// SHA-256 of the whole decrypted volume): unlocked each way it can be, decrypted whole and
+/// compared, and its files listed.
+fn bitlocker_test(folder: &str) {
+    println!("AES, SHA-256: {}", if bitlocker::selftest() { "ok" } else { "FAIL" });
+    let conf = std::fs::read_to_string(format!("{folder}/images.conf")).expect("images.conf");
+    let mut bad = 0;
+    for sec in conf.split("\n[").filter(|s| !s.trim().is_empty()) {
+        let name = sec.trim_start_matches('[').split(']').next().unwrap().to_string();
+        let get = |k: &str| sec.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(|v| v.trim().to_string());
+        let path = format!("{folder}/{name}.img");
+        let Ok(data) = std::fs::read(&path) else { continue };
+        let mut dev = Disk(data, 0);
+        let Some(locked) = bitlocker::detect(&mut dev, 0) else {
+            println!("FAIL  {name}: not recognised");
+            bad += 1;
+            continue;
+        };
+        let mut tries: Vec<(String, Option<bitlocker::Key>)> = Vec::new();
+        let t0 = std::time::Instant::now();
+        let needs = locked.needs();
+        for (what, secret) in [("password", get("PW")), ("recovery key", get("RP")), ("second recovery key", get("RP2"))] {
+            // (Only for the kinds of protector the volume has.)
+            if !needs.contains(&what.trim_start_matches("second ")) {
+                continue;
+            }
+            if let Some(s) = secret.filter(|s| !s.is_empty()) {
+                tries.push((what.to_string(), locked.unlock(bitlocker::Secret::Typed(&s))));
+            }
+        }
+        if let Some(g) = get("SK_VMK_GUID") {
+            let bek = std::fs::read(format!("{folder}/{}.BEK", g.to_uppercase())).unwrap_or_default();
+            tries.push(("startup key file".to_string(), locked.unlock(bitlocker::Secret::File(&bek))));
+        }
+        if locked.has_clear_key() {
+            tries.push(("clear key".to_string(), locked.unlock(bitlocker::Secret::None)));
+        }
+        let wrong = !locked.has_clear_key() && locked.unlock(bitlocker::Secret::Typed("not the password")).is_some();
+        let opened: Vec<String> = tries.iter().filter(|t| t.1.is_some()).map(|t| t.0.clone()).collect();
+        let failed: Vec<String> = tries.iter().filter(|t| t.1.is_none()).map(|t| t.0.clone()).collect();
+        let ms = t0.elapsed().as_millis() / tries.len().max(1) as u128;
+        let Some(key) = tries.into_iter().find_map(|t| t.1) else {
+            println!("{}  {name}: not unlocked ({}){}", if locked.unusual.is_some() { "n/a " } else { bad += 1; "FAIL" }, locked.unusual.unwrap_or("no key worked"), if failed.is_empty() { String::new() } else { format!("; tried {}", failed.join(", ")) });
+            continue;
+        };
+        // The whole volume, decrypted.
+        let size = key.size.min(dev.0.len() as u64);
+        let mut plain = vec![0u8; size as usize];
+        let t1 = std::time::Instant::now();
+        for (k, chunk) in plain.chunks_mut(1 << 20).enumerate() {
+            key.read(&mut dev, 0, k as u64 * (1 << 20), chunk).expect("read");
+        }
+        let secs = t1.elapsed().as_secs_f64();
+        if let Ok(path) = std::env::var("DUMP") {
+            if name.contains(&std::env::var("DUMPNAME").unwrap_or_default()) {
+                std::fs::write(&path, &plain).unwrap();
+            }
+        }
+        let sum: String = bitlocker::sha256(&plain).iter().map(|b| format!("{b:02x}")).collect();
+        let want = get("SHA256SUM").unwrap_or_default();
+        let fs = if plain.get(3..11) == Some(b"NTFS    ") { "NTFS" } else if plain.get(82..87) == Some(b"FAT32") { "FAT32" } else if plain.get(3..11) == Some(b"EXFAT   ") { "exFAT" } else { "?" };
+        // An NTFS volume's files, through the decrypting device.
+        let mut listed = String::new();
+        if fs == "NTFS" {
+            let mut d = bitlocker::Decrypting { dev: &mut dev, start: 0, key: &key };
+            let boot = plain[..512].to_vec();
+            if let Some((mut n, mut io, label, _)) = ntfs::Ntfs::mount(&mut d, 0, &boot) {
+                let root = n.root();
+                let names: Vec<String> = n.list(&mut io, &mut d, &root).map(|l| l.into_iter().map(|e| e.name).collect()).unwrap_or_default();
+                listed = format!(", label {label:?}, {} item(s) at the top: {:?}", names.len(), names.iter().take(4).collect::<Vec<_>>());
+            }
+        }
+        let ok = sum == want && failed.is_empty() && !wrong;
+        if !ok {
+            bad += 1;
+        }
+        println!(
+            "{}  {name}: opened with {} ({ms} ms each){}{}; {fs}, SHA-256 {} ({:.0} MB/s){listed}",
+            if ok { "ok  " } else { "FAIL" },
+            opened.join(", "),
+            if failed.is_empty() { String::new() } else { format!(", NOT with {}", failed.join(", ")) },
+            if wrong { ", and with a wrong password!" } else { "" },
+            if sum == want { "matches" } else { "DIFFERS" },
+            size as f64 / 1e6 / secs
+        );
+    }
+    println!("{}", if bad == 0 { String::from("all as they should be") } else { format!("{bad} wrong") });
+    std::process::exit((bad != 0) as i32);
+}
+
+/// `cdtest recover <card image> <file of "name size crc" lines>`: Solon's search for deleted
+/// photos (src/recover.rs) on a card image: everything it finds, and whether each matches one
+/// of the originals.
+fn recover_test(image: &str, crcs: &str) {
+    let want: Vec<(String, u64, String)> = std::fs::read_to_string(crcs).expect("crc list").lines().filter_map(|l| {
+        let v: Vec<&str> = l.split_whitespace().collect();
+        (v.len() == 3).then(|| (v[0].to_string(), v[1].parse().unwrap(), v[2].to_string()))
+    }).collect();
+    let data = std::fs::read(image).expect("image");
+    let blocks = data.len() as u64 / 512;
+    let mut dev = Disk(data, 0);
+    let t = std::time::Instant::now();
+    let mut scan = recover::Scan::new(&mut dev, 0, blocks);
+    while !scan.step(&mut dev, 16 << 20) {}
+    let mut ok = 0;
+    for f in &scan.found {
+        let bytes = &dev.0[f.at as usize..(f.at + f.len) as usize];
+        let crc = format!("{:08x}", crc32(bytes));
+        let same = want.iter().find(|w| w.1 == f.len && w.2 == crc).map(|w| w.0.clone());
+        if same.is_some() {
+            ok += 1;
+        }
+        println!("{}  {} ({} bytes, {}){}", if same.is_some() { "ok  " } else { "????" }, f.name, f.len, if f.deleted { "deleted file" } else { "found by searching" }, same.map(|n| format!(" = {n}")).unwrap_or_default());
+    }
+    println!("{} found, {} the same as an original; {} blocks read in {:.1} s", scan.found.len(), ok, dev.1, t.elapsed().as_secs_f64());
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in data {
+        c ^= b as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+        }
+    }
+    !c
 }
 
 /// A disc image file, 2048-byte sectors.
@@ -282,8 +497,14 @@ fn cd_text() -> Vec<u8> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(|s| s.as_str()) == Some("ntfs") {
-        return ntfs_test(&args[2], args.get(3).map(|s| s.as_str()));
+    if args.get(1).map(|s| s.as_str()) == Some("recover") {
+        return recover_test(&args[2], &args[3]);
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("bitlocker") {
+        return bitlocker_test(&args[2]);
+    }
+    if let Some(kind @ ("ntfs" | "ext4" | "hfs")) = args.get(1).map(|s| s.as_str()) {
+        return fs_test(kind, &args[2], args.get(3).map(|s| s.as_str()));
     }
     if args.get(1).map(|s| s.as_str()) == Some("udf") {
         return udf_test(&args[2], args.get(3).map(|s| s.as_str()));
