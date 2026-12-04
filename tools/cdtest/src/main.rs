@@ -29,6 +29,9 @@ pub enum FsError {
     Io,
     Corrupt,
     TooBig,
+    ReadOnly,
+    Full,
+    Exists,
 }
 /// Largest file read whole (as in Solon).
 pub const MAX_FILE: u64 = 128 * 1024 * 1024;
@@ -41,6 +44,12 @@ pub trait BlockDev {
     }
     fn read_blocks(&mut self, _lba: u64, _buf: &mut [u8]) -> Result<(), FsError> {
         Err(FsError::Io)
+    }
+    fn write_blocks(&mut self, _lba: u64, _buf: &[u8]) -> Result<(), FsError> {
+        Err(FsError::Io)
+    }
+    fn flush(&mut self) -> Result<(), FsError> {
+        Ok(())
     }
 }
 /// What udf.rs, ntfs.rs, ext4.rs and hfsplus.rs use of Solon's sector access (no cache here).
@@ -60,6 +69,19 @@ impl VolumeIo {
     }
     pub fn read_sectors(&mut self, dev: &mut dyn BlockDev, first: u64, out: &mut [u8]) -> Result<(), FsError> {
         dev.read_blocks(self.start + first * (self.sector / dev.block_size()) as u64, out)
+    }
+    pub fn write_sectors(&mut self, dev: &mut dyn BlockDev, first: u64, data: &[u8]) -> Result<(), FsError> {
+        dev.write_blocks(self.start + first * (self.sector / dev.block_size()) as u64, data)
+    }
+    pub fn write_at(&mut self, dev: &mut dyn BlockDev, offset: u64, data: &[u8]) -> Result<(), FsError> {
+        let ss = self.sector as u64;
+        let first = offset / ss;
+        let n = (offset + data.len() as u64).div_ceil(ss) - first;
+        let mut buf = vec![0u8; (n * ss) as usize];
+        self.read_sectors(dev, first, &mut buf)?;
+        let skip = (offset - first * ss) as usize;
+        buf[skip..skip + data.len()].copy_from_slice(data);
+        self.write_sectors(dev, first, &buf)
     }
     pub fn read_at(&mut self, dev: &mut dyn BlockDev, offset: u64, out: &mut [u8]) -> Result<(), FsError> {
         let ss = self.sector as u64;
@@ -89,6 +111,14 @@ mod ext4;
 #[path = "../../../src/fs/hfsplus.rs"]
 #[allow(dead_code)]
 mod hfsplus;
+#[path = "../../../src/fs/ext4w.rs"]
+#[allow(dead_code)]
+mod ext4w;
+#[path = "../../../src/fs/hfsw.rs"]
+#[allow(dead_code)]
+mod hfsw;
+#[path = "../../../src/fs/hfs_tables.rs"]
+mod hfs_tables;
 #[path = "../../../src/fs/bitlocker.rs"]
 #[allow(dead_code)]
 mod bitlocker;
@@ -113,6 +143,140 @@ impl BlockDev for Disk {
         self.1 += buf.len() as u64 / 512;
         Ok(())
     }
+    fn write_blocks(&mut self, lba: u64, buf: &[u8]) -> Result<(), FsError> {
+        let at = lba as usize * 512;
+        let dst = self.0.get_mut(at..at + buf.len()).ok_or(FsError::Io)?;
+        dst.copy_from_slice(buf);
+        Ok(())
+    }
+}
+
+/// `cdtest ext4write|hfswrite <image> <folder> <out image>`: Solon's writer adds a folder
+/// "Copied by Solon" with everything in <folder> (sub-folders too) to the volume; then the
+/// volume is mounted afresh and every copied file read back and compared; the result is
+/// written to <out image> (for e2fsck / fsck.hfsplus to check).
+/// What the write test needs of a writer (ext2/3/4, HFS+).
+trait Writer: Tree {
+    fn refusal(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev) -> Option<&'static str>;
+    fn create(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, dir: &DirEntry, name: &str, data: Option<&[u8]>, now: u32) -> Result<DirEntry, FsError>;
+    /// A file added a megabyte at a time (as Backup adds big files); `abort` gives it up
+    /// after the first piece instead.
+    fn stream(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, dir: &DirEntry, name: &str, data: &[u8], now: u32, abort: bool) -> Result<(), FsError>;
+}
+macro_rules! writer {
+    ($t:ty) => {
+        impl Writer for $t {
+            fn refusal(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev) -> Option<&'static str> {
+                self.write_refusal(io, dev)
+            }
+            fn create(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, dir: &DirEntry, name: &str, data: Option<&[u8]>, now: u32) -> Result<DirEntry, FsError> {
+                <$t>::create(self, io, dev, dir, name, data, now)
+            }
+            fn stream(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, dir: &DirEntry, name: &str, data: &[u8], now: u32, abort: bool) -> Result<(), FsError> {
+                let p = self.begin(io, dev, dir, name, data.len() as u64, now)?;
+                for (k, piece) in data.chunks(1 << 20).enumerate() {
+                    self.write_part(io, dev, &p, (k << 20) as u64, piece)?;
+                    if abort {
+                        return self.abort(io, dev, p);
+                    }
+                }
+                if abort {
+                    return self.abort(io, dev, p);
+                }
+                self.finish(io, dev, p, now).map(|_| ())
+            }
+        }
+    };
+}
+writer!(ext4::Ext);
+writer!(hfsplus::Hfs);
+fn mount_writer(kind: &str, dev: &mut Disk) -> Option<(Box<dyn Writer>, VolumeIo)> {
+    if kind == "hfswrite" {
+        let (fs, io, _, _) = hfsplus::Hfs::mount(dev, 0)?;
+        Some((Box::new(fs), io))
+    } else {
+        let (fs, io, _, _) = ext4::Ext::mount(dev, 0)?;
+        Some((Box::new(fs), io))
+    }
+}
+
+fn write_test(kind: &str, image: &str, folder: &str, out: &str) {
+    let mut dev = Disk(std::fs::read(image).expect("image"), 0);
+    let now = 1_796_400_000u32;
+    let mut made = 0;
+    let mut bad = 0;
+    let mut expect: Vec<(String, Vec<u8>)> = Vec::new();
+    {
+        let (mut fs, mut io) = mount_writer(kind, &mut dev).expect("mount");
+        if let Some(why) = fs.refusal(&mut io, &mut dev) {
+            println!("refused: {why}");
+            std::process::exit(2);
+        }
+        let root = fs.root();
+        // (TARGET=<folder>: into a folder that's there already, e.g. a big indexed one.)
+        let (top, top_name) = match std::env::var("TARGET") {
+            Ok(t) => (fs.list(&mut io, &mut dev, &root).unwrap().into_iter().find(|e| e.name == t).expect("target folder"), t),
+            Err(_) => (fs.create(&mut io, &mut dev, &root, "Copied by Solon", None, now).expect("top folder"), String::from("Copied by Solon")),
+        };
+        let mut todo = vec![(std::path::PathBuf::from(folder), top, top_name)];
+        while let Some((src, dir, path)) = todo.pop() {
+            let mut entries: Vec<_> = std::fs::read_dir(&src).unwrap().flatten().collect();
+            entries.sort_by_key(|e| e.file_name());
+            for e in entries {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let p = format!("{path}/{name}");
+                if e.path().is_symlink() {
+                    continue;
+                }
+                if e.path().is_dir() {
+                    match fs.create(&mut io, &mut dev, &dir, &name, None, now) {
+                        Ok(d) => todo.push((e.path(), d, p)),
+                        Err(err) => { println!("FAIL  folder {p}: {err:?}"); bad += 1; }
+                    }
+                } else {
+                    let data = std::fs::read(e.path()).unwrap();
+                    // (Files over 100 KB a megabyte at a time, as Backup adds big files.)
+                    let r = if data.len() > 100_000 {
+                        fs.stream(&mut io, &mut dev, &dir, &name, &data, now, false)
+                    } else {
+                        fs.create(&mut io, &mut dev, &dir, &name, Some(&data), now).map(|_| ())
+                    };
+                    match r {
+                        Ok(()) => { made += 1; expect.push((p, data)); }
+                        Err(err) => { println!("FAIL  {p}: {err:?}"); bad += 1; }
+                    }
+                }
+            }
+        }
+        // A big file given up part way: its space must come back (the checkers would see it).
+        let root = fs.root();
+        let junk = vec![0x5Au8; 3 << 20];
+        if let Err(e) = fs.stream(&mut io, &mut dev, &root, "Given up.bin", &junk, now, true) {
+            println!("FAIL  giving up a file: {e:?}");
+            bad += 1;
+        }
+    }
+    // Read back from a fresh mount.
+    let (mut fs, mut io) = mount_writer(kind, &mut dev).expect("mount again");
+    for (p, data) in &expect {
+        // (Hidden names aren't listed, so they can't be looked up this way.)
+        if p.split('/').any(|c| c.starts_with('.')) {
+            continue;
+        }
+        let mut dir = fs.root();
+        let parts: Vec<&str> = p.split('/').collect();
+        let mut found = None;
+        for (k, part) in parts.iter().enumerate() {
+            let list = fs.list(&mut io, &mut dev, &dir).unwrap_or_default();
+            let Some(e) = list.into_iter().find(|e| e.name == *part) else { break };
+            if k + 1 == parts.len() { found = Some(e); } else { dir = e; }
+        }
+        let ok = found.as_ref().is_some_and(|e| fs.read_file(&mut io, &mut dev, e).ok().as_ref() == Some(data));
+        if !ok { println!("FAIL  read back {p}"); bad += 1; }
+    }
+    std::fs::write(out, &dev.0).unwrap();
+    println!("{made} file(s) copied, {} read back; {}", expect.len(), if bad == 0 { String::from("all as they should be") } else { format!("{bad} wrong") });
+    std::process::exit((bad != 0) as i32);
 }
 
 /// What the walk needs of a file system reader (NTFS, ext2/3/4, HFS+).
@@ -360,13 +524,15 @@ fn recover_test(image: &str, crcs: &str) {
     while !scan.step(&mut dev, 16 << 20) {}
     let mut ok = 0;
     for f in &scan.found {
-        let bytes = &dev.0[f.at as usize..(f.at + f.len) as usize];
+        let bytes: Vec<u8> = f.parts.iter().flat_map(|&(at, len)| dev.0[at as usize..(at + len) as usize].iter().copied()).collect();
+        let bytes = &bytes[..];
         let crc = format!("{:08x}", crc32(bytes));
         let same = want.iter().find(|w| w.1 == f.len && w.2 == crc).map(|w| w.0.clone());
         if same.is_some() {
             ok += 1;
         }
-        println!("{}  {} ({} bytes, {}){}", if same.is_some() { "ok  " } else { "????" }, f.name, f.len, if f.deleted { "deleted file" } else { "found by searching" }, same.map(|n| format!(" = {n}")).unwrap_or_default());
+        let pieces = if f.parts.len() > 1 { format!(", {} pieces", f.parts.len()) } else { String::new() };
+        println!("{}  {} ({} bytes, {}{}){}", if same.is_some() { "ok  " } else { "????" }, f.name, f.len, if f.deleted { "deleted file" } else { "found by searching" }, pieces, same.map(|n| format!(" = {n}")).unwrap_or_default());
     }
     println!("{} found, {} the same as an original; {} blocks read in {:.1} s", scan.found.len(), ok, dev.1, t.elapsed().as_secs_f64());
 }
@@ -497,6 +663,24 @@ fn cd_text() -> Vec<u8> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(kind @ ("ext4write" | "hfswrite")) = args.get(1).map(|s| s.as_str()) {
+        return write_test(kind, &args[2], &args[3], &args[4]);
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("rawlen") {
+        // `cdtest rawlen <files>`: what the deleted-photo search makes of each file (its kind
+        // and length) against its real size.
+        for f in &args[2..] {
+            let data = std::fs::read(f).expect("file");
+            let n = data.len() as u64;
+            let mut padded = data;
+            padded.resize(((n + 511) / 512 * 512 + (1 << 20)) as usize, 0);
+            let mut dev = Disk(padded, 0);
+            let got = recover::identify(&mut dev, 0, n + (1 << 20));
+            let verdict = match got { Some((l, _)) if l == n => "ok  ", Some((l, _)) if l < n => "SHORT", Some(_) => "LONG", None => "NONE" };
+            println!("{verdict}  {f}: {n} bytes, found {:?}", got);
+        }
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("recover") {
         return recover_test(&args[2], &args[3]);
     }
