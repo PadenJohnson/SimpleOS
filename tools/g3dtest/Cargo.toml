@@ -1,0 +1,8 @@
+[package]
+name = "g3dtest"
+version = "0.1.0"
+edition = "2021"
+description = "Checks Solon's 3D graphics core (src/g3d) against Vulkan's rasterization rules, on the host PC"
+
+[dependencies]
+libm = "0.2"
