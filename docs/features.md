@@ -451,11 +451,18 @@ click.
 - **Storage**: a "Solon Library" partition on the SimpleOS USB stick itself or in free space
   on an internal NVMe/SATA disk. Windows and other partitions are never touched.
 - **Internal disks** in every mode a SATA controller can be set to in the firmware: AHCI,
-  "RAID On" (Intel Rapid Storage and AMD RAID, which many laptops ship with; a disk that is
-  part of a RAID volume is left alone) and the older "ATA"/"IDE" mode (with DMA where the
-  controller has it), as well as NVMe, including NVMe drives hidden behind Intel VMD (Rapid
-  Storage's "VMD" setting, on by default on most laptops with an 11th-generation Core or newer;
-  *waiting for a try*). CD/DVD drives are skipped.
+  "RAID On" (Intel Rapid Storage and AMD RAID, which many laptops ship with) and the older
+  "ATA"/"IDE" mode (with DMA where the controller has it), as well as NVMe, including NVMe
+  drives hidden behind Intel VMD (Rapid Storage's "VMD" setting, on by default on most laptops
+  with an 11th-generation Core or newer; *waiting for a try*). CD/DVD drives are skipped.
+- **RAID volumes** (several disks acting as one) are put back together and shown as one disk:
+  Intel Rapid Storage's RAID 0, 1, 5 and 10, two volumes on the same disks too, on SATA or
+  NVMe drives, and Linux's software RAID (linear, RAID 0, 1, 4, 5, 6 and 10). A volume with a
+  disk missing still reads from the copy or the parity that's left, and Disks shows each of
+  its disks, which one is missing, and a warning. Solon storage can be set up on a healthy
+  Intel RAID 0, 1 or 10 volume (marked "dirty" while it's being written, as Rapid Storage
+  does, so it's checked after a power cut); other volumes are only read. *Checked against
+  arrays made by Linux's mdadm; waiting for a try on a real PC.*
 - **Files**: browse Solon storage and USB drives; new folder, rename, move; Delete goes to a
   Recycle bin (restore, delete forever, empty), and the notice that says so has a big Undo
   button for ten seconds that puts it straight back; copy folders and files from USB drives

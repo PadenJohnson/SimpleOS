@@ -74,8 +74,10 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
   first). It's also in SOLONLOG.TXT on a real PC's stick.
 - `--usb ...`: keyboard, mouse, read-only or writable USB drives, hot-plugging.
 - `--internal nvme:<image>` / `sata:<image>` / `ide:<image>`: internal disks (`mkimg library`
-  makes one with Solon storage on it); `cd:<file.iso>` / `ide-cd:<file.iso>`: a CD/DVD drive
-  with a disc in it (`mkimg iso` makes one from a folder).
+  makes one with Solon storage on it); `sata=<serial>:<image>` / `nvme=<serial>:<image>` give
+  the disk a serial number (Intel's RAID tells its disks apart by them; `tools/raidtest` uses
+  this); `cd:<file.iso>` / `ide-cd:<file.iso>`: a CD/DVD drive with a disc in it (`mkimg iso`
+  makes one from a folder).
 - `--boot-stick <image>` / `--legacy-bios`: boot from a USB image like a real PC.
 - `--sound`: a sound card whose output is saved to `test-out/sound.wav`.
 - `--usb audio`: a USB sound device whose output is saved to `test-out/usb-sound.wav`.
@@ -134,6 +136,7 @@ Boot options (`--cmdline`):
 | `testoptimus` | Ask the firmware for a second graphics chip's VBIOS (`_ROM`) with no such chip there (QEMU, with an extra ACPI table that has one) |
 | `crashtest`, `straytest`, `msrtest` | Check the crash screen, stray interrupts and missing registers |
 | `screentimetest` | Kids mode's screen time counts seconds instead of minutes (a break after 30 s, lasting 30 s) |
+| `selftest=raid`, `selftest=raidwrite` | Every file on the internal disks' other partitions (RAID volumes' too) read, with its size and CRC-32 in the log ("selftest: raid file ..."), for `tools/raidtest/run.py` to compare; `raidwrite` then sets up Solon storage on a RAID volume Solon may write to, writes a 3 MB file and reads it back ("selftest: raidwrite PASSED") |
 | `selftest=originals`, `selftest=kids` | With a library: edited photos' hidden originals survive renaming, moving and the bin; kids mode's lock stops family files being renamed, deleted or saved over (logs "selftest: ... PASSED") |
 
 ## The pre-push hook

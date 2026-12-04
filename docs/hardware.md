@@ -107,6 +107,60 @@ board's Ethernet and Wi-Fi stay unused.
    never finish link training (front-panel cabling, probably); Solon gives up on them after a
    warm reset each, which costs boot time. The board's RGB lights (an ASUS Aura USB device).
 
+## RAID volumes (2026-12-04)
+
+Disks that make up a RAID volume used to be left alone (and only Intel's were recognised).
+Now `raid.rs` puts the volume back together from the description each of its disks keeps,
+whatever mode the controller is in, and the volume is one disk: in Disks, in Files (its
+partitions, like any internal disk's other partitions) and for Solon storage.
+
+- **Intel Rapid Storage** (the firmware's "RAID On", and Intel VMD on newer PCs): the
+  metadata at the end of each disk ("Intel Raid ISM Cfg Sig.", laid out as Linux's mdadm
+  reads it in super-intel.c), checksum checked. Its disks are matched by serial number (ATA
+  IDENTIFY words 10-19, or the NVMe serial number; spaces dropped, the last 16 characters
+  kept). RAID 0, 1, 5 (left-asymmetric parity) and 10, and two volumes on the same disks
+  (Matrix RAID). The copy of the metadata written most recently counts: a disk whose own copy
+  is older is out of date and isn't read. On 4096-byte-sector disks Intel's numbers are in the
+  disk's own sectors.
+- **Linux md**: superblocks 0.90 (at the end of the device), 1.0 (end), 1.1 (start) and 1.2
+  (4 KiB in), on whole disks or partitions, checksums checked. Linear, RAID 0 (disks of one
+  size), 1, 4, 5 and 6 (every parity layout md uses), and 10 with the "near" layout (mdadm's
+  default; "far" and "offset" aren't read). A member whose event count is behind is out of date.
+- **A disk missing**: RAID 1 and 10 read from the other copy, and RAID 4, 5 and 6 rebuild the
+  missing disk's blocks from the parity (one disk: RAID 6's second parity isn't used). A read
+  that fails on one disk is tried the same way. A volume that can't be read (RAID 0 with a
+  disk gone, or too many missing) is still listed in Disks, saying why, and its disks are
+  named, with their serial numbers when two are the same model.
+- **Writing**: only healthy Intel RAID 0, 1 and 10 volumes, so that Solon storage can be set
+  up in free space on one. Before the first write to a RAID 1 or 10, Solon marks the volume
+  dirty in the metadata on each of its disks (generation one up, new checksum), and clean
+  again three seconds after the last write, before turning off or restarting, and before
+  sleep. After a power cut in between, Rapid Storage checks the copies against each other, as
+  after its own. Everything else is only read, and Disks says why: RAID 5 (Solon doesn't keep
+  parity up to date), a volume with a disk missing, being rebuilt or changed by Rapid
+  Storage, left dirty by the last system that used it, or keeping a write-intent bitmap; and
+  Linux's arrays.
+- **Not read**: Intel volumes sped up with Optane memory; AMD's RAIDXpert (its format isn't
+  published, and Linux doesn't read it either); RAID cards with their own processor (Broadcom
+  MegaRAID, Dell PERC, which need a driver of their own); Windows' software RAID (Storage
+  Spaces, dynamic disks). Solon doesn't rebuild a volume onto a new disk: Rapid Storage does
+  that, in the firmware's setup or in Windows.
+
+Checked against arrays made by Linux's mdadm 4.2 (Debian 12 in a virtual machine on the Pi,
+`tools/raidtest`): Intel RAID 0 (NTFS), 1, 5 and 10, and Matrix RAID (a RAID 0 and a RAID 1 on
+two disks) on SATA disks, and RAID 1 on two NVMe drives; and Linux arrays: 0.90 RAID 5 (FAT32),
+1.0 RAID 1 (NTFS), and 1.2 RAID 1 on partitions, RAID 0, RAID 5 (left-symmetric, and
+left-asymmetric with 128 KiB chunks), RAID 6, RAID 10 and linear (two disks of different
+sizes), exFAT unless said. Each holds five files of random data, from 1 KB to 5 MB. Solon read
+every file in QEMU, with the disks attached under the serial numbers mdadm saw, and every
+CRC-32 matched. With a disk taken away, Intel RAID 1, 5 and 10 and Linux RAID 1, 5, 6 and 10
+(for RAID 10, one disk gone from each mirrored pair) still read every file, and RAID 0 is
+listed as unreadable. Writing: Solon set up its storage in the free space on an Intel RAID 1 and wrote a
+3 MB file. Linux then found the metadata clean (its generation two up: dirty once, clean once),
+the two copies identical (md's check: 0 mismatches), both exFAT file systems clean, and the
+file's CRC-32 right. With QEMU stopped half a second after the write (a power cut), the
+metadata said dirty, as it should. *Waiting for a try on a real PC with Rapid Storage.*
+
 ## More processors and motherboards (2026-12-03)
 
 Four things that left whole groups of PCs with less than they could have. None of the
@@ -370,8 +424,9 @@ AHCI looked like a disk to Solon:
 
 - **RAID On** (class 01:04). Intel's Rapid Storage and AMD's RAID are AHCI underneath (the
   registers behind BAR 5), so `ahci.rs` drives them once the AHCI version register reads
-  1.x. Dell's Latitudes ship this way. A disk holding Intel RAID metadata ("Intel Raid ISM
-  Cfg Sig." near its end) is part of a striped or mirrored volume and is left alone.
+  1.x. Dell's Latitudes ship this way. Disks holding Intel RAID metadata ("Intel Raid ISM
+  Cfg Sig." near their end) make up a RAID volume, which is put back together (see "RAID
+  volumes" above).
 - **ATA / IDE** (class 01:01), `ide.rs`: two channels of up to two devices each, at the old
   fixed ports (0x1F0 / 0x170) or at BARs 0-3 in "native" mode. Disks are identified, CD/DVD
   drives (ATAPI) handed to `optical.rs` (see below), and data moves by bus-master DMA (BAR 4: a one-entry table and a
