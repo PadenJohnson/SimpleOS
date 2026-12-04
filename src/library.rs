@@ -75,6 +75,20 @@ pub struct DiskView {
     pub boot: bool,
     /// What the disk says about its own health (internal disks that keep such a report).
     pub health: Option<disk::Health>,
+    /// A RAID volume: what it is and its disks.
+    pub raid: Option<RaidView>,
+}
+
+/// A RAID volume, for the Disk manager.
+pub struct RaidView {
+    /// "Intel Rapid Storage RAID: the same files on each disk".
+    pub what: String,
+    /// Each of its disks and how it is ("working", "missing"...).
+    pub disks: Vec<(String, &'static str)>,
+    /// Why Solon only reads it, or can't read it.
+    pub note: Option<&'static str>,
+    /// Something's wrong (a disk missing, or it can't be read).
+    pub warn: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -239,6 +253,10 @@ impl Storage {
         let mut out = Vec::new();
         for (i, d) in disks_now().iter_mut().enumerate() {
             let (total, bs) = (d.blocks, d.block_size);
+            // (Not on a RAID volume Solon only reads.)
+            if !d.writable() || total == 0 {
+                continue;
+            }
             let lay = part::layout(d, total);
             let blank = matches!(lay, part::Layout::Blank);
             if let Some((_, len)) = part::largest_free(&lay, total, bs, 0) {
@@ -259,6 +277,9 @@ impl Storage {
         }
         let mut disks = disks_now();
         let d = disks.get_mut(disk).ok_or(FsError::Io)?;
+        if !d.writable() {
+            return Err(FsError::ReadOnly);
+        }
         let (total, name) = (d.blocks, d.name.clone());
         let vol = create_on(d, total, &name, 0)?;
         self.library = Some(Library { backend: Backend::Internal(disk), vol, disk_name: name });
@@ -458,9 +479,16 @@ impl Storage {
                 parts.push(pv);
             }
             let lay = part::layout(d, total);
-            let setup = part::largest_free(&lay, total, bs, 0).map(|(_, l)| l * bs as u64).filter(|&b| b >= MIN_SIZE);
+            let writable = d.writable() && total > 0;
+            let setup = part::largest_free(&lay, total, bs, 0).map(|(_, l)| l * bs as u64).filter(|&b| b >= MIN_SIZE && writable);
             let health = d.health();
-            out.push(DiskView { internal: Some(i), usb: None, name: d.name.clone(), kind: d.kind, bytes: d.size_bytes(), blocks: total, block: bs, parts, can_setup: setup, boot: false, health });
+            let raid = d.volume().map(|v| RaidView {
+                what: format!("{} RAID: {}", v.made_by, v.level.what()),
+                disks: v.views.iter().map(|s| (s.label(&v.views), s.state)).collect(),
+                note: v.broken.or(v.read_only),
+                warn: v.broken.is_some() || v.missing() > 0,
+            });
+            out.push(DiskView { internal: Some(i), usb: None, name: d.name.clone(), kind: d.kind, bytes: d.size_bytes(), blocks: total, block: bs, parts, can_setup: setup, boot: false, health, raid });
         }
         out
     }
@@ -965,6 +993,16 @@ impl Storage {
         disks_now().iter_mut().filter_map(|d| Some((d.name.clone(), String::from(d.health()?.trouble()?)))).collect()
     }
 
+    /// Whether Solon may write to internal disk `i` (not a RAID volume it only reads).
+    pub fn disk_writable(&self, i: usize) -> bool {
+        disks_now().get(i).is_some_and(|d| d.writable())
+    }
+
+    /// Whether internal disk `i` is a RAID volume.
+    pub fn disk_is_raid(&self, i: usize) -> bool {
+        disks_now().get(i).is_some_and(|d| d.volume().is_some())
+    }
+
     pub fn disk_count(&self) -> usize {
         disks_now().len()
     }
@@ -996,6 +1034,18 @@ impl Storage {
     pub fn standby(&mut self) {
         for d in disks_now().iter_mut() {
             d.standby();
+        }
+    }
+
+    /// RAID volumes that were being written are marked clean again once writing has
+    /// stopped for a few seconds (`now` in ticks), or now (`force`: turning off). Skipped
+    /// while the disks are in use.
+    pub fn settle_raid(now: u64, force: bool) {
+        let disks = if force { Some(disks_now()) } else { disk::INTERNAL.try_lock() };
+        if let Some(mut disks) = disks {
+            for d in disks.iter_mut() {
+                d.settle(now, force);
+            }
         }
     }
 

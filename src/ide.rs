@@ -140,6 +140,7 @@ pub struct IdeDisk {
     pub blocks: u64,
     pub block_size: usize,
     pub model: String,
+    pub serial: String,
     pub how: &'static str,
 }
 
@@ -274,6 +275,7 @@ impl IdeDisk {
             blocks,
             block_size,
             model,
+            serial: id[10..20].iter().flat_map(|w| [(w >> 8) as u8, *w as u8]).map(|c| c as char).collect(),
             how: "PIO",
         };
         if disk_dma {

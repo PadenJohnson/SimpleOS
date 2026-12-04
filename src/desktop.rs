@@ -2120,6 +2120,8 @@ impl Desktop {
             redraw = true;
         }
         crate::hda::poll(now);
+        // A RAID volume that was written: marked clean again a few seconds after.
+        crate::library::Storage::settle_raid(now, false);
         // Reading aloud: keep the voice going; notices read out when asked for (not over a
         // book being read).
         crate::speak::say_test_tick(now);
@@ -2843,6 +2845,37 @@ impl Desktop {
     pub fn self_test_kids(&mut self) {
         let r = self.storage.self_test_kids(&mut self.usb);
         kprintln!("selftest: kids {}", if r.is_ok() { "PASSED" } else { "FAILED" });
+        if let Err(e) = r {
+            kprintln!("selftest: {}", e);
+        }
+    }
+
+    /// Boot option "selftest=raid" (`write`: "selftest=raidwrite"): read every file on the
+    /// internal disks' other partitions; and set up Solon storage on a RAID volume Solon may
+    /// write to, then write a file there and read it back.
+    pub fn self_test_raid(&mut self, write: bool) {
+        self.usb.self_test_raid();
+        if !write {
+            return;
+        }
+        let raid = self.storage.setup_options().into_iter().find(|o| self.storage.disk_is_raid(o.disk));
+        let r: Result<(), String> = (|| {
+            if self.storage.library.is_none() {
+                let o = raid.ok_or("no RAID volume with room for Solon storage")?;
+                self.storage.create_library(o.disk).map_err(|e| format!("setting up: {:?}", e))?;
+                kprintln!("selftest: Solon storage set up on {}", o.disk_name);
+            }
+            let root = self.storage.root(&mut self.usb).map_err(|e| format!("{:?}", e))?;
+            let data: Vec<u8> = (0..3_000_000u32).map(|k| (k.wrapping_mul(2654435761) >> 13) as u8).collect();
+            let e = self.storage.save_file(&mut self.usb, &root, None, "RAID test.bin", &data).map_err(|e| format!("write: {:?}", e))?;
+            let back = self.storage.read_file(&mut self.usb, &e).map_err(|e| format!("read: {:?}", e))?;
+            if back != data {
+                return Err(String::from("what was read back differs"));
+            }
+            kprintln!("selftest: wrote RAID test.bin ({} bytes, CRC-32 {:08x})", data.len(), crate::fs::part::crc32(&data));
+            Ok(())
+        })();
+        kprintln!("selftest: raidwrite {}", if r.is_ok() { "PASSED" } else { "FAILED" });
         if let Err(e) = r {
             kprintln!("selftest: {}", e);
         }

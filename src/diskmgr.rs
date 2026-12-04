@@ -88,7 +88,8 @@ pub struct DiskMgr {
 }
 
 fn card_h(v: &DiskView) -> i32 {
-    HEAD_H + BAR_H + 14 + LINE_H * v.parts.len().max(1) as i32 + PAD
+    let raid = v.raid.as_ref().map_or(0, |r| 2 + r.note.is_some() as i32);
+    HEAD_H + BAR_H + 14 + LINE_H * (v.parts.len().max(1) as i32 + raid) + PAD
 }
 
 fn part_name(p: &PartView, i: usize) -> String {
@@ -139,7 +140,7 @@ fn usb_views(storage: &Storage, usb: &mut Usb) -> Vec<DiskView> {
                 parts.sort_by_key(|p| p.start);
             }
         }
-        out.push(DiskView { internal: None, usb: Some(id), name, kind: "USB", bytes: blocks * bs as u64, blocks, block: bs, parts, can_setup: None, boot , health: None });
+        out.push(DiskView { internal: None, usb: Some(id), name, kind: "USB", bytes: blocks * bs as u64, blocks, block: bs, parts, can_setup: None, boot, health: None, raid: None });
     }
     out
 }
@@ -257,7 +258,7 @@ impl DiskMgr {
             let title = format!("{}  -  {}", v.name, human(v.bytes));
             let title = crate::photos::ellipsize(&title, text_right - k.x - PAD, Size::Medium, true);
             c.text(k.x + PAD, k.y + 12, &title, Size::Medium, true, INK);
-            let kind = crate::photos::ellipsize(&kind, text_right - k.x - PAD, Size::Small, false);
+            let kind = crate::photos::ellipsize(&kind, text_right - k.x - PAD, Size::Small, worry);
             c.text(k.x + PAD, k.y + 38, &kind, Size::Small, worry, if worry { DANGER } else { DIM });
             for ((b, label), br) in btns.iter().zip(rects.iter()) {
                 let (bg, fg) = match b {
@@ -308,6 +309,35 @@ impl DiskMgr {
                 let x = k.x + PAD + 24 + (text_width(&name, Size::Small, true) + 16).max(170);
                 c.text(x, y + 3, &info, Size::Small, false, DIM);
                 y += LINE_H;
+            }
+            // A RAID volume: what it is, its disks, and why Solon only reads it.
+            if let Some(raid) = &v.raid {
+                if v.parts.is_empty() {
+                    y += LINE_H;
+                }
+                let width = k.w - 2 * PAD;
+                c.text(k.x + PAD, y + 3, &crate::photos::ellipsize(&raid.what, width, Size::Small, true), Size::Small, true, INK);
+                y += LINE_H;
+                let mut x = k.x + PAD;
+                c.text(x, y + 3, "Its disks:", Size::Small, false, DIM);
+                x += text_width("Its disks:", Size::Small, false) + 10;
+                for (name, state) in &raid.disks {
+                    let bad = *state != "working";
+                    let dot = if bad { DANGER } else { SOLON };
+                    c.round_rect(x, y + 8, 9, 9, 4, dot);
+                    let label = format!("{} ({})", name, state);
+                    let room = k.x + k.w - PAD - x - 14;
+                    if room < 60 {
+                        break;
+                    }
+                    let label = crate::photos::ellipsize(&label, room.min(320), Size::Small, false);
+                    c.text(x + 14, y + 3, &label, Size::Small, bad, if bad { DANGER } else { DIM });
+                    x += 14 + text_width(&label, Size::Small, bad) + 18;
+                }
+                y += LINE_H;
+                if let Some(note) = raid.note {
+                    c.text(k.x + PAD, y + 3, &crate::photos::ellipsize(note, width, Size::Small, false), Size::Small, raid.warn, if raid.warn { DANGER } else { DIM });
+                }
             }
         }
         self.draw_dialog(c, r);

@@ -57,6 +57,7 @@ mod backlight;
 mod laptop;
 mod desktop;
 mod disk;
+mod raid;
 mod display;
 mod doc;
 mod diskmgr;
@@ -810,6 +811,11 @@ extern "C" fn kernel_main() -> ! {
     if cmdline.split_whitespace().any(|w| w == "selftest=kids") {
         desktop.self_test_kids();
     }
+    // Boot options "selftest=raid", "selftest=raidwrite": RAID volumes' files read (and
+    // Solon storage set up on one, written and read back).
+    if let Some(w) = cmdline.split_whitespace().find(|w| *w == "selftest=raid" || *w == "selftest=raidwrite") {
+        desktop.self_test_raid(w == "selftest=raidwrite");
+    }
 
     let mut buttons = 0u8;
     // Redraws, fast ones, drawing and sending time (us), since (us): logged while a video plays.
@@ -977,6 +983,8 @@ extern "C" fn kernel_main() -> ! {
                 say(if shutting { "Turning off..." } else { "Restarting..." }, "");
                 // The session's log stays on the stick (LASTLOG.TXT), for looking at later.
                 desktop.save_last_log();
+                // A RAID volume that was written to is marked clean before the power goes.
+                library::Storage::settle_raid(0, true);
                 if shutting {
                     desktop.prepare_power_off();
                     power::shutdown(acpi.as_ref());

@@ -5,7 +5,11 @@
 //! A SATA controller can be set (in the firmware) to one of three modes, and laptops ship in
 //! all of them: AHCI (class 01:06), "RAID" (01:04; Intel's and AMD's still work like AHCI,
 //! so `ahci.rs` drives them) or "ATA"/"IDE" (01:01, `ide.rs`).
+//!
+//! Disks that make up a RAID volume are put together into one by `raid.rs` (whatever mode
+//! the controller is in): the volume is then one of the disks here, and holds its own.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -21,6 +25,8 @@ pub enum Driver {
     Ahci(AhciPort),
     Ide(IdeDisk),
     Mmc(crate::sdhci::Slot),
+    /// A RAID volume made of other disks.
+    Raid(Box<crate::raid::Volume>),
 }
 
 /// The PC's internal disks. Solon storage writes to its own partition on one; the other
@@ -34,6 +40,9 @@ pub struct InternalDisk {
     pub kind: &'static str,
     pub block_size: usize,
     pub blocks: u64,
+    /// The serial number the disk gives (as it gives it; Intel's RAID tells its disks apart
+    /// by these).
+    pub serial: String,
     driver: Driver,
     /// Its health as asked last, and when (ticks).
     health: Option<(u64, Option<Health>)>,
@@ -55,12 +64,18 @@ pub struct Health {
     pub unreadable: u64,
     /// Places it has replaced with spares.
     pub replaced: u64,
+    /// A RAID volume (its disks' health together).
+    pub volume: bool,
+    /// What's wrong with a RAID volume ("has lost one of its disks").
+    pub raid: Option<&'static str>,
 }
 
 impl Health {
     /// What's wrong, to follow "This disk" (None: nothing the user needs to hear).
     pub fn trouble(&self) -> Option<&'static str> {
-        if self.failing {
+        if self.volume {
+            self.raid
+        } else if self.failing {
             Some("says it is failing")
         } else if self.unreadable > 0 {
             Some("has places it can't read")
@@ -78,8 +93,12 @@ impl Health {
 
     /// One line for Disks and the log: "Health: good, 31 °C, 1,204 hours of use".
     pub fn line(&self) -> String {
+        if self.volume && self.raid == Some(crate::raid::UNREADABLE) {
+            return String::from("This RAID volume can't be read");
+        }
+        let what = if self.volume { "This RAID volume" } else { "This disk" };
         let mut s = match self.trouble() {
-            Some(t) => format!("This disk {}: back up your files", t),
+            Some(t) => format!("{} {}: back up your files", what, t),
             None => String::from("Health: good"),
         };
         if let Some(t) = self.temp_c {
@@ -133,6 +152,7 @@ impl Health {
             worn: Some(used.min(100)),
             unreadable: le64(160),
             replaced: 0,
+            ..Health::default()
         }
     }
 }
@@ -154,6 +174,7 @@ impl InternalDisk {
             Driver::Ide(d) => d.smart().map(|(d, failing)| Health::from_smart(&d, failing)),
             Driver::Nvme(n) => n.health_log().map(|d| Health::from_nvme(&d)),
             Driver::Mmc(_) => None,
+            Driver::Raid(v) => v.health(),
         };
         if TEST_FAILING.load(core::sync::atomic::Ordering::Relaxed) {
             h.get_or_insert_with(Health::default).failing = true;
@@ -172,12 +193,47 @@ impl InternalDisk {
         self.blocks * self.block_size as u64
     }
 
+    fn new(name: String, kind: &'static str, block_size: usize, blocks: u64, serial: String, driver: Driver) -> InternalDisk {
+        InternalDisk { name, kind, block_size, blocks, serial, driver, health: None }
+    }
+
+    /// A RAID volume as a disk.
+    pub fn raid(v: Box<crate::raid::Volume>) -> InternalDisk {
+        let (name, kind, bs, blocks) = (v.name.clone(), v.level.kind(), v.block_size, v.blocks);
+        InternalDisk::new(name, kind, bs, blocks, String::new(), Driver::Raid(v))
+    }
+
+    /// The RAID volume this disk is, if it is one.
+    pub fn volume(&self) -> Option<&crate::raid::Volume> {
+        match &self.driver {
+            Driver::Raid(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Whether Solon may write to it (a RAID volume can be one Solon only reads).
+    pub fn writable(&self) -> bool {
+        self.volume().is_none_or(|v| v.writable())
+    }
+
+    /// A RAID volume being written is marked clean again once writing has stopped for a
+    /// few seconds, or now (`force`).
+    pub fn settle(&mut self, now: u64, force: bool) {
+        if let Driver::Raid(v) = &mut self.driver {
+            v.settle(now, force);
+        }
+    }
+
     /// Spin down (ATA STANDBY IMMEDIATE); the disk wakes by itself when next used. NVMe
     /// drives look after their own power.
     pub fn standby(&mut self) {
         let r = match &mut self.driver {
             Driver::Ahci(a) => a.standby(),
             Driver::Ide(d) => d.standby(),
+            Driver::Raid(v) => {
+                v.standby();
+                Ok(())
+            }
             Driver::Nvme(_) | Driver::Mmc(_) => Ok(()),
         };
         if r.is_err() {
@@ -199,6 +255,8 @@ impl BlockDev for InternalDisk {
             Driver::Ahci(a) => a.read(lba, buf),
             Driver::Ide(d) => d.read(lba, buf),
             Driver::Mmc(m) => m.read_blocks(lba, buf).map_err(|_| 1),
+            // (Its disks say what went wrong themselves.)
+            Driver::Raid(v) => return v.read(lba, buf),
         };
         r.map_err(|e| {
             kprintln!("disk: {} read error {:#x} at block {}", self.name, e, lba);
@@ -214,6 +272,7 @@ impl BlockDev for InternalDisk {
             Driver::Ahci(a) => a.write(lba, buf),
             Driver::Ide(d) => d.write(lba, buf),
             Driver::Mmc(m) => m.write_blocks(lba, buf).map_err(|_| 1),
+            Driver::Raid(v) => return v.write(lba, buf),
         };
         r.map_err(|e| {
             kprintln!("disk: {} write error {:#x} at block {}", self.name, e, lba);
@@ -226,6 +285,7 @@ impl BlockDev for InternalDisk {
             Driver::Ahci(a) => a.flush(),
             Driver::Ide(d) => d.flush(),
             Driver::Mmc(_) => Ok(()),
+            Driver::Raid(v) => return v.flush(),
         };
         r.map_err(|e| {
             kprintln!("disk: {} couldn't finish writing (flush error {:#x})", self.name, e);
@@ -244,7 +304,7 @@ pub fn scan() -> Vec<InternalDisk> {
         if let Some(s) = crate::sdhci::init_mmio(0xFE34_0000, "Raspberry Pi SD card slot", clock) {
             let c = s.card.clone().unwrap();
             let name = if c.name.is_empty() { String::from("SD card") } else { format!("SD card {}", c.name) };
-            out.push(InternalDisk { name, kind: "SD card", block_size: 512, blocks: c.blocks, driver: Driver::Mmc(s), health: None });
+            out.push(InternalDisk::new(name, "SD card", 512, c.blocks, String::new(), Driver::Mmc(s)));
         }
     }
     for d in pci::scan() {
@@ -253,7 +313,7 @@ pub fn scan() -> Vec<InternalDisk> {
             for s in crate::sdhci::init(&d) {
                 let Some(c) = s.card.clone() else { continue };
                 let name = if c.name.is_empty() { String::from("eMMC storage") } else { format!("eMMC {}", c.name) };
-                out.push(InternalDisk { name, kind: "eMMC", block_size: 512, blocks: c.blocks, driver: Driver::Mmc(s), health: None });
+                out.push(InternalDisk::new(name, "eMMC", 512, c.blocks, String::new(), Driver::Mmc(s)));
             }
             continue;
         }
@@ -273,23 +333,27 @@ pub fn scan() -> Vec<InternalDisk> {
             (0x08, 0x02) => match Nvme::init(&d) {
                 Some(n) => {
                     let name = if n.model.is_empty() { String::from("NVMe SSD") } else { n.model.clone() };
-                    out.push(InternalDisk { name, kind: "NVMe", block_size: n.block_size, blocks: n.blocks, driver: Driver::Nvme(n), health: None });
+                    let (bs, blocks, serial) = (n.block_size, n.blocks, n.serial.clone());
+                    out.push(InternalDisk::new(name, "NVMe", bs, blocks, serial, Driver::Nvme(n)));
                 }
                 None => kprintln!("disk: NVMe controller {:04x}:{:04x} failed to start", d.vendor, d.device),
             },
-            (0x06, 0x01) => add_sata(&mut out, &d, false),
+            (0x06, 0x01) => add_sata(&mut out, &d),
             // "RAID On": Intel's Rapid Storage and AMD's RAID are AHCI underneath.
-            (0x04, _) if matches!(d.vendor, 0x8086 | 0x1022) && ahci::is_ahci(&d) => add_sata(&mut out, &d, true),
+            (0x04, _) if matches!(d.vendor, 0x8086 | 0x1022) && ahci::is_ahci(&d) => add_sata(&mut out, &d),
             (0x04, _) => kprintln!("disk:   a RAID controller Solon has no driver for"),
             (0x01, _) => {
                 for disk in ide::init(&d) {
                     let name = if disk.model.is_empty() { String::from("ATA disk") } else { disk.model.clone() };
-                    out.push(InternalDisk { name, kind: "SATA", block_size: disk.block_size, blocks: disk.blocks, driver: Driver::Ide(disk), health: None });
+                    let (bs, blocks, serial) = (disk.block_size, disk.blocks, disk.serial.clone());
+                    out.push(InternalDisk::new(name, "SATA", bs, blocks, serial, Driver::Ide(disk)));
                 }
             }
             _ => {}
         }
     }
+    // Disks that make up a RAID volume become that volume.
+    crate::raid::assemble(&mut out);
     for d in &out {
         kprintln!("disk: {} {} {} ({}-byte blocks)", d.kind, d.name, human(d.size_bytes()), d.block_size);
     }
@@ -299,30 +363,12 @@ pub fn scan() -> Vec<InternalDisk> {
     out
 }
 
-fn add_sata(out: &mut Vec<InternalDisk>, d: &pci::Device, raid: bool) {
+fn add_sata(out: &mut Vec<InternalDisk>, d: &pci::Device) {
     for p in ahci::init(d) {
         let name = if p.model.is_empty() { String::from("SATA disk") } else { p.model.clone() };
-        let mut disk = InternalDisk { name, kind: "SATA", block_size: p.block_size, blocks: p.blocks, driver: Driver::Ahci(p), health: None };
-        // A disk that's part of a RAID volume (several disks acting as one) holds only pieces
-        // of its files: reading it alone shows nonsense and writing breaks the volume.
-        if raid && intel_raid_member(&mut disk) {
-            kprintln!("disk:   {} is part of an Intel RAID volume; left alone", disk.name);
-            continue;
-        }
-        out.push(disk);
+        let (bs, blocks, serial) = (p.block_size, p.blocks, p.serial.clone());
+        out.push(InternalDisk::new(name, "SATA", bs, blocks, serial, Driver::Ahci(p)));
     }
-}
-
-/// Intel's RAID keeps its description in the second-to-last 512-byte block.
-fn intel_raid_member(d: &mut InternalDisk) -> bool {
-    let bs = d.block_size as u64;
-    let at = (d.blocks * bs).saturating_sub(1024) / bs;
-    let mut buf = alloc::vec![0u8; d.block_size];
-    if d.read_blocks(at, &mut buf).is_err() {
-        return false;
-    }
-    let off = ((d.blocks * bs - 1024) - at * bs) as usize;
-    buf.get(off..off + 24).is_some_and(|s| s == b"Intel Raid ISM Cfg Sig. ")
 }
 
 fn kind_name(subclass: u8, prog_if: u8) -> &'static str {

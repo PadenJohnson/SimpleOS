@@ -43,6 +43,7 @@ summary of what it does.
 | `msc.rs`, `phone.rs`, `usbprint.rs`, `usbaudio.rs` | USB drives, phones and cameras (MTP/PTP), printers, sound devices |
 | `scan.rs` | Scanning with driverless (eSCL) printer-scanners over the printer's USB connection, and a pretend scanner |
 | `ahci.rs`, `ide.rs`, `nvme.rs`, `vmd.rs`, `disk.rs`, `fs/` | SATA (AHCI and RAID mode, or IDE mode) and NVMe disks (also behind Intel VMD), partition tables, FAT and exFAT, NTFS (read-only), and the CD/DVD file systems (ISO 9660 and Joliet; audio CD tracks as WAV files) |
+| `raid.rs` | RAID volumes put back together from their disks: Intel Rapid Storage (RAID 0, 1, 5, 10, Matrix RAID) and Linux md (0.90 and 1.x superblocks; linear, RAID 0, 1, 4, 5, 6, 10); reading around a missing disk; writing to healthy Intel RAID 0, 1 and 10 with the dirty mark Rapid Storage uses |
 | `library.rs`, `install.rs`, `update.rs`, `backup.rs` | Solon storage, installing, updating from USB, backups |
 | `hda.rs` | Sound: HD Audio controllers, the computer's jacks and the monitors |
 

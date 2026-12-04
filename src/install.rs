@@ -62,6 +62,9 @@ pub fn blocker(storage: &Storage, usb: &Usb, i: usize) -> Option<&'static str> {
         return Some("Solon can only be installed while it runs from its USB stick.");
     }
     let (_, blocks, bs) = storage.disk_info(i)?;
+    if !storage.disk_writable(i) {
+        return Some("Solon only reads this RAID volume, so it can't be installed on it.");
+    }
     if bs != 512 {
         return Some("This disk uses 4K sectors, which the installer doesn't support yet.");
     }

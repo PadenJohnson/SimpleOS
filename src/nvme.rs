@@ -31,6 +31,7 @@ pub struct Nvme {
     pub block_size: usize,
     pub blocks: u64,
     pub model: String,
+    pub serial: String,
     buf: Dma,
     prp_list: Dma,
 }
@@ -107,6 +108,7 @@ impl Nvme {
             block_size: 512,
             blocks: 0,
             model: String::new(),
+            serial: String::new(),
             buf: Dma::new(MAX_XFER, MAX_XFER),
             prp_list: Dma::new(4096, 4096),
         };
@@ -119,6 +121,7 @@ impl Nvme {
         let id = Dma::new(4096, 4096);
         n.admin_cmd([0x06, 0, 0, 0, 0, 0], id.phys(), 1).ok()?;
         n.model = ascii(&id.bytes()[24..64]);
+        n.serial = ascii(&id.bytes()[4..24]);
         // First active namespace.
         n.admin_cmd([0x06, 0, 0, 0, 0, 0], id.phys(), 2).ok()?;
         let first = u32::from_le_bytes(id.bytes()[0..4].try_into().unwrap());

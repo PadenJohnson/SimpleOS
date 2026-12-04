@@ -1586,6 +1586,40 @@ impl Usb {
         Ok(())
     }
 
+    /// Boot option "selftest=raid": every file on the internal disks' other partitions (a
+    /// RAID volume's among them), with its size and CRC-32, for comparing with the files
+    /// they were made from.
+    pub fn self_test_raid(&mut self) -> usize {
+        let drives: Vec<(u32, String, usize)> = self.drives.iter().filter(|d| d.is_internal()).map(|d| (d.id, d.name.clone(), d.volumes.len())).collect();
+        let mut files = 0;
+        for (id, name, vols) in drives {
+            for v in 0..vols {
+                let Some(root) = self.drives.iter().find(|d| d.id == id).map(|d| d.volumes[v].root()) else { continue };
+                let mut todo = alloc::vec![(String::new(), root)];
+                while let Some((path, dir)) = todo.pop() {
+                    let Ok(list) = self.list(id, v, &dir) else {
+                        kprintln!("selftest: raid can't list {}|{}", name, path);
+                        continue;
+                    };
+                    for e in list {
+                        let p = format!("{}/{}", path, e.name);
+                        if e.is_dir {
+                            todo.push((p, e));
+                        } else if e.size <= fs::MAX_FILE {
+                            match self.read_file(id, v, &e) {
+                                Ok(data) => kprintln!("selftest: raid file {}|{}|{}|{:08x}", name, p, data.len(), fs::part::crc32(&data)),
+                                Err(err) => kprintln!("selftest: raid file {}|{}|error {:?}", name, p, err),
+                            }
+                            files += 1;
+                        }
+                    }
+                }
+            }
+        }
+        kprintln!("selftest: raid read {} files", files);
+        files
+    }
+
     /// An SD card in one of the computer's own slots.
     pub fn is_card(&self, drive: u32) -> bool {
         self.drives.iter().any(|d| d.id == drive && matches!(d.media, Media::Card(_)))

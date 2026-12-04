@@ -32,6 +32,7 @@ pub struct AhciPort {
     pub blocks: u64,
     pub block_size: usize,
     pub model: String,
+    pub serial: String,
 }
 
 #[inline]
@@ -175,6 +176,7 @@ impl AhciPort {
             blocks: 0,
             block_size: 512,
             model: String::new(),
+            serial: String::new(),
         };
         if atapi {
             d.command(ATA_IDENTIFY_PACKET, 0, 0, 512, false).ok()?;
@@ -192,6 +194,8 @@ impl AhciPort {
         // Model: words 27..46, two characters per word, high byte first.
         let model: String = id[27..47].iter().flat_map(|w| [(w >> 8) as u8, *w as u8]).map(|c| c as char).collect();
         d.model = String::from(model.trim());
+        // Serial number: words 10..19, the same way.
+        d.serial = id[10..20].iter().flat_map(|w| [(w >> 8) as u8, *w as u8]).map(|c| c as char).collect();
         if id[83] & (1 << 10) == 0 {
             kprintln!("ahci: {} has no 48-bit addressing; skipped", d.model);
             return None;
