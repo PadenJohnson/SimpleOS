@@ -177,7 +177,7 @@ walk-through, with what to do if a PC won't start from the stick, is in
 
 Tried on real hardware so far: an AMD Ryzen 7 5800X on an ASUS ROG STRIX B550-F GAMING WIFI II
 with an NVIDIA GeForce RTX 3080 and two monitors, and a 2012 Dell Latitude E6530 laptop (Core
-i7-3740QM, Intel graphics). Driver work is followed stage by stage in
+i7-3740QM, Intel graphics, a second monitor on its VGA socket). Driver work is followed stage by stage in
 [docs/graphics.md](docs/graphics.md) and [docs/hardware.md](docs/hardware.md).
 
 ## Building from source
