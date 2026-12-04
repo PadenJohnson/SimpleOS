@@ -1,0 +1,58 @@
+# Storage and USB still to come
+
+What SimpleOS could still do with disks, drives and USB, judged by what it's for: an
+offline family computer that has to get along with whatever drives and gadgets a household
+already has. Each says whether it's worth doing, what it would be, and what it needs. The
+first four of the list made in December 2026 are done (below); these are the rest, roughly in
+the order they're worth doing.
+
+## Done (2026-12-04)
+
+- **Card readers with several slots**, and cards put in and taken out while Solon runs.
+- **Deleted photos and videos found** on cards and USB sticks (Disks > Find deleted photos).
+- **Linux (ext2/3/4) and Mac (HFS+) drives** read, Time Machine backups' folders included.
+- **BitLocker drives** unlocked with their recovery key, password or startup key file.
+
+See features.md and hardware.md for what each does and how it was checked.
+
+## Next: worth it, and not too big
+
+| What | Worth it? | What it would be | What it needs |
+|---|---|---|---|
+| **Writing to Windows (NTFS) drives** | Yes, the most asked-for: most external drives sold are NTFS, and Backup and "Copy to USB" can't use them. | Add files and folders to an NTFS drive (never change or delete what's there, as with USB drives now). | Large, and the most care: new MFT records, the bitmap, folder indexes (B+ trees that split), the $LogFile left consistent. Must refuse a drive Windows left "hibernated" (Fast Startup) or marked dirty, as Linux's ntfs3 does. Checked against `ntfsfix`/`chkdsk` results and Linux's driver. |
+| **Solon storage on two disks (a mirror)** | Yes, on desktops with two disks: a dead disk loses nothing. | "Keep a second copy on <disk>" in Disks; Solon writes to both; if one dies, Solon goes on with the other and says so; a new disk is copied onto in the background. | Medium: `raid.rs` already reads and writes mirrors. A Linux md 1.0 superblock at the end of each partition (each disk alone is still a plain exFAT volume, and Linux can assemble it), rebuild with a recovery offset, the dirty mark as for Intel's. |
+| **Checking a USB stick is really as big as it says** | Yes: fake-capacity sticks (a 2 TB label on 32 GB) silently lose files. | "Check this drive" in Disks: write a known pattern to the free space, read it back, report the real size; offer to format it to that size. | Small: writes only to free space (or the whole stick when erasing). Like H2testw/F3. |
+| **TRIM for SSDs** | Yes, but nobody sees it: SSDs stay fast and last longer. | Tell an internal SSD which blocks Solon storage freed (deletes, the Recycle bin emptied). | Small: ATA DATA SET MANAGEMENT (AHCI) and NVMe Deallocate, from exFAT's freed clusters, in batches when idle. |
+| **Wiping disks before giving a PC away** | Yes: people worry about their files on an old PC. | "Erase this disk securely" in Disks (internal disks too, after two confirmations): the disk's own secure erase. | Small to medium: ATA SECURITY ERASE UNIT (the "frozen" state many firmwares set needs a sleep and wake first), NVMe Format with Secure Erase or Sanitize. Never Solon's own disk while it runs from it. |
+
+## Then: a little more work
+
+| What | Worth it? | What it would be | What it needs |
+|---|---|---|---|
+| **Copying onto phones** | Yes: putting music and photos on an Android phone. | "Copy to phone" in Files, Music and Photos. | Medium: MTP SendObjectInfo/SendObject (Solon reads phones already); iPhones accept photos only through PTP's ObjectSend on some models. |
+| **USB headsets on older PCs** | Somewhat: PCs from before about 2012 have only USB 2 ports. | USB sound out on EHCI (and USB 1 controllers), not only on USB 3 ports. | Medium: isochronous OUT transfers on EHCI (iTDs; cameras already use isochronous IN there), and split transactions (siTDs) for full-speed headsets behind a USB 2 hub or root port's transaction translator. |
+| **Faster external SSDs (UASP)** | Somewhat: twice the speed for a fast USB 3 SSD; sticks and hard disks gain little. | USB Attached SCSI where a drive offers it. | Medium: xHCI bulk streams (UAS on USB 3 uses four endpoints with stream IDs), the UAS command/status IUs; Bulk-Only stays for the rest. |
+| **USB floppy drives** | Somewhat, and it fits SimpleOS: old documents and photos on floppies. | A USB floppy drive works like a USB stick (FAT12, which Solon reads). | Small to medium: the UFI command set over CBI transport (control endpoint + interrupt status), 2,880-sector disks, a disk put in and taken out. |
+| **Copying an old disk to a new one** | Somewhat: moving to a new SSD. | "Copy this disk to..." in Disks: everything, partitions grown to fill a bigger disk. | Medium: block copy with progress; GPT's backup header moved to the new end; the last partition grown (NTFS needs its own resize). |
+| **NTFS: deleted photos found** | Somewhat: photos deleted from a Windows drive. | The same search as for cards, on NTFS: deleted files' MFT records (name, size, where their clusters were). | Medium: `ntfs.rs` reads MFT records already; deleted ones are records not in use, whose clusters the bitmap shows free. |
+
+## The readers made in December: what they still leave out
+
+| What | Worth it? | What it needs |
+|---|---|---|
+| **Apple's APFS** (Macs since 2017, Time Machine since Big Sur) | Yes, but big. | Container superblock, object maps (B-trees of B-trees), snapshots, file extents; encrypted volumes need the user's password. |
+| **btrfs and LVM** (Synology and other NAS boxes, Fedora) | Somewhat: a NAS's disks moved to a PC. | LVM's text metadata and linear/striped logical volumes (small); btrfs's chunk tree, subvolumes and compression (large). Synology's "SHR" is Linux RAID + LVM, both of which Solon then reads. |
+| **Classic HFS** ("Mac OS Standard", Macs before 1998, Mac floppies) | Somewhat, and it fits SimpleOS. | 512-byte B-tree nodes, 31-character Mac Roman names, extents of 16-bit blocks: smaller than HFS+. |
+| **HFS+ compressed files** | A little: mostly macOS's own app files. | decmpfs: the zlib kinds (inline in the attribute, or in the resource fork in chunks); LZVN/LZFSE are bigger. |
+| **ext4's journal** | A little: only after a power cut on Linux. | Replay the journal's committed transactions in memory before reading. |
+| **BitLocker being converted, "encrypt on write"** | A little. | The conversion's boundary from the metadata (encrypted below, not above); cryptsetup doesn't open these either. |
+| **Linux RAID written to; AMD RAIDXpert; Storage Spaces** | Little to some. | md writes need its write-intent bitmap kept; AMD's format isn't published; Windows Storage Spaces' is only partly worked out by others. |
+| **Photo search: fragmented files and raw photos** | Some, for photographers. | Fragmented JPEGs need checking the picture data as it's followed; raw files (CR2, NEF, ARW) need their TIFF structure followed to the last strip. |
+
+## Left out on purpose
+
+- **Network storage and cloud drives** (a NAS over the network, OneDrive, Google Drive):
+  SimpleOS is offline by design.
+- **USB network adapters and tethering**: the same.
+- **Writing to Mac and Linux drives**: little need (people bring those drives to copy files
+  off), and a mistake would damage a drive another computer depends on.

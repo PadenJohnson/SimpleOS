@@ -470,7 +470,8 @@ click.
   size, with an icon for what it is (photo, song, video, Word, Excel, PDF, e-book).
 - **Disks**: every disk inside the PC and plugged in, with its partitions, sizes and free
   space; set up Solon storage; a storage health check with a safe repair; erase and format a
-  USB drive (never an internal disk or the SimpleOS stick).
+  USB drive (never an internal disk or the SimpleOS stick); find deleted photos on a card or
+  USB stick.
 - **Backup**: one button copies everything in Solon storage to a USB drive, into a "Solon
   Backup" folder that opens on any computer. Only new and changed files are copied; changed
   files are added beside the old copy with the date in the name, so older versions stay.
@@ -497,7 +498,8 @@ click.
 
 - **USB**: every kind of USB controller: USB 3 (xHCI), USB 2 (EHCI) and USB 1 (UHCI on Intel
   and VIA chipsets, OHCI on AMD, NVIDIA and others, also as the companions that take a USB 2
-  port's slow devices). USB drives, SD card readers (FAT12/16/32 and exFAT), hubs, printers,
+  port's slow devices). USB drives, card readers with one slot or several (FAT12/16/32, exFAT,
+  NTFS, ext4, HFS+, BitLocker), hubs, printers,
   phones, keyboards and mice on any port; USB sound devices on USB 3 ports.
 - **Bluetooth headphones and speakers** (new, not yet tried on real ones): pair them in
   Settings > Bluetooth like a keyboard or mouse (no number to type), and sound plays through
@@ -519,6 +521,33 @@ click.
   compressed are unpacked as they're read; Windows' own system folders and encrypted files
   aren't shown. Older disks' logical drives (D:, E: inside an "extended" partition) are found
   too.
+- **Linux and Mac drives** (new): drives formatted on Linux (ext2, ext3 and ext4: Linux PCs'
+  disks, and a home NAS's disks moved to the PC) and on a Mac (HFS+, "Mac OS Extended": Macs
+  from 1998 to 2017, external drives, and Time Machine backup drives, whose backed-up folders
+  show their files) are read like any other drive, also the Mac's older partition map and
+  Mac OS 9's wrapped volumes. Never written to. Hidden files (names starting with a dot) aren't
+  shown. *Checked against volumes made by Linux's own tools; waiting for a try with a real
+  Mac or NAS drive.*
+- **BitLocker** (new): a drive or partition Windows encrypted with BitLocker (many Windows 11
+  PCs' own disks, "BitLocker To Go" USB sticks) shows up as a locked drive. Opening it asks
+  for its 48-digit recovery key or its password, and says where the recovery key is (the
+  Microsoft account at aka.ms/myrecoverykey, or the printout or USB stick saved when it was
+  turned on), with the key's ID to find the right one. A startup key file (.BEK) on another
+  USB drive opens it by itself, and so does a drive whose protection is suspended. Then it's
+  read like any NTFS or FAT drive; nothing is ever written. Every kind Windows has made since
+  Vista: XTS-AES, AES-CBC and the old "diffuser". *Checked against the volumes Linux's
+  cryptsetup is tested with, made on Windows.*
+- **Card readers** (new): a USB card reader with several slots (SD, CompactFlash, Memory
+  Stick...) shows each card as a drive of its own, and a card put in or taken out while
+  Solon runs appears or goes away within a couple of seconds.
+- **Find deleted photos** (new): Disks' "Find deleted photos" looks on a camera's card or a
+  USB stick for photos and videos that were deleted, or were left behind when the card was
+  formatted, and copies what it finds into Photos ("2026-12-04 Recovered from ..."). Deleted
+  files come back with their names (FAT loses the first letter of a short name) when nothing
+  has been written over them; on a formatted card the photos and videos (JPEG, PNG, HEIC, MP4,
+  MOV, AVI) are found by searching. The card is only ever read. *Checked on FAT16, FAT32 and
+  exFAT cards made by Linux, with deleted files and a formatted card: every file came back
+  byte for byte.*
 - **SD card slots and eMMC** (new): the card slot built into most laptops (SD host
   controllers, "SDHCI": O2 Micro, Ricoh, Intel, Broadcom and others) works like a USB card
   reader: put a camera's card in and it shows up in Import and Files (with an SD card

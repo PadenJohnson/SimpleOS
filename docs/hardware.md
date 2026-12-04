@@ -107,6 +107,88 @@ board's Ethernet and Wi-Fi stay unused.
    never finish link training (front-panel cabling, probably); Solon gives up on them after a
    warm reset each, which costs boot time. The board's RGB lights (an ASUS Aura USB device).
 
+## Linux, Mac and BitLocker drives; card readers; deleted photos (2026-12-04)
+
+Four storage things a household runs into (the rest are in storage-plans.md):
+
+- **ext2, ext3 and ext4** (`fs/ext4.rs`, read-only): block groups and their descriptors (32-
+  and 64-byte, "meta_bg" placement), inodes of any size, extent trees (ext4, unwritten extents
+  read as zeros) and block maps (ext2/3, holes), folders read straight through (the htree
+  index isn't needed for that), inline data (small files and folders inside the inode and its
+  "system.data" attribute). Dot names and lost+found aren't shown; fscrypt-encrypted files and
+  links are left out. The journal isn't replayed (a volume Linux didn't put away is read as it
+  is, with a note in the log). Linux's partition types (data and home) are offered on internal
+  disks, and a drive formatted with no partition table is found too.
+- **HFS+ and HFSX** (`fs/hfsplus.rs`, read-only): the catalog and extents-overflow B-trees
+  (TN1150), files in more than eight pieces, HFSX's case-sensitive names, journaled volumes,
+  the HFS wrapper of Mac OS 8.1-9 volumes, the Apple Partition Map (`part.rs`, Macs before
+  2006), hard links to files (the hidden "HFS+ Private Data" folder) and to folders (Time
+  Machine's), decomposed names put back together for the common accented letters. Not read:
+  compressed files (decmpfs) and resource forks.
+- **BitLocker** (`fs/bitlocker.rs`): as Linux's cryptsetup reads it (lib/bitlk). The FVE
+  metadata (three copies, each checked by its CRC-32), the key protectors, AES-CCM to unwrap
+  the volume master key and then the full volume key, the recovery key (8 groups of 6 digits,
+  each a multiple of 11) and passwords stretched with 1,048,576 rounds of SHA-256, startup key
+  files (.BEK), clear keys. Sectors: XTS-AES 128/256, AES-CBC 128/256 with the encrypted-offset
+  IV, and AES-CBC with the Elephant diffuser (as dm-crypt undoes it); 512- and 4096-byte
+  sectors; the first sectors read from where BitLocker moved them, the metadata's places as
+  zeros. AES is Solon's own, with tables (about 80 MB/s on the Pi 4, one core). An unlocked
+  volume reads through its key inside the volume's sector access (`VolumeIo`); writing to it is
+  refused. Unlocking happens in Files: a locked volume is a drive whose listing says it needs
+  its key, and is replaced by what's inside once unlocked.
+- **Card readers** (`msc.rs`, `usb.rs`): GET MAX LUN, and each logical unit (slot) its own
+  drive, named by what its INQUIRY says it takes. A slot with no card, or a one-slot reader
+  plugged in empty (before, such a reader was dropped), is asked with TEST UNIT READY every two
+  seconds; a card reader's slot with a card is watched the same way for the card coming out
+  (USB sticks aren't: most say they're removable too).
+- **Deleted photos** (`recover.rs`, Disks): reads FAT12/16/32 and exFAT itself (free
+  clusters from the FAT or exFAT's bitmap; every folder, deleted ones' first cluster too).
+  Deleted entries (FAT: 0xE5, their long-name parts kept; exFAT: entry sets with the in-use bit
+  clear) are brought back when all their clusters are still free and their first bytes fit
+  their name. Then free clusters (every sector when there's no known file system) are searched
+  for JPEG, PNG, HEIC, MP4, MOV, 3GP, AVI and BMP starts, followed to their end by their own
+  structure; all of a file found must be in free space. What's found is copied into
+  "Photos/<date> Recovered from <drive>" a few megabytes at a time; the card is never written.
+
+Found on the way: small FAT32 volumes made by Linux (`mkfs.vfat -F 32` on a few hundred
+megabytes) have fewer clusters than the cluster-count rule allows FAT32, and were read as
+FAT16. Both the FAT reader and the search now go by the boot sector, as Linux and Windows do
+(a 16-bit FAT size and root size of 0 mean FAT32).
+
+**Checked** (`tools/cdtest`, on the Pi; volumes made by Linux's own tools, filled in the
+Debian virtual machine of `tools/raidtest` where the host has no tool):
+
+- ext: `mke2fs -d` images of a folder with 1,512 files (photos, a 5 MB file, 1,500 small
+  files in one folder, deep folders, accented and Japanese names, a file with holes, an empty
+  file, hidden dot files): ext2, ext3, ext4, ext4 with 1 KiB blocks, 64-bit with meta_bg, and
+  inline data. Every file read whole and in 70,001-byte pieces and compared: all match (on the
+  inline-data image `mke2fs` itself stored the file with holes 1,500,160 bytes long, as its own
+  `debugfs` shows; Solon reads it as stored).
+- HFS+: `mkfs.hfsplus` (hfsprogs) volumes filled by Linux's hfsplus driver with the same
+  files plus a hard link and two files written 4 KiB at a time in turns: plain, HFSX, journaled,
+  wrapped (Mac OS 9 style) and with 512-byte blocks (the fragmented files' catalog records list
+  128 of their 208 and 1,600 blocks; the rest came from the overflow tree). All 1,515 files
+  match on each.
+- BitLocker: all 21 volumes of cryptsetup's test set (made on Windows 7 to 11, with their
+  passwords, recovery keys and the SHA-256 of each whole decrypted volume): 19 open with every
+  secret they have (passwords, recovery keys, a second recovery key, startup key files, a clear
+  key) and decrypt to exactly cryptsetup's SHA-256; a wrong password opens none; the two that
+  cryptsetup doesn't open either (encrypt-on-write, and one mid-conversion) are refused, saying
+  why. In QEMU: a BitLocker USB drive shows as locked in Files; typing its recovery key into
+  Files' box opens it (a password too, with `selftest=files unlock=...`).
+- Card readers in QEMU (a USB card reader with three slots, plugged in after start): an ext4
+  card, an empty slot and an old Mac disk (Apple Partition Map, HFS+) found; a card put into the
+  empty slot appears in about two seconds and one taken out goes; every file read matches.
+- Deleted photos: FAT32, exFAT and FAT16 cards with photos and videos deleted (one partly
+  written over by a new photo), a formatted FAT32 card, and one with its first 4 MB wiped: every
+  file that was still there came back byte for byte (25 files), nothing that wasn't deleted was
+  taken, and an EXIF thumbnail inside a photo wasn't mistaken for a photo. In QEMU, Disks' "Find
+  deleted photos" on the first card saved the 5 into Solon storage, each matching its original,
+  and the card image was unchanged.
+
+*Waiting for a try* with real drives: a Mac's, a NAS's, a Windows PC with BitLocker, and a
+multi-slot card reader.
+
 ## RAID volumes (2026-12-04)
 
 Disks that make up a RAID volume used to be left alone (and only Intel's were recognised).
