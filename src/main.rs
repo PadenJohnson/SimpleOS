@@ -965,6 +965,8 @@ extern "C" fn kernel_main() -> ! {
                     }
                 };
                 say(if shutting { "Turning off..." } else { "Restarting..." }, "");
+                // The session's log stays on the stick (LASTLOG.TXT), for looking at later.
+                desktop.save_last_log();
                 if shutting {
                     desktop.prepare_power_off();
                     power::shutdown(acpi.as_ref());

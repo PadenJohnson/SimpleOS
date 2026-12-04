@@ -2083,6 +2083,11 @@ impl Desktop {
                 redraw = true;
             }
         }
+        // A laptop's second graphics chip was looked at (or started): that goes on the stick
+        // with the log by itself, once things have settled.
+        if !self.asleep && now > 30 * HZ && crate::nvidia::optimus::take_new() {
+            self.save_last_log();
+        }
         if self.asleep {
             // Asleep: only USB (a keyboard may wake it) and the power events.
             if self.usb.poll() {
@@ -2447,11 +2452,25 @@ impl Desktop {
     /// F12, then S: the log (and what the NVIDIA driver read: VBIOS, registers) to the Solon
     /// stick's boot partition, to read on another computer.
     pub fn save_diagnostics(&mut self) {
-        self.save_log_as("SOLONLOG.TXT");
+        // A laptop's second graphics chip the firmware left unstarted: started now, so the
+        // log says how that went.
+        crate::nvidia::optimus::start("the diagnostics were asked for");
+        self.save_log_files("SOLONLOG.TXT", false);
+    }
+
+    /// The log as it stands, without being asked: when Solon is turned off or restarted from
+    /// its menu, and once when a second graphics chip has been looked at. Under its own name,
+    /// so a log saved by hand (F12, then S) stays as it was.
+    pub fn save_last_log(&mut self) {
+        self.save_log_files("LASTLOG.TXT", true);
     }
 
     /// The log (and the NVIDIA driver's findings) to the Solon stick, under `name`.
     pub fn save_log_as(&mut self, name: &'static str) {
+        self.save_log_files(name, false);
+    }
+
+    fn save_log_files(&mut self, name: &'static str, quiet: bool) {
         // What's plugged into the monitor sockets right now belongs in it.
         crate::intel::log_sockets();
         let mut text = String::new();
@@ -2492,7 +2511,9 @@ impl Desktop {
         };
         drop(report);
         kprintln!("diagnostics: {}", msg);
-        self.toast = Some((msg, Self::now() + 8 * HZ));
+        if !quiet {
+            self.toast = Some((msg, Self::now() + 8 * HZ));
+        }
     }
 
     fn draw_log(&self, c: &mut Canvas) {

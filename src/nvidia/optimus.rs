@@ -38,7 +38,7 @@ use acpi::aml::object::Object;
 use acpi::aml::Interpreter;
 use acpi::Handler;
 
-use super::bios::Bios;
+use super::bios::{Bios, Init};
 use super::{Bar0, Report, REPORT};
 
 /// The chip, for the second look once the firmware's code can be run.
@@ -222,12 +222,106 @@ pub fn second_look<H: Handler>(i: &Interpreter<H>) {
     describe(rom, "the laptop's firmware");
 }
 
-/// The sockets the VBIOS lists, what's plugged into them, and the files for F12, then S.
+/// With the VBIOS in hand: the sockets, and if a monitor is on one of them, the chip started.
 fn describe(rom: Vec<u8>, from: &str) {
+    if look(&rom, from) {
+        start("a monitor is plugged into one of its sockets");
+    }
+}
+
+/// There's something new to save with the log (asked once).
+pub fn take_new() -> bool {
+    NEW.swap(false, SeqCst)
+}
+
+static NEW: AtomicBool = AtomicBool::new(false);
+
+/// Stage 2: start a Fermi chip the firmware left unstarted, by running its VBIOS's start-up
+/// scripts as nouveau does (nvbios_post, then each output's own first script:
+/// nv50_devinit_init), and look at its sockets again. Only once, only with every script
+/// followed to its end beforehand without running it, so an opcode Solon doesn't know stops
+/// it before anything is written. False if it wasn't started.
+pub fn start(why: &str) -> bool {
+    static TRIED: AtomicBool = AtomicBool::new(false);
+    let (base, chipset) = match CHIP.lock().as_ref() {
+        Some(Chip { bar0: Some(b), chipset }) => (*b, *chipset),
+        _ => return false,
+    };
+    let r = Bar0 { base };
+    // Fermi with the older pins (GF100 to GF108), unstarted, with a display engine.
+    if !(0xc0..=0xcf).contains(&chipset) || r.rd(0x02240c) & 2 != 0 || r.rd(0x022500) & 1 != 0 {
+        return false;
+    }
+    let Some((rom, from)) = REPORT.lock().as_ref().filter(|r| !r.vbios.is_empty()).map(|r| (r.vbios.clone(), r.summary.clone())) else { return false };
+    if TRIED.swap(true, SeqCst) {
+        return false;
+    }
+    let bios = Bios { b: &rom };
+    let mut init = Init::new(&r, &bios, None, None, -1, 0, -1);
+    init.gpio_nv50 = true;
+    let scripts = init.post_scripts();
+    if scripts.is_empty() {
+        kprintln!("nvidia: not started: its VBIOS lists no start-up scripts");
+        return false;
+    }
+    for &s in &scripts {
+        if let Err(e) = init.run_quiet(s, false) {
+            kprintln!("nvidia: not started: the start-up script at {:#06x} can't be followed ({})", s, e);
+            return false;
+        }
+    }
+    kprintln!("nvidia: starting the chip ({}): {} scripts from its VBIOS at {:x?}", why, scripts.len(), scripts);
+    let t0 = crate::cpu::now_us();
+    r.mask(0x000200, 1, 1); // the I2C ports reachable (nouveau nv04_devinit_preinit)
+    for &s in &scripts {
+        let before = init.writes;
+        if let Err(e) = init.run_quiet(s, true) {
+            kprintln!("nvidia: the script at {:#06x} stopped after {} register writes: {}", s, init.writes - before, e);
+            NEW.store(true, SeqCst);
+            return false;
+        }
+        kprintln!("nvidia:   script {:#06x}: {} register writes", s, init.writes - before);
+    }
+    // The pins to their starting states, then each output's own first script.
+    if let Err(e) = init.gpio_defaults() {
+        kprintln!("nvidia: setting the pins failed: {}", e);
+    }
+    let (mut writes, mut skipped) = (init.writes, init.skipped);
+    for o in bios.dcb_outputs() {
+        let Some(info) = bios.outp_match(o.hasht, o.hashm) else { continue };
+        if info.script[0] == 0 {
+            continue;
+        }
+        let mut one = Init::new(&r, &bios, Some(o), None, (o.or as u32).trailing_zeros() as i32, 1, -1);
+        one.gpio_nv50 = true;
+        match one.run_quiet(info.script[0] as u32, true) {
+            Ok(()) => kprintln!("nvidia:   output entry {}'s script {:#06x}: {} register writes", o.index, info.script[0], one.writes),
+            Err(e) => kprintln!("nvidia:   output entry {}'s script {:#06x} stopped: {}", o.index, info.script[0], e),
+        }
+        writes += one.writes;
+        skipped += one.skipped;
+    }
+    let started = r.rd(0x02240c) & 2 != 0;
+    kprintln!(
+        "nvidia: the chip {} ({} register writes, {} things left out, {} ms); memory: {} partition(s), {} MiB each",
+        if started { "says it's started" } else { "doesn't say it's started (0x2240c bit 1 clear)" },
+        writes,
+        skipped,
+        (crate::cpu::now_us() - t0) / 1000,
+        r.rd(0x022438),
+        r.rd(0x10f20c)
+    );
+    look(&rom, from.split(", VBIOS from ").nth(1).and_then(|s| s.split(',').next()).unwrap_or("the firmware"));
+    started
+}
+
+/// The sockets the VBIOS lists, what's plugged into them, and the files for F12, then S.
+/// True if a socket's hot-plug pin says a monitor is there.
+fn look(rom: &[u8], from: &str) -> bool {
     let chip = CHIP.lock();
     let r = chip.as_ref().and_then(|c| c.bar0).map(|base| Bar0 { base });
     let chipset = chip.as_ref().map_or(0, |c| c.chipset);
-    let bios = Bios { b: &rom };
+    let bios = Bios { b: rom };
     // Which registers the pins and I2C ports are in: GeForce 8 to Fermi (nouveau's nv50 and
     // g94 code), or the last Fermi chips to Pascal (gf119); anything else isn't asked.
     let newer = match chipset {
@@ -245,7 +339,7 @@ fn describe(rom: Vec<u8>, from: &str) {
         let reg = [0xe104u32, 0xe108, 0xe280, 0xe284].get((line >> 3) as usize)?;
         Some(r.rd(*reg) & (4 << ((line & 7) * 4)) != 0)
     };
-    let mut conns = super::connectors(&rom, &level);
+    let mut conns = super::connectors(rom, &level);
     let outs = bios.dcb_outputs();
     if conns.is_empty() && outs.is_empty() {
         kprintln!("nvidia: this chip has no sockets of its own (it only draws for the built-in chip's screen)");
@@ -284,7 +378,10 @@ fn describe(rom: Vec<u8>, from: &str) {
     }
     let summary = format!("NVIDIA chipset {:#x}, VBIOS from {}, {} socket(s)", chipset, from, conns.len());
     drop(chip);
-    *REPORT.lock() = Some(Report { summary, connectors: conns, vbios: rom, regs, vram: Vec::new() });
+    let plugged = conns.iter().any(|c| c.plugged == Some(true) && !c.label.starts_with("eDP") && !c.label.starts_with("LVDS"));
+    *REPORT.lock() = Some(Report { summary, connectors: conns, vbios: rom.to_vec(), regs, vram: Vec::new() });
+    NEW.store(true, SeqCst);
+    plugged
 }
 
 /// Register ranges saved to the stick (start, number of 32-bit registers): the older display
