@@ -217,9 +217,21 @@ Solon's own files (its settings, albums, places in books) aren't listed.
 
 ## Reading aloud
 
-- Solon reads books, encyclopedia articles and documents aloud with a voice of its own,
-  made inside Solon as the talking computers of the 1980s made theirs (no internet, no voice
-  recordings): English spelling turned into sounds by the US Navy's letter-to-sound rules
+- **A natural voice** (new): Solon reads with a neural voice, the kind open text-to-speech
+  projects train from a real person's recordings. A new Solon stick carries one (Piper's
+  "Kathleen", US English, trained on a CC0 recording set), and any Piper voice put in a
+  Voices folder in Solon storage (its .onnx and .onnx.json files) is used instead. Solon runs
+  the voice itself, on the processor's cores, with no internet and no graphics chip: each
+  sentence is made while the one before it plays. Its pronunciation comes from a dictionary
+  of 124,099 words (every word of the CMU Pronouncing Dictionary's list, as espeak-ng says
+  it, the way Piper's voices were trained), with Solon's rules for words it hasn't got. An
+  offline speech recogniser misheard 9% of the words of 40 standard test sentences, against
+  48% for the built-in voice. The voice is found ten seconds after start and read in the
+  background; a reading asked for before then waits for it. Settings > Sound > Natural voice
+  shows which one and turns it off. It needs a processor with two cores or more.
+- **The built-in voice**, when there's no natural one: made inside Solon as the talking
+  computers of the 1980s made theirs (no voice recordings at all): English spelling turned
+  into sounds by the US Navy's letter-to-sound rules
   (1976) and a list of common words they get wrong; numbers, years, money, times, ordinals,
   Roman numerals after "Chapter", abbreviations ("Dr.", "St.", "e.g.") and acronyms (spelled
   out) said as people say them; a formant synthesizer (a voice source through resonators for
@@ -231,10 +243,11 @@ Solon's own files (its settings, albums, places in books) aren't listed.
 - Books: Read aloud from the page you're on (the page turns along, into the next chapter).
   Encyclopedia: from what's on screen to the end of the article (it scrolls along). Documents
   and Text Editor: the whole document, or what's selected.
-- Settings > Sound > Reading aloud: a lower or higher voice, slow, normal or fast, "Read
-  notices aloud" (the messages at the bottom of the screen), and Try it.
-- Not a natural voice: it sounds like a computer, and names and unusual words can come out
-  wrong.
+- Settings > Sound > Reading aloud: the natural voice on or off, a lower or higher built-in
+  voice, slow, normal or fast (both voices), "Read notices aloud" (the messages at the bottom
+  of the screen), and Try it.
+- The built-in voice sounds like a computer; with either voice, names and unusual words can
+  come out wrong.
 
 ## Books
 
