@@ -41,6 +41,14 @@ demo_files() {
   else
     echo "   (demo books left out: tools/get-demo-books.sh needs curl, once)"
   fi
+  # The natural voice for reading aloud (Piper's Kathleen, CC0 data; needs curl and python3).
+  if command -v curl >/dev/null && command -v python3 >/dev/null && quiet tools/get-voice.sh; then
+    mkdir -p "$1/voices"
+    v=${SOLON_VOICES:-$HOME/.cache/solon-voices}
+    cp "$v/"*.onnx "$v/"*.onnx.json "$v/CREDITS.txt" "$1/voices/"
+  else
+    echo "   (natural voice left out: tools/get-voice.sh needs curl and python3, once)"
+  fi
   # Bluetooth adapters' firmware (Intel's and Realtek's need it first; from linux-firmware).
   if command -v curl >/dev/null && quiet tools/get-bt-firmware.sh; then
     cp -r "${SOLON_FIRMWARE:-$HOME/.cache/solon-firmware}" "$1/firmware"
@@ -128,7 +136,7 @@ demo_files "$stage"
 sed 's/$/\r/' > "$stage/SOLON-README.txt" <<'EOF'
 Solon - bootable USB files
 ==========================
-Copy everything in this folder (EFI, boot, music, books and firmware) onto a USB stick formatted as FAT32,
+Copy everything in this folder (EFI, boot, music, books, voices and firmware) onto a USB stick formatted as FAT32,
 keeping the folder structure. Then boot the PC from the stick.
 
 Secure Boot can stay on. The first time, a blue screen says "Verification failed":

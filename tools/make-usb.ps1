@@ -115,6 +115,15 @@ if (Get-Command bash -ErrorAction SilentlyContinue) {
 } else {
     Write-Host "   (demo books left out: tools/get-demo-books.sh needs bash and curl)"
 }
+# The natural voice for reading aloud (Piper's Kathleen, CC0 data).
+if ((Get-Command bash -ErrorAction SilentlyContinue) -and (Get-Command python3 -ErrorAction SilentlyContinue)) {
+    $voices = "$stage/voices"
+    bash tools/get-voice.sh "$voices"
+    if ($LASTEXITCODE -ne 0) { Write-Host "   (natural voice left out: tools/get-voice.sh failed)" }
+    Remove-Item -Recurse -Force "$voices/venv" -ErrorAction SilentlyContinue
+} else {
+    Write-Host "   (natural voice left out: tools/get-voice.sh needs bash, curl and python3)"
+}
 @"
 Solon - bootable USB files
 ==========================
