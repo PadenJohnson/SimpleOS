@@ -71,12 +71,12 @@ extends the desktop), with the choices in Settings for anyone who wants them.
 ## Small and fast
 
 SimpleOS doesn't sit on top of another system. There's no Linux underneath, no C library and
-no background services: the kernel, the desktop and all 34 apps are one program. The figures
+no background services: the kernel, the desktop and all 35 apps are one program. The figures
 below are measured, not estimated.
 
 | | |
 |---|---|
-| **One program, 21 MB** | The kernel, every driver, the desktop, 34 apps, every photo, video and sound decoder, the fonts and the spelling dictionary. |
+| **One program, 21 MB** | The kernel, every driver, the desktop, 35 apps, every photo, video and sound decoder, the fonts and the spelling dictionary. |
 | **A 42 MB download** | The whole system as a USB image, with seven songs and ten books already on it. |
 | **At the desktop in 2.6 seconds** | From Solon's first instruction to a working desktop on a 2012 laptop (Dell Latitude E6530), 1.7 s of it waiting for USB devices to answer. With no real devices to wait for, a Raspberry Pi 4's processor does it in 0.55 s (in a virtual machine). Every start logs its own time. |
 | **Every core** | Work that can be shared is: a job in 16 parts took 80 ms on one core and 10 ms on the eight threads of a 2012 Core i7 laptop. A playing video decodes on a core of its own, so the pointer and the sound never wait for it. |
@@ -99,9 +99,11 @@ below are measured, not estimated.
   title or artist, people, notes and books all answer, and a "Carry on" card on the desktop
   reopens the book, video or document you had open last.
 - **3D of its own.** A 3D graphics core that follows Vulkan's rules pixel for pixel and draws
-  with every processor core, so it needs no graphics driver; the 3D Viewer turns STL and OBJ
-  models round with it. What it is, and what Vulkan, DirectX and Proton programs would still
-  need, is in [docs/3d-graphics.md](docs/3d-graphics.md).
+  with every processor core, so it needs no graphics driver. The 3D Viewer turns STL and OBJ
+  models round with it, and the 3D Editor makes and changes them the way Blender does
+  (Object and Edit mode, G R S, extrude, subdivide, undo) and saves OBJ for other programs
+  and STL for 3D printers. What the core is, and what Vulkan, DirectX and Proton programs
+  would still need, is in [docs/3d-graphics.md](docs/3d-graphics.md).
 - **The everyday things.** A Calendar with reminders, a Clock with alarms, a kitchen timer and a
   stopwatch, Contacts with everyone's birthdays, and Notes that save themselves.
 - **Videos from phones, cameras and DVDs.** H.264, HEVC, VP9, MPEG-2 and more, with sound, all
