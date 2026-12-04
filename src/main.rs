@@ -15,6 +15,7 @@ mod serial; // must come first so kprintln! is visible to later modules
 mod backup;
 mod bootscreen;
 mod calculator;
+mod editor3d;
 mod g3d;
 mod viewer3d;
 mod calendar;

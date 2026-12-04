@@ -64,6 +64,7 @@ pub enum App {
     Recorder,
     Camera,
     Viewer3d,
+    Editor3d,
 }
 
 /// The app with this name (as the Applications menu shows it), any case.
@@ -94,6 +95,7 @@ impl App {
             App::TextEdit => "Text Editor",
             App::Calculator => "Calculator",
             App::Viewer3d => "3D Viewer",
+            App::Editor3d => "3D Editor",
             App::Calendar => "Calendar",
             App::Paint => "Paint",
             App::Books => "Books",
@@ -136,6 +138,7 @@ impl App {
             App::TextEdit => ("Plain text files", "notepad txt"),
             App::Calculator => ("Add up sums, and work out percentages", "sums maths math add"),
             App::Viewer3d => ("Turn 3D models round and look at them (STL and OBJ files)", "3d model stl obj print printer solid shape"),
+            App::Editor3d => ("Make and change 3D models, the way Blender does", "3d model blender make edit modelling modeling sculpt stl obj print cube"),
             App::Calendar => ("Birthdays, appointments and holidays", "dates diary appointment"),
             App::Paint => ("Draw and paint pictures", "draw drawing colour color"),
             App::Books => ("Read e-books", "ebook epub reading"),
@@ -178,6 +181,7 @@ impl App {
     fn min_size(self) -> (i32, i32) {
         match self {
             App::Calculator => (360, 480),
+            App::Editor3d => (1000, 600),
             App::Settings => (760, 460),
             App::Mines | App::Sudoku | App::Solitaire | App::FreeCell => (520, 440),
             App::Pinball | App::Shooter => (480, 400),
@@ -238,7 +242,7 @@ const INK_DIM: u32 = rgb(96, 104, 116);
 const WIN_BG: u32 = rgb(251, 251, 253);
 
 /// The Applications menu, in order (folders open in place).
-const APPS: [MenuEntry; 26] = [
+const APPS: [MenuEntry; 27] = [
     MenuEntry::App(App::Photos),
     MenuEntry::App(App::PhotoFrame),
     MenuEntry::App(App::Camera),
@@ -252,6 +256,7 @@ const APPS: [MenuEntry; 26] = [
     MenuEntry::App(App::Movie),
     MenuEntry::App(App::Paint),
     MenuEntry::App(App::Viewer3d),
+    MenuEntry::App(App::Editor3d),
     MenuEntry::Folder(Folder::Games),
     MenuEntry::App(App::Calendar),
     MenuEntry::App(App::Clock),
@@ -704,6 +709,7 @@ pub struct Desktop {
     movie: MovieApp,
     calculator: crate::calculator::Calculator,
     viewer3d: crate::viewer3d::Viewer3d,
+    editor3d: crate::editor3d::Editor3d,
     printers_app: crate::printers::PrintersApp,
     backup: crate::backup::BackupApp,
     frame_app: crate::frame::FrameApp,
@@ -928,6 +934,7 @@ impl Desktop {
             movie: MovieApp::new(),
             calculator: crate::calculator::Calculator::new(),
             viewer3d: crate::viewer3d::Viewer3d::new(),
+            editor3d: crate::editor3d::Editor3d::new(),
             printers_app: crate::printers::PrintersApp::new(),
             backup: crate::backup::BackupApp::new(),
             frame_app: crate::frame::FrameApp::new(),
@@ -2251,6 +2258,9 @@ impl Desktop {
         }
         if let Some(win) = self.windows.iter().find(|w| w.app == App::Viewer3d) {
             redraw |= self.viewer3d.tick(now, !win.minimized);
+        }
+        if self.is_open(App::Editor3d) {
+            redraw |= self.editor3d.tick(now);
         }
         // (Videos ticks on its own: `tick_videos`.)
         // Started in a resolution being tried? Ask whether to keep it; go back if nobody answers.
@@ -4166,7 +4176,7 @@ impl Desktop {
             self.camera.opened();
         }
         // The editors want all the room they can get.
-        if matches!(app, App::Photos | App::Documents | App::Movie | App::Videos | App::Music | App::SoundEditor | App::Pinball | App::Shooter | App::Writer | App::Pdf | App::TextEdit | App::Calendar | App::Paint | App::Books | App::Encyclopedia) {
+        if matches!(app, App::Editor3d | App::Photos | App::Documents | App::Movie | App::Videos | App::Music | App::SoundEditor | App::Pinball | App::Shooter | App::Writer | App::Pdf | App::TextEdit | App::Calendar | App::Paint | App::Books | App::Encyclopedia) {
             self.set_maximized(app, true);
         }
         kprintln!("solon: open {}", app.name());
@@ -5089,6 +5099,7 @@ impl Desktop {
                 App::SoundEditor => self.sound_edit.draw(c, body),
                 App::Calculator => self.calculator.draw(c, body),
                 App::Viewer3d => self.viewer3d.draw(c, body),
+                App::Editor3d => self.editor3d.draw(c, body),
                 App::Printers => {
                     let v = self.printer_views();
                     let s = self.scan_view();
@@ -5234,6 +5245,36 @@ impl Desktop {
 
     // ---- input --------------------------------------------------------------------------
 
+    /// The 3D Editor's mouse: Blender works with all three buttons and with the pointer
+    /// moving while none is held (G, R and S follow it). Everything over its window's body
+    /// goes to it (but not its edges, which resize the window), and everything while it
+    /// holds the mouse. None: not for it.
+    fn editor3d_mouse(&mut self, x: i32, y: i32, buttons: u8, prev: u8, moved: bool) -> Option<bool> {
+        if self.apps_menu.is_some() || self.power_menu || self.dock_menu.is_some() || self.desk_menu.is_some() || self.resize.is_some() || self.drag.is_some() {
+            return None;
+        }
+        let i = self.index_of(App::Editor3d)?;
+        if self.windows[i].minimized {
+            return None;
+        }
+        let body = self.windows[i].body();
+        let pressed = buttons & !prev != 0;
+        if !self.editor3d.captured() {
+            let top = self.windows.iter().rposition(|w| !w.minimized && w.rect().contains(x, y));
+            if top != Some(i) || !body.contains(x, y) || (pressed && self.resize_target(x, y).is_some()) {
+                return None;
+            }
+        }
+        if !(moved || buttons != prev) {
+            return None;
+        }
+        if pressed && self.focused() != Some(i) {
+            self.raise(App::Editor3d);
+        }
+        let r = self.editor3d.on_mouse(x, y, buttons, prev, body, &mut self.storage, &mut self.usb);
+        Some(r || pressed)
+    }
+
     fn app_wheel(&mut self, app: App, wheel: i8, x: i32, y: i32, body: Rect) -> bool {
         match app {
             App::Photos => self.photos.on_wheel(wheel, body),
@@ -5255,6 +5296,7 @@ impl Desktop {
             App::Encyclopedia => self.wiki.on_wheel(wheel, body),
             App::SoundEditor => self.sound_edit.on_wheel(wheel, x, body),
             App::Viewer3d => self.viewer3d.on_wheel(wheel, x, body),
+            App::Editor3d => self.editor3d.on_wheel(wheel, x, y, body),
             App::Calendar => self.calendar.on_wheel(wheel),
             App::Notes => self.notes.on_wheel(wheel, x, body),
             App::Contacts => self.contacts.on_wheel(wheel, x, body),
@@ -5441,6 +5483,13 @@ impl Desktop {
             App::Viewer3d => {
                 redraw |= self.viewer3d.on_press(x, y, body, &mut self.storage, &mut self.usb);
                 self.capture = true;
+                // Its Edit button: the solid or model goes to the 3D Editor.
+                if let Some(what) = self.viewer3d.take_edit() {
+                    self.open(App::Editor3d);
+                    self.editor3d.take_from_viewer(what, &mut self.storage, &mut self.usb);
+                    self.capture = false;
+                    redraw = true;
+                }
             }
             App::Calendar => {
                 let a = self.calendar.on_press(x, y, body, now);
@@ -5590,6 +5639,7 @@ impl Desktop {
             App::Movie => self.movie.on_key(sc).map(|a| self.movie_action(a, Self::now())),
             App::Videos => self.videos.on_key(sc).map(|a| matches!(a, VideosAction::Redraw)),
             App::Music => Some(self.music.on_key(sc, &mut self.storage, &mut self.usb)),
+            App::Editor3d => self.editor3d.on_key(sc),
             App::Books => self.books.on_key(sc).map(|a| self.books_action(a)),
             App::Encyclopedia => self.wiki.on_key(sc, &mut self.storage, &mut self.usb).map(|a| matches!(a, WikiAction::Redraw)),
             App::Guide => {
@@ -5824,6 +5874,10 @@ impl Desktop {
                     return self.music.on_right_press(x, y, body);
                 }
             }
+        }
+        // The 3D Editor takes every button and the pointer's movement with none held.
+        if let Some(r) = self.editor3d_mouse(x, y, buttons, prev, moved) {
+            return redraw | r;
         }
         // A press inside Photos/Documents keeps getting moves until release (editor drags).
         if let Some((app, grab)) = self.sb_drag {

@@ -173,7 +173,7 @@ impl Mesh {
 }
 
 /// Binary STL: 80 bytes of anything, a count, then 50 bytes a triangle; the size must fit.
-fn is_binary_stl(d: &[u8]) -> bool {
+pub fn is_binary_stl(d: &[u8]) -> bool {
     d.len() >= 84 && {
         let n = u32::from_le_bytes([d[80], d[81], d[82], d[83]]) as usize;
         n > 0 && d.len() == 84 + n * 50

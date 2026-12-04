@@ -56,6 +56,8 @@ pub struct Viewer3d {
     /// Pictures drawn of this model so far.
     pictures: u32,
     trouble: Option<String>,
+    /// Edit was pressed (the desktop opens the 3D Editor with this model).
+    want_edit: bool,
 }
 
 pub fn is_model(name: &str) -> bool {
@@ -74,7 +76,7 @@ impl Viewer3d {
         }
         let mesh = Mesh::torus(0.7, 0.3, 96, 48);
         let (middle, radius) = mesh.bounds();
-        Viewer3d { mesh, middle, radius, files: Vec::new(), chosen: 2, yaw: 0.6, pitch: 0.5, zoom: 1.0, turning: true, checkered: false, colour: 0, drag: None, scroll: 0, frame: Canvas::new(1, 1), depth: Vec::new(), checks: Texture { w: 64, h: 64, px }, took_us: 0, drawn: 0, next_turn: 0, pictures: 0, trouble: None }
+        Viewer3d { mesh, middle, radius, files: Vec::new(), chosen: 2, yaw: 0.6, pitch: 0.5, zoom: 1.0, turning: true, checkered: false, colour: 0, drag: None, scroll: 0, frame: Canvas::new(1, 1), depth: Vec::new(), checks: Texture { w: 64, h: 64, px }, took_us: 0, drawn: 0, next_turn: 0, pictures: 0, trouble: None, want_edit: false }
     }
 
     /// The window was opened: look for models again.
@@ -139,13 +141,27 @@ impl Viewer3d {
         Rect::new(r.x + LIST_W, r.y, (r.w - LIST_W).max(1), (r.h - BAR_H).max(1))
     }
 
-    /// The bar's buttons: turning, checkered, then the colours.
-    fn buttons(r: Rect) -> ([Rect; 2], [Rect; 6]) {
+    /// The bar's buttons: turning, checkered, Edit, then the colours.
+    fn buttons(r: Rect) -> ([Rect; 3], [Rect; 6]) {
         let y = r.y + r.h - BAR_H + 9;
         let x = r.x + LIST_W + 14;
-        let toggles = [Rect::new(x, y, 150, 36), Rect::new(x + 160, y, 130, 36)];
-        let colours = core::array::from_fn(|k| Rect::new(x + 310 + k as i32 * 42, y + 2, 32, 32));
+        let toggles = [Rect::new(x, y, 150, 36), Rect::new(x + 160, y, 130, 36), Rect::new(x + 300, y, 80, 36)];
+        let colours = core::array::from_fn(|k| Rect::new(x + 400 + k as i32 * 42, y + 2, 32, 32));
         (toggles, colours)
+    }
+
+    /// Edit was pressed: what to hand to the 3D Editor.
+    pub fn take_edit(&mut self) -> Option<crate::editor3d::FromViewer> {
+        if !core::mem::take(&mut self.want_edit) {
+            return None;
+        }
+        Some(match self.chosen {
+            k @ 0..=2 => crate::editor3d::FromViewer::Solid(k),
+            k => {
+                let (d, f) = self.files.get(k - 3)?.clone();
+                crate::editor3d::FromViewer::File(d, f)
+            }
+        })
     }
 
     /// Draw the model into the frame (made the view's size).
@@ -172,6 +188,7 @@ impl Viewer3d {
         let shader = Lit {
             mvp: proj.mul(&view).mul(&model),
             model,
+            normals: model,
             light: math::normalize([0.45, 0.7, 0.55]),
             eye,
             colour: [cr as f32 / 255.0, cg as f32 / 255.0, cb as f32 / 255.0],
@@ -244,7 +261,7 @@ impl Viewer3d {
         // The bar under it.
         c.fill_rect(v.x, r.y + r.h - BAR_H, v.w, BAR_H, PANEL);
         let (toggles, colours) = Self::buttons(r);
-        for (b, label, on) in [(toggles[0], "Turn by itself", self.turning), (toggles[1], "Checkered", self.checkered)] {
+        for (b, label, on) in [(toggles[0], "Turn by itself", self.turning), (toggles[1], "Checkered", self.checkered), (toggles[2], "Edit", false)] {
             c.round_rect(b.x, b.y, b.w, b.h, 10, if on { rgb(52, 120, 246) } else { rgb(226, 229, 236) });
             let tw = text_width(label, Size::Small, on);
             c.text(b.x + (b.w - tw) / 2, b.y + 9, label, Size::Small, on, if on { rgb(255, 255, 255) } else { INK });
@@ -295,6 +312,9 @@ impl Viewer3d {
             self.turning = !self.turning;
         } else if inside(&toggles[1]) {
             self.checkered = !self.checkered;
+        } else if inside(&toggles[2]) {
+            self.want_edit = true;
+            return false;
         } else if let Some(k) = colours.iter().position(inside) {
             self.colour = k;
         } else if inside(&Self::view_rect(r)) {
@@ -327,11 +347,12 @@ impl Viewer3d {
         if x < r.x + LIST_W {
             let rows = 14 + 28 + 3 * ROW_H + 12 + 28 + self.files.len() as i32 * ROW_H + 14;
             let old = self.scroll;
-            self.scroll = (self.scroll - wheel as i32 * 48).clamp(0, (rows - r.h).max(0));
+            self.scroll = (self.scroll + wheel as i32 * 48).clamp(0, (rows - r.h).max(0));
             return self.scroll != old;
         }
         let old = self.zoom;
-        self.zoom = (self.zoom * if wheel > 0 { 1.12 } else { 1.0 / 1.12 }).clamp(0.4, 6.0);
+        // (A wheel turned up, away from you, is negative: it comes nearer.)
+        self.zoom = (self.zoom * if wheel < 0 { 1.12 } else { 1.0 / 1.12 }).clamp(0.4, 6.0);
         self.zoom != old
     }
 }

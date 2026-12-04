@@ -32,8 +32,15 @@
 //! GLSL and Direct3D's HLSL both compile to) is the next stage, and needs nothing here to
 //! change shape.
 //!
-//! Not here yet: SPIR-V shaders, lines and points, multisampling, mipmaps, stencil,
-//! several colour attachments, a graphics chip doing any of it.
+//! Lines and points (since the 3D Editor): a line covers one pixel per column, or per row
+//! if it's steeper, along its longer direction (as Bresenham lines do), its far end left
+//! out so the segments of a strip meet without drawing a pixel twice; a point is a square of
+//! pixels whose centres are within it. Both are clipped, depth-tested and shaded like
+//! triangles, on the core that asks (there are few of them). A constant depth bias moves a
+//! primitive's depth before the test (edges drawn over the faces they belong to).
+//!
+//! Not here yet: SPIR-V shaders, multisampling, mipmaps, stencil, several colour
+//! attachments, a graphics chip doing any of it.
 //!
 //! The work is spread over the processor's cores: vertices are shaded in chunks, then the
 //! picture is cut into horizontal bands and each core rasterizes whole bands, every
@@ -51,6 +58,7 @@ use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 pub mod math;
 pub mod mesh;
+pub mod poly;
 
 pub type V4 = [f32; 4];
 /// How many interpolated vectors a shader may pass from vertex to fragment stage.
@@ -109,6 +117,10 @@ pub enum Blend {
 pub enum Topology {
     TriangleList,
     TriangleStrip,
+    /// Two vertices a line; each vertex joined to the next.
+    LineList,
+    LineStrip,
+    PointList,
 }
 
 /// A graphics pipeline's fixed state.
@@ -123,12 +135,20 @@ pub struct Pipeline {
     pub depth_write: bool,
     pub depth_compare: Compare,
     pub blend: Blend,
+    /// Added to every fragment's depth before the test (negative: nearer). In depth units,
+    /// a simpler form of Vulkan's depthBiasConstantFactor.
+    pub depth_bias: f32,
+    /// Lines' width and points' size, in pixels.
+    pub line_width: f32,
+    pub point_size: f32,
 }
 
 impl Pipeline {
     /// Solid things whose triangles go counter-clockwise seen from outside (as model files
     /// have them), through a `math::Mat4::perspective` camera.
-    pub const SOLID: Pipeline = Pipeline { topology: Topology::TriangleList, cull: Cull::Back, front_ccw: true, depth_test: true, depth_write: true, depth_compare: Compare::Less, blend: Blend::Opaque };
+    pub const SOLID: Pipeline = Pipeline { topology: Topology::TriangleList, cull: Cull::Back, front_ccw: true, depth_test: true, depth_write: true, depth_compare: Compare::Less, blend: Blend::Opaque, depth_bias: 0.0, line_width: 1.0, point_size: 1.0 };
+    /// Lines over solid things: depth-tested, not written, pulled a little nearer.
+    pub const OVERLAY_LINES: Pipeline = Pipeline { topology: Topology::LineList, cull: Cull::None, front_ccw: true, depth_test: true, depth_write: false, depth_compare: Compare::LessOrEqual, blend: Blend::Opaque, depth_bias: -0.0002, line_width: 1.0, point_size: 1.0 };
 }
 
 /// Where in the target the picture goes (VkViewport), in pixels.
@@ -238,7 +258,8 @@ pub trait Shader: Sync {
 /// What one draw call did.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Stats {
-    /// Triangles handed in, and those left after clipping and culling.
+    /// Primitives (triangles, lines or points) handed in, and those left after clipping and
+    /// culling.
     pub triangles: u32,
     pub drawn: u32,
 }
@@ -316,18 +337,43 @@ pub fn draw<S: Shader>(t: &mut Target, vp: &Viewport, pipe: &Pipeline, shader: &
     // Assembly: clip, divide, move to the viewport, cull.
     let count = indices.map_or(vertices.len(), |i| i.len());
     let index = |k: usize| indices.map_or(k, |i| i[k] as usize);
-    let ntri = match pipe.topology {
-        Topology::TriangleList => count / 3,
-        Topology::TriangleStrip => count.saturating_sub(2),
-    };
     let scissor = [(libm::floorf(vp.x) as i32).max(0), (libm::floorf(vp.y) as i32).max(0), (libm::ceilf(vp.x + vp.w) as i32).min(t.w as i32), (libm::ceilf(vp.y + vp.h) as i32).min(t.h as i32)];
+    if matches!(pipe.topology, Topology::LineList | Topology::LineStrip | Topology::PointList) {
+        let mut out = Small { w: t.w, scissor, color: t.color.as_mut_ptr(), depth: t.depth.as_deref_mut().filter(|d| d.len() >= t.w * t.h).map(|d| d.as_mut_ptr()) };
+        match pipe.topology {
+            Topology::PointList => {
+                for k in 0..count {
+                    let i = index(k);
+                    if i < shaded.len() {
+                        stats.triangles += 1;
+                        stats.drawn += point(&shaded[i], nv, vp, pipe, shader, &mut out) as u32;
+                    }
+                }
+            }
+            _ => {
+                let nlines = if pipe.topology == Topology::LineList { count / 2 } else { count.saturating_sub(1) };
+                for n in 0..nlines {
+                    let (a, b) = if pipe.topology == Topology::LineList { (index(n * 2), index(n * 2 + 1)) } else { (index(n), index(n + 1)) };
+                    if a < shaded.len() && b < shaded.len() {
+                        stats.triangles += 1;
+                        stats.drawn += line(&shaded[a], &shaded[b], nv, vp, pipe, shader, &mut out) as u32;
+                    }
+                }
+            }
+        }
+        return stats;
+    }
+    let ntri = match pipe.topology {
+        Topology::TriangleStrip => count.saturating_sub(2),
+        _ => count / 3,
+    };
     let mut tris: Vec<Tri> = Vec::with_capacity(ntri);
     for n in 0..ntri {
         let ids = match pipe.topology {
-            Topology::TriangleList => [index(n * 3), index(n * 3 + 1), index(n * 3 + 2)],
             // Every other triangle of a strip is wound the other way round.
             Topology::TriangleStrip if n % 2 == 1 => [index(n + 1), index(n), index(n + 2)],
             Topology::TriangleStrip => [index(n), index(n + 1), index(n + 2)],
+            _ => [index(n * 3), index(n * 3 + 1), index(n * 3 + 2)],
         };
         if ids.iter().any(|&i| i >= shaded.len()) {
             continue;
@@ -512,7 +558,7 @@ fn raster<S: Shader>(tri: &Tri, nv: usize, pipe: &Pipeline, shader: &S, rows: (i
                 let l0 = (e[0] + (dy[0] >= 0 && !(dy[0] == 0 && dx[0] > 0)) as i64) as f32 * inv_area;
                 let l1 = (e[1] + (dy[1] >= 0 && !(dy[1] == 0 && dx[1] > 0)) as i64) as f32 * inv_area;
                 let l2 = 1.0 - l0 - l1;
-                let z = l0 * tri.z[0] + l1 * tri.z[1] + l2 * tri.z[2];
+                let z = l0 * tri.z[0] + l1 * tri.z[1] + l2 * tri.z[2] + pipe.depth_bias;
                 let at = line + x as usize;
                 let pass = match depth {
                     Some(d) => (0.0..=1.0).contains(&z) && pipe.depth_compare.pass(z, unsafe { *d.add(at) }),
@@ -550,6 +596,159 @@ fn raster<S: Shader>(tri: &Tri, nv: usize, pipe: &Pipeline, shader: &S, rows: (i
     }
 }
 
+// ---- lines and points ---------------------------------------------------------------------
+
+/// Where lines and points are drawn (by the calling core alone).
+struct Small {
+    w: usize,
+    scissor: [i32; 4],
+    color: *mut u32,
+    depth: Option<*mut f32>,
+}
+
+/// A clip-space vertex on the screen: x, y in pixels, depth, 1/w, and the varyings over w.
+struct OnScreen {
+    x: f32,
+    y: f32,
+    z: f32,
+    iw: f32,
+    var: Varyings,
+}
+
+fn on_screen(s: &Shaded, nv: usize, vp: &Viewport) -> Option<OnScreen> {
+    let w = s.pos[3];
+    if !(w > 0.0) {
+        return None;
+    }
+    let iw = 1.0 / w;
+    let mut var = [[0.0f32; 4]; MAX_VARYINGS];
+    for j in 0..nv {
+        for k in 0..4 {
+            var[j][k] = s.var[j][k] * iw;
+        }
+    }
+    Some(OnScreen {
+        x: vp.x + (s.pos[0] * iw + 1.0) * 0.5 * vp.w,
+        y: vp.y + (s.pos[1] * iw + 1.0) * 0.5 * vp.h,
+        z: vp.min_depth + s.pos[2] * iw * (vp.max_depth - vp.min_depth),
+        iw,
+        var,
+    })
+}
+
+/// One pixel of a line or point: depth test, fragment stage, blending.
+#[allow(clippy::too_many_arguments)]
+fn fragment_at<S: Shader>(px: i32, py: i32, z: f32, var: &Varyings, pipe: &Pipeline, shader: &S, out: &mut Small) {
+    if px < out.scissor[0] || py < out.scissor[1] || px >= out.scissor[2] || py >= out.scissor[3] {
+        return;
+    }
+    let at = py as usize * out.w + px as usize;
+    let z = z + pipe.depth_bias;
+    let depth = if pipe.depth_test { out.depth } else { None };
+    if let Some(d) = depth {
+        if !(0.0..=1.0).contains(&z) || !pipe.depth_compare.pass(z, unsafe { *d.add(at) }) {
+            return;
+        }
+    }
+    if let Some(c) = shader.fragment(var, true) {
+        unsafe {
+            let p = out.color.add(at);
+            *p = blend(pipe.blend, c, *p);
+            if let (Some(d), true) = (depth, pipe.depth_write) {
+                *d.add(at) = z;
+            }
+        }
+    }
+}
+
+/// A line: clipped to the view volume (as a parameter range along it), then a pixel per
+/// column or row. True if any of it was left after clipping.
+#[allow(clippy::too_many_arguments)]
+fn line<S: Shader>(a: &Shaded, b: &Shaded, nv: usize, vp: &Viewport, pipe: &Pipeline, shader: &S, out: &mut Small) -> bool {
+    let planes: [fn(&V4) -> f32; 6] = [|p| p[3] + p[0], |p| p[3] - p[0], |p| p[3] + p[1], |p| p[3] - p[1], |p| p[2], |p| p[3] - p[2]];
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for plane in planes {
+        let (da, db) = (plane(&a.pos), plane(&b.pos));
+        if da < 0.0 && db < 0.0 {
+            return false;
+        }
+        if da < 0.0 {
+            t0 = t0.max(da / (da - db));
+        } else if db < 0.0 {
+            t1 = t1.min(da / (da - db));
+        }
+    }
+    if t0 > t1 {
+        return false;
+    }
+    let at = |t: f32| {
+        let mut s = *a;
+        for k in 0..4 {
+            s.pos[k] = a.pos[k] + (b.pos[k] - a.pos[k]) * t;
+        }
+        for j in 0..nv {
+            for k in 0..4 {
+                s.var[j][k] = a.var[j][k] + (b.var[j][k] - a.var[j][k]) * t;
+            }
+        }
+        s
+    };
+    let (Some(p), Some(q)) = (on_screen(&at(t0), nv, vp), on_screen(&at(t1), nv, vp)) else { return false };
+    let (dx, dy) = (q.x - p.x, q.y - p.y);
+    if dx == 0.0 && dy == 0.0 {
+        return true;
+    }
+    // Along the longer direction: the pixel centres from the start (included) to the end
+    // (left out).
+    let x_major = libm::fabsf(dx) >= libm::fabsf(dy);
+    let (pa, pb, qa, qb) = if x_major { (p.x, q.x, p.y, q.y) } else { (p.y, q.y, p.x, q.x) };
+    let (i0, i1) = if pb > pa { (libm::ceilf(pa - 0.5) as i32, libm::ceilf(pb - 0.5) as i32) } else { (libm::floorf(pb - 0.5) as i32 + 1, libm::floorf(pa - 0.5) as i32 + 1) };
+    let width = (libm::roundf(pipe.line_width) as i32).max(1);
+    let limit = if x_major { (out.scissor[0] - 1, out.scissor[2] + 1) } else { (out.scissor[1] - 1, out.scissor[3] + 1) };
+    for i in i0.max(limit.0)..i1.min(limit.1) {
+        let t = (i as f32 + 0.5 - pa) / (pb - pa);
+        let centre = libm::floorf(qa + t * (qb - qa)) as i32;
+        let z = p.z + t * (q.z - p.z);
+        let iw = p.iw + t * (q.iw - p.iw);
+        let mut var = [[0.0f32; 4]; MAX_VARYINGS];
+        for j in 0..nv {
+            for k in 0..4 {
+                var[j][k] = (p.var[j][k] + t * (q.var[j][k] - p.var[j][k])) / iw;
+            }
+        }
+        for w in 0..width {
+            let j = centre - (width - 1) / 2 + w;
+            let (px, py) = if x_major { (i, j) } else { (j, i) };
+            fragment_at(px, py, z, &var, pipe, shader, out);
+        }
+    }
+    true
+}
+
+/// A point: a square of `point_size` pixels round it, if it's inside the view volume.
+fn point<S: Shader>(s: &Shaded, nv: usize, vp: &Viewport, pipe: &Pipeline, shader: &S, out: &mut Small) -> bool {
+    let p = s.pos;
+    if !(p[3] > 0.0) || p[0] < -p[3] || p[0] > p[3] || p[1] < -p[3] || p[1] > p[3] || p[2] < 0.0 || p[2] > p[3] {
+        return false;
+    }
+    let Some(q) = on_screen(s, nv, vp) else { return false };
+    let half = pipe.point_size.max(1.0) / 2.0;
+    let mut var = [[0.0f32; 4]; MAX_VARYINGS];
+    for j in 0..nv {
+        for k in 0..4 {
+            var[j][k] = q.var[j][k] / q.iw;
+        }
+    }
+    let (x0, x1) = (libm::ceilf(q.x - half - 0.5) as i32, libm::ceilf(q.x + half - 0.5) as i32);
+    let (y0, y1) = (libm::ceilf(q.y - half - 0.5) as i32, libm::ceilf(q.y + half - 0.5) as i32);
+    for py in y0..y1 {
+        for px in x0..x1 {
+            fragment_at(px, py, q.z, &var, pipe, shader, out);
+        }
+    }
+    true
+}
+
 fn blend(mode: Blend, c: V4, old: u32) -> u32 {
     let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
     let from = |shift: u32| ((old >> shift) & 255) as f32 / 255.0;
@@ -570,9 +769,12 @@ fn blend(mode: Blend, c: V4, old: u32) -> u32 {
 /// a solid thing. Varyings: 0 the normal, 1 the place (both in the world), 2 the texture
 /// coordinates.
 pub struct Lit<'a> {
-    /// Model to clip space, and model to world.
+    /// Model to clip space, model to world, and for normals the inverse transpose of the
+    /// model's turning and stretching (the same as `model` when it only turns and resizes
+    /// evenly).
     pub mvp: math::Mat4,
     pub model: math::Mat4,
+    pub normals: math::Mat4,
     /// Towards the light, and where the eye is, in the world.
     pub light: math::V3,
     pub eye: math::V3,
@@ -589,7 +791,7 @@ impl Shader for Lit<'_> {
     const VARYINGS: usize = 3;
 
     fn vertex(&self, v: &mesh::Vertex, out: &mut Varyings) -> V4 {
-        let n = self.model.direction(v.normal);
+        let n = self.normals.direction(v.normal);
         let p = self.model.point(v.pos);
         out[0] = [n[0], n[1], n[2], 0.0];
         out[1] = [p[0], p[1], p[2], 1.0];

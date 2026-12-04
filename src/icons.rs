@@ -25,6 +25,7 @@ pub fn tile_colors(app: App) -> (u32, u32) {
         App::Notes => (rgb(255, 230, 100), rgb(250, 188, 30)),
         App::Calculator => (rgb(255, 175, 60), rgb(240, 110, 10)),
         App::Viewer3d => (rgb(92, 104, 226), rgb(52, 58, 168)),
+        App::Editor3d => (rgb(255, 150, 60), rgb(222, 88, 20)),
         App::Printers => (rgb(200, 120, 230), rgb(130, 55, 170)),
         App::Backup => (rgb(70, 130, 245), rgb(25, 60, 180)),
         App::Disks => (rgb(160, 178, 90), rgb(92, 112, 42)),
@@ -121,6 +122,19 @@ pub fn draw(c: &mut Canvas, app: App, x: i32, y: i32) {
             c.line_thick(x + 32, y + 32, x + 23, y + 26, 3, rgb(40, 44, 56));
             c.line_thick(x + 32, y + 32, x + 43, y + 22, 2, rgb(40, 44, 56));
             c.circle(x + 32, y + 32, 3, rgb(230, 70, 60));
+        }
+        App::Editor3d => {
+            // A cube's edges with its corners as points, one of them chosen, and an arrow.
+            let p = |dx: i32, dy: i32| (x + 30 + dx, y + 34 + dy);
+            let corners = [p(0, -18), p(16, -9), p(0, 0), p(-16, -9), p(-16, 9), p(0, 18), p(16, 9)];
+            for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0), (3, 4), (4, 5), (5, 6), (6, 1), (2, 5)] {
+                c.line_thick(corners[a].0, corners[a].1, corners[b].0, corners[b].1, 2, WHITE);
+            }
+            for (k, q) in corners.iter().enumerate() {
+                c.circle(q.0, q.1, if k == 1 { 4 } else { 3 }, if k == 1 { rgb(255, 236, 120) } else { WHITE });
+            }
+            c.line_thick(x + 46, y + 25, x + 54, y + 13, 3, rgb(255, 236, 120));
+            c.triangle([(x + 56, y + 9), (x + 50, y + 15), (x + 57, y + 17)], rgb(255, 236, 120));
         }
         App::Viewer3d => {
             // A cube seen from a corner: its top lit, one side in half shade, one in shade.
