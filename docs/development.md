@@ -57,6 +57,7 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 | `tools/videotest` | The H.264 encoder and decoder, AAC, FLAC, MP4 and AVI code against Windows' own codecs |
 | `tools/cdtest` | Audio CDs (a pretend disc, sample by sample, CD-Text); `cdtest udf <image> [folder]` reads a UDF disc image (from `genisoimage -udf`, `mkudffs`) and compares every file with the folder it was made from; `cdtest ntfs <image> [folder]` does the same for an NTFS volume (from `mkntfs -F`, filled through a loop mount) |
 | `tools/pdftest`, `tools/doctest`, `tools/printtest` | PDF reading and writing, Word/Excel files, printer languages |
+| `tools/g3dtest` | The 3D graphics core against Vulkan's rasterization rules, pixel by pixel; with a file name, a picture and how long it takes |
 | `tools/spell` | Builds the spelling dictionary from SCOWL's word lists |
 
 ## Testing in QEMU

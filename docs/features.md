@@ -410,6 +410,13 @@ click.
   undo/redo; opens every photo type above, saves PNG and JPEG, and prints.
 - **Calculator**: big buttons, x and / before + and -, percent, square root, squares, 1/x, a
   history of sums, and the keyboard.
+- **3D Viewer** (new): turn a solid thing round and look at it. A cube, a ball and a ring
+  are built in; models in Solon storage are listed beside them: STL files (what 3D printers
+  take, text or binary) and Wavefront OBJ files. Drag to turn, the wheel to come nearer, six
+  colours, a checkered pattern, turning by itself. It is drawn by Solon's own 3D graphics
+  core, which follows Vulkan's rules pixel for pixel and uses every processor core (no
+  graphics driver needed); the line under the picture says how long each one took. See
+  [3d-graphics.md](3d-graphics.md) for what that core is and isn't.
 
 ## Storage, files and backup
 
