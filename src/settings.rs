@@ -146,6 +146,8 @@ pub struct Settings {
     pub voice: usize,
     pub speech_speed: usize,
     pub read_notices: bool,
+    /// The natural voice when there is one (a Piper voice in the Voices folder).
+    pub natural_voice: bool,
     /// Seeing: colours (COLOURS), all text bold, and the magnifier (MAGNIFIER).
     pub colours: usize,
     pub bold_text: bool,
@@ -203,6 +205,7 @@ impl Settings {
             voice: 0,
             speech_speed: 1,
             read_notices: false,
+            natural_voice: true,
             colours: 0,
             bold_text: false,
             magnifier: 0,
@@ -277,7 +280,7 @@ impl Settings {
         let mut t = self.to_text_old();
         t += &format!("pointer={}\npointer_dark={}\nshake_find={}\n", self.pointer, self.pointer_dark as u8, self.shake_find as u8);
         t += &format!("dbl_speed={}\none_click={}\nsteady={}\n", self.dbl_speed, self.one_click as u8, self.steady as u8);
-        t += &format!("voice={}\nspeech_speed={}\nread_notices={}\n", self.voice, self.speech_speed, self.read_notices as u8);
+        t += &format!("voice={}\nspeech_speed={}\nread_notices={}\nnatural_voice={}\n", self.voice, self.speech_speed, self.read_notices as u8, self.natural_voice as u8);
         t += &format!("colours={}\nbold_text={}\nmagnifier={}\n", self.colours, self.bold_text as u8, self.magnifier);
         t += &format!("kids={}\nkids_pin={}\nkids_apps={}\n", self.kids as u8, self.kids_pin, self.kids_apps);
         t += &format!("kids_break={}\nbedtime={}\n", self.kids_break, self.bedtime);
@@ -347,6 +350,7 @@ impl Settings {
                 "voice" if n < VOICES.len() => s.voice = n,
                 "speech_speed" if n < SPEECH_SPEEDS.len() => s.speech_speed = n,
                 "read_notices" if n <= 1 => s.read_notices = n == 1,
+                "natural_voice" if n <= 1 => s.natural_voice = n == 1,
                 "colours" if n < COLOURS.len() => s.colours = n,
                 "bold_text" if n <= 1 => s.bold_text = n == 1,
                 "magnifier" if n < MAGNIFIER.len() => s.magnifier = n,

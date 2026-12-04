@@ -28,6 +28,9 @@ pub struct Sentence {
     pub start: usize,
     pub phones: Vec<Phone>,
     pub question: bool,
+    /// For a natural voice: the sentence in IPA (`ipa.rs`), with its punctuation (empty
+    /// without a pronouncing dictionary).
+    pub ipa: String,
 }
 
 /// Abbreviations that end in a full stop without ending the sentence.
@@ -130,7 +133,8 @@ fn split_long(s: &str, out: &mut Vec<String>) {
 /// A token: a word to say, or a pause.
 enum Tok {
     Word { text: String, spell: bool },
-    Pause(u16),
+    /// Silence (milliseconds) and the punctuation that asked for it.
+    Pause(u16, char),
 }
 
 /// The sentence's words as said (numbers and abbreviations written out).
@@ -189,9 +193,9 @@ fn tokens(s: &str) -> Vec<Tok> {
         let first = w.chars().next().unwrap_or(' ');
         if !first.is_alphanumeric() && first != '$' {
             match first {
-                ',' | ';' | ':' => out.push(Tok::Pause(if first == ',' { 160 } else { 260 })),
-                '\u{2014}' | '\u{2013}' | '-' => out.push(Tok::Pause(200)),
-                '(' | ')' => out.push(Tok::Pause(120)),
+                ',' | ';' | ':' => out.push(Tok::Pause(if first == ',' { 160 } else { 260 }, first)),
+                '\u{2014}' | '\u{2013}' | '-' => out.push(Tok::Pause(200, ',')),
+                '(' | ')' => out.push(Tok::Pause(120, ',')),
                 '&' => say(&mut out, "and"),
                 '+' => say(&mut out, "plus"),
                 '=' => say(&mut out, "equals"),
@@ -217,9 +221,11 @@ fn tokens(s: &str) -> Vec<Tok> {
                 continue;
             }
         }
+        // The word after (past the abbreviation's full stop).
+        let after = if next == "." { raw.get(k + 2).map(|s| s.as_str()).unwrap_or("") } else { next };
         match bare.as_str() {
-            "dr" => say(&mut out, if next.chars().next().is_some_and(|c| c.is_uppercase()) { "doctor" } else { "drive" }),
-            "st" => say(&mut out, if next.chars().next().is_some_and(|c| c.is_uppercase()) { "saint" } else { "street" }),
+            "dr" => say(&mut out, if after.chars().next().is_some_and(|c| c.is_uppercase()) { "doctor" } else { "drive" }),
+            "st" => say(&mut out, if after.chars().next().is_some_and(|c| c.is_uppercase()) { "saint" } else { "street" }),
             "eg" if lw.contains('.') => {
                 say(&mut out, "for");
                 say(&mut out, "example");
@@ -349,6 +355,10 @@ fn number_words(w: &str, prev: &str, next: &str, out: &mut Vec<Tok>) {
 }
 
 /// Sound codes ("DHAX", with '1' marking a stress) into phones.
+pub fn parse_codes(code: &str, out: &mut Vec<(u8, bool)>) {
+    parse(code, out)
+}
+
 fn parse(code: &str, out: &mut Vec<(u8, bool)>) {
     let b = code.as_bytes();
     let mut i = 0;
@@ -420,19 +430,40 @@ fn word_phones(w: &str, spell: bool) -> Vec<(u8, bool)> {
 }
 
 /// Text into sentences of sounds, ready to synthesize.
+#[allow(dead_code)]
 pub fn prepare(text: &str) -> Vec<Sentence> {
+    prepare_with(text, None)
+}
+
+/// The same, and with a pronouncing dictionary each sentence in IPA too (for a natural
+/// voice).
+pub fn prepare_with(text: &str, lex: Option<&super::ipa::Lexicon>) -> Vec<Sentence> {
     let mut out = Vec::new();
     for (start, s) in sentences(text) {
-        let question = s.trim_end_matches(|c: char| c == '"' || c == '\'' || c == ')' || c == '\u{201D}').ends_with('?');
+        let end = s.trim_end_matches(|c: char| c == '"' || c == '\'' || c == ')' || c == '\u{201D}' || c.is_whitespace());
+        let question = end.ends_with('?');
         let mut phones: Vec<Phone> = Vec::new();
+        let mut ipa = String::new();
         for t in tokens(&s) {
             match t {
-                Tok::Pause(ms) => {
+                Tok::Pause(ms, c) => {
                     if let Some(last) = phones.last_mut() {
                         last.pause = last.pause.max(ms);
                     }
+                    if lex.is_some() && !ipa.is_empty() && !ipa.ends_with([',', ';', ':']) {
+                        ipa.push(c);
+                    }
                 }
                 Tok::Word { text, spell } => {
+                    if let Some(l) = lex {
+                        let w = super::ipa::word(l, &text, spell);
+                        if !w.is_empty() {
+                            if !ipa.is_empty() {
+                                ipa.push(' ');
+                            }
+                            ipa.push_str(&w);
+                        }
+                    }
                     let ph = word_phones(&text, spell);
                     for (k, (p, stress)) in ph.into_iter().enumerate() {
                         phones.push(Phone { p, stress, word_start: k == 0, pause: 0 });
@@ -440,8 +471,12 @@ pub fn prepare(text: &str) -> Vec<Sentence> {
                 }
             }
         }
+        if lex.is_some() && !ipa.is_empty() {
+            ipa = String::from(ipa.trim_end_matches([',', ';', ':']));
+            ipa.push(if question { '?' } else if end.ends_with('!') { '!' } else { '.' });
+        }
         if !phones.is_empty() {
-            out.push(Sentence { text: s, start, phones, question });
+            out.push(Sentence { text: s, start, phones, question, ipa });
         }
     }
     out

@@ -78,6 +78,7 @@ summary of what it does.
 | `textedit.rs` | The Text Editor |
 | `documents.rs`, `sheetui.rs`, `doc/` | Spreadsheets: the list, the editor, .xlsx/.csv files and formulas |
 | `spell.rs` | Spelling for every app that edits text |
+| `speak.rs`, `speech/` | Reading aloud: sentences played as they're made; the natural voice (`speech/vits.rs`: Piper's VITS voices run by Solon on every core, from the voice's ONNX file; `speech/ipa.rs`: words to IPA with the pronouncing dictionary) and the built-in one (`speech/text.rs`, `rules.rs`, `words.rs`: text to sounds; `synth.rs`: a formant synthesizer) |
 
 ## Photos, videos and sound files
 

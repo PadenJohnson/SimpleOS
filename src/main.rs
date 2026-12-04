@@ -540,8 +540,9 @@ extern "C" fn kernel_main() -> ! {
         }
     }
     smp::bench();
-    // 3D drawing is spread over the same cores.
+    // 3D drawing and the natural voice are spread over the same cores.
     g3d::set_runner(smp::run, smp::threads());
+    speech::vits::set_runner(smp::run);
     // From here another core keeps the boot screen's bar moving.
     bootscreen::animate();
     cpu::sample(); // starts the clock and power counters
@@ -612,6 +613,10 @@ extern "C" fn kernel_main() -> ! {
     clicks::set(settings::DOUBLE_CLICK[settings.dbl_speed].1, settings.one_click, settings.steady);
     gfx::set_bold_all(settings.bold_text);
     speak::set_voice(settings.speech_voice());
+    speak::set_natural(settings.natural_voice);
+    if boot_option("saytest") {
+        speak::SAY_TEST.store(true, Relaxed);
+    }
     spell::set_mode(settings.spelling);
     hda::set_volume(settings.volume);
     hda::choose(settings.sound_out);

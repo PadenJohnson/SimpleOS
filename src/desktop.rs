@@ -1104,6 +1104,7 @@ impl Desktop {
         crate::ps2::set_speed(settings::MOUSE[n.mouse].1);
         crate::clicks::set(settings::DOUBLE_CLICK[n.dbl_speed].1, n.one_click, n.steady);
         crate::speak::set_voice(n.speech_voice());
+        crate::speak::set_natural(n.natural_voice);
         crate::gfx::set_bold_all(n.bold_text);
         settings::set_clock24(n.clock24);
         crate::library::set_kids_lock(n.kids);
@@ -2121,7 +2122,12 @@ impl Desktop {
         crate::hda::poll(now);
         // Reading aloud: keep the voice going; notices read out when asked for (not over a
         // book being read).
+        crate::speak::say_test_tick(now);
         redraw |= crate::speak::tick();
+        // The natural voice: found, then read a piece at a time (Settings shows how far).
+        if crate::speak::load_step(&mut self.storage, &mut self.usb, now) && self.is_open(App::Settings) {
+            redraw = true;
+        }
         if self.settings.read_notices {
             let msg = self.toast.as_ref().map(|(m, _)| m.clone());
             if msg.is_some() && msg != self.notice_read && (!crate::speak::active() || crate::speak::reading_for(crate::speak::NOTICE)) {

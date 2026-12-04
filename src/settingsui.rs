@@ -142,6 +142,7 @@ enum Act {
     Voice(usize),
     SpeechSpeed(usize),
     ReadNotices,
+    NaturalVoice,
     TrySpeech,
     OneClick,
     Steady,
@@ -567,7 +568,19 @@ impl SettingsApp {
         ui.button(Rect::new(row.x + row.w - 220, row.y + (row.h - 38) / 2, 220, 38), "Open Voice Recorder", false, Act::RecorderApp);
         ui.end_card();
         ui.card("Reading aloud");
-        let row = ui.row("Voice", "Books, the Encyclopedia and documents have a Read aloud button", ROW + 8);
+        // The natural voice, and what's become of it.
+        let (help, usable) = match crate::speak::natural_status() {
+            crate::speak::Natural::Ready(n) => (format!("{} \u{b7} ready", n), true),
+            crate::speak::Natural::Loading(n, p) => (format!("{} \u{b7} getting it ready ({}%)", n, p), true),
+            crate::speak::Natural::Found(n, place) => (format!("{} \u{b7} in {}", n, place), true),
+            crate::speak::Natural::Failed(n, why) => (format!("{} can't be used: {}", n, why), false),
+            crate::speak::Natural::Missing => (String::from("None found: put a Piper voice (.onnx and .onnx.json) in the Voices folder"), false),
+            crate::speak::Natural::Unknown => (String::from("Looking for one..."), true),
+        };
+        let help = if crate::smp::threads() < 2 { String::from("Needs a processor with two cores or more") } else { help };
+        let row = ui.row("Natural voice", &help, ROW + 8);
+        ui.items.push((Rect::new(row.x + row.w - 52, row.y + (row.h - 28) / 2, 52, 28), It::Toggle { on: s.natural_voice && usable, act: Act::NaturalVoice }));
+        let row = ui.row(if s.natural_voice && usable { "Built-in voice" } else { "Voice" }, "When there's no natural voice. Books, the Encyclopedia and documents have a Read aloud button", ROW + 8);
         let opts: Vec<(&str, bool, bool, Act)> = VOICES.iter().enumerate().map(|(i, &l)| (l, s.voice == i, true, Act::Voice(i))).collect();
         ui.seg(row, &opts);
         let row = ui.row("Speed", "How quickly it reads", ROW + 8);
@@ -1409,6 +1422,7 @@ impl SettingsApp {
             Act::Voice(i) => n.voice = i,
             Act::SpeechSpeed(i) => n.speech_speed = i,
             Act::ReadNotices => n.read_notices = !n.read_notices,
+            Act::NaturalVoice => n.natural_voice = !n.natural_voice,
             Act::TrySpeech => return SettingsAction::TrySpeech,
             Act::OneClick => n.one_click = !n.one_click,
             Act::Steady => n.steady = !n.steady,
