@@ -633,12 +633,16 @@ click.
   HDMI (Settings > Sound lists it). On Haswell, Broadwell and Skylake to Comet Lake
   (2013-2020) an HDMI or DVI monitor is lit too (no sound there yet). A VGA monitor that
   doesn't say what it is (a cable or switch box without the data lines) is lit at
-  1024 x 768. New: not yet tried on a real laptop.
+  1024 x 768. A VGA monitor works on a Dell Latitude E6530; HDMI and the other generations
+  are *waiting for a try*.
 - **Laptops with a second, NVIDIA chip**: on some (Dell Latitude E6x30, ThinkPad T and W
   models) the HDMI and DisplayPort sockets are wired to that chip only. Solon now reads which
   sockets are its (from the chip's VBIOS, which the laptop's firmware keeps) and what's
-  plugged into them, and says so in the log; lighting them is being built. VGA on those
-  laptops is the Intel chip's and is lit.
+  plugged into them, and says so in the log; it can start such a chip from its VBIOS's
+  scripts (Fermi chips; *waiting for a try*); lighting the sockets is being built. VGA on
+  those laptops is the Intel chip's and is lit.
+- The session's log is left on the Solon stick as LASTLOG.TXT when Solon is turned off or
+  restarted from its menu (F12, then S still saves SOLONLOG.TXT at any moment).
 - **Brightness**: the brightness keys (with a notice) and Settings > Display. On Intel
   graphics Solon sets the backlight itself, as Linux's Intel driver does; elsewhere through
   the firmware's methods.

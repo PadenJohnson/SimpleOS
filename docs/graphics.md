@@ -225,8 +225,10 @@ log's `intel:` lines say where.
 
 If any step fails, everything lit so far is switched off again and the low-power watermarks
 are put back; the log (`intel:` lines) says which step and what the registers held. F12 then
-L tries again. Not yet tried on a real laptop (QEMU has no Intel graphics); the Latitude E6530
-(HD 4000, LVDS panel on pipe A) is the first to try it.
+L tries again. **Tried on the Latitude E6530 (HD 4000, LVDS panel on pipe A) on 2026-12-03: a
+monitor on its VGA socket was lit and the desktop spread onto it.** Its HDMI socket is not
+the Intel chip's (see the next section). The HDMI path and the other generations haven't run
+on real hardware yet (QEMU has no Intel graphics).
 
 ## Laptops with two graphics chips (src/nvidia/optimus.rs)
 
@@ -258,10 +260,29 @@ the EDIDs. Checked in QEMU with a table whose `_ROM` is written as the Latitude 
 firmware writes it (boot option `testoptimus`): the image arrives whole and its sockets are
 listed. Nothing on a real chip has run yet.
 
-**Still to come:** starting the chip from its VBIOS scripts, a picture in its memory (its
-video memory window needs page tables first), the older display engine's core and base
-channels, the pixel clock and the HDMI output. Each needs the stage before it tried on the
-laptop.
+**Stage 2 (2026-12-03): starting the chip.** A chip the firmware never started has to be
+brought up by its VBIOS's start-up scripts, a small bytecode nouveau calls "devinit"
+(bios/init.c). `bios.rs` had the opcodes the RTX cards' DisplayPort scripts use; it now has
+all of nouveau's (about seventy: register writes picked by straps or by the board's memory
+configuration, repeats, the VGA registers at 0x601000, the GPIO lines' starting states, the
+display clocks' wake-up). As in nouveau on these chips, clocks other than the pixel clocks
+aren't set from scripts, and scripts' I2C devices aren't driven (both counted in the log).
+For Fermi chips with the older pins (GF100 to GF108) `optimus::start` then does what
+nouveau's nvbios_post and nv50_devinit_init do: every script in the table, the pins to
+their defaults, each output's own first script. Two guards: every script is first followed
+to its end without running anything, so an opcode or length Solon has wrong stops it before
+a single write; and it's tried once. It runs when one of the chip's sockets says a monitor
+is plugged in, or when the diagnostics are saved (F12, then S); afterwards the sockets and
+EDIDs are read again and the log says whether the chip now reports itself started (0x2240c
+bit 1) and how much memory it has. Checked on the Pi against made-up scripts only (no Fermi
+VBIOS is at hand until the laptop's is saved); the 3080's VBIOS has no such scripts.
+
+What a second chip tells is saved by itself, once, half a minute after start (`LASTLOG.TXT`
+with the VBIOS and registers), so it reaches the stick without anyone pressing a key.
+
+**Still to come:** a picture in the chip's memory (its video memory window needs page
+tables first), the older display engine's core and base channels, the pixel clock and the
+HDMI output. Each needs the stage before it tried on the laptop.
 
 ## Tested PCs
 

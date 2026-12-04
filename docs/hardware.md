@@ -732,6 +732,14 @@ the NVIDIA NVS 5200M, which the firmware leaves untouched. So two things were do
   (NVVBIOS.ROM, NVREGS.BIN, NVEDIDn.BIN), it is what lighting the HDMI socket will be
   built from.
 
+**Later that evening (build ad16714): VGA works.** A monitor on the VGA socket was lit and
+the desktop spread onto it: the first time the Intel second-monitor driver ran on real
+hardware. No log came back with the stick (nothing had been saved with F12, S), so the
+NVIDIA chip's side is still unseen. Since then the log saves itself: as LASTLOG.TXT when
+Solon is turned off or restarted from its menu, and once after a second graphics chip has
+been looked at. And the next stage is in place for when the chip's VBIOS arrives: starting
+it from its scripts ([graphics.md](graphics.md), stage 2).
+
 ## Touch screens (2026-12-03)
 
 `hid.rs` tells a touch screen (digitizer application usage 0x04) from a touchpad (0x05) and

@@ -111,8 +111,10 @@ release notes will say. With Secure Boot off, none of this appears.
   usually work. Older laptops' ALPS and Synaptics PS/2 touchpads scroll with two fingers (new);
   any other works as a mouse.
 - **A second monitor on Intel graphics** is lit on Sandy and Ivy Bridge laptops (HDMI, VGA, a
-  dock's DVI) and is new; if it stays dark, F12 then S saves the log (lines starting
-  `intel:`) to the stick.
+  dock's DVI); VGA works on a Latitude E6530. If it stays dark, F12 then S saves the log
+  (lines starting `intel:`) to the stick. On laptops that also have an NVIDIA chip, the HDMI
+  and DisplayPort sockets may be wired to that chip, which Solon can't light yet (the log's
+  `nvidia:` lines say which sockets are its): use VGA there for now.
 - **Very high-resolution screens** (4K): choose Large or Extra large text in Settings.
 - **Built-in SD card slots** work when they're the standard kind (most laptops); Realtek's
   own card readers (many laptops since about 2014) don't yet: use a USB card reader there.
@@ -131,7 +133,9 @@ release notes will say. With Secure Boot off, none of this appears.
 ## 6. Reporting how it went
 
 - **F12** shows Solon's diagnostics: the boot log, including which USB devices, disks and
-  screen size were found. Take a photo of it.
+  screen size were found. Take a photo of it, or press S there to save it on the stick as
+  `SOLONLOG.TXT`. Turning Solon off or restarting it from its menu also leaves the session's
+  log on the stick, as `LASTLOG.TXT`.
 - If Solon hits a problem it shows a **red "Solon stopped" screen** with details. Take a
   photo of that too.
 - If nothing appears after choosing the stick, note the last thing on screen (a black
