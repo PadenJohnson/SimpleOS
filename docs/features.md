@@ -295,6 +295,27 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   Vikidia (an encyclopedia written for 8 to 13 year olds, 74 MB) and the Simple English
   Wikipedia (short sentences, everyday words, with pictures: 2.9 GB) open the same way.
 
+## Mail
+
+- **Read your email, offline** (new). SimpleOS never goes online by design, so there's no
+  inbox to fetch — instead Mail opens the email *files* you bring on a USB stick, the way
+  Books opens e-books. Every email program can save mail as a file: in Gmail, Outlook, Apple
+  Mail or Thunderbird, save a message (a `.eml` file) or export a whole mailbox (a `.mbox`
+  file), and put it on a USB drive or in a folder called Mail in Solon storage.
+- The mailbox files show up in a list. Open one to see its messages, newest first (who it's
+  from, the subject and the date); open a message to read it: From, To and the date, the
+  message itself, and its attachments, each with a **Save** button that copies it into Solon
+  storage ("Saved from email"). Works with the mouse or the keyboard (arrow keys to move,
+  Enter to open, Esc to go back).
+- Messages written in any language come out right (headers and text are decoded from UTF-8,
+  Latin-1, Windows-1252 and the "encoded-word" form, whether base64 or quoted-printable), as
+  do messages made of several parts (a plain-text and an HTML version, plus attachments); an
+  HTML-only message is shown as readable text. Nothing is ever sent — Mail only reads the
+  files. *Checked (tools/mailtest) against messages saved by Python's email library: plain
+  and UTF-8 text, multipart with attachments (every attachment byte for byte), quoted-printable
+  Latin-1, HTML-only, and an mbox of several messages; the app's list and reader were checked
+  in QEMU.*
+
 ## CDs and DVDs
 
 - The CD/DVD drive inside the PC (SATA, or IDE on older machines), or one plugged in by USB
