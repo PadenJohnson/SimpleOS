@@ -38,6 +38,18 @@ pub struct PrinterView {
     pub scanner: Option<Caps>,
     /// Ink or toner (driverless printers): name, percent full (None: it can't tell), colour.
     pub markers: Vec<(String, Option<u8>, u32)>,
+    /// A network printer's address on the local network.
+    pub address: Option<String>,
+}
+
+/// The local network, for the strip at the top of the app.
+pub struct NetView {
+    pub on: bool,
+    /// Where it stands, in words, and whether that's "working".
+    pub status: String,
+    pub working: bool,
+    /// Wi-Fi hardware in the computer that Solon has no driver for yet.
+    pub wifi: Vec<String>,
 }
 
 /// The scan under way or just finished, for the app to show.
@@ -59,6 +71,10 @@ pub enum PrintersAction {
     None,
     Redraw,
     TestPage(PrinterId),
+    /// Switch the local network (printers in the house) on or off.
+    Network(bool),
+    /// Ask the network again who's there.
+    LookAgain,
     /// Start a scan; `to_pdf`: the pages become one PDF in Documents.
     Scan(PrinterId, Settings, bool),
     /// The next page of the document on the glass.
@@ -318,11 +334,34 @@ impl PrintersApp {
         rows
     }
 
-    pub fn draw(&self, c: &mut Canvas, r: Rect, printers: &[PrinterView], scan: Option<&ScanView>) {
+    /// The local network's switch and its "Look again", at the top right.
+    fn net_buttons(r: Rect, on: bool) -> (Rect, Option<Rect>) {
+        let w = if on { 150 } else { 210 };
+        let switch = Rect::new(r.x + r.w - 18 - w, r.y + 16, w, 36);
+        (switch, on.then(|| Rect::new(switch.x - 118, r.y + 16, 110, 36)))
+    }
+
+    pub fn draw(&self, c: &mut Canvas, r: Rect, printers: &[PrinterView], scan: Option<&ScanView>, net: &NetView) {
         c.fill_rect(r.x, r.y, r.w, r.h, rgb(250, 250, 252));
         c.text(r.x + 22, r.y + 20, "Printers", Size::Large, true, INK);
+        // The local network: its switch, and where it stands.
+        let (switch, again) = Self::net_buttons(r, net.on);
+        c.round_rect(switch.x, switch.y, switch.w, switch.h, 10, if net.on { ACCENT } else { CHIP });
+        c.text_centered(switch.x + switch.w / 2, switch.y + 9, if net.on { "Network: on" } else { "Find network printers" }, Size::Small, true, if net.on { rgb(255, 255, 255) } else { INK });
+        if let Some(b) = again {
+            c.round_rect(b.x, b.y, b.w, b.h, 10, CHIP);
+            c.text_centered(b.x + b.w / 2, b.y + 9, "Look again", Size::Small, false, INK);
+            let left = r.x + 170;
+            let room = b.x - 16 - left;
+            if room > 120 {
+                let text = crate::photos::ellipsize(&net.status, room - 16, Size::Small, false);
+                let tw = text_width(&text, Size::Small, false);
+                c.circle(b.x - 22 - tw, r.y + 34, 4, if net.working { GOOD } else { rgb(200, 120, 20) });
+                c.text(b.x - 14 - tw, r.y + 25, &text, Size::Small, false, DIM);
+            }
+        }
         if printers.is_empty() {
-            self.draw_none(c, r);
+            self.draw_none(c, r, net);
             return;
         }
         let lw = Self::list_w(r);
@@ -395,8 +434,13 @@ impl PrintersApp {
             PrinterId::Test => "Test printer (jobs go to the serial port)",
             PrinterId::TestScanner => "Test scanner (built in)",
             PrinterId::Usb(_) => "By USB cable",
+            PrinterId::Net(_) => "Over the local network",
         };
-        row(c, &mut y, "Connected", connected);
+        let connected = match &p.address {
+            Some(a) => format!("{} (at {})", connected, a),
+            None => String::from(connected),
+        };
+        row(c, &mut y, "Connected", &connected);
         if let Some(s) = &p.scanner {
             row(c, &mut y, "Scanner", &format!("{} (see Scan)", s.describe()));
         }
@@ -556,16 +600,35 @@ impl PrintersApp {
         }
     }
 
-    fn draw_none(&self, c: &mut Canvas, r: Rect) {
+    fn draw_none(&self, c: &mut Canvas, r: Rect, net: &NetView) {
         let x = r.x + 40;
         let mut y = r.y + 90;
         printer_icon(c, x, y, false);
-        c.text(x + 64, y + 10, "No printer is connected", Size::Medium, true, INK);
+        c.text(x + 64, y + 10, if net.on { "No printer has been found yet" } else { "No printer is connected" }, Size::Medium, true, INK);
         y += 76;
         for (k, s) in ["1.  Plug the printer's USB cable into this computer.", "2.  Turn the printer on.", "3.  It shows up here after a few seconds."].iter().enumerate() {
             c.text(x, y + k as i32 * 30, s, Size::Small, false, INK);
         }
-        y += 120;
+        y += 104;
+        // A printer on the home network instead.
+        let mut lines = Vec::new();
+        if net.on {
+            lines.push(String::from("Or a printer on your home network: one on the same network as this computer (by Wi-Fi or by cable) shows up here by itself once it's switched on and awake."));
+        } else {
+            lines.push(String::from("Or, for a printer on your home network (a Wi-Fi printer too): plug a network cable from this computer into the router and choose \"Find network printers\" above."));
+            lines.push(String::from("Solon then talks to the printers and scanners in the house and to nothing else: it has no way to reach the internet."));
+        }
+        for w in &net.wifi {
+            lines.push(format!("This computer's own Wi-Fi ({}) isn't supported yet, so it needs the cable.", w));
+        }
+        for l in lines {
+            for l in crate::docshell::wrap_lines(&l, r.w - 80, 3) {
+                c.text(x, y, &l, Size::Small, false, INK);
+                y += 22;
+            }
+            y += 6;
+        }
+        y += 18;
         c.text(x, y, "Printers and scanners that work with Solon", Size::Small, true, INK);
         y += 30;
         let kinds = [
@@ -584,7 +647,14 @@ impl PrintersApp {
         }
     }
 
-    pub fn on_press(&mut self, x: i32, y: i32, r: Rect, printers: &[PrinterView], scan: Option<&ScanView>) -> PrintersAction {
+    pub fn on_press(&mut self, x: i32, y: i32, r: Rect, printers: &[PrinterView], scan: Option<&ScanView>, net: &NetView) -> PrintersAction {
+        let (switch, again) = Self::net_buttons(r, net.on);
+        if switch.contains(x, y) {
+            return PrintersAction::Network(!net.on);
+        }
+        if again.is_some_and(|b| b.contains(x, y)) {
+            return PrintersAction::LookAgain;
+        }
         for i in 0..printers.len() {
             if Self::card(r, i).contains(x, y) {
                 if self.selected != i {

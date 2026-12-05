@@ -76,6 +76,8 @@ pub struct Layout {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PrinterId {
     Usb(u32),
+    /// A printer or scanner found on the local network (`lan.rs`).
+    Net(u32),
     /// Hidden test printer (boot option "testprinter=..."): jobs go out of COM2.
     Test,
     /// Hidden test scanner (boot option "testscanner"): scans only.
@@ -134,8 +136,8 @@ impl Lang {
     /// In plain words, for the Printers app.
     pub fn describe(self) -> &'static str {
         match self {
-            Lang::Pwg => "Driverless printing (IPP over USB)",
-            Lang::Urf => "AirPrint printing (IPP over USB)",
+            Lang::Pwg => "Driverless printing (IPP)",
+            Lang::Urf => "AirPrint printing (IPP)",
             Lang::Pcl => "PCL (HP's printer language)",
             Lang::PclXl => "PCL 6",
             Lang::PostScript => "PostScript",

@@ -726,6 +726,8 @@ pub struct Desktop {
     viewer3d: crate::viewer3d::Viewer3d,
     editor3d: crate::editor3d::Editor3d,
     printers_app: crate::printers::PrintersApp,
+    /// The local network: printers and scanners in the house, never the internet.
+    net: crate::lan::Net,
     backup: crate::backup::BackupApp,
     frame_app: crate::frame::FrameApp,
     /// The photo frame / screensaver, while it's showing.
@@ -952,6 +954,7 @@ impl Desktop {
             viewer3d: crate::viewer3d::Viewer3d::new(),
             editor3d: crate::editor3d::Editor3d::new(),
             printers_app: crate::printers::PrintersApp::new(),
+            net: crate::lan::Net::new(),
             backup: crate::backup::BackupApp::new(),
             frame_app: crate::frame::FrameApp::new(),
             slideshow: None,
@@ -1130,6 +1133,7 @@ impl Desktop {
         crate::gfx::set_bold_all(n.bold_text);
         settings::set_clock24(n.clock24);
         crate::library::set_kids_lock(n.kids);
+        self.net.set_on(n.local_network);
         if n.kids && !old.kids {
             // Kids mode: the grown-ups' apps and menus close.
             kprintln!("kids: kids mode on");
@@ -2099,6 +2103,12 @@ impl Desktop {
     /// Periodic work: USB plug/unplug and input, loading the next photo. Returns true to redraw.
     pub fn tick(&mut self, now: u64) -> bool {
         let mut redraw = self.tick_power(now);
+        // The local network, if it's on: what has arrived, what's due; printers that
+        // appear or go show in Printers.
+        if self.net.on && !self.asleep {
+            self.net.watch(self.is_open(App::Printers));
+            redraw |= self.net.tick() && self.is_open(App::Printers);
+        }
         if let Some(img) = self.shot_img.take() {
             self.save_screenshot(img);
             redraw = true;
@@ -2680,10 +2690,24 @@ impl Desktop {
             .filter(|p| p.usable())
             .map(|p| PrinterInfo { id: PrinterId::Usb(p.id), name: p.name.clone(), ipp: p.ipp, lang: p.lang.unwrap_or(print::Lang::Pcl), color: p.color(), papers: p.papers(), dpi: p.dpi() })
             .collect();
+        v.extend(self.net.printers.iter().filter(|p| p.usable()).map(|p| PrinterInfo { id: PrinterId::Net(p.id), name: p.name.clone(), ipp: p.by_ipp(), lang: p.lang.unwrap_or(print::Lang::Pcl), color: p.color(), papers: p.papers(), dpi: p.dpi() }));
         if let Some(t) = &self.test_printer {
             v.push(t.clone());
         }
         v
+    }
+
+    /// The local network, for the Printers app.
+    fn net_view(&self) -> crate::printers::NetView {
+        let (status, working) = self.net.status();
+        crate::printers::NetView { on: self.net.on, status, working, wifi: self.net.hardware.iter().filter(|h| h.wireless && !h.usable).map(|h| h.name.clone()).collect() }
+    }
+
+    /// Switch the local network on or off (and remember it).
+    pub fn set_network(&mut self, on: bool) {
+        let mut s = self.settings;
+        s.local_network = on;
+        self.apply_settings(s);
     }
 
     pub fn set_test_printer(&mut self, p: Option<PrinterInfo>) {
@@ -2767,6 +2791,15 @@ impl Desktop {
                 }
             }
             PrinterId::Usb(id) => self.usb.printer_send(id, &bytes)?,
+            PrinterId::Net(id) if printer.ipp => {
+                let resp = self.net.ipp(id, &bytes)?;
+                let info = print::ipp_parse(&resp).ok_or("The printer sent a reply Solon can't read")?;
+                kprintln!("print: printer replied status {:#06x} {:?}", info.status, info.state_reasons);
+                if info.status >= 0x0100 {
+                    return Err("The printer refused the job");
+                }
+            }
+            PrinterId::Net(id) => self.net.send_raw(id, &bytes)?,
             PrinterId::TestScanner => return Err("That's a scanner, not a printer"),
         }
         kprintln!("print: sent in {} ms", (Self::now() - t0) * 1000 / HZ);
@@ -3432,8 +3465,23 @@ impl Desktop {
                 status: p.info.as_ref().filter(|_| p.ipp).map(|i| crate::printers::status_text(i.state, &i.state_reasons)),
                 scanner: p.scanner.clone(),
                 markers: p.info.as_ref().filter(|_| p.ipp).map(|i| i.markers()).unwrap_or_default(),
+                address: None,
             })
             .collect();
+        // The ones found on the local network.
+        v.extend(self.net.printers.iter().map(|p| crate::printers::PrinterView {
+            id: PrinterId::Net(p.id),
+            name: p.name.clone(),
+            make: p.make.clone(),
+            lang: p.lang,
+            problem: p.problem,
+            color: p.color(),
+            papers: p.papers(),
+            status: p.info.as_ref().filter(|_| p.by_ipp()).map(|i| crate::printers::status_text(i.state, &i.state_reasons)),
+            scanner: p.scanner.clone(),
+            markers: p.info.as_ref().filter(|_| p.by_ipp()).map(|i| i.markers()).unwrap_or_default(),
+            address: Some(crate::lan::ip_text(p.ip)),
+        }));
         if let Some(t) = &self.test_printer {
             // The pretend printer pretends to have ink too (driverless kinds), to show it.
             let markers = if matches!(t.lang, print::Lang::Pwg | print::Lang::Urf) {
@@ -3443,11 +3491,11 @@ impl Desktop {
             };
             // With "testscanner" too, it's one printer-scanner (the Print and Scan tabs).
             let scanner = self.test_scanner.as_ref().and_then(|_| crate::scan::parse_caps(crate::scan::TEST_CAPS));
-            v.push(crate::printers::PrinterView { id: t.id, name: t.name.clone(), make: String::new(), lang: Some(t.lang), problem: None, color: t.color, papers: t.papers.clone(), status: None, scanner, markers });
+            v.push(crate::printers::PrinterView { id: t.id, name: t.name.clone(), make: String::new(), lang: Some(t.lang), problem: None, color: t.color, papers: t.papers.clone(), status: None, scanner, markers, address: None });
         }
         if self.test_scanner.is_some() && self.test_printer.is_none() {
             let caps = crate::scan::parse_caps(crate::scan::TEST_CAPS);
-            v.push(crate::printers::PrinterView { id: PrinterId::TestScanner, name: String::from("Test scanner"), make: String::new(), lang: None, problem: None, color: true, papers: Vec::new(), status: None, scanner: caps, markers: Vec::new() });
+            v.push(crate::printers::PrinterView { id: PrinterId::TestScanner, name: String::from("Test scanner"), make: String::new(), lang: None, problem: None, color: true, papers: Vec::new(), status: None, scanner: caps, markers: Vec::new(), address: None });
         }
         v
     }
@@ -3483,6 +3531,7 @@ impl Desktop {
         match id {
             PrinterId::TestScanner | PrinterId::Test => self.test_scanner.as_mut().map(|t| f(t)),
             PrinterId::Usb(n) => self.usb.with_scanner(n, f),
+            PrinterId::Net(n) => self.net.with_scanner(n, f),
         }
     }
 
@@ -3490,6 +3539,7 @@ impl Desktop {
         match id {
             PrinterId::TestScanner => crate::scan::parse_caps(crate::scan::TEST_CAPS),
             PrinterId::Usb(n) => self.usb.printers.iter().find(|p| p.id == n).and_then(|p| p.scanner.clone()),
+            PrinterId::Net(n) => self.net.printers.iter().find(|p| p.id == n).and_then(|p| p.scanner.clone()),
             PrinterId::Test => self.test_scanner.as_ref().and_then(|_| crate::scan::parse_caps(crate::scan::TEST_CAPS)),
         }
     }
@@ -5191,7 +5241,8 @@ impl Desktop {
                 App::Printers => {
                     let v = self.printer_views();
                     let s = self.scan_view();
-                    self.printers_app.draw(c, body, &v, s.as_ref())
+                    let n = self.net_view();
+                    self.printers_app.draw(c, body, &v, s.as_ref(), &n)
                 }
                 App::Calendar => {
                     self.calendar.set_today(self.date);
@@ -5566,10 +5617,23 @@ impl Desktop {
             App::Printers => {
                 let v = self.printer_views();
                 let s = scan_view_of(&self.scan);
-                let a = self.printers_app.on_press(x, y, body, &v, s.as_ref());
+                let n = self.net_view();
+                let a = self.printers_app.on_press(x, y, body, &v, s.as_ref(), &n);
                 match a {
                     crate::printers::PrintersAction::None => {}
                     crate::printers::PrintersAction::Redraw => redraw = true,
+                    crate::printers::PrintersAction::Network(on) => {
+                        self.set_network(on);
+                        self.net.watch(true);
+                        if on && !self.net.possible() {
+                            self.toast = Some((String::from("No network card Solon can use was found in this computer"), now + 6 * HZ));
+                        }
+                        redraw = true;
+                    }
+                    crate::printers::PrintersAction::LookAgain => {
+                        self.net.look_now();
+                        redraw = true;
+                    }
                     crate::printers::PrintersAction::TestPage(id) => redraw |= self.print_test_page(id, now),
                     a => redraw |= self.scan_action(a, now),
                 }
@@ -6637,6 +6701,10 @@ impl Desktop {
         self.screen_off = false;
         self.last_input = Self::now();
         crate::backlight::wake();
+        // (Deep sleep cut the network card's power: it starts afresh.)
+        if why.starts_with("deep sleep") {
+            self.net.restart();
+        }
     }
 
     pub fn asleep(&self) -> bool {

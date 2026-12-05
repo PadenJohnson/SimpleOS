@@ -164,6 +164,8 @@ pub struct Settings {
     /// this computer yet, 1 being tried (a start that finds this knows the last try never
     /// got as far as saying it worked), 2 works, 3 leave it off.
     pub deep_idle: u8,
+    /// The local network (printers and scanners in the house; never the internet) is on.
+    pub local_network: bool,
 }
 
 impl Settings {
@@ -215,6 +217,7 @@ impl Settings {
             kids_break: 0,
             bedtime: 0,
             deep_idle: 0,
+            local_network: false,
         };
         for i in (0..SIZES.len()).rev() {
             if screen_w >= 2400 && s.size_fits(i, screen_w, screen_h) {
@@ -285,6 +288,7 @@ impl Settings {
         t += &format!("kids={}\nkids_pin={}\nkids_apps={}\n", self.kids as u8, self.kids_pin, self.kids_apps);
         t += &format!("kids_break={}\nbedtime={}\n", self.kids_break, self.bedtime);
         t += &format!("deep_idle={}\n", self.deep_idle);
+        t += &format!("local_network={}\n", self.local_network as u8);
         t
     }
 
@@ -360,6 +364,7 @@ impl Settings {
                 "kids_break" if n < BREAKS.len() => s.kids_break = n,
                 "bedtime" if n < BEDTIMES.len() => s.bedtime = n,
                 "deep_idle" if n <= 3 => s.deep_idle = n as u8,
+                "local_network" => s.local_network = n != 0,
                 _ => {}
             }
         }

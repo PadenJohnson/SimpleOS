@@ -55,6 +55,10 @@ mod i2c;
 mod i2chid;
 mod backlight;
 mod laptop;
+mod lan;
+mod net;
+mod e1000;
+mod rtl8169;
 mod desktop;
 mod disk;
 mod raid;
@@ -795,6 +799,11 @@ extern "C" fn kernel_main() -> ! {
                 desktop.usb_mut().self_test_copy_to();
             }
         }
+    }
+    // Boot option "network": the local network switched on (as "Find network printers" in
+    // Printers does), for tests.
+    if cmdline.split_whitespace().any(|w| w == "network") {
+        desktop.set_network(true);
     }
     // Boot option "selftest=drivecheck": the real size of every USB drive and card checked,
     // as Disks' "Check real size" does (tools/fakedrive.py makes a fake one for QEMU).

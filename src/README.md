@@ -58,6 +58,7 @@ summary of what it does.
 | `desktop.rs` | Windows (moved, resized by any edge or corner, maximized), the taskbar on every screen, menus, the clock and wallpaper |
 | `settings.rs`, `settingsui.rs` | Saved settings and the Settings window |
 | `photos.rs`, `editor.rs`, `edit.rs`, `frame.rs`, `import.rs` | Photos, the photo editor, Photo Frame and the screensaver, Import |
+| `net/`, `lan.rs`, `e1000.rs`, `rtl8169.rs` | The local network: printers and scanners in the house, never the internet. `net/mod.rs` is the rule (only this link: no gateway learnt, far addresses refused, hop limit 1, nothing listening, no IPv6) with ARP, IPv4, UDP, DHCP and link-local addresses; `net/tcp.rs` connections opened from here; `net/mdns.rs` finding printers by asking the link. `lan.rs` is the kernel's side (the card, the switch, network printers and scanners over HTTP); `e1000.rs` Intel's wired cards, `rtl8169.rs` Realtek's |
 | `files.rs`, `diskmgr.rs` | Files and Disks |
 | `videos.rs`, `movie.rs`, `movieui.rs` | Videos and the Video Editor |
 | `music.rs`, `soundedit.rs` | Music (songs, albums, artists and the player) and the Sound Editor |
