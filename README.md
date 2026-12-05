@@ -3,7 +3,8 @@
 <p align="center">
   <b>A calm, complete computer for the family.</b><br>
   Photos, documents, videos, music and games, with no internet, no accounts and no passwords.<br>
-  An operating system written from scratch in Rust for 64-bit PCs and the Raspberry Pi 4.
+  An operating system written from scratch in Rust for 64-bit PCs and the Raspberry Pi 4 —
+  one self-contained program that runs the whole graphical desktop in 256 MB of RAM.
 </p>
 
 <p align="center">
@@ -71,19 +72,21 @@ extends the desktop), with the choices in Settings for anyone who wants them.
 ## Small and fast
 
 SimpleOS doesn't sit on top of another system. There's no Linux underneath, no C library and
-no background services: the kernel, the desktop and all 35 apps are one program. The figures
-below are measured, not estimated.
+no background services: the kernel, the desktop and all 36 apps are one program. Nothing is
+installed, nothing runs in the background, and it stays out of the way. The figures below are
+measured, not estimated.
 
 | | |
 |---|---|
-| **One program, 21 MB** | The kernel, every driver, the desktop, 35 apps, every photo, video and sound decoder, the fonts and the spelling dictionary. |
+| **Runs in 256 MB of RAM** | The whole graphical desktop — photos, video, 3D, the lot — boots to a ready desktop in 256 MB (it uses whatever more the computer has for your photos and videos). Below 256 MB it says so and stops; at 768 MB and up there's plenty of room. |
+| **One program, 22 MB** | The kernel, every driver, the desktop, 36 apps, every photo, video and sound decoder, the fonts and the spelling dictionary — a single file, nothing to install. |
 | **A 71 MB download** | The whole system as a USB image, with seven songs, ten books and a natural voice already on it. |
 | **At the desktop in 2.6 seconds** | From Solon's first instruction to a working desktop on a 2012 laptop (Dell Latitude E6530), 1.7 s of it waiting for USB devices to answer. With no real devices to wait for, a Raspberry Pi 4's processor does it in 0.55 s (in a virtual machine). Every start logs its own time. |
 | **Every core** | Work that can be shared is: a job in 16 parts took 80 ms on one core and 10 ms on the eight threads of a 2012 Core i7 laptop. A playing video decodes on a core of its own, so the pointer and the sound never wait for it. |
 | **All of the memory, none wasted** | The whole of the computer's memory is one pool (13 GB of the 16 on that laptop), with small blocks handed out in a few instructions. |
 | **Quiet when idle** | With nothing to do, the cores sleep in the processor's low-power states between interrupts. |
 | **Its own decoders, checked** | HEVC, H.264, VP9, MP3, AAC, FLAC and the rest are written for Solon in Rust and compared with FFmpeg picture by picture; lossless sound matches exactly. The VP9 decoder plays 720p at 30 frames a second on a single Raspberry Pi 4 core. |
-| **159,000 lines of Rust** | And 32 small libraries (boot protocol, fonts, JPEG and PNG, ACPI). No C code in Solon itself. |
+| **179,000 lines of Rust** | And 32 small libraries (boot protocol, fonts, JPEG and PNG, ACPI). No C code in Solon itself. |
 | **Tested before every release** | Each change is built for the PC and the Pi and started in three virtual computers (UEFI, BIOS, Raspberry Pi) before the download is replaced; tools on the host check the decoders, the spreadsheet engine (165 checks) and the file systems. |
 
 ## Highlights
