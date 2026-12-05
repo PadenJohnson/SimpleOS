@@ -59,6 +59,7 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 | `tools/pdftest`, `tools/doctest`, `tools/printtest` | PDF reading and writing, Word/Excel files, printer languages |
 | `tools/g3dtest` | The 3D graphics core against Vulkan's rasterization rules, pixel by pixel (triangles, lines, points), its ray tracing, materials, path tracer and picture developing against what can be worked out by hand, and the 3D Editor's mesh operations and files; with a file name, a picture and how long it takes; `traced out.ppm` path traces a scene and says how many rays a second |
 | `tools/nettest` | The local network (`src/net`) against a pretend house: addresses, finding printers, TCP through a cable that loses frames, and that nothing can be sent or heard beyond the link. `house.py` is a real router and IPP printer-scanner in a virtual machine for Solon's emulator to plug into |
+| `tools/wifitest` | The Wi-Fi station (`src/wifi`): the standards' test vectors for its cryptography, beacons and frames (19 checks); `wifitest house 9200` joins a real WPA2 router, hostapd on Linux's simulated radio in `house.py wifi`, and prints over it (26 checks). Start the house first with `QEMU_AARCH64=... python3 tools/nettest/house.py wifi 900`, stop it with `touch ~/.cache/solon-net/stop` |
 | `tools/spell` | Builds the spelling dictionary from SCOWL's word lists |
 
 ## Testing in QEMU
@@ -114,6 +115,7 @@ Boot options (`--cmdline`):
 |---|---|
 | `open=<app>` | Open an app straight away, by its name with underscores for spaces (`open=Sound_Editor`, `open=Neon_Grill`): a screenshot of any app in one boot |
 | `testmenu` | Open the Applications menu at startup, for a screenshot or to check its layout without a pointer |
+| `testwifi` | The Printers app's Wi-Fi button and panel with four made-up networks (QEMU has no Wi-Fi chip): to look at the panel, pick a network and type a password; nothing is joined |
 | `testprinter=ipp` (or `urf`, `pcl`, `pclmono`, `pclxl`, `ps`) | A pretend printer whose jobs are captured for checking (the driverless kinds show pretend ink levels) |
 | `testscanner` | A pretend scanner with a glass and a two-sided document feeder holding two sheets; with `testprinter` too, the two are one printer-scanner (the Print and Scan tabs). The log shows what each scan asked for ("testscanner: scan from Feeder (both sides), ...") |
 | `testphone` | A pretend phone with photos, a video and a document |

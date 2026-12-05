@@ -119,15 +119,40 @@ until the network is switched on in Printers:
   their separate PHY chip and a reset would need the chipset's own sequence to bring it
   back: their rings are simply pointed at Solon's memory. The address is read from the
   card's first address register, or its EEPROM. Checked in QEMU as 82540EM and 82574L.
-  *Waiting for a try*: a chipset one (the E6530 has an 82579LM).
+  On the E6530 (2026-12-06 log) the 82579LM started and saw the cable at 1000 Mbit/s, but no
+  address came from the router, so the PCIe cards now tell the management engine a driver
+  has them (CTRL_EXT.DRV_LOAD), turn off the extended receive descriptors, receive-side
+  scaling and checksum offloads firmware may leave on, log the firmware and management
+  registers, and say what they counted (good, missed and no-buffer frames, ring heads and
+  tails) when no DHCP server answers; DHCP is asked six times over about 30 s before a
+  link-local address is taken. *The next log says which it was.*
 - **Realtek** (`rtl8169.rs`): RTL8111/8168/8169/810x, and RTL8125 (2.5 Gbit), which keeps
   its interrupt mask and transmit poll at other places. *Written from the register
   descriptions, not yet run on a card*: the log line `net: Realtek card started ...` shows
   its status and command registers after starting.
 
-Every network card found is named in the log (`net: ...`), with whether Solon can use it;
-Wi-Fi radios are named too ("no driver in Solon yet"), which is what the first Wi-Fi driver
-will be chosen by.
+Every network card found is named in the log (`net: ...`), with whether Solon can use it.
+
+**Wi-Fi: Intel Centrino Advanced-N 6205** (`iwl.rs`; 8086:0082/0085, the E6530's), and the
+6200 (aerials B and C only) and Ultimate-N 6300 (8086:422B/422C/4238/4239), as Linux's iwlwifi
+drives them ("DVM"). Firmware from linux-firmware (`intel/iwlwifi/iwlwifi-6000g2a-6.ucode`,
+`iwlwifi-6000-4.ucode` for the older two; both of Intel's file layouts are read) in the
+stick's `firmware` folder. The start: the chip claimed from the management engine, its clocks
+and power, its memory read (OTP or EEPROM: address, aerials, radio type, crystal and
+temperature calibration, the channels allowed here); the firmware's init image loaded
+through the service DMA channel, told there's no WiMAX, given the crystal's calibration,
+asked to calibrate the radio, its results kept; the chip reset and the runtime image loaded
+and given them, the aerials, the radio settings (RXON), the broadcast station and its rates,
+the transmit power, the temperature limits (stop at 114 °C, start again at 95) and "always
+awake". Then: tuning (RXON per channel, hearing everything while looking round), joining an
+access point (the station added with a rate table from 24 Mbit/s down to 6, or to 1 on 2.4
+GHz), associated (RXON_TIMING, then RXON with the association ID), frames out on the
+best-effort queue with the scheduler's byte counts, frames in with their signal strength.
+Decryption stays off in the chip: Solon's own station encrypts and decrypts. The radio
+switch (the E6530's slider, or Fn and the aerial key) is read before starting and named
+when it's off; the firmware's error table is logged if it stops. *Written without the chip,
+from Linux's driver: waiting for the E6530's log.* Its relations that share aerials with
+Bluetooth (6230, 1030, 2200, 2230) and the 6250 aren't driven yet.
 
 ## Fake USB sticks and cards; deleted photos in a Windows drive's empty space (2026-12-05)
 

@@ -278,9 +278,14 @@ plastic cube, a gold ball that mirrors it, a blue glass ring and a lamp; 3,084 t
 at 734 x 585 traces 4.2 million rays a second, shows its first look at once and four
 samples after four seconds. The emulated PC (one core, emulated in software) is well
 over a hundred times slower at this, a minute and more a sample, so its pictures show the
-way it works, not the speed. *Waiting for a try on a
-real PC*: the log has a line after four samples (`3d: ray traced ...`, `3d editor:
-rendered ...`) with the rays and the time.
+way it works, not the speed.
+
+On a real PC, the Dell Latitude E6530 (a quad-core Ivy Bridge, 8 threads; its log of
+2026-12-06): the 3D Viewer drew a 9,216-triangle model at 1324 x 779 in 7.5 ms a picture
+on 8 cores, and ray traced a 12-triangle one at the same size, 4 samples, 14,090,933 rays
+in 4,777 ms: 2.9 million rays a second. That's fewer than the Raspberry Pi's ARM build
+manages (4.2 to 4.3 million on four cores), so why the PC build traces slower is the next
+thing to look into.
 
 ## What comes next
 

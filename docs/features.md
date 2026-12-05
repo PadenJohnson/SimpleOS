@@ -207,6 +207,26 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   Forgot it? On another computer, change the `kids=` line in Settings.txt in Solon storage
   to `kids=0`.
 
+## People (new)
+
+- Settings > People: each person who uses the computer gets a name and a picture (a colour
+  with their initial) and, if they like, a four-digit PIN. Start with "Your name and
+  picture", then "Add a person"; someone added can be a child, whose desktop starts in kids
+  mode with the grown-up PIN of the person adding them.
+- With two or more people, Solon asks **"Who's using the computer?"** when it starts: big
+  pictures to click (or arrow keys and Enter, or the number of the place); a person with a
+  PIN types it on the keypad. "Switch person" in the power menu asks again (the open windows
+  close; Cancel goes back).
+- Each person has their own background, text size, pointer, clicks, colours, magnifier,
+  voice and reading aloud, and kids mode with its apps and screen time. Shared by everyone:
+  the photos, music, videos and documents in Solon storage, and the computer's own settings
+  (screens, sound output, sleep, the local network).
+- A PIN keeps the family out of each other's desktops; it isn't a lock on the files (anyone
+  holding the stick can read those). Forgot it? On another computer, change the person's
+  line in People.txt in Solon storage (the third number to 10000).
+- *A first stage*: next, each person's own notes, contacts, calendar, favourite photos and
+  recent documents, and a picture from their photos.
+
 ## Show me how
 
 - An app of short guides, in the Applications menu (it never opens by itself): look at the
@@ -670,12 +690,22 @@ click.
   Solon never learns the way out of the house (it doesn't ask the router for it), refuses
   any address that isn't on its own link, sends with a hop limit of one, listens for
   nothing, has no name lookups and no IPv6, and leaves the network card untouched until
-  the switch is on. Wired cards: Intel's and Realtek's. The computer's own Wi-Fi isn't
-  driven yet (Printers names it and says to use the cable). See [network.md](network.md).
+  the switch is on. Wired cards: Intel's and Realtek's. See [network.md](network.md).
   *Checked against a pretend house (27 checks, among them that nothing can be sent or heard
   beyond the link) and, in QEMU, against a real one in a virtual machine: a Debian router
   and CUPS' reference IPP printer, found, printed to and scanned from, with every packet on
   the cable recorded. Waiting for a try with a real printer and a real PC's card.*
+- **Wi-Fi** (new), for the network printers: the Wi-Fi button in Printers lists the
+  networks heard (signal, padlock, and why when one can't be joined); pick the house's,
+  type its password, Join; it's joined by itself next time. WPA2 (and open networks), all
+  of it in Solon: the key from the password, the four-way and group key handshakes, AES
+  (CCMP) encryption of every frame. The radio: Intel's Centrino Advanced-N 6205, 6200 and
+  Ultimate-N 6300, with Intel's firmware from the stick's `firmware` folder; other Wi-Fi is
+  named, with the cable suggested. Same rules as the cable: nothing beyond the link, ever.
+  *The station checked against a real router (Linux's hostapd on a simulated radio, 26
+  checks: wrong password refused, joined, an address, the printer found and printed to,
+  the router's key change); the Intel driver is waiting for a try on a real laptop (the
+  log says how each step went).*
 - **Scanning**: printer-scanners that scan "driverless" (eSCL, also called AirScan or Mopria
   Scan: nearly every one made since about 2017, from HP, Canon, Epson, Brother and others)
   get a **Scan** tab beside Print in the Printers app, with every choice in view as a row of
@@ -907,4 +937,4 @@ In sections with a sidebar, saved in Solon storage:
 
 Faster decoding of 1080p and 4K video (all cores); HDMI monitors and their sound; more native
 graphics drivers; on the Raspberry Pi, SD cards, HDMI sound and the Pi 5. More apps, in the
-order they're planned: [app-plans.md](app-plans.md). No internet, ever: SimpleOS stays offline on purpose (the local network reaches the house's printers and nothing further: [network.md](network.md)); a Wi-Fi radio driver, so the cable to the router isn't needed.
+order they're planned: [app-plans.md](app-plans.md). No internet, ever: SimpleOS stays offline on purpose (the local network reaches the house's printers and nothing further: [network.md](network.md)); Wi-Fi drivers for more chips (Intel's newer ones, Realtek's, MediaTek's).

@@ -74,31 +74,49 @@ something is missing), respect for the room the other side has, a gentle start.
 |---|---|
 | **A cable to the router** | Works. A Wi-Fi printer on that router is then on the same network as the computer, and is found. This is how a desktop PC is usually connected anyway. |
 | **A cable straight to the printer** | Works (both pick link-local addresses). |
-| **The computer's own Wi-Fi** | Not yet: see below. Printers says so, and names the Wi-Fi it found. |
+| **The computer's own Wi-Fi** | Intel's Centrino Advanced-N 6205 (and the 6200 and Ultimate-N 6300), with WPA2 or an open network: see below. Other Wi-Fi is named in Printers and the log, with the cable suggested. |
 
 Network cards: Intel's wired ones (82540EM "e1000", 82574L and the rest of the "e1000e"
 family, and the ones built into Intel chipsets: 82567, 82577/8/9, I217, I218, I219), and
 Realtek's RTL8111/8168/8169/810x and RTL8125. A card that isn't one of these is named in
 the log (`net: ...`) with "no driver in Solon yet".
 
-## Wi-Fi itself: what's missing
+## Wi-Fi
 
-Joining a Wi-Fi network needs two things on top of what's here:
+A Wi-Fi network is just another link: everything above runs on it unchanged, with the same
+rules. Joining one takes two parts.
 
-1. **A driver for the radio**, one for each family of Wi-Fi chips (Intel's, Realtek's,
-   Broadcom's, MediaTek's, Qualcomm's), most of which also need the maker's firmware file
-   loaded into the chip, as Bluetooth adapters do.
-2. **The WPA2 handshake** that proves the password and sets up the encryption (the same
-   for every chip).
+**The station** (`src/wifi`), the same for every chip, all in software: looking round for
+networks (each channel in turn, asking "who's there?" where that's allowed and only
+listening where it isn't), joining (authentication and association), and **WPA2**: the
+password and the network's name make the key (PBKDF2), the four-way handshake proves it and
+sets up the encryption, the group key handshake keeps up with the router changing its key
+for broadcasts, and every frame is encrypted and checked with CCMP (AES), refusing old
+frames played again. The router's description of its security in the handshake must match
+its beacons, or the station leaves (someone may be trying to make it use weaker security).
+Open networks work too. Not supported, and said so in plain words: WPA3-only networks,
+company networks that sign in with a user name (802.1X), mixed WPA/WPA2 routers that still
+send broadcasts with TKIP, and WEP.
 
-Everything above that is done: once a radio hands over frames, the local network runs on
-it unchanged, and with it **Wi-Fi Direct** too (a printer's own little network, which has
-no router and no internet on it at all).
+**The radio driver**, one per family of chips. The first (`src/iwl.rs`) is for Intel's
+Centrino Advanced-N 6205, the Wi-Fi in Dell's Latitude E6530 the tests run on and in many
+laptops from 2011 to 2013, and the 6200 and Ultimate-N 6300 before it. The chip runs
+Intel's firmware (linux-firmware's `iwlwifi-6000g2a-6.ucode`, or `iwlwifi-6000-4.ucode` for
+the older two), which the Solon stick carries in its `firmware` folder
+(`tools/get-bt-firmware.sh` fetches it with the Bluetooth firmware). At each start the
+driver loads the firmware's first image, which measures the radio, keeps the results, then
+loads the image that runs it and hands it the results; after that it tunes the radio and
+carries frames. Its relations that share their aerials with Bluetooth (6230, 1030, 2200,
+2230) need more than this, and other makers' chips need drivers of their own.
 
-Neither can be tried here: no emulator pretends to be a Wi-Fi card, and no Wi-Fi adapter is
-plugged into the computer SimpleOS is built on. So the first radio driver has to be written
-for a chip a tester really has. SimpleOS now names the Wi-Fi hardware it finds in its log
-and in Printers; that name says which driver to write first.
+**In Printers**, the Wi-Fi button lists the networks heard (with their signal, a padlock
+when they need a password, and why when Solon can't join one); pick the house's network,
+type its password (Show shows it), Join. A network joined is joined by itself the next time
+the local network goes on. What's kept, in `WiFi.txt` in the library, is each network's
+name and the key worked out from its password, not the password itself. A laptop with a
+network socket too uses the cable until a Wi-Fi network is joined; "Use the cable" goes
+back. The Wi-Fi direct networks some printers make for themselves (a printer's own little
+network, with no router and no internet on it at all) are joined the same way.
 
 ## How it's checked
 
@@ -127,6 +145,25 @@ same with no DHCP server, on link-local addresses. Everything on the cable was r
 there: every packet from SimpleOS had a hop limit of 1 or (to the group address) 255, none
 went to or came from an address off the link, and none was IPv6.
 
+`tools/wifitest` runs the Wi-Fi station's source on a computer: 19 checks of its parts
+(the standards' own examples for SHA-1, HMAC, PBKDF2, the key expansion, AES key wrap and
+CCMP; reading beacons; frames), then, with `house.py wifi`, against a real router: Linux's
+hostapd on a simulated radio in the virtual house, with its DHCP server, printer and
+scanner. There the station found the network by looking round (channel 6, WPA2), was turned
+away with a wrong password and said so, joined with the right one (the four-way handshake
+in 58 ms), got an address, found the printer by asking the network (multicast, decrypted
+with the group key), asked it what it can do and sent it a 60 KB print job, all encrypted,
+then kept going when the router changed its group key: 26 checks. hostapd's own log agrees
+("pairwise key handshake completed", "group key handshake completed").
+
 *Waiting for a try on a real PC*: the Intel cards built into chipsets and the Realtek ones
 were written from their descriptions (QEMU has the two plain Intel ones); the log says how
-starting the card went.
+starting the card went. On the Latitude E6530 the built-in 82579LM started and saw the
+cable at 1000 Mbit/s, but no address came from the router; the card now says more in the log
+(what it counted, received and sent), tells the computer's management engine that a driver
+has it, turns off receive features the firmware may have left on, and asks for an address
+for longer before taking a link-local one. The Wi-Fi driver can't be tried in an emulator
+(none pretends to be a Wi-Fi chip), so it says in the log how each step went: the chip's
+memory (its address, aerials, channels), the firmware's two images, the calibration, each
+channel tuned, and why a frame wasn't delivered. The boot option `testwifi` shows the
+Printers Wi-Fi panel with made-up networks, to look at it in an emulator.
