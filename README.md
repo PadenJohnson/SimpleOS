@@ -133,6 +133,9 @@ below are measured, not estimated.
   place, with ten classics on a new stick, from Pride and Prejudice to The Wind in the Willows.
 - **Wikipedia, offline.** The Encyclopedia reads Kiwix's ZIM files, from the 50,000 best-known
   articles to all of Wikipedia with pictures, with title search and working links.
+- **Email, offline** (new). Mail opens the `.eml` and `.mbox` files your email program saves,
+  brought over on a USB stick — read your messages and save their attachments, with nothing
+  ever sent and no internet needed.
 - **Plug things in.** USB drives and SD cards, Android phones and iPhones, USB printers, and a
   second monitor that simply extends the desktop.
 - **Careful with your files.** USB drives are only read unless you ask; deleting goes to a
