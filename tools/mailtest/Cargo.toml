@@ -1,0 +1,7 @@
+[package]
+name = "mailtest"
+version = "0.1.0"
+edition = "2021"
+description = "Checks Solon's email reader (src/mail.rs) against real .eml and .mbox files, on the host PC"
+
+[dependencies]
