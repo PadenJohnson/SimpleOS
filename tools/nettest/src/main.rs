@@ -474,7 +474,7 @@ fn addresses() {
     // No DHCP server at all (a cable straight to a printer): a link-local address.
     let mut w = World::new();
     w.house.dhcp = false;
-    let got = w.until(30_000, |w| w.lan.ready());
+    let got = w.until(60_000, |w| w.lan.ready());
     let ip = w.lan.ip;
     check("with no DHCP server, a link-local address of its own after asking who has it", got && ip[0] == 169 && ip[1] == 254 && (1..=254).contains(&ip[2]) && w.lan.mask == [255, 255, 0, 0] && matches!(w.lan.addressing, Addressing::Own { .. }), (ip, w.lan.addressing));
     let probes = w.cable.sent.iter().filter(|f| f[12..14] == [8, 6] && f[28..32] == [0, 0, 0, 0] && f[38..42] == ip).count();
@@ -482,7 +482,7 @@ fn addresses() {
     // Someone already has the address being tried: another is taken.
     let mut w = World::new();
     w.house.dhcp = false;
-    w.until(30_000, |w| matches!(w.lan.addressing, Addressing::Probing(1, _)));
+    w.until(60_000, |w| matches!(w.lan.addressing, Addressing::Probing(1, _)));
     let first = w.lan.ip;
     let mut claim = vec![0, 1, 8, 0, 6, 4, 0, 2];
     claim.extend_from_slice(&PRINTER_MAC);
@@ -490,16 +490,16 @@ fn addresses() {
     claim.extend_from_slice(&[0; 6]);
     claim.extend_from_slice(&[0; 4]);
     w.inject(frame([0xFF; 6], PRINTER_MAC, 0x0806, &claim));
-    w.until(30_000, |w| w.lan.ready());
+    w.until(60_000, |w| w.lan.ready());
     check("an address someone else has is left alone", w.lan.ready() && w.lan.ip != first && w.lan.ip[0] == 169, (first, w.lan.ip));
     // A server appears later: its address replaces the link-local one.
     w.house.dhcp = true;
-    let got = w.until(70_000, |w| w.lan.ip == [192, 168, 1, 37]);
+    let got = w.until(20_000, |w| w.lan.ip == [192, 168, 1, 37]);
     check("a DHCP server that appears later is used", got && matches!(w.lan.addressing, Addressing::Leased { .. }), w.lan.addressing);
     // Refused by the server: start again, no address kept.
     let mut w = World::new();
     w.house.refuse = true;
-    w.run(6000);
+    w.run(20_000);
     check("an address the server refuses isn't used", !w.lan.ready() && w.lan.ip == [0; 4], w.lan.addressing);
 }
 

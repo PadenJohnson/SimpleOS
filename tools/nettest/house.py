@@ -4,6 +4,13 @@ QEMU plugs into.
 
     python3 tools/nettest/house.py setup    once: a copy of raidtest's Debian image with
                                             dnsmasq, Avahi and CUPS' ippeveprinter installed
+    python3 tools/nettest/house.py wifi [seconds] [--port 9200]
+                                            the same house as a Wi-Fi network instead: hostapd
+                                            on Linux's simulated radio (WPA2, "Spare Room",
+                                            password "correct horse battery", channel 6), the
+                                            printer on it, and tools/wifitest/medium.py passing
+                                            the radio's frames to and from 127.0.0.1:9200 for
+                                            tools/wifitest's station
     python3 tools/nettest/house.py run [seconds] [--no-dhcp] [--port 9100]
                                             the house, listening for the cable on
                                             127.0.0.1:9100; jobs it's sent end up in
@@ -35,7 +42,7 @@ IMAGE = DIR + "/house.qcow2"
 BASE = vm.VM + "/debian-12-nocloud-arm64.qcow2"
 
 
-def start(cable_port=None, internet=False):
+def start(cable_port=None, internet=False, forward=None):
     kvm = platform.machine() in ("aarch64", "arm64") and os.access("/dev/kvm", os.W_OK)
     accel = ["-cpu", "host", "-accel", "kvm"] if kvm else ["-cpu", "max", "-accel", "tcg"]
     args = ["-M", "virt"] + accel + ["-m", "1024", "-smp", "2", "-bios", vm.firmware(), "-nographic",
@@ -46,7 +53,10 @@ def start(cable_port=None, internet=False):
     if cable_port:
         args += ["-netdev", "socket,id=cable,listen=127.0.0.1:%d" % cable_port,
                  "-device", "virtio-net-pci,netdev=cable,mac=52:54:00:48:4f:55"]
-    if not internet and not cable_port:
+    if forward:
+        # A port of the machine reachable from this computer, and nothing beyond it.
+        args += ["-netdev", "user,id=fw,restrict=on,hostfwd=tcp:127.0.0.1:%d-:%d" % (forward, forward), "-device", "virtio-net-pci,netdev=fw"]
+    if not internet and not cable_port and not forward:
         args += ["-nic", "none"]
     log = open(DIR + "/console.log", "a", buffering=1)
     p = pexpect.spawn(vm.Q, args, encoding="utf-8", timeout=600, logfile=log, dimensions=(50, 220))
@@ -66,7 +76,7 @@ def setup():
         subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", BASE, "-F", "qcow2", IMAGE], check=True)
     m = start(internet=True)
     print(m.run("DEBIAN_FRONTEND=noninteractive apt-get update -q", timeout=1800)[-300:], flush=True)
-    print(m.run("DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends dnsmasq-base avahi-daemon avahi-utils cups-ipp-utils tcpdump python3 procps", timeout=3600)[-600:], flush=True)
+    print(m.run("DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends dnsmasq-base avahi-daemon avahi-utils cups-ipp-utils tcpdump python3 procps hostapd iw", timeout=3600)[-600:], flush=True)
     # Nothing of the house's starts by itself: `run` starts what a test wants.
     print(m.run("systemctl disable --now avahi-daemon.socket avahi-daemon.service 2>&1 | tail -n 1; which ippeveprinter dnsmasq avahi-daemon"))
     m.stop()
@@ -195,9 +205,56 @@ def run(seconds, dhcp=True, port=9100):
         m.stop()
 
 
+HOSTAPD = """interface=wlan0
+driver=nl80211
+ssid=Spare Room
+hw_mode=g
+channel=6
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase=correct horse battery
+wpa_group_rekey=30
+ctrl_interface=/run/hostapd
+"""
+
+
+def wifi(seconds, port=9200):
+    m = start(forward=port)
+    try:
+        m.run("modprobe mac80211_hwsim radios=1")
+        here = os.path.dirname(os.path.abspath(__file__))
+        put(m, "/root/medium.py", open(os.path.join(here, "..", "wifitest", "medium.py"), "rb").read())
+        put(m, "/root/hostapd.conf", HOSTAPD.encode())
+        m.run("(python3 /root/medium.py %d > /root/medium.log 2>&1 &) ; sleep 2; cat /root/medium.log" % port)
+        m.run("hostapd -B -d -f /root/hostapd.log /root/hostapd.conf; sleep 3")
+        m.run("ip addr add 192.168.60.1/24 dev wlan0")
+        m.run("mkdir -p /root/jobs; rm -rf /root/jobs/*; dnsmasq --interface=wlan0 --bind-interfaces --dhcp-range=192.168.60.100,192.168.60.150,255.255.255.0,1h --port=0 --log-dhcp --log-facility=/root/dnsmasq.log")
+        m.run("mkdir -p /run/dbus; pgrep dbus-daemon >/dev/null || dbus-daemon --system --fork; sleep 1; avahi-daemon -D; sleep 2")
+        m.run("(ippeveprinter -p 631 -s 10,5 -f image/pwg-raster,image/urf,application/pdf,image/jpeg -d /root/jobs -k -vv 'Spare room printer' >/root/printer.log 2>&1 &) ; sleep 3")
+        scanner(m)
+        print("house: Wi-Fi up; the air is 127.0.0.1:%d" % port, flush=True)
+        print(m.run("iw dev wlan0 info | head -n 8; ip -br addr show wlan0; cat /root/medium.log"), flush=True)
+        deadline = time.time() + seconds
+        stop = DIR + "/stop"
+        if os.path.exists(stop):
+            os.remove(stop)
+        while time.time() < deadline and not os.path.exists(stop):
+            time.sleep(2)
+        print("house: stopping", flush=True)
+        print(m.run("cat /root/medium.log; grep -a -E 'AP-STA|EAPOL-4WAY|WPA: (pairwise|group)|MIC|4-Way|GTK|authenticated|associated|deauth' /root/hostapd.log | tail -n 30", ok=False), flush=True)
+        print(m.run("grep -a DHCP /root/dnsmasq.log | tail -n 6; ls -la /root/jobs/ | tail -n +2; grep -a -i 'print-job\\|Get-Printer' /root/printer.log | tail -n 6", ok=False), flush=True)
+    finally:
+        m.stop()
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["setup"]:
         setup()
+    elif sys.argv[1:2] == ["wifi"]:
+        rest = sys.argv[2:]
+        port = int(rest[rest.index("--port") + 1]) if "--port" in rest else 9200
+        wifi(next((int(a) for a in rest if a.isdigit() and a != str(port)), 600), port)
     elif sys.argv[1:2] == ["run"]:
         rest = sys.argv[2:]
         port = int(rest[rest.index("--port") + 1]) if "--port" in rest else 9100

@@ -1,0 +1,7 @@
+[package]
+name = "wifitest"
+version = "0.1.0"
+edition = "2021"
+description = "Checks Solon's Wi-Fi station (src/wifi) against the standards' test vectors and a real access point, on the host PC"
+
+[dependencies]
