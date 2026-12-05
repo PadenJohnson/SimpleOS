@@ -107,6 +107,28 @@ board's Ethernet and Wi-Fi stay unused.
    never finish link training (front-panel cabling, probably); Solon gives up on them after a
    warm reset each, which costs boot time. The board's RGB lights (an ASUS Aura USB device).
 
+## Network cards, for the local network (2026-12-05)
+
+The local network (printers and scanners in the house; never the internet: see
+[network.md](network.md)) runs on a wired card. Two drivers, both polled, neither started
+until the network is switched on in Printers:
+
+- **Intel** (`e1000.rs`): the legacy descriptor rings every generation takes. The plain
+  cards (8254x; 82571 to 82574, 82583) are reset first; the ones built into Intel chipsets
+  (82567, 82577/8/9, I217, I218, I219) are not, because the firmware has already set up
+  their separate PHY chip and a reset would need the chipset's own sequence to bring it
+  back: their rings are simply pointed at Solon's memory. The address is read from the
+  card's first address register, or its EEPROM. Checked in QEMU as 82540EM and 82574L.
+  *Waiting for a try*: a chipset one (the E6530 has an 82579LM).
+- **Realtek** (`rtl8169.rs`): RTL8111/8168/8169/810x, and RTL8125 (2.5 Gbit), which keeps
+  its interrupt mask and transmit poll at other places. *Written from the register
+  descriptions, not yet run on a card*: the log line `net: Realtek card started ...` shows
+  its status and command registers after starting.
+
+Every network card found is named in the log (`net: ...`), with whether Solon can use it;
+Wi-Fi radios are named too ("no driver in Solon yet"), which is what the first Wi-Fi driver
+will be chosen by.
+
 ## Fake USB sticks and cards; deleted photos in a Windows drive's empty space (2026-12-05)
 
 **Check real size** (Disks). A fake stick's controller is set to answer with a size its

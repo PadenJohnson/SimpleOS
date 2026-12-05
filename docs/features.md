@@ -658,6 +658,24 @@ click.
   a closed format (HP host-based, Canon CAPT, Samsung GDI, older Epson and Canon inkjets).
   Checked with test printers and decoders (tools/printtest); *waiting for a try* on a real
   printer.
+- **Network printers and scanners** (new): "Find network printers" in the Printers app
+  switches on the local network, and the printers and scanners on it show up by themselves:
+  a printer on the home network (also a Wi-Fi one, when the computer is cabled to the
+  router), or one on a cable straight from the computer. They're found the way AirPrint
+  finds them, asked what they can do, and then print and scan exactly as over USB
+  (driverless IPP with ink levels and status, eSCL scanning, or PCL and PostScript to older
+  ones' port 9100); a printer and its scanner are one device with Print and Scan tabs. The
+  strip at the top says where things stand ("On, by cable (192.168.1.37) · 2 printers and
+  scanners found") and has Look again. **This is not internet access and can't become it**:
+  Solon never learns the way out of the house (it doesn't ask the router for it), refuses
+  any address that isn't on its own link, sends with a hop limit of one, listens for
+  nothing, has no name lookups and no IPv6, and leaves the network card untouched until
+  the switch is on. Wired cards: Intel's and Realtek's. The computer's own Wi-Fi isn't
+  driven yet (Printers names it and says to use the cable). See [network.md](network.md).
+  *Checked against a pretend house (27 checks, among them that nothing can be sent or heard
+  beyond the link) and, in QEMU, against a real one in a virtual machine: a Debian router
+  and CUPS' reference IPP printer, found, printed to and scanned from, with every packet on
+  the cable recorded. Waiting for a try with a real printer and a real PC's card.*
 - **Scanning**: printer-scanners that scan "driverless" (eSCL, also called AirScan or Mopria
   Scan: nearly every one made since about 2017, from HP, Canon, Epson, Brother and others)
   get a **Scan** tab beside Print in the Printers app, with every choice in view as a row of
@@ -889,4 +907,4 @@ In sections with a sidebar, saved in Solon storage:
 
 Faster decoding of 1080p and 4K video (all cores); HDMI monitors and their sound; more native
 graphics drivers; on the Raspberry Pi, SD cards, HDMI sound and the Pi 5. More apps, in the
-order they're planned: [app-plans.md](app-plans.md). No network, ever: SimpleOS stays offline on purpose.
+order they're planned: [app-plans.md](app-plans.md). No internet, ever: SimpleOS stays offline on purpose (the local network reaches the house's printers and nothing further: [network.md](network.md)); a Wi-Fi radio driver, so the cable to the router isn't needed.
