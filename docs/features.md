@@ -456,7 +456,13 @@ click.
   core, which follows Vulkan's rules pixel for pixel and uses every processor core (no
   graphics driver needed); the line under the picture says how long each one took. See
   [3d-graphics.md](3d-graphics.md) for what that core is and isn't. Edit hands the model to
-  the 3D Editor.
+  the 3D Editor. **Ray traced** (new) shows the model as a photograph would: standing on a
+  floor under a sky with a sun, as plastic, metal, glass or something matt, with soft
+  shadows, reflections and light bouncing between things, worked out by following light's
+  paths (what graphics cards call ray tracing, done here by the processor's cores). A clean
+  small picture comes at once; left alone it's refined for as long as it takes (the line
+  on it counts the samples), and turning the model starts it again. A still model's edges
+  are smoothed in the ordinary view too.
 - **3D Editor** (new): make and change 3D models the way Blender does, so the same habits
   work in both. Add a plane, cube, ball, cylinder, cone or ring; click to choose (Shift
   adds), drag the Move, Rotate and Scale handles, or press G, R or S, then X, Y or Z for one
@@ -467,10 +473,14 @@ click.
   Shift+drag, zooms with the wheel, and looks from the front, side or top with the axis
   balls or the number pad (5: flat, orthographic). The side panel lists the scene (the eye
   hides a thing) and the chosen thing's name, place, turning and size (drag a number or
-  click to type one), its colour and smooth or flat faces. Solid and wireframe views,
-  undo and redo (48 steps). Open brings in OBJ and STL files from Solon storage; Save writes
-  the scene to Models/ as OBJ (Blender and nearly every 3D program open it, with names and
-  colours), 3D print as STL. *Waiting for a try on a real PC* (QEMU shows it working).
+  click to type one), its colour, smooth or flat faces, and what it's made of (new: matt,
+  plastic, metal, mirror, glass, or a lamp that lights the others). Solid and wireframe
+  views, and **Rendered** (new, as Blender's is): the scene ray traced under a sky, on a
+  floor, refined while nothing is touched, with all the editing still working; Save
+  picture puts what it shows into Photos. A view left alone has its edges and lines
+  smoothed. Undo and redo (48 steps). Open brings in OBJ and STL files from Solon storage; Save writes
+  the scene to Models/ as OBJ (Blender and nearly every 3D program open it, with names,
+  colours and what each thing is made of), 3D print as STL. *Waiting for a try on a real PC* (QEMU shows it working).
 
 ## Storage, files and backup
 

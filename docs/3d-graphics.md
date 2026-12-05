@@ -128,9 +128,92 @@ dragging the X handle, S Z 2, Shift+D, typing -2.5 into a field, hiding, A and S
 points, subdividing, deleting and undoing, and the 3D Viewer's Edit button handing the vase
 over.
 
+## Stage 3: ray tracing, real materials and light, a rendered view (2026-12-05)
+
+![The 3D Editor's Rendered view: a red cube, a gold ball mirroring it, a blue glass ring and a lamp lighting the floor](screenshots/editor3d.jpg)
+
+*The 3D Editor's Rendered view after twelve samples: plastic, gold that mirrors the cube
+beside it, glass, and a lamp lighting the floor and the cube's side. (Taken in the emulator
+the screenshots are made in, hence the rays a second in its corner; see the figures below.)*
+
+The rasterizer answers "which pixels does this triangle cover". Everything that makes a
+picture look real is the other question, "what does this ray hit": shadows (is the sun
+visible from here), reflections, light bouncing from one thing onto the next, the view
+through glass. Graphics chips have answered it in hardware since 2018 (what "RTX" means),
+through Vulkan's ray tracing extensions and Direct3D's DXR, which map onto each other one
+for one. `g3d` now has that model too, carried out by the processor like the rest.
+
+| Vulkan | In `g3d` |
+|---|---|
+| Bottom-level acceleration structure (`VK_KHR_acceleration_structure`) | `rt::Blas`: a mesh's triangles under a tree of boxes, built by the surface-area heuristic |
+| Top-level structure, `VkAccelerationStructureInstanceKHR` | `rt::Tlas` of `rt::Instance`s: a mesh, its matrix, the application's own number, an 8-bit mask. Moving a thing rebuilds only this level |
+| Ray queries (`VK_KHR_ray_query`), ray flags, hit attributes | `Tlas::trace`: nearest hit or any hit, back or front faces left out; gives the distance, instance, triangle, the two weights and which side |
+| The ray tracing pipeline's stages (`VK_KHR_ray_tracing_pipeline`): ray generation, closest hit, miss | `path`: a path tracer with those stages filled in |
+| A floating-point colour attachment | `Target::hdr`: light with no upper limit, developed afterwards |
+| Mip levels, `maxAnisotropy`, `textureGrad`, `dFdx`/`dFdy` | `Texture::with_mips`, `Sampler::anisotropy`, `Texture::sample_grad`, `Shader::fragment_d` |
+
+**Rays that don't leak.** The triangle test is the watertight one (Woop, Benthin and
+Wald): a ray exactly through an edge two triangles share hits one of them, never neither,
+because both work the edge out from the same numbers. It's the ray tracer's counterpart of
+the top-left rule, and for the same reason: a closed thing must have no pinholes.
+
+**Materials** (`pbr`) are glTF's metallic-roughness ones, which Blender's Principled BSDF,
+the game engines and the files they exchange all share: base colour, metallic, roughness,
+light given off, and clear glass with an index of refraction. The surface is the usual
+microfacet model (GGX, Smith's shadowing, Schlick's Fresnel) over a matt layer. Light is
+kept linear and without limit; the picture is developed at the end by a film curve (ACES)
+and turned to sRGB.
+
+**The sky** is a dome shading from horizon to zenith, the ground's colour below, and a sun
+with an angular size (which is what makes shadows soft-edged).
+
+**The path tracer** follows each pixel's light backwards: from the eye through a random
+place in the pixel (edges come out smooth by themselves), to the first surface; from there
+one ray to somewhere on the sun's disc (lit, or in shadow; clear glass in the way tints
+it), and one onward, reflected, scattered or bent through glass as the material makes
+likely, up to five turns (eight with glass). One such path a pixel is a sample; samples
+are averaged. Nothing is faked: soft shadows, reflections of reflections, coloured light
+thrown by a red wall, a lamp lighting its surroundings and the view through a glass ball
+are all the same few rules. Every pixel's random numbers depend only on where it is and
+which sample it is, so the picture is the same to the last bit on one core or sixteen.
+A lens (an aperture and a distance in focus) blurs what's nearer or further.
+
+**Usable while it works.** A picture of one sample is grainy, and hundreds take seconds
+to minutes on a processor. So (`path::Progressive`): any change is answered at once with
+one sample at a third of the size, its grain filtered out; then the full picture is traced
+a few rows at a time, each time the window is drawn, and shown again after 1, 2, 4, 8 and
+16 samples (with less and less filtering) and every sixteen after that, up to 256. The
+size traced at follows the memory that's free.
+
+**The grain filter** (`post::denoise`) is the wavelet filter real-time ray tracing uses
+(à-trous, the idea behind SVGF): five passes of a small blur with its taps 1, 2, 4, 8 and 16
+pixels apart, stopped at edges by what the film recorded of each pixel's first surface (its
+colour, which way it faces, how far it is). The surface's colour is divided out before and
+multiplied back after, so textures stay sharp. `post` also has the glow round very bright
+light (`bloom`) and `Gather`: the rasterizer's pictures drawn a fraction of a pixel aside
+from each other and averaged, for edges as smooth as the path tracer's.
+
+**The rasterizer** gained what the same materials need there: a floating-point attachment,
+textures with smaller copies of themselves (averaged in linear light) sampled trilinearly
+and anisotropically, exact rates of change for the fragment stage (worked out from the
+triangle, not from neighbouring pixels), and `Pbr`, a shader with the path tracer's surface
+model and sky, which can ask the acceleration structure whether the sun is hidden: a ray
+query from a fragment shader, the hybrid way games draw.
+
+**In the apps.** The 3D Viewer has **Ray traced**: the model on a floor under the sky, as
+plastic, metal, glass or something matt. The 3D Editor has a third way of showing the
+scene beside Solid and Wireframe, **Rendered**, as Blender has (there it's Cycles): every
+thing is made of what its panel says (matt, plastic, metal, mirror, glass, or a lamp), and
+all the editing works as before while the picture refines. What a thing is made of is
+saved in the OBJ file's material name (`colour_rrggbb_metal`), and Save picture writes the
+Rendered view into Photos as a PNG. The computer doesn't go to sleep on a picture that's
+still being refined. In the ordinary views of both, a picture left alone is drawn again a
+part of a pixel aside (sixteen times in the Viewer, eight in the Editor) and the average
+shown, so edges and the Editor's lines come out smooth.
+
 ## How it's checked
 
-`tools/g3dtest` runs the same source on another computer: 68 checks. Among them: the whole
+`tools/g3dtest` runs the same source on another computer: 115 checks. Among them: the whole
 view as two triangles covers every pixel once, along either diagonal; a fan of 37 clipped
 slivers round a point off the pixel grid covers every pixel once; a square on pixel
 boundaries lights exactly its pixels; corners on pixel centres include the top and left
@@ -150,23 +233,67 @@ top (10 faces, 12 points, still closed, holding 12 when moved up by one), two to
 extruded as one block, subdividing one face and all six, merging the top into a pyramid,
 deleting a corner, flipping; an OBJ of two things written and read back with names, colours,
 shading, four-sided faces and places; an STL of 12 triangles read back as 12.
+Since stage 3. Rays: 4,000 through a ring find the nearest triangle that trying all 4,096
+finds, a shadow ray stops exactly when there's something, and the hit's weights give the
+place the ray reached; a ball's front at its distance less its radius, and backs or fronts
+left out on request; a ray along a ball's own seam hits it (the watertight test: the first
+one written, Möller and Trumbore's, went through there); instances moved, stretched and
+turned, their masks, and 300 instances under the top level against each alone. Materials:
+no surface returns more light than arrives; the directions the path tracer chooses carry
+what the formula adds up to over the half sphere; GGX's spread adds up to one; glass bends
+by Snell's law, lets 96% straight through head on, and keeps a shallow ray inside. Paths,
+against what can be worked out by hand: a matt floor under an even sky shows the sky's
+light times its colour; in the sun alone, the sun's light times the cosine of its height
+over pi, to one percent; the middle of a ball's shadow gets none of it; a mirror floor
+shows the sky where the light bounces to; rays from all over a lens meet at the distance
+in focus; and three samples of the showcase scene are the same to the last bit on one core
+in pieces of seven rows as on four at once. Developing: the table follows the film curve to
+within a step; grain on two flat areas goes (a twelfth of the spread) while their
+brightness and the edge between them stay; glow fades with distance and leaves a dim
+picture alone. The rasterizer's new parts: light above white kept and added in a
+floating-point attachment; rates of change exact on a flat ramp and, in perspective,
+what neighbouring pixels differ by; mip levels averaged as light; a distant checkerboard
+running together instead of flickering; stripes squeezed one way kept by anisotropic
+filtering; the physically based shader giving a sunlit floor what the path tracer gives
+it, and a ball's shadow on it when it may ask the scene's rays; sixty-four pictures drawn a
+part of a pixel aside from each other averaging to an edge of the right area. A picture
+refined a step at a time: a first look at once, shown again after 1, 2 and 4 samples,
+started again when anything changes.
 
 Measured on the Raspberry Pi the tools run on (`g3dtest picture.ppm`): a ring of 25,600
 triangles at 1280 x 720 takes 42 ms a picture on one core and 22 ms on four.
+`g3dtest traced` path traces a floor with a matt ball, a gold ring, a glass ball, a mirror
+box and a lamp on it (18,400 triangles; their trees of boxes take 23 ms to build): at
+640 x 360 a sample takes 158 ms on the Pi's four cores, 4.3 million rays a second.
 
 In Solon the 3D Viewer shows under its picture how long each one took, and the log has a
 line a model (`3d: ... ms a picture on N core(s)`). QEMU on the Pi emulates the PC's
 processor some forty times slower than a real one; its figures (about half a second a
 picture) say nothing about a PC.
 
+Ray tracing in Solon itself was tried at full speed with the ARM build, which runs under
+KVM on the same Raspberry Pi (four cores): the 3D Viewer's ring reaches 256 samples at
+589 x 510 in about two minutes, and the 3D Editor's Rendered view of four things (a red
+plastic cube, a gold ball that mirrors it, a blue glass ring and a lamp; 3,084 triangles)
+at 734 x 585 traces 4.2 million rays a second, shows its first look at once and four
+samples after four seconds. The emulated PC (one core, emulated in software) is well
+over a hundred times slower at this, a minute and more a sample, so its pictures show the
+way it works, not the speed. *Waiting for a try on a
+real PC*: the log has a line after four samples (`3d: ray traced ...`, `3d editor:
+rendered ...`) with the rays and the time.
+
 ## What comes next
 
 1. **SPIR-V shaders**: the same `Shader` slots filled by an interpreter (later a compiler)
    for SPIR-V modules, so shaders written in GLSL or HLSL for other systems run unchanged.
-2. The rest of a first Vulkan profile: mipmaps, multisampling, stencil, several colour
-   attachments, the scissor.
-3. For the editor: a 3D cursor, snapping, loop cuts, bevels, modifiers (mirror,
+2. The rest of a first Vulkan profile: multisampling as Vulkan has it (the averaged
+   pictures do its job for a still view), stencil, several colour attachments, the scissor.
+3. Ray tracing further: lamps aimed at directly (small ones are found only by chance now,
+   so they clean up slowly), textures and bumps on ray traced things, a wider tree walked
+   four boxes at a time with SSE, the noise filter keeping what it learnt from the picture
+   before while things move, a sun and sky that can be set, a lens to focus in the Editor.
+4. For the editor: a 3D cursor, snapping, loop cuts, bevels, modifiers (mirror,
    subdivision surface), materials with textures.
-4. Speed: four pixels at a time with SSE2/AVX2, whole tiles accepted or rejected at once.
-5. A chip behind it, where a driver is possible (Intel's is the open one to start from).
-6. Programs loaded from files; only then Vulkan's own entry points for them to call.
+5. Speed: four pixels at a time with SSE2/AVX2, whole tiles accepted or rejected at once.
+6. A chip behind it, where a driver is possible (Intel's is the open one to start from).
+7. Programs loaded from files; only then Vulkan's own entry points for them to call.
