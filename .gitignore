@@ -12,3 +12,6 @@ target/
 
 # Limine bootloader binaries (cloned separately; see run.ps1)
 /limine
+
+# Python caches (the test tools)
+__pycache__/
