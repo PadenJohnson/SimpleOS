@@ -499,6 +499,8 @@ pub struct Loaded {
     pub at: V3,
     pub colour: Option<u32>,
     pub smooth: bool,
+    /// What it's made of, if the file says ("metal", "glass"...; empty: it doesn't).
+    pub finish: String,
 }
 
 /// The things in a model file: an STL file is one; an OBJ file has one an "o" (or "g")
@@ -509,7 +511,7 @@ pub fn load(data: &[u8], name: &str) -> Result<Vec<Loaded>, String> {
     let mut out = Vec::new();
     if stl {
         let m = Mesh::load(data)?;
-        out.push(Loaded { name: String::from(name), poly: Poly::from_mesh(&m), at: [0.0; 3], colour: None, smooth: false });
+        out.push(Loaded { name: String::from(name), poly: Poly::from_mesh(&m), at: [0.0; 3], colour: None, smooth: false, finish: String::new() });
     } else {
         out = obj(data, name)?;
     }
@@ -533,7 +535,7 @@ fn obj(data: &[u8], name: &str) -> Result<Vec<Loaded>, String> {
     let mut pos: Vec<V3> = Vec::new();
     let mut out: Vec<Loaded> = Vec::new();
     // The thing being read, and its own numbers for the file's points.
-    let mut cur = Loaded { name: String::from(name), poly: Poly::default(), at: [0.0; 3], colour: None, smooth: false };
+    let mut cur = Loaded { name: String::from(name), poly: Poly::default(), at: [0.0; 3], colour: None, smooth: false, finish: String::new() };
     let mut local: BTreeMap<usize, u32> = BTreeMap::new();
     let num = |s: Option<&str>| s.and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
     for line in text.lines() {
@@ -549,14 +551,21 @@ fn obj(data: &[u8], name: &str) -> Result<Vec<Loaded>, String> {
                 if cur.poly.faces.is_empty() {
                     cur.name = n;
                 } else {
-                    out.push(core::mem::replace(&mut cur, Loaded { name: n, poly: Poly::default(), at: [0.0; 3], colour: None, smooth: false }));
+                    out.push(core::mem::replace(&mut cur, Loaded { name: n, poly: Poly::default(), at: [0.0; 3], colour: None, smooth: false, finish: String::new() }));
                     local.clear();
                 }
             }
             Some("s") => cur.smooth = matches!(w.next(), Some(v) if v != "off" && v != "0"),
             Some("usemtl") => {
-                if let Some(c) = w.next().and_then(|m| m.strip_prefix("colour_")).and_then(|h| u32::from_str_radix(h, 16).ok()) {
-                    cur.colour.get_or_insert(c & 0xFF_FFFF);
+                // "colour_rrggbb", or with what it's made of after it: "colour_rrggbb_metal".
+                if let Some(m) = w.next().and_then(|m| m.strip_prefix("colour_")) {
+                    let (hex, finish) = m.split_once('_').unwrap_or((m, ""));
+                    if let Ok(c) = u32::from_str_radix(hex, 16) {
+                        if cur.colour.is_none() {
+                            cur.colour = Some(c & 0xFF_FFFF);
+                            cur.finish = String::from(finish);
+                        }
+                    }
                 }
             }
             Some("f") => {
@@ -600,16 +609,20 @@ pub struct ToSave<'a> {
     pub model: Mat4,
     pub colour: u32,
     pub smooth: bool,
+    /// What it's made of ("metal", "glass"...), written after the colour; empty: nothing.
+    pub finish: &'a str,
 }
 
 /// An OBJ file of these things, each its own "o", with y up again and its colour as the
-/// name of its material ("colour_rrggbb", which Blender shows and Solon reads back).
+/// name of its material ("colour_rrggbb", or "colour_rrggbb_metal" with what it's made of;
+/// Blender shows the name and Solon reads it back).
 pub fn obj_text(things: &[ToSave]) -> String {
     let mut s = String::from("# Made with SimpleOS's 3D Editor\n");
     let mut base = 1usize;
     for t in things {
         let name: String = t.name.chars().map(|c| if c.is_whitespace() { '_' } else { c }).collect();
-        s.push_str(&format!("o {}\nusemtl colour_{:06x}\ns {}\n", name, t.colour & 0xFF_FFFF, if t.smooth { "1" } else { "off" }));
+        let finish = if t.finish.is_empty() { String::new() } else { format!("_{}", t.finish) };
+        s.push_str(&format!("o {}\nusemtl colour_{:06x}{}\ns {}\n", name, t.colour & 0xFF_FFFF, finish, if t.smooth { "1" } else { "off" }));
         for p in &t.poly.pts {
             let w = t.model.point(*p);
             s.push_str(&format!("v {:.6} {:.6} {:.6}\n", w[0], w[2], -w[1]));

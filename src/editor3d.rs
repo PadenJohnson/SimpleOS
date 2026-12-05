@@ -18,6 +18,12 @@
 //! - **The panels**: the things in the scene (the eye hides one), and the chosen thing's
 //!   name, place, turning (degrees), size, colour and smooth or flat faces. Numbers are
 //!   dragged sideways to change them, or clicked to type.
+//! - **Rendered**: the view's third way of showing the scene, beside Solid and Wireframe,
+//!   as Blender's is: ray traced (`g3d::path`), the things standing on a floor under a sky,
+//!   each made of what the panel says (matt, plastic, metal, mirror, glass, or a lamp that
+//!   lights the others). A quick small picture follows every change; left alone it's
+//!   refined, a slice each time the window is drawn. Everything else works as it does in
+//!   the other views.
 //! - **Files**: models in Solon storage (OBJ and STL) are brought in from Open; Save writes
 //!   the scene as an OBJ file (Blender, and nearly everything else, opens it) and 3D print
 //!   as an STL file, both in the Models folder.
@@ -26,13 +32,17 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::fs::DirEntry;
 use crate::g3d::math::{self, Mat4, V3};
 use crate::g3d::mesh::{Mesh, Vertex};
+use crate::g3d::path::{Progressive, Scene, Thing};
+use crate::g3d::pbr::{self, Material, Sky};
 use crate::g3d::poly::{self, Edge, Poly, NONE};
+use crate::g3d::rt::{self, Blas, Instance, Tlas};
 use crate::g3d::{self, Blend, Compare, Cull, Lit, Pipeline, Shader, Target, Topology, Varyings, Viewport, V4};
 use crate::gfx::{rgb, text_width, Canvas, Rect, Size};
 use crate::interrupts::{HZ, TICKS};
@@ -48,6 +58,16 @@ const FOV: f32 = 0.7;
 const UNDO_MAX: usize = 48;
 const ROW_H: i32 = 28;
 
+/// What a thing can be made of (it shows in the Rendered view), and each one's name in files.
+const FINISHES: [&str; 6] = ["Matt", "Plastic", "Metal", "Mirror", "Glass", "Lamp"];
+const FINISH_NAMES: [&str; 6] = ["matt", "plastic", "metal", "mirror", "glass", "lamp"];
+/// The Rendered view is left alone after this many samples; about this long (µs) goes on it
+/// each time the window is drawn.
+const SAMPLES: u32 = 256;
+const SLICE_US: u64 = 60_000;
+/// A view left alone is drawn this many times, a part of a pixel aside each time, and the
+/// average shown: edges and lines come out smooth.
+const SMOOTH: u32 = 8;
 const PALETTE: [u32; 8] = [0xC8C8C8, 0xE8913A, 0xD9534F, 0x4A90D9, 0x5CB85C, 0xF0C419, 0x9B6BD9, 0x484C55];
 const AXIS_COL: [u32; 3] = [0xF0505A, 0x8CD23C, 0x4A90F0];
 const HOT: u32 = 0xFFE060;
@@ -83,12 +103,18 @@ struct Object {
     vsel: Vec<bool>,
     /// For drawing: its triangles and its edges (made again when its shape changes).
     cache: Option<(Mesh, Vec<Edge>)>,
+    /// What it's made of: one of `FINISHES`.
+    finish: usize,
+    /// For ray tracing: its triangles under their tree of boxes, and a count of the times
+    /// its shape has changed.
+    blas: Option<Arc<Blas>>,
+    version: u32,
 }
 
 impl Object {
     fn new(name: String, poly: Poly) -> Object {
         let n = poly.pts.len();
-        Object { name, poly, loc: [0.0; 3], rot: [0.0; 3], scale: [1.0; 3], colour: PALETTE[0], smooth: false, hidden: false, selected: false, vsel: vec![false; n], cache: None }
+        Object { name, poly, loc: [0.0; 3], rot: [0.0; 3], scale: [1.0; 3], colour: PALETTE[0], smooth: false, hidden: false, selected: false, vsel: vec![false; n], cache: None, finish: 1, blas: None, version: 0 }
     }
 
     fn model(&self) -> Mat4 {
@@ -111,8 +137,30 @@ impl Object {
 
     /// Its shape changed: draw it afresh.
     fn touched(&mut self) {
-        self.cache = None;
+        self.stale();
         self.vsel.resize(self.poly.pts.len(), false);
+    }
+
+    /// What's kept for drawing it is out of date.
+    fn stale(&mut self) {
+        self.cache = None;
+        self.blas = None;
+        self.version = self.version.wrapping_add(1);
+    }
+
+    /// Its material for the Rendered view: its colour, as what it's made of.
+    fn material(&self) -> Material {
+        let base = pbr::from_srgb(self.colour);
+        let m = Material { base, metallic: 0.0, roughness: 0.35, emission: [0.0; 3], transmission: 0.0, ior: 1.5 };
+        match self.finish {
+            0 => Material { roughness: 1.0, ..m },
+            2 => Material { metallic: 1.0, roughness: 0.25, ..m },
+            3 => Material { metallic: 1.0, roughness: 0.02, ..m },
+            // (Glass keeps a tint of the colour.)
+            4 => Material { base: base.map(|c| 0.55 + 0.45 * c), roughness: 0.0, transmission: 1.0, ..m },
+            5 => Material { emission: base.map(|c| c * 9.0 + 0.4), roughness: 1.0, ..m },
+            _ => m,
+        }
     }
 
     fn build(&mut self) {
@@ -332,6 +380,7 @@ enum Item {
     Field(Field),
     Colour(usize),
     Smooth,
+    Finish,
     Duplicate,
     Delete,
     Op(Op),
@@ -348,12 +397,15 @@ enum Btn {
     Open,
     Save,
     Print,
+    /// The Rendered view's picture, saved into Photos.
+    Picture,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum ViewBtn {
     Solid,
     Wire,
+    Rendered,
     Ortho,
     Frame,
 }
@@ -398,6 +450,10 @@ pub struct Editor3d {
     tool: Tool,
     cam: Camera,
     wire: bool,
+    /// The view is ray traced; the picture being refined; the floor it stands things on.
+    rendered: bool,
+    picture: Progressive,
+    floor: (Mesh, Arc<Blas>),
     transform: Option<Transform>,
     drag: Option<Drag>,
     box_armed: bool,
@@ -415,6 +471,13 @@ pub struct Editor3d {
     outliner_top: usize,
     frame: Canvas,
     depth: Vec<f32>,
+    /// The Rendered view's picture, without the handles drawn over it.
+    traced: Vec<u32>,
+    /// Pictures of the view as it is being averaged; the next draw is one more of them.
+    gather: crate::g3d::post::Gather,
+    more: bool,
+    /// A picture was saved into Photos (the desktop shows it there).
+    saved: bool,
     dirty: bool,
     view: Option<View>,
     took_us: u64,
@@ -434,6 +497,14 @@ impl Editor3d {
             tool: Tool::Move,
             cam: Camera { target: [0.0; 3], yaw: -1.0, pitch: 0.42, dist: 11.0, ortho: false, named: None },
             wire: false,
+            rendered: false,
+            picture: Progressive::new(),
+            floor: {
+                let v = |x: f32, y: f32| Vertex { pos: [x, y, 0.0], normal: [0.0, 0.0, 1.0], uv: [x, y] };
+                let m = Mesh { vertices: vec![v(-400.0, -400.0), v(400.0, -400.0), v(400.0, 400.0), v(-400.0, 400.0)], indices: vec![0, 1, 2, 0, 2, 3] };
+                let b = Arc::new(Blas::build(&m.vertices.iter().map(|v| v.pos).collect::<Vec<_>>(), &m.indices));
+                (m, b)
+            },
             transform: None,
             drag: None,
             box_armed: false,
@@ -449,6 +520,10 @@ impl Editor3d {
             outliner_top: 0,
             frame: Canvas::new(1, 1),
             depth: Vec::new(),
+            traced: Vec::new(),
+            gather: crate::g3d::post::Gather::new(1, 1),
+            more: false,
+            saved: false,
             dirty: true,
             view: None,
             took_us: 0,
@@ -478,6 +553,23 @@ impl Editor3d {
         self.message = Some((s, TICKS.load(core::sync::atomic::Ordering::Relaxed) + 6 * HZ));
     }
 
+    /// The window was closed, or the view is no longer Rendered: what the ray traced
+    /// picture was made from is given back.
+    pub fn closed(&mut self) {
+        self.picture = Progressive::new();
+        self.traced = Vec::new();
+    }
+
+    /// The Rendered view is still getting finer (the computer shouldn't go to sleep on it).
+    pub fn refining(&self) -> bool {
+        self.rendered && self.picture.unfinished(SAMPLES)
+    }
+
+    /// A picture was saved into Photos since this was last asked.
+    pub fn take_saved(&mut self) -> bool {
+        core::mem::take(&mut self.saved)
+    }
+
     /// The mouse has been taken by a drag or a transform: every move comes here.
     pub fn captured(&self) -> bool {
         self.drag.is_some() || self.transform.is_some()
@@ -486,6 +578,17 @@ impl Editor3d {
     pub fn tick(&mut self, now: u64) -> bool {
         if self.message.as_ref().is_some_and(|m| now >= m.1) {
             self.message = None;
+            return true;
+        }
+        // The Rendered view goes on being refined while it's left alone.
+        if self.refining() {
+            self.dirty = true;
+            return true;
+        }
+        // A view left alone is smoothed over the next few pictures.
+        if !self.rendered && !self.dirty && !self.captured() && self.gather.count < SMOOTH {
+            self.more = true;
+            self.dirty = true;
             return true;
         }
         false
@@ -1005,20 +1108,94 @@ impl Editor3d {
         }
         let mut frame = core::mem::replace(&mut self.frame, Canvas::new(1, 1));
         let mut depth = core::mem::take(&mut self.depth);
-        // Blender's grey, a little lighter at the top.
-        for y in 0..h {
-            let k = 62 - (y * 16 / h.max(1)) as u8;
-            frame.px[y * w..(y + 1) * w].fill(rgb(k, k, k + 2));
-        }
         depth.fill(1.0);
-        {
-            let mut t = Target { w, h, color: &mut frame.px, depth: Some(&mut depth) };
+        if self.rendered {
+            // The ray traced picture (kept from the last time unless there's a better one),
+            // and over it the tool's handles.
+            self.trace(&mut frame, &v);
+            let mut t = Target::new(w, h, &mut frame.px, Some(&mut depth));
             let vp_full = Viewport::whole(&t);
-            self.draw_scene(&mut t, &vp_full, &v);
+            self.draw_gizmo(&mut t, &vp_full, &v);
+        } else {
+            // One more picture of the same view for the average, or the first of a new one.
+            if !core::mem::take(&mut self.more) || self.gather.w != w || self.gather.h != h {
+                if self.gather.w != w || self.gather.h != h {
+                    self.gather = crate::g3d::post::Gather::new(w, h);
+                }
+                self.gather.clear();
+            }
+            let aside = self.gather.aside();
+            // Blender's grey, a little lighter at the top.
+            for y in 0..h {
+                let k = 62 - (y * 16 / h.max(1)) as u8;
+                frame.px[y * w..(y + 1) * w].fill(rgb(k, k, k + 2));
+            }
+            {
+                let mut t = Target::new(w, h, &mut frame.px, Some(&mut depth));
+                let vp = Viewport { x: aside.0, y: aside.1, ..Viewport::whole(&t) };
+                self.draw_scene(&mut t, &vp, &v);
+            }
+            self.gather.add_screen(&frame.px);
+            if self.gather.count > 1 {
+                self.gather.show_screen(&mut frame.px);
+            }
         }
+        self.more = false;
         self.frame = frame;
         self.depth = depth;
         self.took_us = crate::cpu::now_us() - t0;
+    }
+
+    /// The Rendered view: the scene by ray tracing, a little more of it each time. The
+    /// picture is kept apart from the frame (the handles are drawn over a copy).
+    fn trace(&mut self, frame: &mut Canvas, v: &View) {
+        let (w, h) = (frame.w, frame.h);
+        if self.traced.len() != w * h {
+            self.traced = vec![rgb(40, 42, 48); w * h];
+            self.picture = Progressive::new();
+        }
+        let (heap, used) = crate::memory::heap_use();
+        let size = Progressive::fit(w, h, heap.saturating_sub(used) / 3);
+        // What the picture depends on: when any of it changes, it starts again.
+        let mut key = 0xCBF2_9CE4_8422_2325u64;
+        let mut mix = |x: u32| key = (key ^ x as u64).wrapping_mul(0x100_0000_01B3);
+        for p in [v.eye, v.right, v.back] {
+            p.iter().for_each(|c| mix(c.to_bits()));
+        }
+        mix(v.half_h.to_bits());
+        mix(v.ortho as u32);
+        // The floor is under the lowest point of anything.
+        let mut low = f32::MAX;
+        let mut instances = Vec::new();
+        for (k, o) in self.objects.iter_mut().enumerate().filter(|(_, o)| !o.hidden) {
+            let Some((mesh, _)) = &o.cache else { continue };
+            if o.blas.is_none() {
+                o.blas = Some(Arc::new(Blas::build(&mesh.vertices.iter().map(|v| v.pos).collect::<Vec<_>>(), &mesh.indices)));
+            }
+            let m = o.model();
+            m.0.iter().flatten().for_each(|c| mix(c.to_bits()));
+            [k as u32, o.colour, o.finish as u32, o.version, o.smooth as u32].into_iter().for_each(&mut mix);
+            low = o.poly.pts.iter().map(|&p| m.point(p)[2]).fold(low, f32::min);
+            instances.push(Instance { blas: o.blas.clone().unwrap(), transform: m, custom: instances.len() as u32, mask: 0xFF });
+        }
+        let low = if low == f32::MAX { 0.0 } else { low - 0.002 };
+        mix(low.to_bits());
+        let mut things: Vec<Thing> = self.objects.iter().filter(|o| !o.hidden).filter_map(|o| o.cache.as_ref().map(|c| Thing { mesh: &c.0, material: o.material(), normals: rt::normal_matrix(&o.model()), texture: None })).collect();
+        // (Seen from underneath there's no floor in the way.)
+        if v.eye[2] > low + 0.02 || v.ortho {
+            instances.push(Instance { blas: self.floor.1.clone(), transform: Mat4::translate([0.0, 0.0, low]), custom: things.len() as u32, mask: 0xFF });
+            things.push(Thing { mesh: &self.floor.0, material: Material { roughness: 0.6, ..Material::matt([0.26, 0.26, 0.28]) }, normals: Mat4::IDENTITY, texture: None });
+        }
+        let tlas = Tlas::build(&instances);
+        let glass = self.objects.iter().any(|o| !o.hidden && o.finish == 4);
+        let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 0.0, 1.0], [0.45, -0.5, 0.72]), bounces: if glass { 8 } else { 5 } };
+        let cam = crate::g3d::path::Camera { eye: if v.ortho { math::add(v.eye, math::scale(v.back, v.behind)) } else { v.eye }, right: v.right, up: v.up, back: v.back, tan_half: libm::tanf(FOV / 2.0), ortho: v.ortho.then_some(v.half_h), lens: 0.0, focus: 1.0 };
+        let before = self.picture.film.samples;
+        self.picture.step(&scene, &cam, size, key, SAMPLES, &crate::g3d::post::Develop::new(0.8), &mut self.traced, (w, h), &crate::cpu::now_us, SLICE_US);
+        if before == 3 && self.picture.film.samples == 4 {
+            kprintln!("3d editor: rendered {}x{}: 4 samples, {} rays in {} ms on {} core(s)", size.0, size.1, self.picture.rays(), self.picture.spent_us / 1000, crate::smp::threads());
+        }
+        frame.px.copy_from_slice(&self.traced);
     }
 
     fn draw_scene(&self, t: &mut Target, vpt: &Viewport, v: &View) {
@@ -1281,6 +1458,7 @@ impl Editor3d {
         let y = r.y + 8;
         let mut extra: Vec<(Option<Btn>, &str, bool)> = items.to_vec();
         extra.push((Some(Btn::Print), "3D print", false));
+        extra.push((Some(Btn::Picture), "Save picture", false));
         for (b, label, on) in extra {
             let Some(b) = b else {
                 x += 10;
@@ -1303,10 +1481,10 @@ impl Editor3d {
     fn view_buttons(&self, v: Rect) -> Vec<(Rect, ViewBtn, &'static str, bool)> {
         let mut out = Vec::new();
         let mut x = v.x + 10;
-        for (b, label, on) in [(ViewBtn::Solid, "Solid", !self.wire), (ViewBtn::Wire, "Wireframe", self.wire), (ViewBtn::Ortho, if self.cam.ortho { "Orthographic" } else { "Perspective" }, false), (ViewBtn::Frame, "Show all", false)] {
+        for (b, label, on) in [(ViewBtn::Solid, "Solid", !self.wire && !self.rendered), (ViewBtn::Wire, "Wireframe", self.wire && !self.rendered), (ViewBtn::Rendered, "Rendered", self.rendered), (ViewBtn::Ortho, if self.cam.ortho { "Orthographic" } else { "Perspective" }, false), (ViewBtn::Frame, "Show all", false)] {
             let w = text_width(label, Size::Small, false) + 20;
             out.push((Rect::new(x, v.y + 8, w, 28), b, label, on));
-            x += w + if b == ViewBtn::Solid { 2 } else { 8 };
+            x += w + if matches!(b, ViewBtn::Solid | ViewBtn::Wire) { 2 } else { 8 };
         }
         out
     }
@@ -1338,7 +1516,8 @@ impl Editor3d {
             c.text(s.x + pad, y, "Scene", Size::Small, true, DIM);
         }
         y += 26;
-        let rows = 8usize;
+        // (Fewer rows of things on a low screen, so the chosen thing's settings still fit.)
+        let rows = (((s.h - 500) / ROW_H).clamp(3, 8)) as usize;
         let first = self.outliner_top.min(self.objects.len().saturating_sub(1));
         for (i, o) in self.objects.iter().enumerate().skip(first).take(rows) {
             let row = Rect::new(s.x + 8, y, s.w - 16, ROW_H - 2);
@@ -1486,6 +1665,16 @@ impl Editor3d {
         }
         out.push((smooth, Item::Smooth));
         y += 38;
+        // What it's made of: a click goes on to the next.
+        let finish = Rect::new(s.x + pad, y, inner, 30);
+        if let Some(c) = c.as_deref_mut() {
+            c.round_rect(finish.x, finish.y, finish.w, finish.h, 8, BTN);
+            c.text(finish.x + 12, finish.y + 7, "Made of", Size::Small, false, DIM);
+            let name = FINISHES[o.finish.min(FINISHES.len() - 1)];
+            c.text(finish.x + finish.w - 12 - text_width(name, Size::Small, true), finish.y + 7, name, Size::Small, true, INK);
+        }
+        out.push((finish, Item::Finish));
+        y += 38;
         for (k, (item, label)) in [(Item::Duplicate, "Copy"), (Item::Delete, "Delete")].iter().enumerate() {
             let rect = Rect::new(s.x + pad + k as i32 * (bw + 8), y, bw, 30);
             if let Some(c) = c.as_deref_mut() {
@@ -1574,7 +1763,11 @@ impl Editor3d {
         let sy = r.y + r.h - STATUS_H;
         c.fill_rect(r.x, sy, r.w, STATUS_H, BG_BAR);
         let tris: usize = self.objects.iter().filter(|o| !o.hidden).map(|o| o.poly.triangles()).sum();
-        let right = format!("{} thing{}, {} triangles  \u{b7}  {}.{} ms a picture", self.objects.len(), if self.objects.len() == 1 { "" } else { "s" }, tris, self.took_us / 1000, self.took_us % 1000 / 100);
+        let right = if self.rendered {
+            format!("{} triangles  \u{b7}  rendered: {}  \u{b7}  {}", tris, self.picture.progress(), self.picture.speed())
+        } else {
+            format!("{} thing{}, {} triangles  \u{b7}  {}.{} ms a picture", self.objects.len(), if self.objects.len() == 1 { "" } else { "s" }, tris, self.took_us / 1000, self.took_us % 1000 / 100)
+        };
         let rw = text_width(&right, Size::Small, false);
         c.text(r.x + r.w - rw - 14, sy + 7, &right, Size::Small, false, DIM);
         let hint = if let Some(t) = &self.transform {
@@ -1693,8 +1886,18 @@ impl Editor3d {
                 if pressed & 1 != 0 {
                     if let Some(b) = self.view_buttons(v).into_iter().find(|b| b.0.contains(x, y)).map(|b| b.1) {
                         match b {
-                            ViewBtn::Solid => self.wire = false,
-                            ViewBtn::Wire => self.wire = true,
+                            ViewBtn::Solid => {
+                                (self.wire, self.rendered) = (false, false);
+                                self.closed();
+                            }
+                            ViewBtn::Wire => {
+                                (self.wire, self.rendered) = (true, false);
+                                self.closed();
+                            }
+                            ViewBtn::Rendered => {
+                                (self.wire, self.rendered) = (false, true);
+                                self.say(String::from("Rendered: ray traced. It gets finer while nothing is touched"));
+                            }
                             ViewBtn::Ortho => self.cam.ortho = !self.cam.ortho,
                             ViewBtn::Frame => self.frame(false),
                         }
@@ -1866,6 +2069,38 @@ impl Editor3d {
             }
             Btn::Save => self.save(false, storage, usb),
             Btn::Print => self.save(true, storage, usb),
+            Btn::Picture => self.save_picture(storage, usb),
+        }
+    }
+
+    /// The Rendered view's picture as it is now, as a PNG file in Photos.
+    fn save_picture(&mut self, storage: &mut Storage, usb: &mut Usb) {
+        if !self.rendered || self.traced.is_empty() || self.traced.len() != self.frame.w * self.frame.h {
+            self.say(String::from("Choose Rendered above the view first: that's the picture that's saved"));
+            return;
+        }
+        if storage.library.is_none() {
+            self.say(String::from("There's no Solon storage to save in"));
+            return;
+        }
+        let img = crate::image::Image { w: self.frame.w, h: self.frame.h, px: self.traced.clone(), opaque: true };
+        let png = crate::image::encode_png(&img);
+        let safe: String = self.scene_name.chars().map(|c| if "\\/:*?\"<>|".contains(c) { '-' } else { c }).collect();
+        let samples = self.picture.film.samples;
+        let result = (|| -> Result<String, crate::fs::FsError> {
+            let dir = storage.import_folder(usb, "3D pictures")?;
+            let taken: Vec<String> = storage.list(usb, &dir)?.into_iter().map(|e| e.name.to_ascii_lowercase()).collect();
+            let name = (1..1000).map(|k| if k == 1 { format!("{}.png", safe.trim()) } else { format!("{} {}.png", safe.trim(), k) }).find(|n| !taken.contains(&n.to_ascii_lowercase())).unwrap_or_else(|| String::from("Picture.png"));
+            storage.create_in(usb, &dir, &name, &png)?;
+            Ok(format!("{}/{}", dir.name, name))
+        })();
+        match result {
+            Ok(name) => {
+                self.saved = true;
+                let more = if samples < SAMPLES { "; leave it longer for a finer one" } else { "" };
+                self.say(format!("Saved the picture in Photos as {} ({} sample{}{})", name, samples, if samples == 1 { "" } else { "s" }, more));
+            }
+            Err(e) => self.say(format!("Couldn't save the picture: {}", e.message())),
         }
     }
 
@@ -1930,7 +2165,20 @@ impl Editor3d {
                     let on = !self.objects[a].smooth;
                     for o in self.objects.iter_mut().filter(|o| o.selected) {
                         o.smooth = on;
-                        o.cache = None;
+                        o.stale();
+                    }
+                }
+            }
+            Item::Finish => {
+                if let Some(a) = self.active {
+                    self.remember();
+                    let next = (self.objects[a].finish + 1) % FINISHES.len();
+                    for o in self.objects.iter_mut().filter(|o| o.selected) {
+                        o.finish = next;
+                    }
+                    self.objects[a].finish = next;
+                    if !self.rendered {
+                        self.say(format!("Made of: {}. The Rendered view shows it", FINISHES[next]));
                     }
                 }
             }
@@ -2269,6 +2517,7 @@ impl Editor3d {
             o.loc = l.at;
             o.colour = l.colour.unwrap_or(PALETTE[0]);
             o.smooth = l.smooth;
+            o.finish = FINISH_NAMES.iter().position(|n| *n == l.finish).unwrap_or(1);
             o.selected = true;
             tris += o.poly.triangles();
             self.objects.push(o);
@@ -2287,7 +2536,7 @@ impl Editor3d {
                     1 => ("Sphere", Poly::uv_sphere(32, 16), true),
                     _ => ("Torus", Poly::torus(1.0, 0.25, 48, 12), true),
                 };
-                let things = vec![poly::Loaded { name: String::from(name), poly, at: [0.0; 3], colour: None, smooth }];
+                let things = vec![poly::Loaded { name: String::from(name), poly, at: [0.0; 3], colour: None, smooth, finish: String::new() }];
                 self.bring_in(things, name);
             }
             FromViewer::File(dir, f) => {
@@ -2304,7 +2553,7 @@ impl Editor3d {
             self.say(String::from("There's no Solon storage to save in"));
             return;
         }
-        let things: Vec<poly::ToSave> = self.objects.iter().filter(|o| !(stl && o.hidden)).map(|o| poly::ToSave { name: &o.name, poly: &o.poly, model: o.model(), colour: o.colour, smooth: o.smooth }).collect();
+        let things: Vec<poly::ToSave> = self.objects.iter().filter(|o| !(stl && o.hidden)).map(|o| poly::ToSave { name: &o.name, poly: &o.poly, model: o.model(), colour: o.colour, smooth: o.smooth, finish: FINISH_NAMES[o.finish.min(FINISH_NAMES.len() - 1)] }).collect();
         if things.is_empty() {
             self.say(String::from("There's nothing in the scene to save"));
             return;
@@ -2361,7 +2610,7 @@ fn apply(objects: &mut [Object], saved: &Saved, world: impl Fn(V3) -> V3, turn: 
                     o.poly.pts[i] = *p;
                 }
             }
-            o.cache = None;
+            o.stale();
         }
     }
 }

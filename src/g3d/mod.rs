@@ -58,7 +58,11 @@ use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 pub mod math;
 pub mod mesh;
+pub mod path;
+pub mod pbr;
 pub mod poly;
+pub mod post;
+pub mod rt;
 
 pub type V4 = [f32; 4];
 /// How many interpolated vectors a shader may pass from vertex to fragment stage.
@@ -174,9 +178,19 @@ pub struct Target<'a> {
     pub h: usize,
     pub color: &'a mut [u32],
     pub depth: Option<&'a mut [f32]>,
+    /// Light instead of screen colours: a floating-point attachment (as Vulkan's
+    /// R32G32B32_SFLOAT), red, green and blue with no upper limit. When it's there the
+    /// fragment stage's colours go here unclamped (and blend here), `color` is left alone,
+    /// and `post` develops the light into a picture afterwards.
+    pub hdr: Option<&'a mut [math::V3]>,
 }
 
-impl Target<'_> {
+impl<'a> Target<'a> {
+    /// Screen colours and, if wanted, depth.
+    pub fn new(w: usize, h: usize, color: &'a mut [u32], depth: Option<&'a mut [f32]>) -> Target<'a> {
+        Target { w, h, color, depth, hdr: None }
+    }
+
     pub fn clear(&mut self, color: Option<u32>, depth: Option<f32>) {
         if let Some(c) = color {
             self.color.fill(c);
@@ -203,16 +217,103 @@ pub enum Address {
 pub struct Sampler {
     pub filter: Filter,
     pub address: Address,
+    /// Up to this many samples along the direction a slanted surface squeezes the image in
+    /// (VkSamplerCreateInfo's maxAnisotropy; 0 or 1: none). Only with smaller copies
+    /// (`Texture::with_mips`) and `sample_grad`.
+    pub anisotropy: u8,
 }
 
-/// An image to sample: rows of A8R8G8B8 pixels.
+impl Sampler {
+    pub const fn new(filter: Filter, address: Address) -> Sampler {
+        Sampler { filter, address, anisotropy: 1 }
+    }
+}
+
+/// An image to sample: rows of A8R8G8B8 pixels (sRGB, as pictures are stored).
 pub struct Texture {
     pub w: usize,
     pub h: usize,
     pub px: Vec<u32>,
+    /// Smaller copies, each half the size of the one before, down to one pixel (the mip
+    /// levels after the first): what a surface far away or seen at a slant is sampled from.
+    pub mips: Vec<Texture>,
 }
 
 impl Texture {
+    pub fn new(w: usize, h: usize, px: Vec<u32>) -> Texture {
+        Texture { w, h, px, mips: Vec::new() }
+    }
+
+    /// Make the smaller copies: each pixel the average of the four it stands for, taken in
+    /// linear light (averaging the stored sRGB values would darken fine patterns).
+    pub fn with_mips(mut self) -> Texture {
+        let to: Vec<f32> = (0..256).map(|k| pbr::srgb_to_linear(k as f32 / 255.0)).collect();
+        let back = |v: f32| (pbr::linear_to_srgb(v.clamp(0.0, 1.0)) * 255.0 + 0.5) as u32;
+        self.mips.clear();
+        let (mut w, mut h) = (self.w, self.h);
+        let mut src = self.px.clone();
+        while w > 1 || h > 1 {
+            let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+            let mut px = Vec::with_capacity(nw * nh);
+            for y in 0..nh {
+                for x in 0..nw {
+                    let mut sum = [0.0f32; 4];
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let p = src[(y * 2 + dy).min(h - 1) * w + (x * 2 + dx).min(w - 1)];
+                        sum[0] += to[((p >> 16) & 255) as usize];
+                        sum[1] += to[((p >> 8) & 255) as usize];
+                        sum[2] += to[(p & 255) as usize];
+                        sum[3] += (p >> 24) as f32;
+                    }
+                    px.push(((sum[3] / 4.0 + 0.5) as u32) << 24 | back(sum[0] / 4.0) << 16 | back(sum[1] / 4.0) << 8 | back(sum[2] / 4.0));
+                }
+            }
+            src = px.clone();
+            self.mips.push(Texture { w: nw, h: nh, px, mips: Vec::new() });
+            (w, h) = (nw, nh);
+        }
+        self
+    }
+
+    fn level(&self, k: usize) -> &Texture {
+        if k == 0 { self } else { &self.mips[(k - 1).min(self.mips.len() - 1)] }
+    }
+
+    /// The colour at (u, v) where the image is changing by `ddx` and `ddy` (in u and v) from
+    /// one pixel of the screen to the next across and down (GLSL's `textureGrad`): from the
+    /// two copies whose pixels come nearest the screen's in size, blended (trilinear), and
+    /// with `anisotropy` several of those along the direction the image is squeezed most,
+    /// so a floor running into the distance stays sharp instead of blurring.
+    pub fn sample_grad(&self, s: Sampler, u: f32, v: f32, ddx: [f32; 2], ddy: [f32; 2]) -> V4 {
+        if self.mips.is_empty() || s.filter == Filter::Nearest {
+            return self.sample(s, u, v);
+        }
+        // How many of the image's pixels a screen pixel spans, each way.
+        let (ax, ay) = ([ddx[0] * self.w as f32, ddx[1] * self.h as f32], [ddy[0] * self.w as f32, ddy[1] * self.h as f32]);
+        let (lx, ly) = (libm::sqrtf(ax[0] * ax[0] + ax[1] * ax[1]), libm::sqrtf(ay[0] * ay[0] + ay[1] * ay[1]));
+        let (major, minor, along) = if lx >= ly { (lx, ly, ddx) } else { (ly, lx, ddy) };
+        let taps = if s.anisotropy > 1 && minor > 0.0 { libm::ceilf((major / minor).min(s.anisotropy as f32)) as usize } else { 1 }.max(1);
+        let span = (major / taps as f32).max(1e-8);
+        let lod = (libm::log2f(span)).clamp(0.0, self.mips.len() as f32);
+        let (l0, f) = (libm::floorf(lod) as usize, lod - libm::floorf(lod));
+        let mut sum = [0.0f32; 4];
+        for k in 0..taps {
+            let t = (k as f32 + 0.5) / taps as f32 - 0.5;
+            let (uu, vv) = (u + along[0] * t, v + along[1] * t);
+            let a = self.level(l0).sample(s, uu, vv);
+            let c = if f > 0.0 {
+                let b = self.level(l0 + 1).sample(s, uu, vv);
+                core::array::from_fn(|i| a[i] + (b[i] - a[i]) * f)
+            } else {
+                a
+            };
+            for i in 0..4 {
+                sum[i] += c[i];
+            }
+        }
+        sum.map(|c| c / taps as f32)
+    }
+
     fn texel(&self, x: i32, y: i32, address: Address) -> V4 {
         let wrap = |v: i32, n: i32| match address {
             Address::Repeat => v.rem_euclid(n),
@@ -253,6 +354,14 @@ pub trait Shader: Sync {
     /// The fragment stage: red, green, blue and alpha from 0 to 1, or None to draw nothing
     /// (`discard`). `front`: the triangle faces the viewer (`gl_FrontFacing`).
     fn fragment(&self, varyings: &Varyings, front: bool) -> Option<V4>;
+    /// The fragment stage wants to know how fast the varyings change from one pixel to the
+    /// next (GLSL's `dFdx` and `dFdy`, which is how a texture's level is chosen): then
+    /// `fragment_d` is called instead of `fragment`. They're worked out exactly from the
+    /// triangle, not from neighbouring pixels.
+    const DERIVATIVES: bool = false;
+    fn fragment_d(&self, varyings: &Varyings, _dx: &Varyings, _dy: &Varyings, front: bool) -> Option<V4> {
+        self.fragment(varyings, front)
+    }
 }
 
 /// What one draw call did.
@@ -316,9 +425,12 @@ const SUB: f32 = 16.0;
 /// Draw triangles from `vertices` (taken three at a time, or as `indices` say).
 pub fn draw<S: Shader>(t: &mut Target, vp: &Viewport, pipe: &Pipeline, shader: &S, vertices: &[S::Vertex], indices: Option<&[u32]>) -> Stats {
     let mut stats = Stats::default();
-    if t.w == 0 || t.h == 0 || vertices.is_empty() || t.color.len() < t.w * t.h {
+    let pixels = t.w * t.h;
+    if t.w == 0 || t.h == 0 || vertices.is_empty() || (t.color.len() < pixels && !t.hdr.as_ref().is_some_and(|h| h.len() >= pixels)) {
         return stats;
     }
+    // Where colours go: light if there's a floating-point attachment, else screen pixels.
+    let hdr = t.hdr.as_deref_mut().filter(|h| h.len() >= pixels).map(|h| h.as_mut_ptr());
     let nv = S::VARYINGS.min(MAX_VARYINGS);
     // The vertex stage, each vertex once, a chunk a core.
     let mut shaded = vec![Shaded { pos: [0.0; 4], var: [[0.0; 4]; MAX_VARYINGS] }; vertices.len()];
@@ -339,7 +451,7 @@ pub fn draw<S: Shader>(t: &mut Target, vp: &Viewport, pipe: &Pipeline, shader: &
     let index = |k: usize| indices.map_or(k, |i| i[k] as usize);
     let scissor = [(libm::floorf(vp.x) as i32).max(0), (libm::floorf(vp.y) as i32).max(0), (libm::ceilf(vp.x + vp.w) as i32).min(t.w as i32), (libm::ceilf(vp.y + vp.h) as i32).min(t.h as i32)];
     if matches!(pipe.topology, Topology::LineList | Topology::LineStrip | Topology::PointList) {
-        let mut out = Small { w: t.w, scissor, color: t.color.as_mut_ptr(), depth: t.depth.as_deref_mut().filter(|d| d.len() >= t.w * t.h).map(|d| d.as_mut_ptr()) };
+        let mut out = Small { w: t.w, scissor, color: t.color.as_mut_ptr(), hdr, depth: t.depth.as_deref_mut().filter(|d| d.len() >= t.w * t.h).map(|d| d.as_mut_ptr()) };
         match pipe.topology {
             Topology::PointList => {
                 for k in 0..count {
@@ -402,13 +514,14 @@ pub fn draw<S: Shader>(t: &mut Target, vp: &Viewport, pipe: &Pipeline, shader: &
         }
     }
     let color = Shared(t.color.as_mut_ptr());
+    let light = hdr.map(Shared);
     let depth = t.depth.as_deref_mut().filter(|d| d.len() >= t.w * t.h).map(|d| Shared(d.as_mut_ptr()));
     let (w, h) = (t.w, t.h);
     run(nbands, &|b| {
-        let (color, depth) = (&color, &depth);
+        let (color, light, depth) = (&color, &light, &depth);
         let rows = ((b * band_h) as i32, ((b + 1) * band_h).min(h) as i32);
         for &k in &bins[b] {
-            raster(&tris[k as usize], nv, pipe, shader, rows, w, color.0, depth.as_ref().map(|d| d.0));
+            raster(&tris[k as usize], nv, pipe, shader, rows, w, color.0, light.as_ref().map(|l| l.0), depth.as_ref().map(|d| d.0));
         }
     });
     stats
@@ -525,7 +638,7 @@ fn setup(c: &[Shaded; 3], nv: usize, vp: &Viewport, pipe: &Pipeline, scissor: [i
 
 /// Rasterize the part of a triangle in rows `rows.0 .. rows.1`.
 #[allow(clippy::too_many_arguments)]
-fn raster<S: Shader>(tri: &Tri, nv: usize, pipe: &Pipeline, shader: &S, rows: (i32, i32), width: usize, color: *mut u32, depth: Option<*mut f32>) {
+fn raster<S: Shader>(tri: &Tri, nv: usize, pipe: &Pipeline, shader: &S, rows: (i32, i32), width: usize, color: *mut u32, light: Option<*mut math::V3>, depth: Option<*mut f32>) {
     let (y0, y1) = (tri.bbox[1].max(rows.0), tri.bbox[3].min(rows.1));
     let (x0, x1) = (tri.bbox[0], tri.bbox[2]);
     if y0 >= y1 {
@@ -547,6 +660,22 @@ fn raster<S: Shader>(tri: &Tri, nv: usize, pipe: &Pipeline, shader: &S, rows: (i
     let area2 = (dx[2] * (tri.y[2] - tri.y[0]) as i64 - dy[2] * (tri.x[2] - tri.x[0]) as i64) as f32;
     let inv_area = 1.0 / area2;
     let depth = if pipe.depth_test { depth } else { None };
+    // For derivatives: how the three weights change a pixel across and a pixel down (the
+    // same all over the triangle), and with them the varyings over w and 1/w.
+    let mut slope = ([[0.0f32; 4]; MAX_VARYINGS], [[0.0f32; 4]; MAX_VARYINGS], 0.0f32, 0.0f32);
+    if S::DERIVATIVES {
+        let gx = [-(dy[0] * 16) as f32 * inv_area, -(dy[1] * 16) as f32 * inv_area];
+        let gy = [(dx[0] * 16) as f32 * inv_area, (dx[1] * 16) as f32 * inv_area];
+        let along = |g: [f32; 2], a: f32, b: f32, c: f32| g[0] * (a - c) + g[1] * (b - c);
+        for j in 0..nv {
+            for k in 0..4 {
+                slope.0[j][k] = along(gx, tri.var[0][j][k], tri.var[1][j][k], tri.var[2][j][k]);
+                slope.1[j][k] = along(gy, tri.var[0][j][k], tri.var[1][j][k], tri.var[2][j][k]);
+            }
+        }
+        slope.2 = along(gx, tri.inv_w[0], tri.inv_w[1], tri.inv_w[2]);
+        slope.3 = along(gy, tri.inv_w[0], tri.inv_w[1], tri.inv_w[2]);
+    }
     for y in y0..y1 {
         let mut e = row;
         let line = y as usize * width;
@@ -573,10 +702,29 @@ fn raster<S: Shader>(tri: &Tri, nv: usize, pipe: &Pipeline, shader: &S, rows: (i
                             var[j][k] = (l0 * tri.var[0][j][k] + l1 * tri.var[1][j][k] + l2 * tri.var[2][j][k]) * w;
                         }
                     }
-                    if let Some(c) = shader.fragment(&var, tri.front) {
+                    let out = if S::DERIVATIVES {
+                        // (a / w)' = (a' - a w') / w, with a and w already divided here.
+                        let mut ddx = [[0.0f32; 4]; MAX_VARYINGS];
+                        let mut ddy = [[0.0f32; 4]; MAX_VARYINGS];
+                        for j in 0..nv {
+                            for k in 0..4 {
+                                ddx[j][k] = (slope.0[j][k] - var[j][k] * slope.2) * w;
+                                ddy[j][k] = (slope.1[j][k] - var[j][k] * slope.3) * w;
+                            }
+                        }
+                        shader.fragment_d(&var, &ddx, &ddy, tri.front)
+                    } else {
+                        shader.fragment(&var, tri.front)
+                    };
+                    if let Some(c) = out {
                         unsafe {
-                            let p = color.add(at);
-                            *p = blend(pipe.blend, c, *p);
+                            match light {
+                                Some(l) => blend_light(pipe.blend, c, &mut *l.add(at)),
+                                None => {
+                                    let p = color.add(at);
+                                    *p = blend(pipe.blend, c, *p);
+                                }
+                            }
                             if let (Some(d), true) = (depth, pipe.depth_write) {
                                 *d.add(at) = z;
                             }
@@ -603,6 +751,7 @@ struct Small {
     w: usize,
     scissor: [i32; 4],
     color: *mut u32,
+    hdr: Option<*mut math::V3>,
     depth: Option<*mut f32>,
 }
 
@@ -652,8 +801,13 @@ fn fragment_at<S: Shader>(px: i32, py: i32, z: f32, var: &Varyings, pipe: &Pipel
     }
     if let Some(c) = shader.fragment(var, true) {
         unsafe {
-            let p = out.color.add(at);
-            *p = blend(pipe.blend, c, *p);
+            match out.hdr {
+                Some(l) => blend_light(pipe.blend, c, &mut *l.add(at)),
+                None => {
+                    let p = out.color.add(at);
+                    *p = blend(pipe.blend, c, *p);
+                }
+            }
             if let (Some(d), true) = (depth, pipe.depth_write) {
                 *d.add(at) = z;
             }
@@ -763,6 +917,18 @@ fn blend(mode: Blend, c: V4, old: u32) -> u32 {
     0xFF00_0000 | to8(r) << 16 | to8(g) << 8 | to8(b)
 }
 
+/// The same for a floating-point attachment: nothing is clamped.
+fn blend_light(mode: Blend, c: V4, old: &mut math::V3) {
+    *old = match mode {
+        Blend::Opaque => [c[0], c[1], c[2]],
+        Blend::Alpha => {
+            let a = c[3].clamp(0.0, 1.0);
+            [c[0] * a + old[0] * (1.0 - a), c[1] * a + old[1] * (1.0 - a), c[2] * a + old[2] * (1.0 - a)]
+        }
+        Blend::Add => [c[0] + old[0], c[1] + old[1], c[2] + old[2]],
+    };
+}
+
 // ---- a shader for lit, solid things ------------------------------------------------------
 
 /// One light far away, a little light from everywhere, a highlight: the usual way to show
@@ -823,5 +989,93 @@ impl Shader for Lit<'_> {
             shine = s * self.shine;
         }
         Some([c[0] * lit + shine, c[1] * lit + shine, c[2] * lit + shine, 1.0])
+    }
+}
+
+// ---- the physically based shader ----------------------------------------------------------
+
+/// The rasterizer's shader for `pbr` materials: the same surface model and the same sky as
+/// the path tracer's, lit directly by the sun and by the dome (the dome's light gathered
+/// roughly: `Sky::ambient` for the matt layer, the sky where a mirror would show it,
+/// blurred by roughness, for the shine). With `shadows`, each pixel asks the scene's
+/// acceleration structure whether the sun is hidden from it: a ray query from the fragment
+/// stage (VK_KHR_ray_query), the way games mix the two ways of drawing. It gives light,
+/// not screen colour: draw into a `Target` with `hdr` and develop that, or give it
+/// `develop` to do so itself, pixel by pixel.
+/// Varyings: 0 the normal, 1 the place (both in the world), 2 the texture coordinates.
+pub struct Pbr<'a> {
+    pub mvp: math::Mat4,
+    pub model: math::Mat4,
+    pub normals: math::Mat4,
+    pub eye: math::V3,
+    pub material: pbr::Material,
+    pub sky: pbr::Sky,
+    /// Multiplies the base colour; sampled by how fast it changes across the screen.
+    pub texture: Option<(&'a Texture, Sampler)>,
+    pub shadows: Option<&'a rt::Tlas>,
+    pub develop: Option<&'a post::Develop>,
+}
+
+impl Shader for Pbr<'_> {
+    type Vertex = mesh::Vertex;
+    const VARYINGS: usize = 3;
+    const DERIVATIVES: bool = true;
+
+    fn vertex(&self, v: &mesh::Vertex, out: &mut Varyings) -> V4 {
+        let n = self.normals.direction(v.normal);
+        let p = self.model.point(v.pos);
+        out[0] = [n[0], n[1], n[2], 0.0];
+        out[1] = [p[0], p[1], p[2], 1.0];
+        out[2] = [v.uv[0], v.uv[1], 0.0, 0.0];
+        self.mvp.transform([v.pos[0], v.pos[1], v.pos[2], 1.0])
+    }
+
+    fn fragment(&self, var: &Varyings, front: bool) -> Option<V4> {
+        self.fragment_d(var, &[[0.0; 4]; MAX_VARYINGS], &[[0.0; 4]; MAX_VARYINGS], front)
+    }
+
+    fn fragment_d(&self, var: &Varyings, dx: &Varyings, dy: &Varyings, front: bool) -> Option<V4> {
+        let mut n = math::normalize([var[0][0], var[0][1], var[0][2]]);
+        if !front {
+            n = math::scale(n, -1.0);
+        }
+        let p = [var[1][0], var[1][1], var[1][2]];
+        let v = math::normalize(math::sub(self.eye, p));
+        let mut m = self.material;
+        if let Some((t, s)) = self.texture {
+            let x = t.sample_grad(s, var[2][0], var[2][1], [dx[2][0], dx[2][1]], [dy[2][0], dy[2][1]]);
+            m.base = pbr::mul(m.base, [pbr::srgb_to_linear(x[0]), pbr::srgb_to_linear(x[1]), pbr::srgb_to_linear(x[2])]);
+        }
+        let sky = &self.sky;
+        let mut c = m.emission;
+        // The sun, unless something stands between.
+        let nl = math::dot(n, sky.sun);
+        if nl > 0.0 {
+            let hidden = self.shadows.is_some_and(|t| {
+                let k = 1e-3 * (1.0 + p[0].abs().max(p[1].abs()).max(p[2].abs()));
+                t.occluded(&rt::Ray { origin: math::add(p, math::scale(n, k)), dir: sky.sun, tmin: 0.0, tmax: f32::MAX }, 0xFF)
+            });
+            if !hidden {
+                c = math::add(c, pbr::mul(pbr::mul(sky.sun_light, pbr::brdf(&m, n, v, sky.sun, true)), [nl; 3]));
+            }
+        }
+        // The dome: on the matt layer from all over, on the shine from where a mirror
+        // would show (towards the average as the surface gets rougher).
+        let f = pbr::fresnel(m.f0(), math::dot(n, v).max(0.0));
+        let all = sky.ambient(n);
+        let seen = sky.dome(pbr::reflect(v, n));
+        let r = m.roughness.clamp(0.0, 1.0);
+        let matt = (1.0 - m.metallic) * (1.0 - m.transmission);
+        for k in 0..3 {
+            let shine = seen[k] + (all[k] - seen[k]) * r;
+            c[k] += (1.0 - f[k]) * m.base[k] * matt * all[k] + f[k] * shine * (1.0 - 0.5 * r);
+        }
+        Some(match self.develop {
+            Some(d) => {
+                let px = d.pixel(c);
+                [((px >> 16) & 255) as f32 / 255.0, ((px >> 8) & 255) as f32 / 255.0, (px & 255) as f32 / 255.0, 1.0]
+            }
+            None => [c[0], c[1], c[2], 1.0],
+        })
     }
 }

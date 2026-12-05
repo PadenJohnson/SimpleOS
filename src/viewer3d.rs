@@ -5,16 +5,26 @@
 //! It is also the first thing drawn with Solon's 3D graphics core (`g3d`): every picture
 //! here goes through its vertex stage, clipping, rasterizer, depth test and fragment stage,
 //! spread over the processor's cores. The line under the picture says how long that took.
+//!
+//! **Ray traced** shows the same model the other way `g3d` draws: standing on a floor under
+//! a sky with a sun, as plastic, metal, glass or something matt, by following light's paths
+//! (`g3d::path`). A quick small picture comes first, its grain filtered out; then the full
+//! one is refined a few rows at a time for as long as nothing is touched, so the window
+//! stays usable, and shown again whenever it has got clearly better.
 
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::fs::DirEntry;
 use crate::g3d::math::{self, Mat4};
 use crate::g3d::mesh::Mesh;
-use crate::g3d::{self, Address, Cull, Filter, Lit, Pipeline, Sampler, Target, Texture, Viewport};
+use crate::g3d::path::{Camera, Progressive, Scene, Thing};
+use crate::g3d::pbr::{self, Material, Sky};
+use crate::g3d::rt::{self, Blas, Instance, Tlas};
+use crate::g3d::{self, post, Address, Cull, Filter, Lit, Pipeline, Sampler, Target, Texture, Viewport};
 use crate::gfx::{rgb, text_width, Canvas, Rect, Size};
 use crate::interrupts::HZ;
 use crate::library::Storage;
@@ -27,6 +37,28 @@ const SOLIDS: [&str; 3] = ["Cube", "Ball", "Ring"];
 const COLOURS: [(u8, u8, u8); 6] = [(232, 140, 50), (210, 70, 70), (70, 150, 230), (90, 190, 110), (200, 200, 210), (250, 205, 70)];
 /// Models bigger than this aren't opened (they'd take minutes to read from a slow stick).
 const MAX_FILE: u64 = 96 * 1024 * 1024;
+/// What the model can be made of when it's ray traced.
+const MATERIALS: [&str; 4] = ["Plastic", "Metal", "Glass", "Matt"];
+/// The ray traced picture is left alone after this many samples.
+const SAMPLES: u32 = 256;
+/// About this long (µs) is spent tracing each time the window is drawn.
+const SLICE_US: u64 = 60_000;
+const FOVY: f32 = 0.7;
+/// A still model's picture is drawn this many times, a part of a pixel aside each time, and
+/// the average shown: its edges come out smooth.
+const SMOOTH: u32 = 16;
+const SUN: math::V3 = [0.45, 0.7, 0.55];
+
+/// What ray tracing the model needs, kept while it's shown.
+struct Traced {
+    /// The model's triangles under their tree of boxes, and the floor's.
+    blas: Arc<Blas>,
+    floor: Mesh,
+    floor_blas: Arc<Blas>,
+    /// How far under the model's middle the floor is (the model one unit in radius).
+    floor_y: f32,
+    picture: Progressive,
+}
 
 pub struct Viewer3d {
     mesh: Mesh,
@@ -58,6 +90,13 @@ pub struct Viewer3d {
     trouble: Option<String>,
     /// Edit was pressed (the desktop opens the 3D Editor with this model).
     want_edit: bool,
+    /// Shown by ray tracing, as which material.
+    traced: bool,
+    material: usize,
+    rt: Option<Traced>,
+    /// Pictures of the still model being averaged, and what they're of.
+    gather: post::Gather,
+    gather_key: u64,
 }
 
 pub fn is_model(name: &str) -> bool {
@@ -76,7 +115,7 @@ impl Viewer3d {
         }
         let mesh = Mesh::torus(0.7, 0.3, 96, 48);
         let (middle, radius) = mesh.bounds();
-        Viewer3d { mesh, middle, radius, files: Vec::new(), chosen: 2, yaw: 0.6, pitch: 0.5, zoom: 1.0, turning: true, checkered: false, colour: 0, drag: None, scroll: 0, frame: Canvas::new(1, 1), depth: Vec::new(), checks: Texture { w: 64, h: 64, px }, took_us: 0, drawn: 0, next_turn: 0, pictures: 0, trouble: None, want_edit: false }
+        Viewer3d { mesh, middle, radius, files: Vec::new(), chosen: 2, yaw: 0.6, pitch: 0.5, zoom: 1.0, turning: true, checkered: false, colour: 0, drag: None, scroll: 0, frame: Canvas::new(1, 1), depth: Vec::new(), checks: Texture::new(64, 64, px).with_mips(), took_us: 0, drawn: 0, next_turn: 0, pictures: 0, trouble: None, want_edit: false, traced: false, material: 0, rt: None, gather: post::Gather::new(1, 1), gather_key: 0 }
     }
 
     /// The window was opened: look for models again.
@@ -105,6 +144,8 @@ impl Viewer3d {
                 kprintln!("3d: showing {} ({} triangles)", self.name_of(which), m.triangles());
                 (self.middle, self.radius) = m.bounds();
                 self.mesh = m;
+                self.rt = None;
+                self.fresh();
                 self.chosen = which;
                 self.zoom = 1.0;
                 self.pictures = 0;
@@ -124,9 +165,37 @@ impl Viewer3d {
         }
     }
 
+    /// The window was closed: what the pictures were made from is given back.
+    pub fn closed(&mut self) {
+        self.rt = None;
+        self.fresh();
+    }
+
+    /// The picture in the frame is no longer what should be there: start it again.
+    fn fresh(&mut self) {
+        self.gather = post::Gather::new(1, 1);
+        self.gather_key = 0;
+    }
+
+    /// A ray traced picture is still getting finer (the computer shouldn't go to sleep on it).
+    pub fn refining(&self) -> bool {
+        self.traced && !self.turning && self.rt.as_ref().is_none_or(|t| t.picture.unfinished(SAMPLES))
+    }
+
     /// Turning by itself: a step about thirty times a second while it's in view.
     pub fn tick(&mut self, now: u64, visible: bool) -> bool {
-        if !visible || !self.turning || self.drag.is_some() || now < self.next_turn {
+        if !visible {
+            return false;
+        }
+        // A ray traced picture goes on being refined while it's left alone.
+        if self.refining() {
+            return true;
+        }
+        // A still model's edges are smoothed over the next few pictures.
+        if !self.traced && !self.turning && self.drag.is_none() && self.gather.count < SMOOTH {
+            return true;
+        }
+        if !self.turning || self.drag.is_some() || now < self.next_turn {
             return false;
         }
         // At most thirty pictures a second, and never more than half the time spent drawing
@@ -141,12 +210,16 @@ impl Viewer3d {
         Rect::new(r.x + LIST_W, r.y, (r.w - LIST_W).max(1), (r.h - BAR_H).max(1))
     }
 
-    /// The bar's buttons: turning, checkered, Edit, then the colours.
-    fn buttons(r: Rect) -> ([Rect; 3], [Rect; 6]) {
+    /// The bar's buttons: turning, checkered, Edit, ray traced, the material; then the colours.
+    fn buttons(r: Rect) -> ([Rect; 5], [Rect; 6]) {
         let y = r.y + r.h - BAR_H + 9;
         let x = r.x + LIST_W + 14;
-        let toggles = [Rect::new(x, y, 150, 36), Rect::new(x + 160, y, 130, 36), Rect::new(x + 300, y, 80, 36)];
-        let colours = core::array::from_fn(|k| Rect::new(x + 400 + k as i32 * 42, y + 2, 32, 32));
+        // (All of it narrower in a window too narrow for it.)
+        let room = (r.w - LIST_W - 28).max(1);
+        let s = |v: i32| if room >= 752 { v } else { v * room / 752 };
+        let toggles = [Rect::new(x, y, s(70), 36), Rect::new(x + s(78), y, s(112), 36), Rect::new(x + s(198), y, s(62), 36), Rect::new(x + s(276), y, s(116), 36), Rect::new(x + s(400), y, s(96), 36)];
+        let d = s(32).max(16);
+        let colours = core::array::from_fn(|k| Rect::new(x + s(512) + k as i32 * s(40), y + 2 + (32 - d) / 2, d, d));
         (toggles, colours)
     }
 
@@ -164,12 +237,93 @@ impl Viewer3d {
         })
     }
 
+    /// The material ray tracing shows the model as.
+    fn material(&self) -> Material {
+        let (cr, cg, cb) = COLOURS[self.colour];
+        let base = pbr::from_srgb((cr as u32) << 16 | (cg as u32) << 8 | cb as u32);
+        let m = Material { base, metallic: 0.0, roughness: 0.35, emission: [0.0; 3], transmission: 0.0, ior: 1.5 };
+        match self.material {
+            1 => Material { metallic: 1.0, roughness: 0.22, ..m },
+            // (Glass keeps a tint of the colour.)
+            2 => Material { base: base.map(|c| 0.55 + 0.45 * c), roughness: 0.0, transmission: 1.0, ..m },
+            3 => Material { roughness: 1.0, ..m },
+            _ => m,
+        }
+    }
+
+    /// The model by ray tracing: a quick small picture when anything has changed, then a
+    /// slice more of the full one each time.
+    fn render_traced(&mut self, w: usize, h: usize) {
+        if self.frame.w != w || self.frame.h != h {
+            self.frame = Canvas::new(w, h);
+        }
+        let t0 = crate::cpu::now_us();
+        // As big as memory allows.
+        let (heap, used) = crate::memory::heap_use();
+        let size = Progressive::fit(w, h, heap.saturating_sub(used) / 3);
+        let material = self.material();
+        let Viewer3d { mesh, rt, checks, frame, middle, radius, .. } = self;
+        let rt = rt.get_or_insert_with(|| {
+            let t = crate::cpu::now_us();
+            let positions: Vec<math::V3> = mesh.vertices.iter().map(|v| v.pos).collect();
+            let blas = Arc::new(Blas::build(&positions, &mesh.indices));
+            kprintln!("3d: ray tracing: {} triangles sorted into their tree of boxes in {} ms", blas.triangles(), (crate::cpu::now_us() - t) / 1000);
+            let low = positions.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+            let v = |x: f32, z: f32| crate::g3d::mesh::Vertex { pos: [x, 0.0, z], normal: [0.0, 1.0, 0.0], uv: [x * 0.25, z * 0.25] };
+            let floor = Mesh { vertices: vec![v(-60.0, -60.0), v(-60.0, 60.0), v(60.0, 60.0), v(60.0, -60.0)], indices: vec![0, 1, 2, 0, 2, 3] };
+            let floor_blas = Arc::new(Blas::build(&floor.vertices.iter().map(|v| v.pos).collect::<Vec<_>>(), &floor.indices));
+            Traced { blas, floor, floor_blas, floor_y: (low - middle[1]) / *radius - 0.002, picture: Progressive::new() }
+        });
+        let key = [self.yaw.to_bits(), self.pitch.to_bits(), self.zoom.to_bits(), self.colour as u32, self.material as u32, self.checkered as u32, self.chosen as u32].iter().fold(0xCBF2_9CE4_8422_2325u64, |k, v| (k ^ *v as u64).wrapping_mul(0x100_0000_01B3));
+        // The same view as the rasterizer's: its camera looks along -z at a model tipped by
+        // `pitch`; here the model and its floor stay level and the camera goes up instead.
+        let dist = 1.12 / libm::sinf(FOVY / 2.0) / self.zoom * if w < h { h as f32 / w as f32 } else { 1.0 };
+        let (sp, cp) = (libm::sinf(self.pitch), libm::cosf(self.pitch));
+        let cam = Camera { eye: [0.0, dist * sp, dist * cp], right: [1.0, 0.0, 0.0], up: [0.0, cp, -sp], back: [0.0, sp, cp], tan_half: libm::tanf(FOVY / 2.0), ortho: None, lens: 0.0, focus: dist };
+        let model = Mat4::rotate_y(self.yaw).mul(&Mat4::scale([1.0 / *radius; 3])).mul(&Mat4::translate(math::scale(*middle, -1.0)));
+        let mut instances = vec![Instance { blas: rt.blas.clone(), transform: model, custom: 0, mask: 0xFF }];
+        // (Seen from underneath there's no floor in the way.)
+        if cam.eye[1] > rt.floor_y + 0.02 {
+            instances.push(Instance { blas: rt.floor_blas.clone(), transform: Mat4::translate([0.0, rt.floor_y, 0.0]), custom: 1, mask: 0xFF });
+        }
+        let tlas = Tlas::build(&instances);
+        let things = [
+            Thing { mesh, material, normals: rt::normal_matrix(&model), texture: self.checkered.then_some((&*checks, Sampler::new(Filter::Linear, Address::Repeat))) },
+            Thing { mesh: &rt.floor, material: Material { roughness: 0.55, ..Material::matt([0.3, 0.3, 0.32]) }, normals: Mat4::IDENTITY, texture: None },
+        ];
+        let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 1.0, 0.0], SUN), bounces: if self.material == 2 { 8 } else { 5 } };
+        let before = rt.picture.film.samples;
+        rt.picture.step(&scene, &cam, size, key, SAMPLES, &post::Develop::new(0.8), &mut frame.px, (w, h), &crate::cpu::now_us, SLICE_US);
+        self.took_us = crate::cpu::now_us() - t0;
+        self.pictures += 1;
+        // For the log, once a picture: how fast rays are traced here.
+        if before == 3 && rt.picture.film.samples == 4 {
+            kprintln!("3d: ray traced {}x{}: 4 samples, {} rays in {} ms on {} core(s)", size.0, size.1, rt.picture.rays(), rt.picture.spent_us / 1000, crate::smp::threads());
+        }
+    }
+
     /// Draw the model into the frame (made the view's size).
     fn render(&mut self, w: usize, h: usize) {
-        if self.frame.w != w || self.frame.h != h {
+        if self.traced {
+            return self.render_traced(w, h);
+        }
+        if self.frame.w != w || self.frame.h != h || self.depth.len() != w * h {
             self.frame = Canvas::new(w, h);
             self.depth = vec![1.0; w * h];
         }
+        // The same picture as last time: one more of it, a part of a pixel aside, for the
+        // average (or nothing, once there are enough).
+        let key = [self.yaw.to_bits(), self.pitch.to_bits(), self.zoom.to_bits(), self.colour as u32, self.checkered as u32, self.chosen as u32, w as u32, h as u32].iter().fold(0xCBF2_9CE4_8422_2325u64, |k, v| (k ^ *v as u64).wrapping_mul(0x100_0000_01B3));
+        if key != self.gather_key || self.gather.w != w || self.gather.h != h {
+            self.gather_key = key;
+            if self.gather.w != w || self.gather.h != h {
+                self.gather = post::Gather::new(w, h);
+            }
+            self.gather.clear();
+        } else if self.gather.count >= SMOOTH {
+            return;
+        }
+        let aside = self.gather.aside();
         let t0 = crate::cpu::now_us();
         // A dark backdrop, a little lighter towards the bottom.
         for y in 0..h {
@@ -177,7 +331,7 @@ impl Viewer3d {
             self.frame.px[y * w..(y + 1) * w].fill(rgb(20 + k, 24 + k, 32 + k));
         }
         self.depth.fill(1.0);
-        let fovy = 0.7f32;
+        let fovy = FOVY;
         // Far enough back that the ball around the model fits.
         let dist = 1.12 / libm::sinf(fovy / 2.0) / self.zoom * if w < h { h as f32 / w as f32 } else { 1.0 };
         let eye = [0.0, 0.0, dist];
@@ -189,21 +343,25 @@ impl Viewer3d {
             mvp: proj.mul(&view).mul(&model),
             model,
             normals: model,
-            light: math::normalize([0.45, 0.7, 0.55]),
+            light: math::normalize(SUN),
             eye,
             colour: [cr as f32 / 255.0, cg as f32 / 255.0, cb as f32 / 255.0],
-            texture: self.checkered.then_some((&self.checks, Sampler { filter: Filter::Linear, address: Address::Repeat })),
+            texture: self.checkered.then_some((&self.checks, Sampler::new(Filter::Linear, Address::Repeat))),
             ambient: 0.22,
             shine: 0.45,
         };
         // Model files don't all wind their triangles one way: both sides are drawn (the
         // shader lights whichever faces the eye).
         let pipe = Pipeline { cull: if self.chosen < 3 { Cull::Back } else { Cull::None }, ..Pipeline::SOLID };
-        let mut target = Target { w, h, color: &mut self.frame.px, depth: Some(&mut self.depth) };
-        let vp = Viewport::whole(&target);
+        let mut target = Target::new(w, h, &mut self.frame.px, Some(&mut self.depth));
+        let vp = Viewport { x: aside.0, y: aside.1, ..Viewport::whole(&target) };
         let stats = g3d::draw(&mut target, &vp, &pipe, &shader, &self.mesh.vertices, Some(&self.mesh.indices));
         self.drawn = stats.drawn;
         self.took_us = crate::cpu::now_us() - t0;
+        self.gather.add_screen(&self.frame.px);
+        if self.gather.count > 1 {
+            self.gather.show_screen(&mut self.frame.px);
+        }
         // For the log, once a model: how long a picture takes here (the third, when
         // everything has been drawn before).
         self.pictures += 1;
@@ -261,7 +419,11 @@ impl Viewer3d {
         // The bar under it.
         c.fill_rect(v.x, r.y + r.h - BAR_H, v.w, BAR_H, PANEL);
         let (toggles, colours) = Self::buttons(r);
-        for (b, label, on) in [(toggles[0], "Turn by itself", self.turning), (toggles[1], "Checkered", self.checkered), (toggles[2], "Edit", false)] {
+        for (b, label, on) in [(toggles[0], "Turn", self.turning), (toggles[1], "Checkered", self.checkered), (toggles[2], "Edit", false), (toggles[3], "Ray traced", self.traced), (toggles[4], MATERIALS[self.material], false)] {
+            // (What it's made of only shows when it's ray traced.)
+            if b.x == toggles[4].x && !self.traced {
+                continue;
+            }
             c.round_rect(b.x, b.y, b.w, b.h, 10, if on { rgb(52, 120, 246) } else { rgb(226, 229, 236) });
             let tw = text_width(label, Size::Small, on);
             c.text(b.x + (b.w - tw) / 2, b.y + 9, label, Size::Small, on, if on { rgb(255, 255, 255) } else { INK });
@@ -269,22 +431,36 @@ impl Viewer3d {
         for (k, b) in colours.iter().enumerate() {
             let (cr, cg, cb) = COLOURS[k];
             if k == self.colour {
-                c.round_rect(b.x - 3, b.y - 3, b.w + 6, b.h + 6, 19, rgb(52, 120, 246));
-                c.round_rect(b.x - 1, b.y - 1, b.w + 2, b.h + 2, 17, PANEL);
+                c.round_rect(b.x - 3, b.y - 3, b.w + 6, b.h + 6, b.w / 2 + 3, rgb(52, 120, 246));
+                c.round_rect(b.x - 1, b.y - 1, b.w + 2, b.h + 2, b.w / 2 + 1, PANEL);
             }
-            c.round_rect(b.x, b.y, b.w, b.h, 16, rgb(cr, cg, cb));
+            c.round_rect(b.x, b.y, b.w, b.h, b.w / 2, rgb(cr, cg, cb));
         }
         let cores = crate::smp::threads();
-        let info = format!("{} triangles, {} in view  \u{b7}  {}.{} ms a picture on {} core{}", self.mesh.triangles(), self.drawn, self.took_us / 1000, self.took_us % 1000 / 100, cores, if cores == 1 { "" } else { "s" });
-        // (As much of it as there's room for.)
-        let short = format!("{}.{} ms a picture", self.took_us / 1000, self.took_us % 1000 / 100);
+        let (info, short) = match (&self.rt, self.traced) {
+            (Some(t), true) => (format!("Ray traced: {}  \u{b7}  {} on {} core{}", t.picture.progress(), t.picture.speed(), cores, if cores == 1 { "" } else { "s" }), t.picture.progress()),
+            _ => (
+                format!("{} triangles, {} in view  \u{b7}  {}.{} ms a picture on {} core{}", self.mesh.triangles(), self.drawn, self.took_us / 1000, self.took_us % 1000 / 100, cores, if cores == 1 { "" } else { "s" }),
+                // (As much of it as there's room for.)
+                format!("{}.{} ms a picture", self.took_us / 1000, self.took_us % 1000 / 100),
+            ),
+        };
         let left = colours[5].x + 50;
-        for text in [info, short] {
-            let tw = text_width(&text, Size::Small, false);
+        let mut written = false;
+        for text in [&info, &short] {
+            let tw = text_width(text, Size::Small, false);
             if v.x + v.w - tw - 16 >= left {
-                c.text(v.x + v.w - tw - 16, r.y + r.h - BAR_H + 18, &text, Size::Small, false, DIM);
+                c.text(v.x + v.w - tw - 16, r.y + r.h - BAR_H + 18, text, Size::Small, false, DIM);
+                written = true;
                 break;
             }
+        }
+        // No room beside the buttons: over the picture's corner instead.
+        if !written && self.trouble.is_none() {
+            let text = crate::photos::ellipsize(&info, v.w - 48, Size::Small, false);
+            let tw = text_width(&text, Size::Small, false);
+            c.round_rect_alpha(v.x + 10, v.y + 10, tw + 24, 30, 9, rgb(16, 18, 24), 150);
+            c.text(v.x + 22, v.y + 15, &text, Size::Small, false, rgb(236, 238, 244));
         }
     }
 
@@ -315,6 +491,18 @@ impl Viewer3d {
         } else if inside(&toggles[2]) {
             self.want_edit = true;
             return false;
+        } else if inside(&toggles[3]) {
+            // Ray traced: the picture needs the model to stand still to get clean.
+            self.traced = !self.traced;
+            if self.traced {
+                self.turning = false;
+                self.pitch = self.pitch.max(0.12);
+            } else {
+                self.rt = None;
+                self.fresh();
+            }
+        } else if inside(&toggles[4]) && self.traced {
+            self.material = (self.material + 1) % MATERIALS.len();
         } else if let Some(k) = colours.iter().position(inside) {
             self.colour = k;
         } else if inside(&Self::view_rect(r)) {

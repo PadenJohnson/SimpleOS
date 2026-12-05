@@ -186,6 +186,7 @@ impl App {
         match self {
             App::Calculator => (360, 480),
             App::Editor3d => (1000, 600),
+            App::Viewer3d => (1010, 520),
             App::Settings => (760, 460),
             App::Mines | App::Sudoku | App::Solitaire | App::FreeCell => (520, 440),
             App::Pinball | App::Shooter => (480, 400),
@@ -2228,7 +2229,7 @@ impl Desktop {
             self.photos.drive_removed(&|id| !usb.has_drive(id));
             redraw = true;
         }
-        if self.slideshow.is_none() && !self.screen_off && self.display_trial.is_none() && !self.videos.playing() && !self.movie.playing() {
+        if self.slideshow.is_none() && !self.screen_off && self.display_trial.is_none() && !self.videos.playing() && !self.movie.playing() && !self.tracing() {
             if let Some(wait) = crate::frame::wait_ticks(&self.settings) {
                 if now >= self.last_input + wait {
                     self.start_slideshow(false);
@@ -2815,6 +2816,12 @@ impl Desktop {
     }
 
     /// Solon storage changed (Files, Disks): refresh what shows it.
+    /// A ray traced picture is being refined in the 3D Viewer or Editor: someone is waiting
+    /// for it, so the screensaver and sleep hold off.
+    fn tracing(&self) -> bool {
+        (self.is_open(App::Viewer3d) && self.viewer3d.refining()) || (self.is_open(App::Editor3d) && self.editor3d.refining())
+    }
+
     fn library_changed(&mut self) {
         self.refresh_storage_view();
         let o = self.photos.origin();
@@ -4330,6 +4337,13 @@ impl Desktop {
         if app == App::Recorder {
             self.recorder.closed();
         }
+        // (Ray traced pictures take tens of megabytes while they're refined.)
+        if app == App::Viewer3d {
+            self.viewer3d.closed();
+        }
+        if app == App::Editor3d {
+            self.editor3d.closed();
+        }
         if app == App::Camera {
             self.camera.closed();
         }
@@ -5346,6 +5360,9 @@ impl Desktop {
             self.raise(App::Editor3d);
         }
         let r = self.editor3d.on_mouse(x, y, buttons, prev, body, &mut self.storage, &mut self.usb);
+        if self.editor3d.take_saved() {
+            self.library_changed();
+        }
         Some(r || pressed)
     }
 
@@ -6678,7 +6695,9 @@ impl Desktop {
         }
         // Unused for a while (and not showing a video, playing music or a chosen slideshow).
         let wait = crate::settings::SLEEP_WAIT[self.settings.sleep_wait.min(crate::settings::SLEEP_WAIT.len() - 1)].1 * 60 * HZ;
-        let busy = self.videos.playing() || self.movie.playing() || self.music.is_playing() || self.slideshow.as_ref().is_some_and(|s| s.manual) || self.backup.busy();
+        // (Nor while a ray traced picture is being refined: that's being waited for.)
+        let tracing = self.tracing();
+        let busy = self.videos.playing() || self.movie.playing() || self.music.is_playing() || self.slideshow.as_ref().is_some_and(|s| s.manual) || self.backup.busy() || tracing;
         if !self.asleep && wait > 0 && !busy && now >= self.last_input + wait {
             self.sleep("unused");
             redraw = true;
