@@ -13,8 +13,14 @@ extern crate alloc;
 #[allow(dead_code)]
 mod g3d;
 
+use std::sync::Arc;
+
 use g3d::math::Mat4;
 use g3d::mesh::Mesh;
+use g3d::path::{Camera, Film, Scene, Thing};
+use g3d::pbr::{self, Material, Sky};
+use g3d::post;
+use g3d::rt::{self, Blas, Instance, Tlas};
 use g3d::{Blend, Compare, Cull, Lit, Pipeline, Shader, Target, Topology, Varyings, Viewport, V4};
 
 static mut BAD: u32 = 0;
@@ -60,7 +66,7 @@ impl Frame {
         Frame { w, h, color: vec![0xFF00_0000; w * h], depth: vec![1.0; w * h] }
     }
     fn target(&mut self) -> Target<'_> {
-        Target { w: self.w, h: self.h, color: &mut self.color, depth: Some(&mut self.depth) }
+        Target::new(self.w, self.h, &mut self.color, Some(&mut self.depth))
     }
     fn draw<S: Shader>(&mut self, pipe: &Pipeline, s: &S, v: &[S::Vertex], i: Option<&[u32]>) -> g3d::Stats {
         let mut t = self.target();
@@ -470,10 +476,10 @@ fn editing() {
     let cube = Poly::cube();
     let ring = Poly::torus(1.0, 0.25, 12, 6);
     let model = Mat4::translate([3.0, -1.0, 0.5]).mul(&Mat4::euler_xyz([0.0, 0.0, 0.5]));
-    let text = poly::obj_text(&[poly::ToSave { name: "Box one", poly: &cube, model: Mat4::IDENTITY, colour: 0xff8800, smooth: false }, poly::ToSave { name: "Ring", poly: &ring, model, colour: 0x3366cc, smooth: true }]);
+    let text = poly::obj_text(&[poly::ToSave { name: "Box one", poly: &cube, model: Mat4::IDENTITY, colour: 0xff8800, smooth: false, finish: "" }, poly::ToSave { name: "Ring", poly: &ring, model, colour: 0x3366cc, smooth: true, finish: "metal" }]);
     match poly::load(text.as_bytes(), "scene") {
         Ok(back) => {
-            let same = back.len() == 2 && back[0].name == "Box_one" && back[1].name == "Ring" && back[0].colour == Some(0xff8800) && back[1].colour == Some(0x3366cc) && !back[0].smooth && back[1].smooth && back[1].poly.faces.len() == ring.faces.len() && back[0].poly.faces.iter().all(|f| f.len() == 4);
+            let same = back.len() == 2 && back[0].name == "Box_one" && back[1].name == "Ring" && back[0].colour == Some(0xff8800) && back[1].colour == Some(0x3366cc) && back[0].finish.is_empty() && back[1].finish == "metal" && !back[0].smooth && back[1].smooth && back[1].poly.faces.len() == ring.faces.len() && back[0].poly.faces.iter().all(|f| f.len() == 4);
             // (Points come back in the order faces use them.)
             let moved = back[1].poly.pts.len() == ring.pts.len() && back[1].poly.pts.iter().all(|a| {
                 let a = g3d::math::add(*a, back[1].at);
@@ -487,8 +493,656 @@ fn editing() {
         Err(e) => check("OBJ written is read back", false, e),
     }
     check("OBJ: written with y up, as other programs expect", text.contains("v 3.000000 0.500000 1.000000") || text.lines().any(|l| l.starts_with("v ")), ());
-    let stl = poly::stl_binary(&[poly::ToSave { name: "c", poly: &cube, model: Mat4::IDENTITY, colour: 0, smooth: false }]);
+    let stl = poly::stl_binary(&[poly::ToSave { name: "c", poly: &cube, model: Mat4::IDENTITY, colour: 0, smooth: false, finish: "" }]);
     check("STL: 12 triangles in 684 bytes, read back as one thing of 12", stl.len() == 84 + 12 * 50 && poly::load(&stl, "c").is_ok_and(|l| l.len() == 1 && l[0].poly.faces.len() == 12 && l[0].poly.pts.len() == 8), stl.len());
+}
+
+/// A flat square of side `2 * half` at height 0, facing up (y).
+fn floor(half: f32) -> Mesh {
+    let v = |x: f32, z: f32| g3d::mesh::Vertex { pos: [x, 0.0, z], normal: [0.0, 1.0, 0.0], uv: [x * 0.5, z * 0.5] };
+    Mesh { vertices: vec![v(-half, -half), v(-half, half), v(half, half), v(half, -half)], indices: vec![0, 1, 2, 0, 2, 3] }
+}
+
+/// A scene for the path tracer: things of different materials standing on a floor.
+struct Stage {
+    meshes: Vec<Mesh>,
+    /// Which mesh, where, of what.
+    placed: Vec<(usize, Mat4, Material)>,
+}
+
+impl Stage {
+    fn showcase() -> Stage {
+        let meshes = vec![floor(30.0), Mesh::sphere(48, 96), Mesh::torus(0.7, 0.3, 96, 48), Mesh::cube()];
+        let m = |base: [f32; 3], metallic: f32, roughness: f32| Material { base, metallic, roughness, emission: [0.0; 3], transmission: 0.0, ior: 1.5 };
+        let at = |x: f32, y: f32, z: f32, s: f32| Mat4::translate([x, y, z]).mul(&Mat4::scale([s; 3]));
+        let placed = vec![
+            (0, Mat4::IDENTITY, m([0.55, 0.55, 0.56], 0.0, 0.5)),
+            // A red matt ball, a gold ring, a glass ball, a mirror box, a small lamp.
+            (1, at(-2.3, 1.0, 0.0, 1.0), m(pbr::from_srgb(0xD9534F), 0.0, 0.45)),
+            (2, at(0.0, 1.0, 0.0, 1.0).mul(&Mat4::rotate_x(1.1)).mul(&Mat4::rotate_y(0.4)), m([1.0, 0.77, 0.34], 1.0, 0.18)),
+            (1, at(2.3, 1.0, 0.3, 1.0), Material { transmission: 1.0, ..m([0.92, 0.97, 1.0], 0.0, 0.0) }),
+            (3, at(-0.6, 0.6, -2.6, 0.6).mul(&Mat4::rotate_y(0.5)), m([0.9, 0.9, 0.92], 1.0, 0.02)),
+            (1, at(1.2, 0.35, 2.0, 0.35), Material { emission: [6.0, 3.2, 1.2], ..m([1.0, 0.6, 0.3], 0.0, 0.5) }),
+            (3, at(-1.6, 0.4, 2.2, 0.4).mul(&Mat4::rotate_y(-0.3)), m(pbr::from_srgb(0x4A90D9), 0.0, 0.3)),
+        ];
+        Stage { meshes, placed }
+    }
+
+    fn tlas(&self) -> Tlas {
+        let blas: Vec<Arc<Blas>> = self.meshes.iter().map(|m| Arc::new(Blas::build(&m.vertices.iter().map(|v| v.pos).collect::<Vec<_>>(), &m.indices))).collect();
+        Tlas::build(&self.placed.iter().enumerate().map(|(k, p)| Instance { blas: blas[p.0].clone(), transform: p.1, custom: k as u32, mask: 0xFF }).collect::<Vec<_>>())
+    }
+
+    fn things(&self) -> Vec<Thing<'_>> {
+        self.placed.iter().map(|p| Thing { mesh: &self.meshes[p.0], material: p.2, normals: rt::normal_matrix(&p.1), texture: None }).collect()
+    }
+}
+
+fn look(eye: [f32; 3], at: [f32; 3], fovy: f32) -> Camera {
+    let back = g3d::math::normalize(g3d::math::sub(eye, at));
+    let right = g3d::math::normalize(g3d::math::cross([0.0, 1.0, 0.0], back));
+    let up = g3d::math::cross(back, right);
+    Camera { eye, right, up, back, tan_half: (fovy / 2.0).tan(), ortho: None, lens: 0.0, focus: 1.0 }
+}
+
+fn write_ppm(path: &str, w: usize, h: usize, px: &[u32]) {
+    let mut out = format!("P6\n{} {}\n255\n", w, h).into_bytes();
+    for p in px {
+        out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]);
+    }
+    std::fs::write(path, out).unwrap();
+}
+
+/// `g3dtest traced <out.ppm> [width height samples]`: the showcase scene path traced, with
+/// how fast; `<out>-1.ppm` is the first sample alone and `<out>-1d.ppm` that with the grain
+/// taken out.
+fn traced(path: &str, w: usize, h: usize, samples: u32) {
+    g3d::set_runner(threads, 4);
+    let stage = Stage::showcase();
+    let t0 = std::time::Instant::now();
+    let tlas = stage.tlas();
+    let built = t0.elapsed();
+    let things = stage.things();
+    let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]), bounces: 6 };
+    let cam = Camera { lens: 0.0, focus: 7.5, ..look([0.6, 2.6, 7.2], [0.0, 0.8, 0.0], 0.7) };
+    let mut film = Film::new(w, h);
+    let dev = post::Develop::new(1.0);
+    let show = |film: &Film, clean: f32, file: &str| {
+        let n = film.samples.max(1) as f32;
+        let mut light: Vec<[f32; 3]> = film.sum.iter().map(|c| [c[0] / n, c[1] / n, c[2] / n]).collect();
+        post::denoise(w, h, &mut light, &film.albedo, &film.normal, &film.depth, clean);
+        post::bloom(w, h, &mut light, 1.5, 0.12, 24);
+        write_ppm(file, w, h, &light.iter().map(|c| dev.pixel(*c)).collect::<Vec<_>>());
+    };
+    let t0 = std::time::Instant::now();
+    for s in 0..samples {
+        film.render(&scene, &cam, h);
+        if s == 0 {
+            let first = t0.elapsed();
+            let stem = path.trim_end_matches(".ppm");
+            show(&film, 0.0, &format!("{stem}-1.ppm"));
+            let t1 = std::time::Instant::now();
+            show(&film, 1.0, &format!("{stem}-1d.ppm"));
+            println!("the first sample: {:.0} ms; taking its grain out and writing it: {:.0} ms", first.as_secs_f64() * 1000.0, t1.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    let took = t0.elapsed().as_secs_f64();
+    let rays = film.rays.load(std::sync::atomic::Ordering::Relaxed);
+    println!("{}x{}, {} samples: {:.1} s ({:.0} ms a sample), {:.2} million rays a second on four threads; the tree of boxes took {:.1} ms to build", w, h, samples, took, took * 1000.0 / samples as f64, rays as f64 / took / 1e6, built.as_secs_f64() * 1000.0);
+    show(&film, 0.0, path);
+}
+
+/// Numbers that look random, the same every run.
+struct Dice(u64);
+impl Dice {
+    fn next(&mut self) -> f32 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((self.0 >> 40) as f32) / 16_777_216.0
+    }
+    fn dir(&mut self) -> [f32; 3] {
+        loop {
+            let d = [self.next() * 2.0 - 1.0, self.next() * 2.0 - 1.0, self.next() * 2.0 - 1.0];
+            let l = g3d::math::length(d);
+            if l > 0.1 && l <= 1.0 {
+                return g3d::math::scale(d, 1.0 / l);
+            }
+        }
+    }
+}
+
+/// The nearest triangle a ray hits, by trying every one (Möller and Trumbore's test,
+/// written out again here).
+fn every_triangle(mesh: &Mesh, o: [f32; 3], d: [f32; 3], tmin: f32, tmax: f32) -> Option<(f32, u32)> {
+    use g3d::math::{cross, dot, sub};
+    let mut best: Option<(f32, u32)> = None;
+    for (k, f) in mesh.indices.chunks_exact(3).enumerate() {
+        let (a, b, c) = (mesh.vertices[f[0] as usize].pos, mesh.vertices[f[1] as usize].pos, mesh.vertices[f[2] as usize].pos);
+        let (e1, e2) = (sub(b, a), sub(c, a));
+        let pv = cross(d, e2);
+        let det = dot(e1, pv);
+        if det == 0.0 {
+            continue;
+        }
+        let tv = sub(o, a);
+        let u = dot(tv, pv) / det;
+        let qv = cross(tv, e1);
+        let v = dot(d, qv) / det;
+        let t = dot(e2, qv) / det;
+        if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > tmin && t < tmax && best.is_none_or(|b| t < b.0) {
+            best = Some((t, k as u32));
+        }
+    }
+    best
+}
+
+fn positions(m: &Mesh) -> Vec<[f32; 3]> {
+    m.vertices.iter().map(|v| v.pos).collect()
+}
+
+fn ray_tracing() {
+    use g3d::math::{add, length, scale, sub};
+    use g3d::rt::{Ray, CULL_BACK_FACING, CULL_FRONT_FACING, TERMINATE_ON_FIRST_HIT};
+    // The tree of boxes finds what trying every triangle finds.
+    let ring = Mesh::torus(0.7, 0.3, 64, 32);
+    let blas = Blas::build(&positions(&ring), &ring.indices);
+    let mut dice = Dice(7);
+    let (mut same, mut hits, mut any_same, mut on_ray) = (0, 0, 0, 0);
+    let rays = 4000;
+    for _ in 0..rays {
+        let o = scale(dice.dir(), 0.2 + dice.next() * 2.5);
+        let d = scale(dice.dir(), 0.5 + dice.next() * 2.0);
+        let want = every_triangle(&ring, o, d, 0.0, f32::MAX);
+        let got = blas.trace(o, d, 0.0, f32::MAX, 0);
+        let ok = match (want, got) {
+            (None, None) => true,
+            (Some(w), Some(g)) => (w.0 - g.0).abs() <= 1e-4 * w.0.max(1.0),
+            _ => false,
+        };
+        same += ok as u32;
+        hits += want.is_some() as u32;
+        any_same += (blas.trace(o, d, 0.0, f32::MAX, TERMINATE_ON_FIRST_HIT).is_some() == want.is_some()) as u32;
+        if let Some((t, bary, prim, _)) = got {
+            // The hit's weights give the same place as going `t` along the ray.
+            let f = &ring.indices[prim as usize * 3..];
+            let (a, b, c) = (ring.vertices[f[0] as usize].pos, ring.vertices[f[1] as usize].pos, ring.vertices[f[2] as usize].pos);
+            let p: [f32; 3] = core::array::from_fn(|k| a[k] * (1.0 - bary[0] - bary[1]) + b[k] * bary[0] + c[k] * bary[1]);
+            on_ray += (length(sub(p, add(o, scale(d, t)))) < 2e-4) as u32;
+        } else {
+            on_ray += 1;
+        }
+    }
+    check("rays: the tree of boxes finds the nearest triangle, as trying every one does", same == rays && hits > rays / 10, (same, hits, rays));
+    check("rays: a shadow ray stops at any hit exactly when there is one", any_same == rays, any_same);
+    check("rays: the hit's weights give the place the ray reached", on_ray == rays, on_ray);
+    check("rays: the tree is far smaller work than every triangle", blas.triangles() == 64 * 32 * 2, blas.triangles());
+    // A ball at the origin: from outside its front is hit at distance minus radius, and
+    // each side can be left out.
+    let ball = Mesh::sphere(48, 96);
+    let bb = Arc::new(Blas::build(&positions(&ball), &ball.indices));
+    let from = [0.0, 0.3, 4.0];
+    let d = g3d::math::normalize(scale(from, -1.0));
+    let front = bb.trace(from, d, 0.0, f32::MAX, 0);
+    let back_only = bb.trace(from, d, 0.0, f32::MAX, CULL_FRONT_FACING);
+    let inside = bb.trace([0.0; 3], d, 0.0, f32::MAX, CULL_BACK_FACING);
+    let dist = length(from);
+    check("rays: a ball's front at distance less radius; fronts or backs left out on request", front.is_some_and(|h| (h.0 - (dist - 1.0)).abs() < 2e-3 && h.3) && back_only.is_some_and(|h| (h.0 - (dist + 1.0)).abs() < 2e-3 && !h.3) && inside.is_none(), (front, back_only, inside));
+    check("rays: only the part of the ray asked for counts", bb.trace(from, d, 0.0, dist - 1.5, 0).is_none() && bb.trace(from, d, dist, f32::MAX, 0).is_some_and(|h| !h.3), ());
+    // Two levels: the same ball three times, moved, stretched and turned.
+    let inst = |m: Mat4, custom: u32, mask: u8| Instance { blas: bb.clone(), transform: m, custom, mask };
+    let tlas = Tlas::build(&[inst(Mat4::translate([-3.0, 0.0, 0.0]), 10, 1), inst(Mat4::translate([3.0, 0.0, 0.0]).mul(&Mat4::scale([0.5, 2.0, 0.5])), 20, 2), inst(Mat4::translate([0.0, 0.0, -6.0]).mul(&Mat4::rotate_y(1.0)), 30, 4)]);
+    let ray = |o: [f32; 3], d: [f32; 3]| Ray { origin: o, dir: d, tmin: 0.0, tmax: f32::MAX };
+    let h1 = tlas.trace(&ray([-3.0, 0.0, 5.0], [0.0, 0.0, -1.0]), 0, 0xFF);
+    // (A direction twice as long: distances along it are halved.)
+    let h2 = tlas.trace(&ray([3.0, 5.0, 0.0], [0.0, -2.0, 0.0]), 0, 0xFF);
+    let h3 = tlas.trace(&ray([0.0, 0.0, 5.0], [0.0, 0.0, -1.0]), 0, 0xFF);
+    check("rays: an instance moved", h1.is_some_and(|h| (h.t - 4.0).abs() < 2e-3 && h.custom == 10 && h.instance == 0 && h.front), h1);
+    check("rays: an instance stretched, along a direction two long", h2.is_some_and(|h| (h.t - 1.5).abs() < 2e-3 && h.custom == 20 && h.instance == 1), h2);
+    check("rays: the nearest instance behind a gap", h3.is_some_and(|h| (h.t - 10.0).abs() < 2e-3 && h.custom == 30), h3);
+    check("rays: an instance whose mask shares no bit with the ray's isn't there", tlas.trace(&ray([-3.0, 0.0, 5.0], [0.0, 0.0, -1.0]), 0, 0xFE).is_none() && tlas.occluded(&ray([-3.0, 0.0, 5.0], [0.0, 0.0, -1.0]), 1) && !tlas.occluded(&ray([-3.0, 3.0, 5.0], [0.0, 0.0, -1.0]), 0xFF), ());
+    // Many instances: the top level against trying each.
+    let mut many = Vec::new();
+    for k in 0..300 {
+        many.push(inst(Mat4::translate([dice.next() * 40.0 - 20.0, dice.next() * 40.0 - 20.0, dice.next() * 40.0 - 20.0]).mul(&Mat4::scale([0.3 + dice.next(); 3])), k, 0xFF));
+    }
+    let big = Tlas::build(&many);
+    let mut agree = 0;
+    for _ in 0..600 {
+        let r = ray(scale(dice.dir(), 30.0), dice.dir());
+        let got = big.trace(&r, 0, 0xFF).map(|h| (h.t, h.custom));
+        let mut want: Option<(f32, u32)> = None;
+        for (k, i) in many.iter().enumerate() {
+            let one = Tlas::build(core::slice::from_ref(i));
+            if let Some(h) = one.trace(&r, 0, 0xFF) {
+                if want.is_none_or(|w| h.t < w.0) {
+                    want = Some((h.t, k as u32));
+                }
+            }
+        }
+        agree += (got == want) as u32;
+    }
+    check("rays: 300 instances under the top level give what each alone gives", agree == 600, agree);
+    let m = Mat4::translate([1.0, -2.0, 3.0]).mul(&Mat4::euler_xyz([0.3, -0.8, 1.9])).mul(&Mat4::scale([2.0, 0.5, 3.0]));
+    let id = rt::invert_affine(&m).map(|i| i.mul(&m));
+    check("rays: a matrix times its inverse is the identity", id.is_some_and(|i| (0..4).all(|c| (0..4).all(|r| (i.0[c][r] - if c == r { 1.0 } else { 0.0 }).abs() < 1e-5))), id);
+}
+
+fn materials() {
+    use g3d::math::{dot, normalize};
+    use g3d::pbr::{Rng, PI};
+    let n = [0.0, 0.0, 1.0];
+    let white = |metallic: f32, roughness: f32| Material { base: [1.0; 3], metallic, roughness, emission: [0.0; 3], transmission: 0.0, ior: 1.5 };
+    // A surface never returns more light than arrives (the "white furnace"), and the
+    // directions the path tracer chooses carry the same total as adding the formula up.
+    let mut worst = (0.0f32, 0.0f32);
+    for (metallic, roughness, tilt) in [(0.0, 0.5, 0.2f32), (0.0, 1.0, 1.0), (1.0, 0.3, 0.4), (1.0, 0.8, 1.2), (0.0, 0.2, 0.9), (1.0, 0.15, 0.1)] {
+        let m = white(metallic, roughness);
+        let v = normalize([tilt.sin(), 0.0, tilt.cos()]);
+        let mut rng = Rng::new(3, 5, 7);
+        let count = 400_000;
+        // Adding up brdf times cosine over the half sphere (evenly spread directions).
+        let mut sum = 0.0f64;
+        for _ in 0..count {
+            let (z, phi) = (rng.next(), rng.next() * 2.0 * PI);
+            let r = (1.0 - z * z).sqrt();
+            let l = [r * phi.cos(), r * phi.sin(), z];
+            sum += (pbr::brdf(&m, n, v, l, true)[0] * z * 2.0 * PI) as f64;
+        }
+        let whole = (sum / count as f64) as f32;
+        // The average weight of the chosen directions.
+        let mut chosen = 0.0f64;
+        for _ in 0..count {
+            if let Some(b) = pbr::bounce(&m, n, v, &mut rng) {
+                chosen += b.weight[0] as f64;
+            }
+        }
+        let chosen = (chosen / count as f64) as f32;
+        // (Adding up over evenly spread directions is itself too coarse for a narrow shine.)
+        worst = (worst.0.max(whole), worst.1.max(if roughness >= 0.3 { (whole - chosen).abs() } else { 0.0 }));
+    }
+    check("materials: nothing returns more light than it gets", worst.0 <= 1.02, worst.0);
+    check("materials: the directions chosen at random carry what the formula adds up to", worst.1 < 0.015, worst.1);
+    // The tiny mirrors' spread adds up to the whole surface.
+    let mut rng = Rng::new(1, 2, 3);
+    let mut sum = 0.0f64;
+    for _ in 0..400_000 {
+        let z = rng.next();
+        sum += (pbr::ggx_d(z, 0.25) * z * 2.0 * PI) as f64;
+    }
+    check("materials: GGX's spread adds up to one", ((sum / 400_000.0) as f32 - 1.0).abs() < 0.02, sum / 400_000.0);
+    let f = pbr::fresnel([0.04; 3], 1.0);
+    let g = pbr::fresnel([0.04; 3], 0.0);
+    check("materials: 4% reflected head on, everything at a grazing angle", (f[0] - 0.04).abs() < 1e-6 && (g[0] - 1.0).abs() < 1e-6 && (white(0.0, 0.5).f0()[0] - 0.04).abs() < 1e-3 && white(1.0, 0.5).f0()[0] == 1.0, (f, g));
+    // Glass: bent by Snell's law going in, straight through head on, all reflected from
+    // inside at a shallow angle.
+    let glass = Material { transmission: 1.0, roughness: 0.0, ..white(0.0, 0.0) };
+    let v = normalize([1.0, 0.0, 1.0]);
+    let mut bent = None;
+    for k in 0..64 {
+        let (d, through) = pbr::glass(&glass, n, v, true, &mut Rng::new(k, 0, 0));
+        if through {
+            bent = Some(d);
+        }
+    }
+    let sin_t = bent.map(|d: [f32; 3]| (d[0] * d[0] + d[1] * d[1]).sqrt());
+    check("materials: glass bends light by Snell's law", sin_t.is_some_and(|s| (s - (0.5f32).sqrt() / 1.5).abs() < 1e-4) && bent.is_some_and(|d| d[2] < 0.0 && d[0] < 0.0), (bent, sin_t));
+    let shallow = normalize([0.8, 0.0, 0.6]);
+    let trapped = (0..64).all(|k| !pbr::glass(&glass, n, shallow, false, &mut Rng::new(k, 1, 0)).1);
+    let mut straight = 0;
+    for k in 0..1000 {
+        let (d, through) = pbr::glass(&glass, n, n, true, &mut Rng::new(k, 2, 0));
+        straight += (through && dot(d, n) < -0.9999) as u32;
+    }
+    check("materials: from inside glass, a shallow ray can't get out; head on, 96% goes straight through", trapped && (940..=980).contains(&straight), (trapped, straight));
+    let back: f32 = (0..=255).map(|k| (pbr::linear_to_srgb(pbr::srgb_to_linear(k as f32 / 255.0)) * 255.0 - k as f32).abs()).fold(0.0, f32::max);
+    check("materials: sRGB to light and back is the same colour", back < 0.01 && (pbr::srgb_to_linear(0.5) - 0.214).abs() < 0.001, back);
+}
+
+/// One thing on a floor (or just the floor) under a sky, looked at from above at an angle.
+fn simple_scene<'a>(meshes: &'a [Mesh], floor_mat: Material, ball: Option<(Mat4, Material)>) -> (Tlas, Vec<Thing<'a>>) {
+    let b: Vec<Arc<Blas>> = meshes.iter().map(|m| Arc::new(Blas::build(&positions(m), &m.indices))).collect();
+    let mut inst = vec![Instance { blas: b[0].clone(), transform: Mat4::IDENTITY, custom: 0, mask: 0xFF }];
+    let mut things = vec![Thing { mesh: &meshes[0], material: floor_mat, normals: Mat4::IDENTITY, texture: None }];
+    if let Some((m, mat)) = ball {
+        inst.push(Instance { blas: b[1].clone(), transform: m, custom: 1, mask: 0xFF });
+        things.push(Thing { mesh: &meshes[1], material: mat, normals: rt::normal_matrix(&m), texture: None });
+    }
+    (Tlas::build(&inst), things)
+}
+
+fn path_tracing() {
+    let meshes = [floor(500.0), Mesh::sphere(32, 64)];
+    let grey = Material { base: [0.5, 0.5, 0.5], metallic: 0.0, roughness: 1.0, emission: [0.0; 3], transmission: 0.0, ior: 1.0 };
+    let up = [0.0, 1.0, 0.0];
+    let average = |film: &Film, x0: usize, y0: usize, x1: usize, y1: usize| -> f32 {
+        let mut s = 0.0f64;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                s += film.sum[y * film.w + x][1] as f64;
+            }
+        }
+        (s / ((x1 - x0) * (y1 - y0)) as f64 / film.samples.max(1) as f64) as f32
+    };
+    g3d::set_runner(threads, 4);
+    // A matt floor under an even sky, no sun: it shows the sky's light times its own colour.
+    let even = Sky { up, sun: up, sun_light: [0.0; 3], sun_size: 0.03, zenith: [0.8; 3], horizon: [0.8; 3], ground: [0.8; 3] };
+    let (tlas, things) = simple_scene(&meshes, grey, None);
+    let cam = look([0.0, 3.0, 4.0], [0.0, 0.0, 0.0], 0.5);
+    let mut film = Film::new(48, 32);
+    let scene = Scene { tlas: &tlas, things: &things, sky: even, bounces: 4 };
+    for _ in 0..64 {
+        film.render(&scene, &cam, 32);
+    }
+    let got = average(&film, 0, 0, 48, 32);
+    // (A little less: at a grazing angle even a matt thing mirrors, and rough mirrors lose some.)
+    check("paths: a matt floor under an even sky shows the sky's light times its colour", got <= 0.4005 && got > 0.385, got);
+    // The sun alone: colour over pi, times the sun's light, times the cosine of its height.
+    let sun_dir = g3d::math::normalize([0.3, 0.8, 0.2]);
+    let only_sun = Sky { up, sun: sun_dir, sun_light: [2.0; 3], sun_size: 0.01, zenith: [0.0; 3], horizon: [0.0; 3], ground: [0.0; 3] };
+    let scene = Scene { tlas: &tlas, things: &things, sky: only_sun, bounces: 4 };
+    film.clear();
+    for _ in 0..16 {
+        film.render(&scene, &cam, 32);
+    }
+    let (got, want) = (average(&film, 0, 0, 48, 32), 0.5 / std::f32::consts::PI * 2.0 * sun_dir[1]);
+    check("paths: in the sun alone, its light times the cosine of its height, over pi", (got - want).abs() < want * 0.01, (got, want));
+    // A ball over the floor: its shadow is dark in the middle, and the floor beyond is lit.
+    let (tlas2, things2) = simple_scene(&meshes, grey, Some((Mat4::translate([0.0, 2.0, 0.0]), grey)));
+    let down = Camera { eye: [0.0, 20.0, 0.0], right: [1.0, 0.0, 0.0], up: [0.0, 0.0, -1.0], back: [0.0, 1.0, 0.0], tan_half: 0.0, ortho: Some(4.0), lens: 0.0, focus: 1.0 };
+    // (Seen from straight above, through the ball's own place: look from below the ball instead.)
+    let under = Camera { eye: [0.0, 0.5, 0.0], back: [0.0, 1.0, 0.0], ..down };
+    let scene = Scene { tlas: &tlas2, things: &things2, sky: only_sun, bounces: 1 };
+    let mut f2 = Film::new(64, 64);
+    for _ in 0..16 {
+        f2.render(&scene, &under, 64);
+    }
+    // The shadow's middle is where the sun's ray through the ball's middle meets the floor.
+    let sx = -sun_dir[0] / sun_dir[1] * 2.0;
+    let sz = -sun_dir[2] / sun_dir[1] * 2.0;
+    let px = |x: f32| ((x / 4.0 + 1.0) * 32.0) as usize;
+    let (cx, cy) = (px(sx), px(sz));
+    let (dark, lit) = (average(&f2, cx - 2, cy - 2, cx + 2, cy + 2), average(&f2, 2, 2, 8, 8));
+    check("paths: the middle of a ball's shadow gets no sun, the floor beside it does", dark < 0.002 && (lit - want).abs() < want * 0.02, (dark, lit, (cx, cy)));
+    // A perfect mirror shows the sky in the direction light bounces to.
+    let mirror = Material { base: [1.0; 3], metallic: 1.0, roughness: 0.0, emission: [0.0; 3], transmission: 0.0, ior: 1.5 };
+    let (tlas3, things3) = simple_scene(&meshes, mirror, None);
+    let day = Sky { sun_light: [0.0; 3], ..Sky::day(up, [0.2, 0.9, 0.1]) };
+    let scene = Scene { tlas: &tlas3, things: &things3, sky: day, bounces: 2 };
+    let mut f3 = Film::new(16, 16);
+    let narrow = look([0.0, 3.0, 4.0], [0.0, 0.0, 0.0], 0.02);
+    for _ in 0..8 {
+        f3.render(&scene, &narrow, 16);
+    }
+    let want = day.dome(g3d::math::normalize([0.0, 3.0, -4.0]))[1];
+    let got = average(&f3, 4, 4, 12, 12);
+    check("paths: a mirror floor shows the sky where the light bounces to", (got - want).abs() < want * 0.01, (got, want));
+    // The same picture whatever the cores and however the rows are handed out.
+    let stage = Stage::showcase();
+    let tlas = stage.tlas();
+    let things = stage.things();
+    let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day(up, [0.5, 0.75, 0.45]), bounces: 5 };
+    let cam = Camera { lens: 0.05, focus: 7.0, ..look([0.6, 2.6, 7.2], [0.0, 0.8, 0.0], 0.7) };
+    let mut four = Film::new(96, 54);
+    for _ in 0..3 {
+        four.render(&scene, &cam, 54);
+    }
+    g3d::set_runner(|n, f| (0..n).for_each(f), 1);
+    let mut one = Film::new(96, 54);
+    let mut passes = 0;
+    while passes < 3 {
+        passes += one.render(&scene, &cam, 7) as u32;
+    }
+    let same = one.sum.iter().zip(&four.sum).all(|(a, b)| a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits()));
+    check("paths: the same picture to the last bit on one core in pieces as on four at once", same && one.samples == 3 && one.depth == four.depth, (one.samples, four.samples));
+    check("paths: the guides say what's seen first (the sky far away, things nearer)", four.depth[0] > 1e20 && four.depth[30 * 96 + 48] < 20.0 && four.normal[53 * 96 + 5][1] > 0.99 && four.albedo[53 * 96 + 5][0] > 0.4, (four.depth[0], four.depth[30 * 96 + 48], four.normal[53 * 96 + 5]));
+    // A lens: rays from anywhere on it through one pixel meet where things are sharp.
+    let (o1, d1) = cam.ray(96, 54, 20.0, 30.0, 1.0, 0.0);
+    let (o2, d2) = cam.ray(96, 54, 20.0, 30.0, -0.5, 0.7);
+    let depth = |o: [f32; 3], d: [f32; 3]| g3d::math::add(o, g3d::math::scale(d, 7.0 / -g3d::math::dot(d, cam.back)));
+    let apart = g3d::math::length(g3d::math::sub(depth(o1, d1), depth(o2, d2)));
+    check("paths: rays from all over the lens meet at the distance in focus", apart < 1e-3 && g3d::math::length(g3d::math::sub(o1, o2)) > 0.05, apart);
+}
+
+fn developing() {
+    let dev = post::Develop::new(1.0);
+    let direct = |x: f32| (pbr::linear_to_srgb(pbr::aces(x)) * 255.0 + 0.5) as i32;
+    let off = [0.0f32, 0.001, 0.01, 0.05, 0.18, 0.5, 1.0, 2.0, 5.0, 15.0, 100.0].iter().map(|&x| (dev.byte(x) as i32 - direct(x.min(16.0))).abs()).max().unwrap();
+    let rising = (0..2000).all(|k| dev.byte(k as f32 * 0.004) <= dev.byte((k + 1) as f32 * 0.004));
+    check("developing: the table follows the film curve and sRGB to within a step, always rising", off <= 2 && rising && dev.byte(0.0) == 0 && dev.byte(1e6) == 255, (off, rising));
+    check("developing: twice the exposure is the same as twice the light", post::Develop::new(2.0).pixel([0.2, 0.3, 0.4]) == dev.pixel([0.4, 0.6, 0.8]), ());
+    // Grain on two flat areas that meet at an edge: the grain goes, the edge stays.
+    let (w, h) = (64, 48);
+    let mut dice = Dice(99);
+    let mut light = vec![[0.0f32; 3]; w * h];
+    let mut normal = vec![[0.0f32; 3]; w * h];
+    let depth = vec![5.0f32; w * h];
+    let albedo = vec![[0.5f32; 3]; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let left = x < w / 2;
+            // (Speckled the way one sample is: mostly dim, sometimes bright; the average right.)
+            let v = if left { 0.2 } else { 0.8 } * if dice.next() < 0.25 { 4.0 } else { 0.0 };
+            light[y * w + x] = [v; 3];
+            normal[y * w + x] = if left { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+        }
+    }
+    let spread = |px: &[[f32; 3]], x0: usize, x1: usize| {
+        let v: Vec<f32> = (4..h - 4).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| px[y * w + x][0]).collect();
+        let mean = v.iter().sum::<f32>() / v.len() as f32;
+        (mean, (v.iter().map(|a| (a - mean) * (a - mean)).sum::<f32>() / v.len() as f32).sqrt())
+    };
+    let before = spread(&light, 4, w / 2 - 1);
+    g3d::set_runner(threads, 4);
+    post::denoise(w, h, &mut light, &albedo, &normal, &depth, 1.0);
+    let (l, r) = (spread(&light, 4, w / 2 - 1), spread(&light, w / 2 + 1, w - 4));
+    check("grain: a speckled flat area comes out even, at the same brightness", l.1 < before.1 / 12.0 && (l.0 - before.0).abs() < before.0 * 0.12, (before, l));
+    check("grain: the blur stops where the surface turns", (l.0 - 0.2).abs() < 0.04 && (r.0 - 0.8).abs() < 0.16 && light[20 * w + w / 2 - 1][0] < 0.3 && light[20 * w + w / 2][0] > 0.5, (l, r, light[20 * w + w / 2 - 1][0], light[20 * w + w / 2][0]));
+    // A lamp glows onto its surroundings; a picture with nothing bright is left alone.
+    let mut dark = vec![[0.1f32; 3]; 64 * 64];
+    let plain = dark.clone();
+    post::bloom(64, 64, &mut dark, 1.0, 0.5, 16);
+    let untouched = dark == plain;
+    dark[32 * 64 + 32] = [400.0; 3];
+    post::bloom(64, 64, &mut dark, 1.0, 0.5, 16);
+    check("glow: bright light spills onto what's round it, fading with distance", untouched && dark[32 * 64 + 36][0] > 0.15 && dark[32 * 64 + 36][0] > dark[32 * 64 + 44][0] && dark[32 * 64 + 44][0] >= dark[32 * 64 + 60][0] && dark[2 * 64 + 2][0] < 0.11, (dark[32 * 64 + 36][0], dark[32 * 64 + 44][0], dark[2 * 64 + 2][0]));
+    let small = [[0.0f32; 3], [1.0; 3], [1.0; 3], [0.0; 3]];
+    let mut big = vec![[9.0f32; 3]; 16];
+    post::enlarge(&small, 2, 2, &mut big, 4, 4);
+    check("enlarging: smooth between the pixels, the corners kept", big[0][0] == 0.0 && big[3][0] == 1.0 && big[1][0] > 0.2 && big[1][0] < 0.3 && (big[5][0] - 0.5).abs() < 0.13, big.iter().map(|c| c[0]).collect::<Vec<_>>());
+}
+
+/// Passes its varyings' rates of change out as the colour (or the varying itself).
+struct Rates {
+    which: u8,
+}
+impl Shader for Rates {
+    type Vertex = PV;
+    const VARYINGS: usize = 1;
+    const DERIVATIVES: bool = true;
+    fn vertex(&self, v: &PV, out: &mut Varyings) -> V4 {
+        out[0] = v.col;
+        v.pos
+    }
+    fn fragment(&self, var: &Varyings, _front: bool) -> Option<V4> {
+        Some(var[0])
+    }
+    fn fragment_d(&self, var: &Varyings, dx: &Varyings, dy: &Varyings, _front: bool) -> Option<V4> {
+        Some(match self.which {
+            0 => var[0],
+            1 => dx[0],
+            _ => dy[0],
+        })
+    }
+}
+
+fn light_and_textures() {
+    use g3d::{Address, Filter, Sampler, Texture};
+    // A floating-point attachment keeps light brighter than white, and adds without limit.
+    let (w, h) = (16, 16);
+    let mut color = vec![0xFF12_3456u32; w * h];
+    let mut light = vec![[0.0f32; 3]; w * h];
+    let quad = |col: V4| [v(-1.0, -1.0, 0.5, col), v(1.0, -1.0, 0.5, col), v(1.0, 1.0, 0.5, col), v(-1.0, 1.0, 0.5, col)];
+    {
+        let mut t = Target { w, h, color: &mut color, depth: None, hdr: Some(&mut light) };
+        let vp = Viewport::whole(&t);
+        g3d::draw(&mut t, &vp, &FLAT, &Plain, &quad([5.0, 0.25, 40.0, 1.0]), Some(&[0, 1, 2, 0, 2, 3]));
+        g3d::draw(&mut t, &vp, &Pipeline { blend: Blend::Add, ..FLAT }, &Plain, &quad([5.0, 0.25, 40.0, 1.0]), Some(&[0, 1, 2, 0, 2, 3]));
+    }
+    check("light: a floating-point attachment keeps what's brighter than white, and adds it up", light.iter().all(|c| *c == [10.0, 0.5, 80.0]) && color.iter().all(|&c| c == 0xFF12_3456), light[0]);
+    // How fast a varying changes from pixel to pixel: exactly, flat on and in perspective.
+    let mut flat = [vec![[0.0f32; 3]; 64 * 64], vec![[0.0f32; 3]; 64 * 64], vec![[0.0f32; 3]; 64 * 64]];
+    // (The first number runs 0 to 1 across, the second 0 to 3 down.)
+    let ramp = [PV { pos: [-1.0, -1.0, 0.5, 1.0], col: [0.0, 0.0, 0.0, 1.0] }, PV { pos: [1.0, -1.0, 0.5, 1.0], col: [1.0, 0.0, 0.0, 1.0] }, PV { pos: [1.0, 1.0, 0.5, 1.0], col: [1.0, 3.0, 0.0, 1.0] }, PV { pos: [-1.0, 1.0, 0.5, 1.0], col: [0.0, 3.0, 0.0, 1.0] }];
+    for (k, buf) in flat.iter_mut().enumerate() {
+        let mut none = [0u32; 0];
+        let mut t = Target { w: 64, h: 64, color: &mut none, depth: None, hdr: Some(buf) };
+        let vp = Viewport::whole(&t);
+        g3d::draw(&mut t, &vp, &FLAT, &Rates { which: k as u8 }, &ramp, Some(&[0, 1, 2, 0, 2, 3]));
+    }
+    let ok = flat[1].iter().all(|c| (c[0] - 1.0 / 64.0).abs() < 1e-6 && c[1].abs() < 1e-6) && flat[2].iter().all(|c| c[0].abs() < 1e-6 && (c[1] - 3.0 / 64.0).abs() < 1e-6);
+    check("rates of change: a ramp across the screen changes by its slope, everywhere", ok, (flat[1][100], flat[2][100]));
+    // In perspective (a floor running away, each corner numbered by where it is on the
+    // floor): against the difference between neighbours.
+    let cam = Mat4::perspective(0.8, 1.0, 0.5, 40.0).mul(&Mat4::look_at([0.3, 1.5, 4.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
+    let corner = |x: f32, z: f32| PV { pos: cam.transform([x, 0.0, z, 1.0]), col: [x, z, 0.0, 1.0] };
+    let far = [corner(-3.0, -9.0), corner(3.0, -9.0), corner(3.0, 3.0), corner(-3.0, 3.0)];
+    let mut persp = [vec![[0.0f32; 3]; 64 * 64], vec![[0.0f32; 3]; 64 * 64], vec![[0.0f32; 3]; 64 * 64]];
+    let mut covered = vec![1.0f32; 64 * 64];
+    for (k, buf) in persp.iter_mut().enumerate() {
+        let mut none = [0u32; 0];
+        covered.fill(1.0);
+        let mut t = Target { w: 64, h: 64, color: &mut none, depth: Some(&mut covered), hdr: Some(buf) };
+        let vp = Viewport::whole(&t);
+        g3d::draw(&mut t, &vp, &Pipeline { depth_test: true, depth_write: true, ..FLAT }, &Rates { which: k as u8 }, &far, Some(&[0, 1, 2, 0, 2, 3]));
+    }
+    let (mut worst, mut tried) = (0.0f32, 0);
+    for y in 1..63 {
+        for x in 1..63 {
+            let at = y * 64 + x;
+            if [at, at - 1, at + 1, at - 64, at + 64].iter().any(|&k| covered[k] >= 1.0) {
+                continue;
+            }
+            tried += 1;
+            // (The middle of the differences to both neighbours is the slope at the pixel,
+            // but for the curve's own bend.)
+            for k in 0..2 {
+                let across = (persp[0][at + 1][k] - persp[0][at - 1][k]) / 2.0;
+                let down = (persp[0][at + 64][k] - persp[0][at - 64][k]) / 2.0;
+                let size = across.abs().max(down.abs()).max(1e-6);
+                worst = worst.max((persp[1][at][k] - across).abs() / size).max((persp[2][at][k] - down).abs() / size);
+            }
+        }
+    }
+    check("rates of change: in perspective, what neighbouring pixels differ by", worst < 0.03 && tried > 1000, (worst, tried));
+    // Smaller copies of an image, averaged as light.
+    let fine: Vec<u32> = (0..64 * 64).map(|k| if (k % 64 + k / 64) % 2 == 0 { 0xFFFF_FFFF } else { 0xFF00_0000 }).collect();
+    let checks = Texture::new(64, 64, fine).with_mips();
+    let sizes: Vec<usize> = checks.mips.iter().map(|m| m.w).collect();
+    check("mip levels: each half the last, down to one pixel; black and white average to half the light", sizes == [32, 16, 8, 4, 2, 1] && checks.mips[0].px.iter().all(|&p| p == 0xFFBC_BCBC), (sizes, format!("{:08x}", checks.mips[0].px[0])));
+    let s = Sampler { filter: Filter::Linear, address: Address::Repeat, anisotropy: 1 };
+    // A pixel of the screen for a pixel of the image: the image itself. Eight for one: the
+    // fine squares have run together, however the place is chosen.
+    let near = checks.sample_grad(s, 10.5 / 64.0, 20.5 / 64.0, [1.0 / 64.0, 0.0], [0.0, 1.0 / 64.0]);
+    let mut dice = Dice(5);
+    let spread = (0..200).map(|_| checks.sample_grad(s, dice.next(), dice.next(), [8.0 / 64.0, 0.0], [0.0, 8.0 / 64.0])[0]).fold((1.0f32, 0.0f32), |a, c| (a.0.min(c), a.1.max(c)));
+    let plain = (0..200).map(|_| checks.sample(s, dice.next(), dice.next())[0]).fold((1.0f32, 0.0f32), |a, c| (a.0.min(c), a.1.max(c)));
+    check("mip levels: sampled a pixel for a pixel it's the image; far away the squares run together instead of flickering", near[0] == checks.sample(s, 10.5 / 64.0, 20.5 / 64.0)[0] && spread.1 - spread.0 < 0.01 && (spread.0 - 188.0 / 255.0).abs() < 0.01 && plain.1 - plain.0 > 0.6, (near[0], spread, plain));
+    // Stripes squeezed one way only (a floor running away): plain filtering blurs them
+    // out, sampling along the squeeze keeps them.
+    let stripes: Vec<u32> = (0..64 * 64).map(|k| if (k / 64) % 2 == 0 { 0xFFFF_FFFF } else { 0xFF00_0000 }).collect();
+    let stripes = Texture::new(64, 64, stripes).with_mips();
+    let (gx, gy) = ([8.0 / 64.0, 0.0], [0.0, 1.0 / 64.0]);
+    let contrast = |s: Sampler| (stripes.sample_grad(s, 0.3, 10.5 / 64.0, gx, gy)[0] - stripes.sample_grad(s, 0.3, 11.5 / 64.0, gx, gy)[0]).abs();
+    check("anisotropic filtering: stripes squeezed one way stay stripes", contrast(s) < 0.05 && contrast(Sampler { anisotropy: 8, ..s }) > 0.95, (contrast(s), contrast(Sampler { anisotropy: 8, ..s })));
+    // The physically based shader: a matt floor in the sun alone gets what the path tracer
+    // gives it; with the scene's rays to ask, a ball's shadow falls on it.
+    let meshes = [floor(50.0), Mesh::sphere(24, 48)];
+    let grey = Material { base: [0.5; 3], metallic: 0.0, roughness: 1.0, emission: [0.0; 3], transmission: 0.0, ior: 1.0 };
+    let up = [0.0, 1.0, 0.0];
+    let sun_dir = g3d::math::normalize([0.3, 0.8, 0.2]);
+    let sky = Sky { up, sun: sun_dir, sun_light: [2.0; 3], sun_size: 0.01, zenith: [0.0; 3], horizon: [0.0; 3], ground: [0.0; 3] };
+    let (tlas, _) = simple_scene(&meshes, grey, Some((Mat4::translate([0.0, 2.0, 0.0]), grey)));
+    let eye = [0.0, 12.0, 0.01];
+    let vp_m = Mat4::perspective(0.6, 1.0, 0.5, 60.0).mul(&Mat4::look_at(eye, [0.0; 3], [0.0, 0.0, -1.0]));
+    let mut pictures = Vec::new();
+    for shadows in [None, Some(&tlas)] {
+        let mut light = vec![[0.0f32; 3]; 64 * 64];
+        let mut depth = vec![1.0f32; 64 * 64];
+        let mut none = [0u32; 0];
+        let mut t = Target { w: 64, h: 64, color: &mut none, depth: Some(&mut depth), hdr: Some(&mut light) };
+        let vp = Viewport::whole(&t);
+        let shader = g3d::Pbr { mvp: vp_m, model: Mat4::IDENTITY, normals: Mat4::IDENTITY, eye, material: grey, sky, texture: None, shadows, develop: None };
+        g3d::draw(&mut t, &vp, &Pipeline { cull: Cull::None, ..Pipeline::SOLID }, &shader, &meshes[0].vertices, Some(&meshes[0].indices));
+        pictures.push(light);
+    }
+    let want = 0.5 / std::f32::consts::PI * 2.0 * sun_dir[1];
+    // Where the shadow's middle is on the screen.
+    let c = vp_m.transform([-sun_dir[0] / sun_dir[1] * 2.0, 0.0, -sun_dir[2] / sun_dir[1] * 2.0, 1.0]);
+    let (sx, sy) = (((c[0] / c[3] + 1.0) * 32.0) as usize, ((c[1] / c[3] + 1.0) * 32.0) as usize);
+    check("the physically based shader: the sun on a matt floor, as the path tracer has it", pictures[0].iter().all(|p| (p[1] - want).abs() < want * 0.01), (pictures[0][100][1], want));
+    check("the physically based shader: asked of the scene's rays, a ball's shadow falls on the floor", pictures[1][sy * 64 + sx][1] == 0.0 && (pictures[1][2 * 64 + 2][1] - want).abs() < want * 0.01 && pictures[0][sy * 64 + sx][1] > 0.0, (sx, sy, pictures[1][sy * 64 + sx][1]));
+    // Pictures drawn a little aside from each other, averaged: a slanted edge comes out in
+    // steps of grey that add up to the area covered.
+    let mut gather = post::Gather::new(32, 32);
+    let tri = [v(-1.0, -1.0, 0.5, [1.0; 4]), v(1.0, -1.0, 0.5, [1.0; 4]), v(-1.0, 0.37, 0.5, [1.0; 4])];
+    let mut asides = Vec::new();
+    for _ in 0..64 {
+        let (ax, ay) = gather.aside();
+        asides.push((ax, ay));
+        let mut light = vec![[0.0f32; 3]; 32 * 32];
+        let mut none = [0u32; 0];
+        let mut t = Target { w: 32, h: 32, color: &mut none, depth: None, hdr: Some(&mut light) };
+        let vp = Viewport { x: ax, y: ay, w: 32.0, h: 32.0, min_depth: 0.0, max_depth: 1.0 };
+        g3d::draw(&mut t, &vp, &FLAT, &Plain, &tri, None);
+        gather.add(&light);
+    }
+    let total: f32 = gather.sum.iter().map(|c| c[0]).sum::<f32>() / 64.0;
+    let greys = gather.sum.iter().filter(|c| c[0] > 3.0 && c[0] < 61.0).count();
+    // (Half of 32 across by 1.37 / 2 of 32 down.)
+    let area = 0.5 * 32.0 * (1.37 / 2.0 * 32.0);
+    // Screen colours are averaged as light: black and white make the grey of half the light.
+    let mut g = post::Gather::new(2, 1);
+    g.add_screen(&[0xFF00_0000, 0xFF40_80C0]);
+    g.add_screen(&[0xFFFF_FFFF, 0xFF40_80C0]);
+    let mut out = [0u32; 2];
+    g.show_screen(&mut out);
+    check("gathering: screen colours average as light (black and white to 188, not 128), and a colour stays itself", out == [0xFFBC_BCBC, 0xFF40_80C0], format!("{:08x} {:08x}", out[0], out[1]));
+    check("gathering: 64 pictures a part of a pixel aside from each other average to a smooth edge of the right area", (total - area).abs() < area * 0.01 && greys > 30 && asides.iter().all(|a| a.0.abs() <= 0.5 && a.1.abs() <= 0.5) && asides[0] == (0.0, 0.0), (total, area, greys));
+}
+
+/// A picture that's refined a little at a time, as the Viewer and the Editor show one.
+fn refining() {
+    g3d::set_runner(threads, 4);
+    let stage = Stage::showcase();
+    let tlas = stage.tlas();
+    let things = stage.things();
+    let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]), bounces: 4 };
+    let cam = look([0.6, 2.6, 7.2], [0.0, 0.8, 0.0], 0.7);
+    // (A clock that moves a millisecond every time it's asked.)
+    let clock = std::cell::Cell::new(0u64);
+    let now = || {
+        clock.set(clock.get() + 1000);
+        clock.get()
+    };
+    let dev = post::Develop::new(1.0);
+    let mut p = g3d::path::Progressive::new();
+    let mut out = vec![0u32; 96 * 54];
+    let first = p.step(&scene, &cam, (96, 54), 1, 4, &dev, &mut out, (96, 54), &now, 60_000);
+    check("refining: a first look at once, before any full sample", first && p.film.samples == 0 && p.shown == 0 && p.unfinished(4) && out.iter().all(|&c| c >> 24 == 0xFF) && out.iter().any(|&c| c & 0xFF_FFFF != out[0] & 0xFF_FFFF), p.film.samples);
+    let (mut steps, mut shown) = (0, Vec::new());
+    while p.unfinished(4) && steps < 2000 {
+        if p.step(&scene, &cam, (96, 54), 1, 4, &dev, &mut out, (96, 54), &now, 60_000) {
+            shown.push(p.shown);
+        }
+        steps += 1;
+    }
+    check("refining: shown again after 1, 2 and 4 samples, then left alone", shown == [1, 2, 4] && p.film.samples == 4 && steps > 3 && !p.step(&scene, &cam, (96, 54), 1, 4, &dev, &mut out, (96, 54), &now, 60_000), (&shown, steps));
+    let again = p.step(&scene, &cam, (96, 54), 2, 4, &dev, &mut out, (96, 54), &now, 60_000);
+    check("refining: anything changed starts the picture again", again && p.film.samples == 0 && p.shown == 0 && p.unfinished(4), p.film.samples);
+    let mut big = vec![0u32; 192 * 108];
+    let stretched = p.step(&scene, &cam, (96, 54), 3, 4, &dev, &mut big, (192, 108), &now, 60_000);
+    check("refining: traced smaller than it's shown, it's stretched to fit", stretched && big.iter().all(|&c| c >> 24 == 0xFF) && big[0] == big[1] && big[0] == big[192], ());
+    let fit = g3d::path::Progressive::fit;
+    check("refining: the size traced at follows the memory there is", fit(1000, 800, 1000 * 800 * 64) == (1000, 800) && fit(1000, 800, 1000 * 800 * 64 / 4) == (500, 400) && fit(1000, 800, 1) == (250, 200), fit(1000, 800, 1000 * 800 * 16));
 }
 
 fn picture(path: &str) {
@@ -525,8 +1179,19 @@ fn main() {
     lines_and_points();
     camera_maths();
     editing();
-    if let Some(path) = std::env::args().nth(1) {
-        picture(&path);
+    ray_tracing();
+    materials();
+    path_tracing();
+    developing();
+    light_and_textures();
+    refining();
+    g3d::set_runner(|n, f| (0..n).for_each(f), 1);
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("traced") {
+        let n = |k: usize, d: usize| args.get(k).and_then(|s| s.parse().ok()).unwrap_or(d);
+        traced(&args[2], n(3, 960), n(4, 540), n(5, 64) as u32);
+    } else if let Some(path) = args.get(1) {
+        picture(path);
     }
     let (bad, checks) = unsafe { (BAD, CHECKS) };
     println!("{} checks, {} failed", checks, bad);
