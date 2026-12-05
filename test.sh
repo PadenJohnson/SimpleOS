@@ -70,6 +70,10 @@
 #   --mic               with --sound: the card's codec has a microphone too (QEMU's hda-micro:
 #                       built-in speakers and a microphone, which records silence; nothing
 #                       played is kept)
+#   --net SPEC          a network card on a QEMU network: "user" (QEMU's own little network), or
+#                       "socket,connect=127.0.0.1:9100" (a cable to another QEMU listening there:
+#                       tools/nettest/house.py is a router and a network printer to plug into)
+#   --nic MODEL         which card: "e1000" (the default) or "e1000e"
 #   --acpi-table FILE   add an ACPI table (compiled AML, e.g. tools/acpitest/tests/qemu/battery.aml:
 #                       a laptop battery that runs down, for the battery icon)
 #   --expect-exit       the test ends with Solon turning the machine off or restarting
@@ -87,6 +91,7 @@ root=$(pwd)
 tout=test-out no_build=0 seconds=8 wait_for="" qemu=qemu-system-x86_64 boot_stick="" cmdline="" resolution="" smp="" cpu="" music="" acpi_table="" usb_bus=xhci memory=1G rtc=""
 arm=0 tcg=0 mic=0 qemu_set=0 no_boot_photos=0 legacy_bios=0 stick_on_usb2=0 no_esp=0 sound=0 expect_exit=0 secure_boot=0 reset_sb=0
 expect=() events=() photos=() usb=() internal=() expect_set=0
+net="" nic=e1000
 
 die() { echo "test.sh: $*" >&2; exit 2; }
 # The values of a list option: every following argument that isn't an option.
@@ -109,6 +114,8 @@ while [ $# -gt 0 ]; do
     acpitable) acpi_table=${1:?}; shift ;;
     usbbus) usb_bus=${1:?}; shift ;;
     memory) memory=${1:?}; shift ;;
+    net) net=${1:?}; shift ;;
+    nic) nic=${1:?}; shift ;;
     rtc) rtc=${1:?}; shift ;;
     out) tout=${1:?}; shift ;;
     nobuild) no_build=1 ;;
@@ -197,6 +204,7 @@ else
 fi
 [ -n "$smp" ] && args+=(-smp "$smp")
 [ -n "$cpu" ] && args+=(-cpu "$cpu")
+[ -n "$net" ] && args+=(-netdev "$net,id=net0" -device "$nic,netdev=net0,mac=52:54:00:50:4c:4e")
 # Environment: QEMU_EXTRA adds QEMU options (e.g. "-accel tcg,thread=multi").
 [ -n "${QEMU_EXTRA:-}" ] && read -r -a extra <<< "$QEMU_EXTRA" && args+=("${extra[@]}")
 if [ $secure_boot = 1 ]; then
