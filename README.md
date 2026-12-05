@@ -12,7 +12,7 @@
   <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-b7410e?logo=rust">
   <img alt="Runs on 64-bit PCs with UEFI or BIOS, and the Raspberry Pi 4" src="https://img.shields.io/badge/runs%20on-64--bit%20PCs%20%26%20Raspberry%20Pi%204-555">
-  <img alt="No network, on purpose" src="https://img.shields.io/badge/network-none%2C%20on%20purpose-2a9d8f">
+  <img alt="No internet, on purpose" src="https://img.shields.io/badge/internet-none%2C%20on%20purpose-2a9d8f">
 </p>
 
 <p align="center">
@@ -90,7 +90,7 @@ measured, not estimated.
 | **All of the memory, none wasted** | The whole of the computer's memory is one pool (13 GB of the 16 on that laptop), with small blocks handed out in a few instructions. |
 | **Quiet when idle** | With nothing to do, the cores sleep in the processor's low-power states between interrupts. |
 | **Its own decoders, checked** | HEVC, H.264, VP9, MP3, AAC, FLAC and the rest are written for Solon in Rust and compared with FFmpeg picture by picture; lossless sound matches exactly. The VP9 decoder plays 720p at 30 frames a second on a single Raspberry Pi 4 core. |
-| **182,000 lines of Rust** | And 32 small libraries (boot protocol, fonts, JPEG and PNG, ACPI). No C code in Solon itself. |
+| **185,000 lines of Rust** | And 32 small libraries (boot protocol, fonts, JPEG and PNG, ACPI). No C code in Solon itself. |
 | **Tested before every release** | Each change is built for the PC and the Pi and started in three virtual computers (UEFI, BIOS, Raspberry Pi) before the download is replaced; tools on the host check the decoders, the spreadsheet engine (165 checks) and the file systems. |
 
 ## Highlights
@@ -164,8 +164,14 @@ measured, not estimated.
   low), read by running the laptop's own firmware code as Windows does, and internal disks
   in every SATA mode laptops ship with (AHCI, RAID and the older ATA/IDE mode). Disks that
   make up a RAID volume are put back together into one.
-- **Offline by design.** No network, no accounts, no ads, nothing collected, nothing to update
+- **Offline by design.** No internet, no accounts, no ads, nothing collected, nothing to update
   from the internet. Updates come on a USB stick.
+- **Network printers, and still no internet** (new). Switch on "Find network printers" and
+  Solon finds the printers and scanners on your home network (a Wi-Fi printer too, with the
+  computer cabled to the router) and prints and scans with them as it does over USB. It
+  talks to the house and nothing else: it never learns where the router leads, refuses any
+  address that isn't on its own link, listens for nothing, and is off until you turn it on.
+  How that's built, and what Wi-Fi itself still needs: [docs/network.md](docs/network.md).
 
 Everything, app by app: [docs/features.md](docs/features.md).
 
@@ -198,7 +204,8 @@ walk-through, with what to do if a PC won't start from the stick, is in
 | Deleted photos | Found on camera cards and USB sticks, also after formatting, and copied into Photos (new) |
 | RAID | Intel Rapid Storage volumes (RAID 0, 1, 5, 10) and Linux's software RAID (linear, RAID 0, 1, 4, 5, 6, 10), put back together and read, also with a disk missing; Solon storage on an Intel RAID 0, 1 or 10 volume (new) |
 | USB | USB 3, USB 2 and USB 1 controllers (every kind), hubs, keyboards and mice, tablets and touch screens, gamepads, Android phones, iPhones and cameras |
-| Printers | USB printers that speak IPP (AirPrint), PCL, PCL 6 or PostScript, with their ink levels; scanning photos and documents (glass or document feeder, one or both sides, to Photos or as a PDF) with driverless (eSCL) printer-scanners |
+| Printers | USB printers that speak IPP (AirPrint), PCL, PCL 6 or PostScript, with their ink levels; scanning photos and documents (glass or document feeder, one or both sides, to Photos or as a PDF) with driverless (eSCL) printer-scanners; new: the same printers and scanners over the local network (driverless IPP, eSCL, or data straight to port 9100), found by themselves |
+| Network | Only the local one, for printers and scanners (never the internet): Intel wired cards (e1000 and e1000e families, and those built into Intel chipsets) and Realtek RTL8111/8168/8169/810x/8125, by cable to the router or straight to a printer. Wi-Fi radios aren't driven yet: Solon names the one it finds |
 | Sound | HD Audio: speakers, headphones and optical out, and monitor speakers on NVIDIA RTX cards; USB headsets, speakers and headphones (USB Audio Class 1 and 2) |
 | Sensors | Motherboard sensors (fans, temperatures and voltages) on Nuvoton NCT67xx and NCT668x, Winbond W83627/W83667, ITE IT86xx/IT87xx and Fintek F718xx chips |
 | Network | None, on purpose |
