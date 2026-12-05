@@ -25,7 +25,11 @@ hardware, but haven't been confirmed on a real PC yet.
   name), the battery on laptops, the clock and the power button. With two monitors every screen has one; right-click it for its options:
   the taskbar on every screen, the date, the 24-hour clock, and the way to the sound and
   screen settings.
-- A centred Applications launcher with folders (Documents, Games).
+- A centred Applications launcher kept tidy: it opens on about a dozen tiles — the apps used
+  most (Photos, Mail, Files, Calendar) and folders that gather the rest by what they're for
+  (Photos & Video, Music & Sound, Documents, Reading, Drawing & 3D, Games, Everyday, This
+  computer), instead of every app at once. Start typing to find any app by name, wherever it
+  lives; a folder opens to its apps with a Back tile.
 - "Where did my window go?": while any window is open the taskbar has a Bring all windows
   back button (two little windows, after the open apps; also in the taskbar's right-click
   menu). It closes any open menus, shows minimized windows again and stacks every window in

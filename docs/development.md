@@ -112,6 +112,7 @@ Boot options (`--cmdline`):
 | Option | What it does |
 |---|---|
 | `open=<app>` | Open an app straight away, by its name with underscores for spaces (`open=Sound_Editor`, `open=Neon_Grill`): a screenshot of any app in one boot |
+| `testmenu` | Open the Applications menu at startup, for a screenshot or to check its layout without a pointer |
 | `testprinter=ipp` (or `urf`, `pcl`, `pclmono`, `pclxl`, `ps`) | A pretend printer whose jobs are captured for checking (the driverless kinds show pretend ink levels) |
 | `testscanner` | A pretend scanner with a glass and a two-sided document feeder holding two sheets; with `testprinter` too, the two are one printer-scanner (the Print and Scan tabs). The log shows what each scan asked for ("testscanner: scan from Feeder (both sides), ...") |
 | `testphone` | A pretend phone with photos, a video and a document |
