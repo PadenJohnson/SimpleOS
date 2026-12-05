@@ -81,6 +81,8 @@ pub struct Ntfs {
     last: Option<(u64, Content)>,
     /// The piece of a compressed file unpacked last: (record, which piece, its bytes).
     unpacked: Option<(u64, u64, Vec<u8>)>,
+    /// Free space (bytes), once counted: Solon never writes here, so it stays true.
+    free: Option<u64>,
 }
 
 pub fn is_ntfs(b: &[u8]) -> bool {
@@ -287,7 +289,7 @@ impl Ntfs {
         let size = le64(b, 0x28) * sector as u64;
         let mft_lcn = le64(b, 0x30);
         let mut io = VolumeIo::new(start, sector);
-        let mut fs = Ntfs { sector, cluster, rec, mft: Vec::new(), recs: VecDeque::new(), last: None, unpacked: None };
+        let mut fs = Ntfs { sector, cluster, rec, mft: Vec::new(), recs: VecDeque::new(), last: None, unpacked: None, free: None };
         // The MFT's own record says where the rest of the MFT is.
         let mut r0 = fs.read_volume(&mut io, dev, mft_lcn * cluster as u64, rec).ok()?;
         if &r0[..4] != b"FILE" || !fixup(&mut r0) {
@@ -562,6 +564,32 @@ impl Ntfs {
         let c = self.find(io, dev, n, DATA, &[])?.unwrap_or(Content::Resident(Vec::new()));
         self.last = Some((n, c.clone()));
         Ok(c)
+    }
+
+    /// Free space in bytes: the clear bits of $Bitmap (record 6, a bit for each cluster),
+    /// counted a megabyte at a time, once. A bitmap over 32 MB (a drive of more than a
+    /// terabyte, with the usual clusters) isn't read through just for this: TooBig.
+    pub fn free_bytes(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev) -> Result<u64, FsError> {
+        if let Some(f) = self.free {
+            return Ok(f);
+        }
+        let c = self.data_of(io, dev, 6)?;
+        let size = c.size();
+        if size > 32 << 20 {
+            return Err(FsError::TooBig);
+        }
+        let (mut clear, mut at) = (0u64, 0u64);
+        while at < size {
+            let piece = self.read_content(io, dev, 6, &c, at, (size - at).min(1 << 20) as usize)?;
+            if piece.is_empty() {
+                break;
+            }
+            clear += piece.iter().map(|b| b.count_zeros() as u64).sum::<u64>();
+            at += piece.len() as u64;
+        }
+        let free = clear * self.cluster as u64;
+        self.free = Some(free);
+        Ok(free)
     }
 
     pub fn read_part(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, file: &DirEntry, offset: u64, len: usize) -> Result<Vec<u8>, FsError> {

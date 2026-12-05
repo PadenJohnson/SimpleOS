@@ -30,6 +30,10 @@ pub struct Drive {
     pub block_size: usize,
     pub blocks: u64,
     pub volumes: Vec<Volume>,
+    /// Its real size is being checked (Disks): nothing else may write to it meanwhile.
+    pub checking: bool,
+    /// When something was last written to it (ticks).
+    pub written_at: u64,
 }
 
 /// What a drive is: a USB one, or the disc in a CD/DVD drive inside the PC (an index into
@@ -988,7 +992,7 @@ impl Usb {
         let id = self.next_id;
         self.next_id += 1;
         let (block_size, blocks) = (ms.block_size as usize, ms.blocks);
-        self.drives.push(Drive { id, is_boot, name, media: Media::Usb { ctrl: ci, slot, ms }, block_size, blocks, volumes });
+        self.drives.push(Drive { id, is_boot, name, media: Media::Usb { ctrl: ci, slot, ms }, block_size, blocks, volumes, checking: false, written_at: 0 });
     }
 
     /// Card reader slots: a card that went into an empty one becomes a drive; a card that
@@ -1225,9 +1229,10 @@ impl Usb {
     pub fn usb_create(&mut self, drive: u32, vol: usize, dir: &DirEntry, name: &str, data: Option<&[u8]>) -> Result<DirEntry, FsError> {
         let Usb { hcs, drives, cards, .. } = self;
         let d = drives.iter_mut().find(|d| d.id == drive).ok_or(FsError::Io)?;
-        if d.is_boot {
+        if d.is_boot || d.checking {
             return Err(FsError::ReadOnly);
         }
+        d.written_at = TICKS.load(Relaxed);
         let v = d.volumes.get_mut(vol).ok_or(FsError::Io)?;
         let mut dev = writable(hcs, cards, &mut d.media)?;
         if !v.writes_ready {
@@ -1245,9 +1250,10 @@ impl Usb {
     fn with_writable<R>(&mut self, drive: u32, vol: usize, f: impl FnOnce(&mut Volume, &mut dyn BlockDev) -> Result<R, FsError>) -> Result<R, FsError> {
         let Usb { hcs, drives, cards, .. } = self;
         let d = drives.iter_mut().find(|d| d.id == drive).ok_or(FsError::Io)?;
-        if d.is_boot {
+        if d.is_boot || d.checking {
             return Err(FsError::ReadOnly);
         }
+        d.written_at = TICKS.load(Relaxed);
         let v = d.volumes.get_mut(vol).ok_or(FsError::Io)?;
         let mut dev = writable(hcs, cards, &mut d.media)?;
         if !v.writes_ready {
@@ -1292,26 +1298,72 @@ impl Usb {
     /// Linux drive put away properly). Never discs or internal disks' partitions.
     pub fn can_write(&self, drive: u32, vol: usize) -> bool {
         let Some(d) = self.drives.iter().find(|d| d.id == drive) else { return false };
-        !d.is_boot && !d.is_disc() && !d.is_internal() && !self.is_phone(drive) && d.volumes.get(vol).is_some_and(|v| v.read_only_reason().is_none())
+        !d.is_boot && !d.checking && !d.is_disc() && !d.is_internal() && !self.is_phone(drive) && d.volumes.get(vol).is_some_and(|v| v.read_only_reason().is_none())
     }
 
     /// Erase a USB drive and format it as one exFAT volume. Never the boot stick.
     pub fn format_drive(&mut self, drive: u32, label: &str) -> Result<(), FsError> {
+        self.format_drive_within(drive, label, None)
+    }
+
+    /// The same, using only the first `bytes` of the drive: a fake that says it's bigger than
+    /// it is, set up at its real size, can be trusted with files again.
+    pub fn format_drive_within(&mut self, drive: u32, label: &str, bytes: Option<u64>) -> Result<(), FsError> {
         let Usb { hcs, drives, cards, .. } = self;
         let d = drives.iter_mut().find(|d| d.id == drive).ok_or(FsError::Io)?;
-        if d.is_boot {
+        if d.is_boot || d.checking {
             return Err(FsError::ReadOnly);
         }
         let blocks = d.blocks;
+        let used = bytes.map_or(blocks, |b| (b / d.block_size as u64).min(blocks));
         {
             let mut dev = writable(hcs, cards, &mut d.media)?;
-            let (start, len) = fs::part::write_single_mbr(&mut dev, blocks, 0x07)?;
+            if used < blocks && blocks > 34 {
+                // Old tables at the end the drive says it has (wherever that really is).
+                let _ = dev.write_blocks(blocks - 33, &alloc::vec![0u8; 33 * d.block_size]);
+            }
+            let (start, len) = fs::part::write_single_mbr(&mut dev, used, 0x07)?;
             let serial = crate::rtc::fat_timestamp() ^ blocks as u32;
             fs::exfat::format(&mut dev, start, len, label, serial)?;
             d.volumes = fs::probe(&mut dev, blocks);
         }
-        kprintln!("usb: drive {} erased and formatted, {} volume(s)", drive, d.volumes.len());
+        kprintln!("usb: drive {} erased and formatted ({} of {} blocks), {} volume(s)", drive, used, blocks, d.volumes.len());
         Ok(())
+    }
+
+    /// Where a drive's real size can be checked (Disks, "Check real size"): the first block
+    /// of its FAT or exFAT volume (0 if it has none), and how many blocks it says it has. Or
+    /// why it can't be checked now. Only USB drives and cards, never Solon's own stick.
+    pub fn check_span(&self, drive: u32) -> Result<(u64, u64), &'static str> {
+        let d = self.drives.iter().find(|d| d.id == drive).ok_or("That drive isn't plugged in any more.")?;
+        if d.is_boot || d.is_disc() || d.is_internal() || self.is_phone(drive) {
+            return Err("Only USB drives and memory cards can be checked.");
+        }
+        if d.written_at != 0 && TICKS.load(Relaxed) < d.written_at + 5 * HZ {
+            return Err("Files are being copied to this drive. Check it when that's done.");
+        }
+        let vol = d.volumes.iter().find(|v| matches!(v.kind, fs::FsKind::Fat12 | fs::FsKind::Fat16 | fs::FsKind::Fat32 | fs::FsKind::ExFat));
+        Ok((vol.map_or(0, |v| v.start()), d.blocks))
+    }
+
+    /// While a drive's real size is being checked, nothing else may write to it (the check
+    /// puts back what it found in the drive's empty space).
+    pub fn set_checking(&mut self, drive: u32, on: bool) {
+        if let Some(d) = self.drives.iter_mut().find(|d| d.id == drive) {
+            d.checking = on;
+        }
+    }
+
+    /// Run `f` with a drive as a block device that can be written, for checking its real
+    /// size. None if it's gone, or isn't a USB drive or card (or is Solon's own stick).
+    pub fn with_drive_rw<R>(&mut self, drive: u32, f: impl FnOnce(&mut dyn BlockDev) -> R) -> Option<R> {
+        let Usb { hcs, drives, cards, .. } = self;
+        let d = drives.iter_mut().find(|d| d.id == drive)?;
+        if d.is_boot {
+            return None;
+        }
+        let mut dev = writable(hcs, cards, &mut d.media).ok()?;
+        Some(f(&mut dev))
     }
 
     /// Free space on a USB drive volume.
@@ -1629,7 +1681,7 @@ impl Usb {
                 let id = self.next_id;
                 self.next_id += 1;
                 let blocks = o.blocks;
-                self.drives.push(Drive { id, is_boot: false, name, media: Media::Disc(k), block_size: 2048, blocks, volumes });
+                self.drives.push(Drive { id, is_boot: false, name, media: Media::Disc(k), block_size: 2048, blocks, volumes, checking: false, written_at: 0 });
             } else {
                 kprintln!("optical: {}: the disc was taken out", self.optical[k].name);
             }
@@ -1675,7 +1727,7 @@ impl Usb {
             kprintln!("sdhci: card \"{}\" ready, {} volume(s)", name, volumes.len());
             let id = self.next_id;
             self.next_id += 1;
-            self.drives.push(Drive { id, is_boot: false, name, media: Media::Card(k), block_size: 512, blocks: c.blocks, volumes });
+            self.drives.push(Drive { id, is_boot: false, name, media: Media::Card(k), block_size: 512, blocks: c.blocks, volumes, checking: false, written_at: 0 });
         }
         changed
     }
@@ -1751,6 +1803,20 @@ impl Usb {
         }
         kprintln!("selftest: copyto {} ({} drive(s) written, {} wrong)", if bad == 0 && tried > 0 { "PASSED" } else { "FAILED" }, tried, bad);
         bad
+    }
+
+    /// Boot option "selftest=drivecheck": the real size of every USB drive and card but
+    /// Solon's own stick checked, as Disks' "Check real size" does, and what's found said.
+    pub fn self_test_drive_check(&mut self) {
+        let ids: Vec<(u32, String)> = self.drives.iter().filter(|d| !d.is_boot && !d.is_disc() && !d.is_internal()).map(|d| (d.id, d.name.clone())).collect();
+        for (id, name) in ids {
+            let nonce = (crate::rtc::fat_timestamp() as u64) << 32 | (TICKS.load(Relaxed) + id as u64) & 0xFFFF_FFFF;
+            let verdict = match self.check_span(id) {
+                Ok((start, blocks)) => self.with_drive_rw(id, |dev| crate::drivecheck::run(dev, start, blocks, nonce)),
+                Err(why) => Some(crate::drivecheck::Verdict::CantCheck(why)),
+            };
+            kprintln!("selftest: drivecheck {}: {:?}", name, verdict);
+        }
     }
 
     /// Boot option "selftest=card": add a file to the SD card in the computer's slot, read it
@@ -1914,7 +1980,7 @@ impl Usb {
     pub fn add_internal(&mut self, disk: usize, name: &str, block_size: usize, blocks: u64, volumes: Vec<Volume>) {
         let id = self.next_id;
         self.next_id += 1;
-        self.drives.push(Drive { id, is_boot: false, name: String::from(name), media: Media::Internal(disk), block_size, blocks, volumes });
+        self.drives.push(Drive { id, is_boot: false, name: String::from(name), media: Media::Internal(disk), block_size, blocks, volumes, checking: false, written_at: 0 });
     }
 
     pub fn has_drive(&self, drive: u32) -> bool {

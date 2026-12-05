@@ -59,6 +59,7 @@ mod desktop;
 mod disk;
 mod raid;
 mod recover;
+mod drivecheck;
 mod display;
 mod doc;
 mod diskmgr;
@@ -794,6 +795,11 @@ extern "C" fn kernel_main() -> ! {
                 desktop.usb_mut().self_test_copy_to();
             }
         }
+    }
+    // Boot option "selftest=drivecheck": the real size of every USB drive and card checked,
+    // as Disks' "Check real size" does (tools/fakedrive.py makes a fake one for QEMU).
+    if cmdline.split_whitespace().any(|w| w == "selftest=drivecheck") {
+        desktop.usb_mut().self_test_drive_check();
     }
     // Boot option "selftest=originals": check edited-photo originals survive rename/move/bin.
     if cmdline.split_whitespace().any(|w| w == "selftest=originals") {

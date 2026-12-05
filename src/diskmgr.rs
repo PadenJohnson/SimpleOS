@@ -1,5 +1,6 @@
 //! Disks app: what's inside the computer and plugged into it, how each disk is divided
-//! up, setting up Solon storage, checking its health, and erasing USB drives.
+//! up, setting up Solon storage, checking its health, erasing USB drives, finding deleted
+//! photos on them, and checking that one is really as big as it says (drivecheck.rs).
 //! Internal disks are never erased; Solon's own USB stick is never erased.
 
 use alloc::format;
@@ -25,6 +26,8 @@ const PAD: i32 = 16;
 const HEAD_H: i32 = 64;
 const BAR_H: i32 = 30;
 const LINE_H: i32 = 28;
+/// How wide a dialog's text may be.
+const TEXT_W: i32 = 552;
 
 pub enum DiskAction {
     None,
@@ -45,6 +48,10 @@ enum Op {
     Update(usize),
     /// Look for deleted photos on a USB drive or card.
     Recover(u32),
+    /// Check that a USB drive or card is really as big as it says.
+    Size(u32),
+    /// Erase a fake drive and set it up using only this many bytes: what it really holds.
+    EraseTo(u32, u64),
 }
 
 enum Dialog {
@@ -68,6 +75,14 @@ enum Dialog {
     Recovering { name: String, photos: usize, videos: usize, pct: u32 },
     /// Done: what was found, and where it is.
     Recovered(Vec<String>),
+    /// Check this drive's real size?
+    Size1 { drive: u32, name: String },
+    /// Checking: what's being done, how far.
+    Sizing { name: String, stage: &'static str, pct: u32 },
+    /// The verdict; and for a fake, the drive and the size it can be set up at.
+    Sized { lines: Vec<String>, fix: Option<(u32, String, u64)> },
+    /// Erase the fake drive and set it up at its real size?
+    Fix1 { drive: u32, name: String, bytes: u64 },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,6 +93,7 @@ enum Btn {
     Install,
     Update,
     Recover,
+    Size,
 }
 
 pub struct DiskMgr {
@@ -96,6 +112,14 @@ pub struct DiskMgr {
     update_data: Option<Vec<u8>>,
     /// Looking for deleted photos.
     recovery: Option<Recovery>,
+    /// Checking a drive's real size.
+    sizing: Option<Sizing>,
+}
+
+struct Sizing {
+    drive: u32,
+    name: String,
+    check: crate::drivecheck::Check,
 }
 
 /// Looking for deleted photos on a drive, and copying what's found into Solon storage.
@@ -109,6 +133,55 @@ struct Recovery {
     saved: (usize, usize),
     failed: usize,
     stop: bool,
+}
+
+/// What to tell the user about a drive whose real size was checked (each a paragraph), and
+/// for a fake whose real size is known, the size it can safely be set up at.
+fn verdict_text(name: &str, v: &crate::drivecheck::Verdict) -> (Vec<String>, Option<u64>) {
+    use crate::drivecheck::Verdict;
+    let put_back = "Everything was put back as it was.";
+    let mut fix = None;
+    let text = match v {
+        Verdict::Genuine { size, drive, tried } if *size >= *drive / 10 * 9 => Vec::from([
+            format!("{} is genuine: it really holds the {} it says.", name, human(*drive)),
+            format!("Test marks written in {} places all over it read back right. {}", tried, put_back),
+        ]),
+        Verdict::Genuine { size, drive, tried } => Vec::from([
+            format!("The {} of {} that's set up for files is all really there.", human(*size), name),
+            format!("(The drive says it has {} in all; the rest isn't set up, so wasn't tried.)", human(*drive)),
+            format!("Test marks written in {} places read back right. {}", tried, put_back),
+        ]),
+        Verdict::Partly { upto, size, tried } => Vec::from([
+            format!("{} kept everything written to it, as far as it could be tried: the first {} of its {}.", name, human(*upto), human(*size)),
+            format!("The rest is full of files, where Solon doesn't write. Test marks in {} places read back right. {}", tried, put_back),
+        ]),
+        Verdict::Fake { says, holds, at_most: false } => {
+            // Set up a little short of where it ends, on a whole megabyte.
+            let safe = (holds - (holds / 50).max(4 << 20).min(holds / 2)) >> 20 << 20;
+            fix = (safe >= 64 << 20).then_some(safe);
+            Vec::from([
+                format!("{} is not what it says.", name),
+                format!("It says it holds {}, but only about {} is really there. Whatever is saved past that is lost, and files already on it may be damaged.", human(*says), human(*holds)),
+                String::from("Copy what still opens somewhere safe. Solon can then set the drive up at its real size, so it keeps what's saved on it."),
+            ])
+        }
+        Verdict::Fake { says, holds, .. } => Vec::from([
+            format!("{} is not what it says.", name),
+            format!("It says it holds {}, but less than {} is really there: how much can't be told while files fill that part. Whatever is saved past it is lost, and files already on it may be damaged.", human(*says), human(*holds)),
+            String::from("Copy what still opens somewhere safe, erase the drive, and check it again."),
+        ]),
+        Verdict::Faulty { bad, tried } if bad == tried => Vec::from([
+            format!("{} doesn't keep anything written to it.", name),
+            String::from("If it's a memory card, look for a small lock switch on its side. Otherwise it's worn out or broken: don't trust it with files."),
+        ]),
+        Verdict::Faulty { bad, tried } => Vec::from([
+            format!("{} doesn't keep everything written to it.", name),
+            format!("{} of {} places tried came back wrong. It's worn or damaged: copy what's on it somewhere safe, and stop using it.", bad, tried),
+        ]),
+        Verdict::Stopped => Vec::from([format!("The check was stopped. {}", put_back)]),
+        Verdict::CantCheck(why) => Vec::from([String::from(*why)]),
+    };
+    (text, fix)
 }
 
 fn card_h(v: &DiskView) -> i32 {
@@ -171,7 +244,7 @@ fn usb_views(storage: &Storage, usb: &mut Usb) -> Vec<DiskView> {
 
 impl DiskMgr {
     pub fn new() -> DiskMgr {
-        DiskMgr { views: Vec::new(), scroll: 0, dialog: Dialog::None, pending: None, from_stick: false, install: None, stick_unseen: false, boot_internal: None, update_data: None, recovery: None }
+        DiskMgr { views: Vec::new(), scroll: 0, dialog: Dialog::None, pending: None, from_stick: false, install: None, stick_unseen: false, boot_internal: None, update_data: None, recovery: None, sizing: None }
     }
 
     /// Re-read every disk (opening the window, plug/unplug, after changes).
@@ -185,7 +258,7 @@ impl DiskMgr {
     }
 
     pub fn busy(&self) -> bool {
-        self.pending.is_some() || self.install.is_some() || self.recovery.is_some()
+        self.pending.is_some() || self.install.is_some() || self.recovery.is_some() || self.sizing.is_some()
     }
 
     fn holds_library(v: &DiskView) -> bool {
@@ -210,6 +283,7 @@ impl DiskMgr {
         if v.usb.is_some() && !v.boot {
             b.push((Btn::Erase, "Erase and format..."));
             b.push((Btn::Recover, "Find deleted photos"));
+            b.push((Btn::Size, "Check real size"));
         }
         b
     }
@@ -290,7 +364,7 @@ impl DiskMgr {
                     Btn::Setup => (ACCENT, rgb(255, 255, 255)),
                     Btn::Check => (rgb(230, 233, 238), INK),
                     Btn::Erase => (rgb(252, 232, 230), DANGER),
-                    Btn::Recover => (rgb(230, 233, 238), INK),
+                    Btn::Recover | Btn::Size => (rgb(230, 233, 238), INK),
                     Btn::Install => (rgb(39, 174, 96), rgb(255, 255, 255)),
                     Btn::Update => (ACCENT, rgb(255, 255, 255)),
                 };
@@ -410,7 +484,7 @@ impl DiskMgr {
                 Vec::from([("Erase now", true), ("Cancel", false)]),
             ),
             Dialog::Busy(msg) => (String::from("Please wait"), Vec::from([msg.clone(), String::from("Don't unplug anything.")]), Vec::new()),
-            Dialog::Message(msg) => (String::from("Disks"), Vec::from([msg.clone()]), Vec::from([("OK", false)])),
+            Dialog::Message(msg) => (String::from("Disks"), crate::docshell::wrap_lines(msg, TEXT_W, 6), Vec::from([("OK", false)])),
             Dialog::Install1 { name, .. } => (
                 format!("Install Solon on {}?", name),
                 Vec::from([
@@ -465,6 +539,40 @@ impl DiskMgr {
                 Vec::from([("Stop", false)]),
             ),
             Dialog::Recovered(lines) => (String::from("Finding deleted photos"), lines.clone(), Vec::from([("OK", false)])),
+            Dialog::Size1 { name, .. } => (
+                String::from("Check this drive's real size?"),
+                crate::docshell::wrap_lines(
+                    &format!(
+                        "Some USB sticks and memory cards say they hold far more than they do, and lose what's saved on them. Solon writes small test marks in the empty space on {}, reads them back, and puts back what was there. Files on it aren't touched. It takes about a minute.",
+                        name
+                    ),
+                    TEXT_W,
+                    6,
+                ),
+                Vec::from([("Check now", false), ("Cancel", false)]),
+            ),
+            Dialog::Sizing { name, stage, .. } => (
+                String::from("Checking the drive's real size"),
+                Vec::from([format!("{} on {}.", stage, name), String::from("Don't unplug the drive."), String::new()]),
+                Vec::from([("Stop", false)]),
+            ),
+            Dialog::Sized { lines, fix } => (
+                String::from("The drive's real size"),
+                lines.clone(),
+                if fix.is_some() { Vec::from([("Set it up at its real size...", false), ("Close", false)]) } else { Vec::from([("OK", false)]) },
+            ),
+            Dialog::Fix1 { name, bytes, .. } => (
+                format!("Erase {}?", name),
+                crate::docshell::wrap_lines(
+                    &format!(
+                        "Everything on it will be deleted, and it will be set up empty as a {} drive: the part of it that's really there. After that it keeps what's saved on it. Copy anything you want to keep first.",
+                        human(*bytes)
+                    ),
+                    TEXT_W,
+                    6,
+                ),
+                Vec::from([("Erase now", true), ("Cancel", false)]),
+            ),
             Dialog::Installed(name) => (
                 String::from("Solon is installed"),
                 Vec::from([
@@ -502,7 +610,7 @@ impl DiskMgr {
             c.text(d.x + 24, d.y + 62 + i as i32 * 24, &l, Size::Small, false, DIM);
         }
         let pct = match &self.dialog {
-            Dialog::Progress(_, p) | Dialog::Recovering { pct: p, .. } => Some(*p),
+            Dialog::Progress(_, p) | Dialog::Recovering { pct: p, .. } | Dialog::Sizing { pct: p, .. } => Some(*p),
             _ => None,
         };
         if let Some(pct) = pct.as_ref() {
@@ -555,6 +663,20 @@ impl DiskMgr {
                 self.dialog = Dialog::Recovering { name, photos, videos, pct };
                 DiskAction::Redraw
             }
+            (Dialog::Size1 { drive, name }, 0) => self.start(Op::Size(drive), &format!("Looking at {}...", name)),
+            (Dialog::Sizing { name, stage, pct }, _) => {
+                // Stop: what's been written is put back first.
+                if let Some(s) = &mut self.sizing {
+                    s.check.stop();
+                }
+                self.dialog = Dialog::Sizing { name, stage, pct };
+                DiskAction::Redraw
+            }
+            (Dialog::Sized { fix: Some((drive, name, bytes)), .. }, 0) => {
+                self.dialog = Dialog::Fix1 { drive, name, bytes };
+                DiskAction::Redraw
+            }
+            (Dialog::Fix1 { drive, name, bytes }, 0) => self.start(Op::EraseTo(drive, bytes), &format!("Erasing {}...", name)),
             (Dialog::UpdateConfirm { disk, .. }, 0) => self.start(Op::Update(disk), "Updating Solon..."),
             (Dialog::Progress(m, p), _) => {
                 self.dialog = Dialog::Progress(m, p);
@@ -678,6 +800,41 @@ impl DiskMgr {
         DiskAction::Changed(String::from("Deleted photos looked for"))
     }
 
+    /// One step of checking a drive's real size.
+    fn size_step(&mut self, usb: &mut Usb) -> DiskAction {
+        let Some(s) = self.sizing.as_mut() else { return DiskAction::None };
+        let Some(verdict) = usb.with_drive_rw(s.drive, |dev| s.check.step(dev)) else {
+            let s = self.sizing.take().unwrap();
+            kprintln!("drivecheck: \"{}\" went away before the end", s.name);
+            let text = format!("{} was unplugged, or stopped answering, before the check was over. If nobody unplugged it, that's a bad sign in itself. (Test marks may be left in its empty space: they do no harm.)", s.name);
+            self.dialog = Dialog::Sized { lines: crate::docshell::wrap_lines(&text, TEXT_W, 6), fix: None };
+            return DiskAction::Redraw;
+        };
+        let Some(verdict) = verdict else {
+            let (stage, pct) = (s.check.stage(), s.check.percent());
+            let changed = !matches!(&self.dialog, Dialog::Sizing { stage: st, pct: p, .. } if *st == stage && *p == pct);
+            self.dialog = Dialog::Sizing { name: s.name.clone(), stage, pct };
+            return if changed { DiskAction::Redraw } else { DiskAction::None };
+        };
+        let s = self.sizing.take().unwrap();
+        usb.set_checking(s.drive, false);
+        kprintln!("drivecheck: \"{}\": {:?}", s.name, verdict);
+        let (text, fix) = verdict_text(&s.name, &verdict);
+        self.dialog = Dialog::Sized { lines: text.iter().flat_map(|t| crate::docshell::wrap_lines(t, TEXT_W, 4)).collect(), fix: fix.map(|bytes| (s.drive, s.name.clone(), bytes)) };
+        DiskAction::Redraw
+    }
+
+    /// The computer is about to be turned off or put into deep sleep: a check of a drive's
+    /// real size ends here, with everything it wrote put back first.
+    pub fn wind_up(&mut self, usb: &mut Usb) {
+        let Some(mut s) = self.sizing.take() else { return };
+        s.check.stop();
+        let done = usb.with_drive_rw(s.drive, |dev| while s.check.step(dev).is_none() {});
+        usb.set_checking(s.drive, false);
+        kprintln!("drivecheck: ended early for \"{}\": {}", s.name, if done.is_some() { "everything put back" } else { "the drive is gone" });
+        self.dialog = Dialog::None;
+    }
+
     fn start(&mut self, op: Op, msg: &str) -> DiskAction {
         self.pending = Some(op);
         self.dialog = Dialog::Busy(String::from(msg));
@@ -688,6 +845,9 @@ impl DiskMgr {
     pub fn step(&mut self, storage: &mut Storage, usb: &mut Usb) -> Option<DiskAction> {
         if self.recovery.is_some() {
             return Some(self.recover_step(storage, usb));
+        }
+        if self.sizing.is_some() {
+            return Some(self.size_step(usb));
         }
         if let Some(job) = &mut self.install {
             return Some(match job.step(storage, usb) {
@@ -829,6 +989,36 @@ impl DiskMgr {
                 self.recovery = Some(Recovery { drive, name, scan, folder: None, copying: None, saved: (0, 0), failed: 0, stop: false });
                 DiskAction::Redraw
             }
+            Op::Size(drive) => {
+                let name = self.views.iter().find(|v| v.usb == Some(drive)).map(|v| v.name.clone()).unwrap_or_else(|| String::from("the drive"));
+                // A number no earlier check of this drive used: the date and time, and the clock's ticks.
+                let nonce = (crate::rtc::fat_timestamp() as u64) << 32 | crate::interrupts::TICKS.load(core::sync::atomic::Ordering::Relaxed) & 0xFFFF_FFFF;
+                let check = usb.check_span(drive).and_then(|(start, blocks)| usb.with_drive_rw(drive, |dev| crate::drivecheck::Check::new(dev, start, blocks, nonce)).unwrap_or(Err("Only USB drives and memory cards can be checked.")));
+                match check {
+                    Ok(check) => {
+                        kprintln!("drivecheck: checking \"{}\"", name);
+                        usb.set_checking(drive, true);
+                        self.dialog = Dialog::Sizing { name: name.clone(), stage: check.stage(), pct: 0 };
+                        self.sizing = Some(Sizing { drive, name, check });
+                    }
+                    Err(why) => {
+                        kprintln!("drivecheck: \"{}\" can't be checked: {}", name, why);
+                        self.dialog = Dialog::Message(String::from(why));
+                    }
+                }
+                DiskAction::Redraw
+            }
+            Op::EraseTo(drive, bytes) => match usb.format_drive_within(drive, "USB DRIVE", Some(bytes)) {
+                Ok(()) => {
+                    self.dialog = Dialog::Message(format!("The drive is erased and set up at its real size, {}. It can be used like any other now. (Other computers may still show the size it says on its label.)", human(bytes)));
+                    DiskAction::Changed(String::from("USB drive set up at its real size"))
+                }
+                Err(e) => {
+                    kprintln!("disks: erase failed: {:?}", e);
+                    self.dialog = Dialog::Message(format!("Erasing failed: {}", e.message()));
+                    DiskAction::Redraw
+                }
+            },
             Op::Update(disk) => match self.update_data.take().map(|d| (update::kernel_build(&d), update::apply(storage, disk, &d))) {
                 Some((new, Ok(()))) => {
                     self.dialog = Dialog::Updated(new.map(|b| b.label()).unwrap_or_default());
@@ -883,6 +1073,7 @@ impl DiskMgr {
                     }
                     Btn::Erase => Dialog::Erase1 { drive: v.usb.unwrap(), name: v.name.clone(), bytes: v.bytes },
                     Btn::Recover => Dialog::Recover1 { drive: v.usb.unwrap(), name: v.name.clone() },
+                    Btn::Size => Dialog::Size1 { drive: v.usb.unwrap(), name: v.name.clone() },
                     Btn::Update => {
                         let disk = v.internal.unwrap();
                         return self.start(Op::FindUpdate(disk), "Looking for a Solon update on USB drives...");
@@ -927,9 +1118,9 @@ impl DiskMgr {
         }
         match (&self.dialog, sc) {
             (Dialog::None, _) => None,
-            (Dialog::Busy(_) | Dialog::Progress(..) | Dialog::Recovering { .. }, _) => Some(DiskAction::None),
+            (Dialog::Busy(_) | Dialog::Progress(..) | Dialog::Recovering { .. } | Dialog::Sizing { .. }, _) => Some(DiskAction::None),
             // Erasing needs a click, never just a key.
-            (Dialog::Erase1 { .. } | Dialog::Erase2 { .. } | Dialog::Install1 { .. } | Dialog::Install2 { .. }, 0x1C) => Some(DiskAction::None),
+            (Dialog::Erase1 { .. } | Dialog::Erase2 { .. } | Dialog::Install1 { .. } | Dialog::Install2 { .. } | Dialog::Fix1 { .. } | Dialog::Sized { fix: Some(_), .. }, 0x1C) => Some(DiskAction::None),
             (_, 0x1C) => Some(self.dialog_choice(0)),
             (_, 0x01) => {
                 self.dialog = Dialog::None;

@@ -440,8 +440,33 @@ impl MailApp {
     fn save_attachment(&mut self, i: usize, m: usize, storage: &mut Storage, usb: &mut Usb) {
         let Some(att) = self.msgs.get(m).and_then(|x| x.attachments.get(i)) else { return };
         let (name, data) = (att.name.clone(), att.data.clone());
+        // Where it belongs: pictures in Photos (a dated folder, as imports get), songs in
+        // Music, videos in Videos, everything else in Documents, each in "Saved from email".
+        let lower = name.to_ascii_lowercase();
+        let ext = lower.rsplit('.').next().unwrap_or("");
+        let home = if att.mime.starts_with("image/") || matches!(ext, "jpg" | "jpeg" | "png" | "heic" | "gif" | "bmp" | "webp") {
+            "Photos"
+        } else if att.mime.starts_with("audio/") || matches!(ext, "mp3" | "m4a" | "flac" | "ogg" | "wav") {
+            "Music"
+        } else if att.mime.starts_with("video/") || matches!(ext, "mp4" | "mov" | "avi" | "mkv") {
+            "Videos"
+        } else {
+            "Documents"
+        };
         let r = (|| -> Result<Option<String>, crate::fs::FsError> {
-            let folder = storage.import_folder(usb, "Saved from email")?;
+            let folder = if home == "Photos" {
+                storage.import_folder(usb, "Saved from email")?
+            } else {
+                let root = storage.root(usb)?;
+                let find = |storage: &mut Storage, usb: &mut Usb, dir: &crate::fs::DirEntry, n: &str| -> Result<crate::fs::DirEntry, crate::fs::FsError> {
+                    match storage.list(usb, dir)?.into_iter().find(|e| e.is_dir && e.name.eq_ignore_ascii_case(n)) {
+                        Some(e) => Ok(e),
+                        None => storage.mkdir_in(usb, dir, n),
+                    }
+                };
+                let top = find(storage, usb, &root, home)?;
+                find(storage, usb, &top, "Saved from email")?
+            };
             let existing = storage.list(usb, &folder)?;
             let pairs: Vec<(String, u64)> = existing.iter().map(|e| (e.name.clone(), e.size)).collect();
             // None means a file of this name and size is already there.
@@ -452,7 +477,7 @@ impl MailApp {
             Ok(Some(fname))
         })();
         self.status = Some(match r {
-            Ok(Some(fname)) => format!("Saved \"{}\" to Solon storage (Saved from email)", fname),
+            Ok(Some(fname)) => format!("Saved \"{}\" in {} (Saved from email)", fname, home),
             Ok(None) => format!("\"{}\" is already saved", name),
             Err(_) => format!("Couldn't save \"{}\" (is Solon storage set up?)", name),
         });

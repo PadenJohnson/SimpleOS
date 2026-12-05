@@ -340,6 +340,7 @@ impl Volume {
             FsImpl::Fat(f) => f.count_free(&mut self.io, dev),
             FsImpl::Ext(x) => x.free_bytes(&mut self.io, dev),
             FsImpl::Hfs(h) => h.free_bytes(&mut self.io, dev),
+            FsImpl::Ntfs(n) => n.free_bytes(&mut self.io, dev),
             _ => Ok(0),
         }
     }

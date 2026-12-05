@@ -11,6 +11,8 @@
 //!   knows, every sector) is looked at for the start of a photo or video; one that's found is
 //!   followed to its end by its own structure (JPEG markers, PNG chunks, MP4/MOV/HEIC boxes,
 //!   the size in an AVI's or BMP's header). This finds photos on a card that was formatted.
+//!   On a Windows (NTFS) drive deleted files come back from its file table first (below), and
+//!   its free space is then searched the same way.
 //!
 //! A deleted file in pieces (a card that was nearly full when it was written): on exFAT its
 //! chain of clusters is often still recorded, and is followed; on FAT the chain is wiped, so
@@ -548,7 +550,8 @@ enum Kind {
     Fat16,
     Fat32,
     ExFat,
-    /// Windows' NTFS: deleted files are brought back from the Master File Table.
+    /// Windows' NTFS: deleted files are brought back from the Master File Table, and its
+    /// free space is searched like a card's.
     Ntfs,
     /// No file system Solon knows: every sector is looked at.
     Raw,
@@ -878,7 +881,9 @@ impl Scan {
     }
 
     fn offset(&self, cluster: u64) -> u64 {
-        self.heap + (cluster - 2) * self.cluster
+        // NTFS counts its clusters from the start of the volume; FAT and exFAT from 2, after
+        // their tables.
+        if self.kind == Kind::Ntfs { cluster * self.cluster } else { self.heap + (cluster - 2) * self.cluster }
     }
 
     fn free(&self, c: u64) -> bool {
@@ -887,6 +892,7 @@ impl Scan {
         }
         match self.kind {
             Kind::ExFat => self.bitmap.get(((c - 2) / 8) as usize).is_some_and(|b| b >> ((c - 2) % 8) & 1 == 0),
+            Kind::Ntfs => c < self.clusters && self.ntfs_free(c),
             Kind::Raw => true,
             _ => self.fat.get(c as usize) == Some(&0),
         }
@@ -1157,9 +1163,6 @@ impl Scan {
 
     /// How far the search has got, in percent.
     pub fn percent(&self) -> u32 {
-        if self.kind == Kind::Ntfs {
-            return if self.done { 100 } else { 0 };
-        }
         let total = if self.kind == Kind::Raw { self.len } else { self.clusters + 2 };
         (self.next * 100 / total.max(1)).min(100) as u32
     }
@@ -1167,13 +1170,6 @@ impl Scan {
     /// Search about `budget` bytes more of free space (true when the whole drive is done).
     pub fn step(&mut self, dev: &mut dyn BlockDev, budget: u64) -> bool {
         if self.done {
-            return true;
-        }
-        // NTFS recovery is all done when the volume is read (from the file table), not by
-        // searching free space.
-        if self.kind == Kind::Ntfs {
-            self.done = true;
-            kprintln!("recover: done: {} photos and {} videos", self.photos, self.videos);
             return true;
         }
         let raw = self.kind == Kind::Raw;

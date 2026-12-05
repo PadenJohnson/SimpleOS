@@ -997,7 +997,12 @@ impl Desktop {
 
     /// Something only the main loop can do (rescale the display, restart, shut down).
     pub fn take_request(&mut self) -> Option<PowerRequest> {
-        self.request.take()
+        let r = self.request.take();
+        if matches!(r, Some(PowerRequest::DeepSleep | PowerRequest::ShutDown | PowerRequest::Restart)) {
+            // A drive whose real size is being checked gets back what was in its empty space first.
+            self.disks.wind_up(&mut self.usb);
+        }
+        r
     }
 
     /// The desktop is now drawn at a new (scaled) size.
