@@ -107,6 +107,56 @@ board's Ethernet and Wi-Fi stay unused.
    never finish link training (front-panel cabling, probably); Solon gives up on them after a
    warm reset each, which costs boot time. The board's RGB lights (an ASUS Aura USB device).
 
+## Fake USB sticks and cards; deleted photos in a Windows drive's empty space (2026-12-05)
+
+**Check real size** (Disks). A fake stick's controller is set to answer with a size its
+flash doesn't have. What's written past the real end is thrown away (most fakes), or the top
+of the position is ignored so that it lands on top of the drive's own beginning. `drivecheck.rs`
+finds both without filling the drive:
+
+- Only FAT16, FAT32 and exFAT volumes, and only clusters the FAT or exFAT's bitmap says are
+  free: up to 256 of them spread evenly over the volume, and its last free one. (The FAT or
+  bitmap is read a little at a time: a 2 TB exFAT's is megabytes.)
+- Each place's contents are read and kept; a test mark (the place's own position, a number
+  made up for this check, filler that follows from both) is written at each, 16 KB at most;
+  all are read back; then written again in the opposite order and read back again. A drive
+  that answers from a memory of its last writes would have to remember more than half of
+  everything written (up to 4 MB) to pass both times.
+- For up to 25 of the places that kept their marks, the block found by flipping one bit of
+  the position (from the megabyte bit up) is read: on a drive that ignores the top of a
+  position the mark is there as well, and the lowest such bit is where it wraps round.
+- Everything is written back and read once more. On a drive that wraps round the marks
+  landed on real files; what was read through the same wrap is what goes back.
+- Marks lost from some point to the end: a fake, and a second round of 256 places between the
+  last kept and the first lost finds the end more exactly. Lost here and there: worn. None
+  kept, or every write refused: dead, or write-protected.
+- While it runs nothing else may write to the drive (Copy to, Backup and Erase refuse it), and
+  shutting down or deep sleep ends it with everything put back.
+- "Set it up at its real size" erases the drive with one exFAT partition that stops 2% (4 MB
+  at least) short of where it really ends.
+
+Checked with `tools/cdtest drivecheck` (thirty pretend drives; see features.md) and in QEMU
+with `tools/fakedrive.py`, which serves an image the way a fake would. What it can't see: a
+fake that remembers more recent writes than the check makes, and one that wraps round at a
+size that isn't a power of two and misses every place tried. Filling the drive is the only
+certain test.
+
+**Deleted photos on NTFS, by searching.** After the file table has been gone through, an
+NTFS drive's free clusters (its $Bitmap) are now searched for the starts of photos and videos
+like a card's. On a 200 MB volume made by ntfs-3g, ten photos and videos deleted and eighty
+small files written since (which took their file-table records): the file table alone gives
+none of them back; searching brings back 8, byte for byte (the first two were written over by
+the folder's index growing). Deleted only: all ten from the file table, with their names, as
+before.
+
+**Free space on Windows drives.** Disks said "0 bytes free" for every NTFS volume. It's now
+counted from $Bitmap (a megabyte at a time, once per drive: Solon never writes there; a
+bitmap over 32 MB, a drive past a terabyte or so, isn't read just for this and shows no
+figure). On four volumes made by ntfs-3g the count is to the byte what Linux's `df` says.
+
+*Waiting for a try*: a real fake stick or card (they are easy to find for sale, and the check
+has only met pretend ones).
+
 ## Writing to Linux and Mac drives; cards in card readers; photos in pieces (2026-12-04)
 
 What the storage round left undone: Linux and Mac drives were only read, a card in a USB

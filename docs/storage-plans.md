@@ -24,6 +24,18 @@ Then what those left undone:
   can't be: the chip opens the drive only for that PC's own Windows, and that's the point.
   Solon asks for the recovery key and says why.
 
+And from the list below (2026-12-05):
+
+- **A USB stick or card checked for being as big as it says** (Disks > Check real size), and a
+  fake one set up at its real size. Done by trying a few hundred places in the drive's empty
+  space rather than filling it: about a minute instead of hours, and nothing on the drive
+  changes. Still open: a fake with a memory of recent writes bigger than the few megabytes
+  the check writes would pass (only filling the drive finds that), and drives that aren't FAT
+  or exFAT have to be erased first.
+- **Deleted photos on Windows (NTFS) drives found by searching the empty space** too, after
+  the file table: photos whose record in the table has been reused by newer files come back
+  (without their names), as on a formatted card.
+
 See features.md and hardware.md for what each does and how it was checked.
 
 ## Next: worth it, and not too big
@@ -32,7 +44,6 @@ See features.md and hardware.md for what each does and how it was checked.
 |---|---|---|---|
 | **Writing to Windows (NTFS) drives** | Yes, the most asked-for: most external drives sold are NTFS, and Backup and "Copy to USB" can't use them. | Add files and folders to an NTFS drive (never change or delete what's there, as with USB drives now). | Large, and the most care: new MFT records, the bitmap, folder indexes (B+ trees that split), the $LogFile left consistent. Must refuse a drive Windows left "hibernated" (Fast Startup) or marked dirty, as Linux's ntfs3 does. Checked against `ntfsfix`/`chkdsk` results and Linux's driver. |
 | **Solon storage on two disks (a mirror)** | Yes, on desktops with two disks: a dead disk loses nothing. | "Keep a second copy on <disk>" in Disks; Solon writes to both; if one dies, Solon goes on with the other and says so; a new disk is copied onto in the background. | Medium: `raid.rs` already reads and writes mirrors. A Linux md 1.0 superblock at the end of each partition (each disk alone is still a plain exFAT volume, and Linux can assemble it), rebuild with a recovery offset, the dirty mark as for Intel's. |
-| **Checking a USB stick is really as big as it says** | Yes: fake-capacity sticks (a 2 TB label on 32 GB) silently lose files. | "Check this drive" in Disks: write a known pattern to the free space, read it back, report the real size; offer to format it to that size. | Small: writes only to free space (or the whole stick when erasing). Like H2testw/F3. |
 | **TRIM for SSDs** | Yes, but nobody sees it: SSDs stay fast and last longer. | Tell an internal SSD which blocks Solon storage freed (deletes, the Recycle bin emptied). | Small: ATA DATA SET MANAGEMENT (AHCI) and NVMe Deallocate, from exFAT's freed clusters, in batches when idle. |
 | **Wiping disks before giving a PC away** | Yes: people worry about their files on an old PC. | "Erase this disk securely" in Disks (internal disks too, after two confirmations): the disk's own secure erase. | Small to medium: ATA SECURITY ERASE UNIT (the "frozen" state many firmwares set needs a sleep and wake first), NVMe Format with Secure Erase or Sanitize. Never Solon's own disk while it runs from it. |
 
@@ -45,7 +56,6 @@ See features.md and hardware.md for what each does and how it was checked.
 | **Faster external SSDs (UASP)** | Somewhat: twice the speed for a fast USB 3 SSD; sticks and hard disks gain little. | USB Attached SCSI where a drive offers it. | Medium: xHCI bulk streams (UAS on USB 3 uses four endpoints with stream IDs), the UAS command/status IUs; Bulk-Only stays for the rest. |
 | **USB floppy drives** | Somewhat, and it fits SimpleOS: old documents and photos on floppies. | A USB floppy drive works like a USB stick (FAT12, which Solon reads). | Small to medium: the UFI command set over CBI transport (control endpoint + interrupt status), 2,880-sector disks, a disk put in and taken out. |
 | **Copying an old disk to a new one** | Somewhat: moving to a new SSD. | "Copy this disk to..." in Disks: everything, partitions grown to fill a bigger disk. | Medium: block copy with progress; GPT's backup header moved to the new end; the last partition grown (NTFS needs its own resize). |
-| **NTFS: deleted photos found by searching free space** | A little more than the file-table way now done. | Carving an NTFS drive's free clusters as for a formatted card (the file-table search is done; this would also find photos whose record is gone). | Small: the carve engine exists; it needs NTFS's cluster numbering (from 0, not FAT's +2) wired into the free-space step. |
 
 ## The readers made in December: what they still leave out
 

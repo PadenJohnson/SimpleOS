@@ -309,7 +309,8 @@ Solon's own files (its settings, albums, places in books) aren't listed.
 - The mailbox files show up in a list. Open one to see its messages, newest first (who it's
   from, the subject and the date); open a message to read it: From, To and the date, the
   message itself, and its attachments, each with a **Save** button that copies it into Solon
-  storage ("Saved from email"). Works with the mouse or the keyboard (arrow keys to move,
+  storage where it belongs (pictures into Photos, songs into Music, videos into Videos,
+  anything else into Documents, each in a "Saved from email" folder). Works with the mouse or the keyboard (arrow keys to move,
   Enter to open, Esc to go back).
 - Messages written in any language come out right (headers and text are decoded from UTF-8,
   Latin-1, Windows-1252 and the "encoded-word" form, whether base64 or quoted-printable), as
@@ -497,7 +498,7 @@ click.
 - **Disks**: every disk inside the PC and plugged in, with its partitions, sizes and free
   space; set up Solon storage; a storage health check with a safe repair; erase and format a
   USB drive (never an internal disk or the SimpleOS stick); find deleted photos on a card or
-  USB stick.
+  USB stick; check that a USB stick or card is really as big as it says.
 - **Backup**: one button copies everything in Solon storage to a USB drive, into a "Solon
   Backup" folder that opens on any computer. Only new and changed files are copied; changed
   files are added beside the old copy with the date in the name, so older versions stay.
@@ -547,7 +548,8 @@ click.
   writes to one (so it isn't offered for backups or "Copy to USB"). Files that Windows
   compressed are unpacked as they're read; Windows' own system folders and encrypted files
   aren't shown. Older disks' logical drives (D:, E: inside an "extended" partition) are found
-  too.
+  too. Disks shows how much of a Windows drive is free (counted from the drive's own map of
+  its space: the same figure Linux gives).
 - **Linux and Mac drives** (new): drives formatted on Linux (ext2, ext3 and ext4: Linux PCs'
   disks, and a home NAS's disks moved to the PC) and on a Mac (HFS+, "Mac OS Extended": Macs
   from 1998 to 2017, external drives, and Time Machine backup drives, whose backed-up folders
@@ -591,10 +593,30 @@ click.
   Panasonic RW2, Fuji RAF, Pentax PEF, Adobe DNG) are found by searching. On a **Windows drive
   (NTFS)** (new) a deleted photo comes back by its full name from the drive's file table, as
   long as its space hasn't been written over since — the way Windows' own recovery programs
-  do it. The drive is only ever read. *Checked on FAT16, FAT32 and exFAT cards and NTFS drives
+  do it; and the drive's empty space is then searched like a card's, which finds photos whose
+  place in the file table has been taken by newer files. The drive is only ever read. *Checked on FAT16, FAT32 and exFAT cards and NTFS drives
   made by Linux, with deleted files (photos, videos and all nine raw kinds), files in up to
   five pieces, and formatted cards: every file came back byte for byte; files not deleted, and
   deleted files written over since, are left alone.*
+- **Check real size** (new): Disks' "Check real size" tells a genuine USB stick or memory
+  card from a fake one: the kind sold as 256 GB that really holds 8, and silently loses
+  whatever is saved past that. Instead of filling the drive for hours, Solon writes small test
+  marks in a few hundred places spread over the drive's **empty space**, reads them back, and
+  puts back what was there: about a minute, the files on the drive aren't touched, and the
+  drive ends up exactly as it was. It finds drives that throw away what's written past their
+  real end and drives that wrap round and write over their own beginning, says how much is
+  really there, and offers to **set the drive up at its real size**, so it keeps what's
+  saved on it from then on. A worn drive that loses marks here and there, and a write-protected
+  card, are told apart from a fake. Nothing else can write to the drive while it's checked, and
+  turning the computer off part-way puts everything back first. For FAT and exFAT drives (what
+  sticks and cards come as; others can be erased first). *Checked with thirty pretend drives
+  (genuine; fakes that lose or wrap round, with and without a memory of recent writes; worn;
+  write-protected; FAT16, FAT32 and exFAT, 2 GB to 2 TB): every verdict right, a fake's real
+  size found to within a few megabytes (16 MB of 2 TB), and every drive left block for block
+  as it was, also when stopped after each step along the way. In QEMU: a genuine drive passed
+  and its image was unchanged; a pretend fake that says 256 MB and keeps 160 was found exactly,
+  set up at its real size, and then passed; one that wraps round at 128 MB was found exactly,
+  with the files its test marks landed on put back. Not yet tried on a real fake stick.*
 - **SD card slots and eMMC** (new): the card slot built into most laptops (SD host
   controllers, "SDHCI": O2 Micro, Ricoh, Intel, Broadcom and others) works like a USB card
   reader: put a camera's card in and it shows up in Import and Files (with an SD card
