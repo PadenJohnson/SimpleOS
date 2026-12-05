@@ -86,7 +86,7 @@ measured, not estimated.
 | **All of the memory, none wasted** | The whole of the computer's memory is one pool (13 GB of the 16 on that laptop), with small blocks handed out in a few instructions. |
 | **Quiet when idle** | With nothing to do, the cores sleep in the processor's low-power states between interrupts. |
 | **Its own decoders, checked** | HEVC, H.264, VP9, MP3, AAC, FLAC and the rest are written for Solon in Rust and compared with FFmpeg picture by picture; lossless sound matches exactly. The VP9 decoder plays 720p at 30 frames a second on a single Raspberry Pi 4 core. |
-| **179,000 lines of Rust** | And 32 small libraries (boot protocol, fonts, JPEG and PNG, ACPI). No C code in Solon itself. |
+| **180,000 lines of Rust** | And 32 small libraries (boot protocol, fonts, JPEG and PNG, ACPI). No C code in Solon itself. |
 | **Tested before every release** | Each change is built for the PC and the Pi and started in three virtual computers (UEFI, BIOS, Raspberry Pi) before the download is replaced; tools on the host check the decoders, the spreadsheet engine (165 checks) and the file systems. |
 
 ## Highlights
@@ -143,6 +143,10 @@ measured, not estimated.
   second monitor that simply extends the desktop.
 - **Careful with your files.** USB drives are only read unless you ask; deleting goes to a
   recycle bin; backups keep older versions; other systems' partitions are never touched.
+- **Catches fake USB sticks** (new). Disks' "Check real size" tells in about a minute whether
+  a stick or memory card really holds what it says — the fakes sold as 256 GB that keep 8 lose
+  whatever is saved past that — without touching the files on it, and can set a fake up at its
+  real size so it's safe to use.
 - **Something to play.** Neon Grill Pinball and Starbase Breach (both original), Solitaire,
   FreeCell, Mines and Sudoku.
 - **Today's hardware, used fully.** Every processor core (a video's pictures decode on a core
