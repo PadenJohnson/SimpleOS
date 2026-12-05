@@ -247,67 +247,75 @@ const INK_DIM: u32 = rgb(96, 104, 116);
 const WIN_BG: u32 = rgb(251, 251, 253);
 
 /// The Applications menu, in order (folders open in place).
-const APPS: [MenuEntry; 28] = [
+// The Applications menu starts with the few apps used most, then folders that gather the
+// rest by what they're for — so only about a dozen tiles show at once. Typing in the menu
+// still finds any app by name, wherever it lives.
+const APPS: [MenuEntry; 12] = [
     MenuEntry::App(App::Photos),
-    MenuEntry::App(App::PhotoFrame),
-    MenuEntry::App(App::Camera),
-    MenuEntry::Folder(Folder::Documents),
-    MenuEntry::App(App::Files),
-    MenuEntry::App(App::Import),
-    MenuEntry::App(App::Videos),
-    MenuEntry::App(App::Music),
-    MenuEntry::App(App::SoundEditor),
-    MenuEntry::App(App::Recorder),
-    MenuEntry::App(App::Movie),
-    MenuEntry::App(App::Paint),
-    MenuEntry::App(App::Viewer3d),
-    MenuEntry::App(App::Editor3d),
-    MenuEntry::Folder(Folder::Games),
-    MenuEntry::App(App::Calendar),
-    MenuEntry::App(App::Clock),
-    MenuEntry::App(App::Contacts),
     MenuEntry::App(App::Mail),
-    MenuEntry::App(App::Notes),
-    MenuEntry::App(App::Calculator),
-    MenuEntry::App(App::Printers),
-    MenuEntry::App(App::Backup),
-    MenuEntry::App(App::Disks),
-    MenuEntry::App(App::Settings),
-    MenuEntry::App(App::Books),
-    MenuEntry::App(App::Encyclopedia),
-    MenuEntry::App(App::Guide),
+    MenuEntry::App(App::Files),
+    MenuEntry::App(App::Calendar),
+    MenuEntry::Folder(Folder::PhotosVideo),
+    MenuEntry::Folder(Folder::MusicSound),
+    MenuEntry::Folder(Folder::Documents),
+    MenuEntry::Folder(Folder::Reading),
+    MenuEntry::Folder(Folder::Drawing3d),
+    MenuEntry::Folder(Folder::Games),
+    MenuEntry::Folder(Folder::Everyday),
+    MenuEntry::Folder(Folder::Computer),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Folder {
-    Games,
+    PhotosVideo,
+    MusicSound,
     Documents,
+    Reading,
+    Drawing3d,
+    Games,
+    Everyday,
+    Computer,
 }
 
 impl Folder {
     fn about(self) -> &'static str {
         match self {
-            Folder::Games => "Solitaire, Mines, Sudoku, pinball and more",
+            Folder::PhotosVideo => "Photo Frame, Camera, Videos and the Video Editor",
+            Folder::MusicSound => "Music, the Sound Editor and Voice Recorder",
             Folder::Documents => "Writer, Spreadsheets, PDF and Text Editor",
+            Folder::Reading => "Books and the Encyclopedia",
+            Folder::Drawing3d => "Paint, the 3D Viewer and the 3D Editor",
+            Folder::Games => "Solitaire, Mines, Sudoku, pinball and more",
+            Folder::Everyday => "Clock, Contacts, Notes and Calculator",
+            Folder::Computer => "Settings, Disks, Backup, Printers, Import and Show me how",
         }
     }
     fn name(self) -> &'static str {
         match self {
-            Folder::Games => "Games",
+            Folder::PhotosVideo => "Photos & Video",
+            Folder::MusicSound => "Music & Sound",
             Folder::Documents => "Documents",
+            Folder::Reading => "Reading",
+            Folder::Drawing3d => "Drawing & 3D",
+            Folder::Games => "Games",
+            Folder::Everyday => "Everyday",
+            Folder::Computer => "This computer",
         }
     }
     fn apps(self) -> &'static [App] {
         match self {
-            Folder::Games => &[App::Solitaire, App::Mines, App::FreeCell, App::Sudoku, App::Pinball, App::Shooter],
+            Folder::PhotosVideo => &[App::PhotoFrame, App::Camera, App::Videos, App::Movie],
+            Folder::MusicSound => &[App::Music, App::SoundEditor, App::Recorder],
             Folder::Documents => &[App::Writer, App::Documents, App::Pdf, App::TextEdit],
+            Folder::Reading => &[App::Books, App::Encyclopedia],
+            Folder::Drawing3d => &[App::Paint, App::Viewer3d, App::Editor3d],
+            Folder::Games => &[App::Solitaire, App::Mines, App::FreeCell, App::Sudoku, App::Pinball, App::Shooter],
+            Folder::Everyday => &[App::Clock, App::Contacts, App::Notes, App::Calculator],
+            Folder::Computer => &[App::Settings, App::Disks, App::Backup, App::Printers, App::Import, App::Guide],
         }
     }
     fn icon(self) -> icons::Icon {
-        match self {
-            Folder::Games => icons::Icon::Games,
-            Folder::Documents => icons::Icon::Documents,
-        }
+        icons::Icon::Folder(self.apps())
     }
 }
 
@@ -4578,6 +4586,12 @@ impl Desktop {
 
     /// Boot option "open=<app>" (for tests and screenshots): open an app by its name, spaces
     /// as underscores, e.g. "open=Sound_Editor".
+    /// Open the Applications menu (boot option "testmenu": for screenshots and checking its
+    /// layout without a pointer).
+    pub fn show_apps_menu(&mut self) {
+        self.apps_menu = Some(0);
+    }
+
     pub fn open_named(&mut self, name: &str) {
         let want = name.replace('_', " ");
         match app_named(&want) {
@@ -4785,8 +4799,11 @@ impl Desktop {
 
     fn make_icons(&mut self) {
         let mut all: Vec<icons::Icon> = APPS.iter().map(|e| e.icon()).collect();
-        for f in [Folder::Games, Folder::Documents] {
-            all.extend(f.apps().iter().map(|&a| icons::Icon::App(a)));
+        // Every app inside a folder, so its tile is ready when the folder opens.
+        for e in APPS {
+            if let MenuEntry::Folder(f) = e {
+                all.extend(f.apps().iter().map(|&a| icons::Icon::App(a)));
+            }
         }
         all.push(icons::Icon::Back);
         self.dock_icons = all.iter().map(|&i| (i, icons::image(i, DOCK_ICON as u32))).collect();

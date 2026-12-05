@@ -805,6 +805,10 @@ extern "C" fn kernel_main() -> ! {
             desktop.open_named(name);
         }
     }
+    // Boot option "testmenu": open the Applications menu at startup (screenshots, layout checks).
+    if cmdline.split_whitespace().any(|w| w == "testmenu") {
+        desktop.show_apps_menu();
+    }
     // Boot option "testtouch": pretend touches (tap, tap, swipe) on the desktop.
     if cmdline.split_whitespace().any(|w| w == "testtouch") {
         desktop.test_touch();

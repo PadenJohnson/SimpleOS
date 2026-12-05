@@ -441,16 +441,15 @@ pub fn draw(c: &mut Canvas, app: App, x: i32, y: i32) {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
     App(App),
-    Games,
-    Documents,
+    /// A folder, shown as a tile with the first few apps inside it.
+    Folder(&'static [App]),
     Back,
 }
 
 pub fn draw_icon(c: &mut Canvas, icon: Icon, x: i32, y: i32) {
     match icon {
         Icon::App(a) => draw(c, a, x, y),
-        Icon::Games => folder(c, x, y, &[App::Solitaire, App::Mines, App::Sudoku, App::Pinball]),
-        Icon::Documents => folder(c, x, y, &[App::Writer, App::Documents, App::Pdf, App::TextEdit]),
+        Icon::Folder(apps) => folder(c, x, y, apps),
         Icon::Back => back(c, x, y),
     }
 }
