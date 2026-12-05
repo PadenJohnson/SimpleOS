@@ -60,6 +60,10 @@ extends the desktop), with the choices in Settings for anyone who wants them.
     <td><img src="docs/screenshots/encyclopedia.jpg" alt="The Encyclopedia showing an article about the Moon, with a photo of it and links to other articles"><br><b>Encyclopedia</b>: Wikipedia and children's encyclopedias, with pictures, no internet needed</td>
   </tr>
   <tr>
+    <td><img src="docs/screenshots/raytraced.jpg" alt="The 3D Viewer showing a gold ring on a floor under a sky, ray traced: soft shadow, the sky and the floor mirrored in the gold"><br><b>3D Viewer, ray traced</b>: a ring as gold, by following light's paths on the processor's cores</td>
+    <td><img src="docs/screenshots/editor3d.jpg" alt="The 3D Editor's Rendered view: a red cube, a gold ball mirroring it, a blue glass ring and a small lamp lighting the floor"><br><b>3D Editor</b>: its Rendered view, as Blender has: plastic, gold, glass and a lamp (taken in a slow emulator: a Raspberry Pi 4 traces 4 million rays a second)</td>
+  </tr>
+  <tr>
     <td><img src="docs/screenshots/calendar.jpg" alt="The Calendar showing November 2026, with Veterans Day and Thanksgiving marked"><br><b>Calendar</b>: holidays, birthdays and events, also shown under the desktop clock</td>
     <td><img src="docs/screenshots/dark.jpg" alt="Music in Dark colours, playing Rhapsody in Blue: light text on dark, with the album cover in its own colours"><br><b>Dark colours</b>: one switch for the whole system; photos and covers keep their own colours</td>
   </tr>
@@ -86,7 +90,7 @@ measured, not estimated.
 | **All of the memory, none wasted** | The whole of the computer's memory is one pool (13 GB of the 16 on that laptop), with small blocks handed out in a few instructions. |
 | **Quiet when idle** | With nothing to do, the cores sleep in the processor's low-power states between interrupts. |
 | **Its own decoders, checked** | HEVC, H.264, VP9, MP3, AAC, FLAC and the rest are written for Solon in Rust and compared with FFmpeg picture by picture; lossless sound matches exactly. The VP9 decoder plays 720p at 30 frames a second on a single Raspberry Pi 4 core. |
-| **180,000 lines of Rust** | And 32 small libraries (boot protocol, fonts, JPEG and PNG, ACPI). No C code in Solon itself. |
+| **182,000 lines of Rust** | And 32 small libraries (boot protocol, fonts, JPEG and PNG, ACPI). No C code in Solon itself. |
 | **Tested before every release** | Each change is built for the PC and the Pi and started in three virtual computers (UEFI, BIOS, Raspberry Pi) before the download is replaced; tools on the host check the decoders, the spreadsheet engine (165 checks) and the file systems. |
 
 ## Highlights
@@ -101,11 +105,14 @@ measured, not estimated.
 - **Find anything.** Type a word in the Applications menu: apps, documents, photos, songs by
   title or artist, people, notes and books all answer, and a "Carry on" card on the desktop
   reopens the book, video or document you had open last.
-- **3D of its own.** A 3D graphics core that follows Vulkan's rules pixel for pixel and draws
-  with every processor core, so it needs no graphics driver. The 3D Viewer turns STL and OBJ
-  models round with it, and the 3D Editor makes and changes them the way Blender does
-  (Object and Edit mode, G R S, extrude, subdivide, undo) and saves OBJ for other programs
-  and STL for 3D printers. What the core is, and what Vulkan, DirectX and Proton programs
+- **3D of its own, ray traced.** A 3D graphics core that follows Vulkan's rules pixel for
+  pixel and draws with every processor core, so it needs no graphics driver; and (new) the
+  kind of ray tracing graphics cards are sold for, done the same way: acceleration
+  structures, a path tracer with metal, glass and lamps under a sky, soft shadows and
+  light that bounces, cleaned up by the noise filter real-time ray tracing uses. The 3D
+  Viewer turns STL and OBJ models round and shows them ray traced; the 3D Editor makes and
+  changes them the way Blender does (Object and Edit mode, G R S, extrude, subdivide, undo,
+  a Rendered view) and saves OBJ for other programs and STL for 3D printers. What the core is, and what Vulkan, DirectX and Proton programs
   would still need, is in [docs/3d-graphics.md](docs/3d-graphics.md).
 - **The everyday things.** A Calendar with reminders, a Clock with alarms, a kitchen timer and a
   stopwatch, Contacts with everyone's birthdays, and Notes that save themselves.
