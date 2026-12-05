@@ -449,6 +449,11 @@ enum PinFor {
     /// Skipping a break, or keeping the computer on past bedtime tonight.
     SkipBreak,
     Bedtime,
+    /// The PIN of the person picked in "Who's using the computer?".
+    Person(u32),
+    /// Choosing a PIN of one's own, and typing it again.
+    OwnChoose,
+    OwnAgain(u32),
 }
 
 struct PinPad {
@@ -472,6 +477,11 @@ impl PinPad {
             (PinFor::Unlock, true) | (PinFor::SkipBreak, true) | (PinFor::Bedtime, true) => ("Grown-ups only", "That's not it. Try again"),
             (PinFor::SkipBreak, false) => ("Grown-ups only", "Type the PIN to skip this break"),
             (PinFor::Bedtime, false) => ("Grown-ups only", "Type the PIN to keep it on tonight"),
+            (PinFor::Person(_), false) => ("Type your PIN", "Your four numbers"),
+            (PinFor::Person(_), true) => ("Type your PIN", "That's not it. Try again"),
+            (PinFor::OwnChoose, false) => ("Choose your PIN", "Four numbers, so only you open your desktop"),
+            (PinFor::OwnChoose, true) => ("Choose your PIN", "The two didn't match. Try again"),
+            (PinFor::OwnAgain(_), _) => ("Type it again", "To be sure it's right"),
         }
     }
 }
@@ -584,6 +594,12 @@ pub struct Desktop {
     win_down: bool,
     /// The grown-up PIN's keypad, while it's showing.
     pin_pad: Option<PinPad>,
+    /// The people who use the computer (`people.rs`), who's using it now, "Who's using the
+    /// computer?" while it's showing, and a person's name and picture being added or changed.
+    people: crate::people::People,
+    person: u32,
+    who: Option<crate::people::WhoScreen>,
+    person_form: Option<crate::people::PersonForm>,
     /// Kids mode's screen time: when this stretch of use began, a break under way (until
     /// then), bedtime showing (since then), and the night a grown-up kept it on.
     use_from: u64,
@@ -869,6 +885,10 @@ impl Desktop {
             notice_read: None,
             win_down: false,
             pin_pad: None,
+            people: crate::people::People::default(),
+            person: 1,
+            who: None,
+            person_form: None,
             undo: None,
             use_from: 0,
             rest: None,
@@ -984,6 +1004,20 @@ impl Desktop {
             request: None,
         };
         d.refresh_storage_view();
+        if let Some(t) = d.storage.read_root_file(&mut d.usb, "WiFi.txt") {
+            d.net.load_saved(core::str::from_utf8(&t).unwrap_or(""));
+        }
+        // More than one person: who's using it? (Until someone's picked, it's the first
+        // person's settings, as Settings.txt has them.)
+        if let Some(t) = d.storage.read_root_file(&mut d.usb, "People.txt") {
+            d.people = crate::people::People::from_text(core::str::from_utf8(&t).unwrap_or(""));
+            kprintln!("people: {} on this computer", d.people.list.len());
+            if d.people.several() {
+                let first = d.people.list.iter().position(|p| p.id == 1).unwrap_or(0);
+                d.who = Some(crate::people::WhoScreen::new(true, first));
+            }
+        }
+        d.people_status();
         d.installed_disk = d.usb.boot_disk_id().and_then(|id| d.storage.boot_internal(id));
         d.install_notice = !d.settings.install_notice && !d.settings.kids && (0..d.storage.disk_count()).any(|i| crate::install::blocker(&d.storage, &d.usb, i).is_none());
         crate::library::set_kids_lock(d.settings.kids);
@@ -1165,8 +1199,19 @@ impl Desktop {
         }
         kprintln!("settings: {:?}", n);
         if self.storage.library.is_some() {
-            if let Err(e) = self.storage.write_root_file(&mut self.usb, "Settings.txt", n.to_text().as_bytes()) {
+            let file = crate::people::settings_file(self.person);
+            if let Err(e) = self.storage.write_root_file(&mut self.usb, &file, n.to_text().as_bytes()) {
                 kprintln!("settings: couldn't save: {:?}", e);
+            }
+            // The computer's own settings changed while someone else is using it: into
+            // Settings.txt too, which the next start reads them from.
+            if self.person > 1 && !n.same_computer(&old) {
+                if let Some(t) = self.storage.read_root_file(&mut self.usb, "Settings.txt") {
+                    let first = Settings::from_text(core::str::from_utf8(&t).unwrap_or(""), self.screen.0, self.screen.1).with_computer(&n);
+                    if let Err(e) = self.storage.write_root_file(&mut self.usb, "Settings.txt", first.to_text().as_bytes()) {
+                        kprintln!("settings: couldn't save the computer's settings: {:?}", e);
+                    }
+                }
             }
         }
     }
@@ -1498,6 +1543,33 @@ impl Desktop {
         let pin: u32 = p.digits.parse().unwrap_or(0);
         let mut s = self.settings;
         match p.purpose {
+            PinFor::Person(id) => {
+                if self.people.get(id).is_some_and(|q| q.pin == pin) {
+                    self.pin_pad = None;
+                    self.switch_person(id);
+                } else {
+                    p.digits.clear();
+                    p.wrong = true;
+                }
+            }
+            PinFor::OwnChoose => {
+                p.purpose = PinFor::OwnAgain(pin);
+                p.digits.clear();
+            }
+            PinFor::OwnAgain(first) => {
+                if pin == first {
+                    self.pin_pad = None;
+                    let me = self.person;
+                    if let Some(q) = self.people.get_mut(me) {
+                        q.pin = pin;
+                    }
+                    self.save_people();
+                    kprintln!("people: person {} chose a PIN", me);
+                    self.toast = Some((String::from("Your PIN is saved: it's asked for when you're picked"), Self::now() + 5 * HZ));
+                } else {
+                    *p = PinPad { purpose: PinFor::OwnChoose, digits: String::new(), wrong: true };
+                }
+            }
             PinFor::Choose { then_on } => {
                 p.purpose = PinFor::Again { pin, then_on };
                 p.digits.clear();
@@ -1740,11 +1812,12 @@ impl Desktop {
         }
         if self.power_menu {
             self.power_menu = false;
-            let n = self.power_labels().len() as i32;
-            match (0..n).find(|&i| self.power_item(i).contains(x, y)) {
-                Some(0) => self.sleep("the power menu"),
-                Some(1) => self.confirm = Some(PowerRequest::Restart),
-                Some(2) => self.confirm = Some(PowerRequest::ShutDown),
+            let labels = self.power_labels();
+            match (0..labels.len() as i32).find(|&i| self.power_item(i).contains(x, y)).map(|i| labels[i as usize]) {
+                Some("Switch person") => self.ask_who(),
+                Some("Sleep") => self.sleep("the power menu"),
+                Some("Restart") => self.confirm = Some(PowerRequest::Restart),
+                Some("Shut down") => self.confirm = Some(PowerRequest::ShutDown),
                 _ => {}
             }
             return Some(true);
@@ -2106,8 +2179,23 @@ impl Desktop {
         // The local network, if it's on: what has arrived, what's due; printers that
         // appear or go show in Printers.
         if self.net.on && !self.asleep {
+            // The Wi-Fi's firmware, from the stick (linux-firmware's folders, or the file
+            // on its own).
+            if let Some(name) = self.net.wants_firmware() {
+                let file = name.rsplit('/').next().unwrap_or(name);
+                let data = self.usb.firmware_file(name).or_else(|| self.usb.firmware_file(file));
+                self.net.firmware(data);
+                redraw = true;
+            }
             self.net.watch(self.is_open(App::Printers));
             redraw |= self.net.tick() && self.is_open(App::Printers);
+            if self.net.saved_changed && self.storage.library.is_some() {
+                self.net.saved_changed = false;
+                let text = self.net.saved_text();
+                if let Err(e) = self.storage.write_root_file(&mut self.usb, "WiFi.txt", text.as_bytes()) {
+                    kprintln!("net: the Wi-Fi networks couldn't be saved: {:?}", e);
+                }
+            }
         }
         if let Some(img) = self.shot_img.take() {
             self.save_screenshot(img);
@@ -2700,7 +2788,229 @@ impl Desktop {
     /// The local network, for the Printers app.
     fn net_view(&self) -> crate::printers::NetView {
         let (status, working) = self.net.status();
-        crate::printers::NetView { on: self.net.on, status, working, wifi: self.net.hardware.iter().filter(|h| h.wireless && !h.usable).map(|h| h.name.clone()).collect() }
+        crate::printers::NetView { on: self.net.on, status, working, wifi: self.net.hardware.iter().filter(|h| h.wireless && !h.usable).map(|h| h.name.clone()).collect(), wifi_view: self.net.wifi_view() }
+    }
+
+    /// What the Printers app asked for. True to redraw.
+    fn printers_action(&mut self, a: crate::printers::PrintersAction, now: u64) -> bool {
+        use crate::printers::PrintersAction as A;
+        match a {
+            A::None => false,
+            A::Redraw => true,
+            A::Network(on) => {
+                self.set_network(on);
+                self.net.watch(true);
+                if on && !self.net.possible() {
+                    self.toast = Some((String::from("No network card Solon can use was found in this computer"), now + 6 * HZ));
+                }
+                true
+            }
+            A::LookAgain => {
+                self.net.look_now();
+                true
+            }
+            A::WifiOpen => {
+                self.net.choose_wifi(true);
+                if !self.net.on {
+                    self.set_network(true);
+                }
+                self.net.watch(true);
+                self.net.wifi_look();
+                true
+            }
+            A::WifiLook => {
+                self.net.wifi_look();
+                true
+            }
+            A::WifiJoin(ssid, password) => {
+                if let Err(e) = self.net.wifi_join(&ssid, password.as_deref()) {
+                    self.printers_app.wifi_msg = Some(String::from(e));
+                }
+                true
+            }
+            A::WifiForget(ssid) => {
+                self.net.wifi_forget(&ssid);
+                true
+            }
+            A::UseCable => {
+                self.net.choose_wifi(false);
+                true
+            }
+            A::TestPage(id) => self.print_test_page(id, now),
+            a => self.scan_action(a, now),
+        }
+    }
+
+    // ---- people -----------------------------------------------------------------------------
+
+    /// What Settings > People shows.
+    fn people_status(&self) {
+        *crate::people::STATUS.lock() = (self.people.list.clone(), self.person);
+    }
+
+    fn save_people(&mut self) {
+        self.people_status();
+        if self.storage.library.is_none() {
+            return;
+        }
+        let text = self.people.to_text();
+        if let Err(e) = self.storage.write_root_file(&mut self.usb, "People.txt", text.as_bytes()) {
+            kprintln!("people: couldn't save: {:?}", e);
+        }
+    }
+
+    /// "Who's using the computer?" (Switch person).
+    fn ask_who(&mut self) {
+        let at = self.people.list.iter().position(|p| p.id == self.person).unwrap_or(0);
+        self.who = Some(crate::people::WhoScreen::new(false, at));
+        self.apps_menu = None;
+        self.dock_menu = None;
+        self.desk_menu = None;
+    }
+
+    fn people_click(&mut self, x: i32, y: i32) {
+        use crate::people::{FormAction, WhoAction};
+        let m = self.main_screen();
+        if let Some(f) = &mut self.person_form {
+            match f.on_press(x, y, m) {
+                FormAction::Cancel => self.person_form = None,
+                FormAction::Save { name, colour, child } => self.form_saved(name, colour, child),
+                FormAction::None | FormAction::Redraw => {}
+            }
+            return;
+        }
+        let Some(w) = &mut self.who else { return };
+        match w.on_press(x, y, m, &self.people) {
+            WhoAction::Pick(id) => self.picked_person(id),
+            WhoAction::Cancel => self.who = None,
+            WhoAction::None | WhoAction::Redraw => {}
+        }
+    }
+
+    fn people_key(&mut self, sc: u8) -> bool {
+        use crate::people::{FormAction, WhoAction};
+        if let Some(f) = &mut self.person_form {
+            match f.on_key(sc) {
+                FormAction::Cancel => self.person_form = None,
+                FormAction::Save { name, colour, child } => self.form_saved(name, colour, child),
+                FormAction::None => return false,
+                FormAction::Redraw => {}
+            }
+            return true;
+        }
+        let Some(w) = &mut self.who else { return false };
+        match w.on_key(sc, &self.people) {
+            WhoAction::Pick(id) => self.picked_person(id),
+            WhoAction::Cancel => self.who = None,
+            WhoAction::Redraw => {}
+            WhoAction::None => return false,
+        }
+        true
+    }
+
+    /// Someone picked themselves: their PIN, if they have one (not when it's who's already
+    /// using the computer, coming back), then their desktop.
+    fn picked_person(&mut self, id: u32) {
+        let at_start = self.who.as_ref().is_some_and(|w| w.at_start);
+        match self.people.get(id) {
+            Some(p) if p.has_pin() && (id != self.person || at_start) => self.pin_pad = Some(PinPad::new(PinFor::Person(id))),
+            Some(_) => self.switch_person(id),
+            None => {}
+        }
+    }
+
+    /// Someone else is using the computer now: the windows close, and their settings are
+    /// used (and saved) from here on.
+    fn switch_person(&mut self, id: u32) {
+        self.who = None;
+        if id == self.person {
+            return;
+        }
+        let open: Vec<App> = self.windows.iter().map(|w| w.app).collect();
+        for a in open {
+            self.close_app(a);
+        }
+        let file = crate::people::settings_file(id);
+        let (sw, sh) = self.screen;
+        let n = match self.storage.read_root_file(&mut self.usb, &file) {
+            Some(t) => Settings::from_text(core::str::from_utf8(&t).unwrap_or(""), sw, sh),
+            None => Settings::for_new_person(&self.settings, sw, sh),
+        }
+        .with_computer(&self.settings);
+        kprintln!("people: person {} is using the computer ({} window(s) left open)", id, self.windows.len());
+        self.person = id;
+        self.people_status();
+        self.apply_settings(n);
+        if let Some(p) = self.people.get(id) {
+            self.toast = Some((format!("Hello, {}", p.name), Self::now() + 3 * HZ));
+        }
+    }
+
+    fn people_action(&mut self, a: crate::settingsui::PersonAct) {
+        use crate::settingsui::PersonAct;
+        match a {
+            PersonAct::Add => {
+                let colour = (self.people.list.len() as u8 + 1) % crate::people::COLOURS.len() as u8;
+                self.person_form = Some(crate::people::PersonForm::new(None, "", colour, self.settings.kids_pin != settings::NO_PIN));
+            }
+            PersonAct::Edit => {
+                let (name, colour) = self.people.get(self.person).map_or((String::new(), 0), |p| (p.name.clone(), p.colour));
+                self.person_form = Some(crate::people::PersonForm::new(Some(self.person), &name, colour, false));
+            }
+            PersonAct::Pin => self.pin_pad = Some(PinPad::new(PinFor::OwnChoose)),
+            PersonAct::NoPin => {
+                let me = self.person;
+                if let Some(p) = self.people.get_mut(me) {
+                    p.pin = settings::NO_PIN;
+                }
+                self.save_people();
+                self.toast = Some((String::from("No PIN: your picture opens your desktop"), Self::now() + 4 * HZ));
+            }
+            PersonAct::Remove(id) if id != self.person && id != 1 => {
+                self.people.list.retain(|p| p.id != id);
+                kprintln!("people: person {} removed ({} left)", id, self.people.list.len());
+                self.save_people();
+            }
+            PersonAct::Remove(_) => {}
+        }
+    }
+
+    /// A name and picture: the person using the computer's own (the first time, that makes
+    /// them the first person), or someone new (with settings of their own from the start).
+    fn form_saved(&mut self, name: String, colour: u8, child: bool) {
+        let Some(f) = self.person_form.take() else { return };
+        match f.id {
+            Some(id) => {
+                match self.people.get_mut(id) {
+                    Some(p) => {
+                        p.name = name;
+                        p.colour = colour;
+                    }
+                    None => self.people.list.insert(0, crate::people::Person { id, name, colour, pin: settings::NO_PIN }),
+                }
+            }
+            None => {
+                // (The person setting it up becomes the first, if nobody has yet.)
+                if self.people.list.is_empty() {
+                    self.people.list.push(crate::people::Person { id: 1, name: String::from("Me"), colour: 0, pin: settings::NO_PIN });
+                    self.person = 1;
+                }
+                let id = self.people.next_id(0);
+                let (sw, sh) = self.screen;
+                let mut s = Settings::for_new_person(&self.settings, sw, sh);
+                if child {
+                    s.kids = true;
+                    s.kids_pin = self.settings.kids_pin;
+                }
+                if self.storage.library.is_some() {
+                    let _ = self.storage.write_root_file(&mut self.usb, &crate::people::settings_file(id), s.to_text().as_bytes());
+                }
+                self.people.list.push(crate::people::Person { id, name, colour, pin: settings::NO_PIN });
+                kprintln!("people: person {} added{} ({} now)", id, if child { ", a child" } else { "" }, self.people.list.len());
+                self.toast = Some((String::from("Added. \"Switch person\" in the power menu changes who's using the computer"), Self::now() + 6 * HZ));
+            }
+        }
+        self.save_people();
     }
 
     /// Switch the local network on or off (and remember it).
@@ -4565,12 +4875,14 @@ impl Desktop {
         self.dock_layout().1.last().unwrap().1
     }
 
-    /// The power menu's choices (kids mode: only Sleep).
+    /// The power menu's choices (kids mode: only Sleep), and "Switch person" when more than
+    /// one person uses the computer.
     fn power_labels(&self) -> &'static [&'static str] {
-        if self.settings.kids {
-            &["Sleep"]
-        } else {
-            &["Sleep", "Restart", "Shut down"]
+        match (self.settings.kids, self.people.several()) {
+            (true, false) => &["Sleep"],
+            (true, true) => &["Switch person", "Sleep"],
+            (false, false) => &["Sleep", "Restart", "Shut down"],
+            (false, true) => &["Switch person", "Sleep", "Restart", "Shut down"],
         }
     }
 
@@ -4655,6 +4967,11 @@ impl Desktop {
 
     /// Boot option "open=<app>" (for tests and screenshots): open an app by its name, spaces
     /// as underscores, e.g. "open=Sound_Editor".
+    /// Boot option "testwifi" (`lan::Net::pretend_wifi`).
+    pub fn pretend_wifi(&mut self) {
+        self.net.pretend_wifi = true;
+    }
+
     /// Open the Applications menu (boot option "testmenu": for screenshots and checking its
     /// layout without a pointer).
     pub fn show_apps_menu(&mut self) {
@@ -5294,8 +5611,16 @@ impl Desktop {
         }
         self.draw_display_trial(c);
         self.draw_screen_time(c);
-        self.draw_pin_pad(c);
         self.draw_power(c);
+        if let Some(w) = &self.who {
+            let m = self.main_screen();
+            let clock = self.settings.clock_text(self.clock.0, self.clock.1);
+            w.draw(c, m, &self.people, &clock);
+        }
+        if let Some(f) = &self.person_form {
+            f.draw(c, self.main_screen());
+        }
+        self.draw_pin_pad(c);
         if self.show_log {
             self.on_main(c, |sub| self.draw_log(sub));
         }
@@ -5619,24 +5944,7 @@ impl Desktop {
                 let s = scan_view_of(&self.scan);
                 let n = self.net_view();
                 let a = self.printers_app.on_press(x, y, body, &v, s.as_ref(), &n);
-                match a {
-                    crate::printers::PrintersAction::None => {}
-                    crate::printers::PrintersAction::Redraw => redraw = true,
-                    crate::printers::PrintersAction::Network(on) => {
-                        self.set_network(on);
-                        self.net.watch(true);
-                        if on && !self.net.possible() {
-                            self.toast = Some((String::from("No network card Solon can use was found in this computer"), now + 6 * HZ));
-                        }
-                        redraw = true;
-                    }
-                    crate::printers::PrintersAction::LookAgain => {
-                        self.net.look_now();
-                        redraw = true;
-                    }
-                    crate::printers::PrintersAction::TestPage(id) => redraw |= self.print_test_page(id, now),
-                    a => redraw |= self.scan_action(a, now),
-                }
+                redraw |= self.printers_action(a, now);
             }
             App::Calculator => {
                 redraw |= self.calculator.on_press(x, y, body);
@@ -5736,6 +6044,10 @@ impl Desktop {
                         self.pin_pad = Some(PinPad::new(PinFor::Choose { then_on }));
                         redraw = true;
                     }
+                    SettingsAction::People(a) => {
+                        self.people_action(a);
+                        redraw = true;
+                    }
                     SettingsAction::TrySpeech => {
                         crate::speak::say(crate::speak::SAMPLE, "Hello. This is how Solon reads books, the encyclopedia and your documents aloud.");
                         redraw = true;
@@ -5815,8 +6127,14 @@ impl Desktop {
             }
             App::Calculator => self.calculator.on_key(sc),
             App::Printers => {
-                let n = self.printer_views().len();
-                self.printers_app.on_key(sc, n)
+                let nv = self.net_view();
+                match self.printers_app.wifi_key(sc, &nv) {
+                    Some(a) => Some(self.printers_action(a, Self::now())),
+                    None => {
+                        let n = self.printer_views().len();
+                        self.printers_app.on_key(sc, n)
+                    }
+                }
             }
             App::Calendar => self.calendar.on_key(sc).map(|a| self.cal_action(a)),
             App::Clock => self.clock_app.on_key(sc, Self::now()).map(|a| self.clock_action(a)),
@@ -5932,6 +6250,19 @@ impl Desktop {
             return true;
         }
 
+        // "Who's using the computer?", or a person's name and picture: nothing else till
+        // they're done.
+        if self.who.is_some() || self.person_form.is_some() {
+            if pressed {
+                if self.pin_pad.is_some() {
+                    self.pin_click(x, y);
+                } else {
+                    self.people_click(x, y);
+                }
+                return true;
+            }
+            return redraw;
+        }
         // A break or bedtime covers everything: only its grown-ups' button (and the PIN pad).
         if self.screen_time_shown() {
             if pressed {
@@ -6382,6 +6713,9 @@ impl Desktop {
                 self.wake("a key");
             }
             return true;
+        }
+        if (self.who.is_some() || self.person_form.is_some()) && self.pin_pad.is_none() {
+            return self.people_key(sc);
         }
         // The Windows key with + or - zooms the magnifier in or out (Esc turns it off).
         match sc {

@@ -13,8 +13,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::gfx::{rgb, text_width, Canvas, Rect, Size};
+use crate::lan::{WifiNet, WifiView};
 use crate::print::{Lang, Paper, PrinterId};
 use crate::scan::{Area, Caps, Settings, Source};
+use crate::textfield::{TextEvent, TextField};
 
 const INK: u32 = rgb(28, 32, 40);
 const DIM: u32 = rgb(106, 112, 124);
@@ -22,6 +24,7 @@ const ACCENT: u32 = rgb(142, 68, 173);
 const GOOD: u32 = rgb(30, 140, 70);
 const BAD: u32 = rgb(200, 60, 50);
 const CHIP: u32 = rgb(236, 238, 243);
+const WIFI_ROW: i32 = 52;
 
 /// What the app shows about one printer.
 pub struct PrinterView {
@@ -50,6 +53,8 @@ pub struct NetView {
     pub working: bool,
     /// Wi-Fi hardware in the computer that Solon has no driver for yet.
     pub wifi: Vec<String>,
+    /// The computer's Wi-Fi, when Solon has a driver for it.
+    pub wifi_view: Option<WifiView>,
 }
 
 /// The scan under way or just finished, for the app to show.
@@ -75,6 +80,15 @@ pub enum PrintersAction {
     Network(bool),
     /// Ask the network again who's there.
     LookAgain,
+    /// The Wi-Fi panel was opened (the network goes on, over the Wi-Fi).
+    WifiOpen,
+    /// Look round for Wi-Fi networks again.
+    WifiLook,
+    /// Join this Wi-Fi network, with this password (None: open, or saved).
+    WifiJoin(Vec<u8>, Option<String>),
+    WifiForget(Vec<u8>),
+    /// Go back to the cable.
+    UseCable,
     /// Start a scan; `to_pdf`: the pages become one PDF in Documents.
     Scan(PrinterId, Settings, bool),
     /// The next page of the document on the glass.
@@ -119,6 +133,37 @@ pub struct PrintersApp {
     /// The Scan tab is showing (printer-scanners).
     scan_tab: bool,
     choice: Option<Choice>,
+    /// The Wi-Fi panel is open; the network picked in it (by name); its password as typed;
+    /// whether the password shows as typed (else as dots); and what went wrong, if something
+    /// did.
+    wifi_open: bool,
+    wifi_pick: Option<Vec<u8>>,
+    password: Option<TextField>,
+    show_password: bool,
+    pub wifi_msg: Option<String>,
+}
+
+/// Bars for a Wi-Fi signal (dBm): 1 to 4.
+fn bars(signal: i8) -> usize {
+    match signal {
+        s if s >= -55 => 4,
+        s if s >= -67 => 3,
+        s if s >= -78 => 2,
+        _ => 1,
+    }
+}
+
+fn draw_bars(c: &mut Canvas, x: i32, y: i32, n: usize, col: u32) {
+    for k in 0..4 {
+        let h = 5 + 4 * k as i32;
+        c.fill_rect(x + 7 * k as i32, y + 17 - h, 5, h, if k < n { col } else { rgb(214, 218, 226) });
+    }
+}
+
+fn draw_lock(c: &mut Canvas, x: i32, y: i32, col: u32) {
+    c.outline_rect(x + 2, y, 7, 7, col);
+    c.outline_rect(x + 3, y + 1, 5, 6, col);
+    c.round_rect(x, y + 6, 11, 9, 2, col);
 }
 
 /// Printer status words from IPP printer-state-reasons.
@@ -213,7 +258,7 @@ impl Choice {
 
 impl PrintersApp {
     pub fn new() -> PrintersApp {
-        PrintersApp { selected: 0, scan_tab: false, choice: None }
+        PrintersApp { selected: 0, scan_tab: false, choice: None, wifi_open: false, wifi_pick: None, password: None, show_password: false, wifi_msg: None }
     }
 
     fn list_w(r: Rect) -> i32 {
@@ -341,23 +386,47 @@ impl PrintersApp {
         (switch, on.then(|| Rect::new(switch.x - 118, r.y + 16, 110, 36)))
     }
 
+    /// The Wi-Fi button, left of the network's other buttons (when Solon can use the Wi-Fi).
+    fn wifi_button(r: Rect, on: bool) -> Rect {
+        let (switch, again) = Self::net_buttons(r, on);
+        Rect::new(again.unwrap_or(switch).x - 100, r.y + 16, 92, 36)
+    }
+
     pub fn draw(&self, c: &mut Canvas, r: Rect, printers: &[PrinterView], scan: Option<&ScanView>, net: &NetView) {
+        self.draw_main(c, r, printers, scan, net);
+        if self.wifi_open {
+            if let Some(v) = &net.wifi_view {
+                self.draw_wifi(c, r, v);
+            }
+        }
+    }
+
+    fn draw_main(&self, c: &mut Canvas, r: Rect, printers: &[PrinterView], scan: Option<&ScanView>, net: &NetView) {
         c.fill_rect(r.x, r.y, r.w, r.h, rgb(250, 250, 252));
         c.text(r.x + 22, r.y + 20, "Printers", Size::Large, true, INK);
         // The local network: its switch, and where it stands.
         let (switch, again) = Self::net_buttons(r, net.on);
         c.round_rect(switch.x, switch.y, switch.w, switch.h, 10, if net.on { ACCENT } else { CHIP });
         c.text_centered(switch.x + switch.w / 2, switch.y + 9, if net.on { "Network: on" } else { "Find network printers" }, Size::Small, true, if net.on { rgb(255, 255, 255) } else { INK });
+        let wifi = net.wifi_view.as_ref().map(|v| (Self::wifi_button(r, net.on), v));
+        if let Some((b, v)) = &wifi {
+            let joined = v.active && v.networks.iter().any(|n| n.connected);
+            c.round_rect(b.x, b.y, b.w, b.h, 10, if joined { rgb(236, 226, 244) } else { CHIP });
+            let n = if joined { v.networks.iter().find(|n| n.connected).map_or(4, |n| bars(n.signal)) } else { 0 };
+            draw_bars(c, b.x + 14, b.y + 9, n, ACCENT);
+            c.text(b.x + 48, b.y + 9, "Wi-Fi", Size::Small, true, INK);
+        }
         if let Some(b) = again {
             c.round_rect(b.x, b.y, b.w, b.h, 10, CHIP);
             c.text_centered(b.x + b.w / 2, b.y + 9, "Look again", Size::Small, false, INK);
+            let right = wifi.as_ref().map_or(b.x, |w| w.0.x);
             let left = r.x + 170;
-            let room = b.x - 16 - left;
+            let room = right - 16 - left;
             if room > 120 {
                 let text = crate::photos::ellipsize(&net.status, room - 16, Size::Small, false);
                 let tw = text_width(&text, Size::Small, false);
-                c.circle(b.x - 22 - tw, r.y + 34, 4, if net.working { GOOD } else { rgb(200, 120, 20) });
-                c.text(b.x - 14 - tw, r.y + 25, &text, Size::Small, false, DIM);
+                c.circle(right - 22 - tw, r.y + 34, 4, if net.working { GOOD } else { rgb(200, 120, 20) });
+                c.text(right - 14 - tw, r.y + 25, &text, Size::Small, false, DIM);
             }
         }
         if printers.is_empty() {
@@ -614,6 +683,9 @@ impl PrintersApp {
         let mut lines = Vec::new();
         if net.on {
             lines.push(String::from("Or a printer on your home network: one on the same network as this computer (by Wi-Fi or by cable) shows up here by itself once it's switched on and awake."));
+        } else if net.wifi_view.is_some() {
+            lines.push(String::from("Or, for a printer on your home network (a Wi-Fi printer too): choose \"Wi-Fi\" above and join the house's Wi-Fi network, or plug a network cable from this computer into the router and choose \"Find network printers\"."));
+            lines.push(String::from("Solon then talks to the printers and scanners in the house and to nothing else: it has no way to reach the internet."));
         } else {
             lines.push(String::from("Or, for a printer on your home network (a Wi-Fi printer too): plug a network cable from this computer into the router and choose \"Find network printers\" above."));
             lines.push(String::from("Solon then talks to the printers and scanners in the house and to nothing else: it has no way to reach the internet."));
@@ -648,6 +720,21 @@ impl PrintersApp {
     }
 
     pub fn on_press(&mut self, x: i32, y: i32, r: Rect, printers: &[PrinterView], scan: Option<&ScanView>, net: &NetView) -> PrintersAction {
+        if let (true, Some(v)) = (self.wifi_open, &net.wifi_view) {
+            if Self::wifi_panel(r).contains(x, y) {
+                return self.wifi_press(x, y, r, v);
+            }
+            // (A click beside the panel closes it.)
+            self.wifi_open = false;
+            if y > r.y + 60 {
+                return PrintersAction::Redraw;
+            }
+        }
+        if net.wifi_view.is_some() && Self::wifi_button(r, net.on).contains(x, y) {
+            self.wifi_open = true;
+            self.wifi_msg = None;
+            return PrintersAction::WifiOpen;
+        }
         let (switch, again) = Self::net_buttons(r, net.on);
         if switch.contains(x, y) {
             return PrintersAction::Network(!net.on);
@@ -719,6 +806,221 @@ impl PrintersApp {
             return PrintersAction::TestPage(p.id);
         }
         PrintersAction::None
+    }
+
+    // ---- the Wi-Fi panel ---------------------------------------------------------------
+
+    fn wifi_panel(r: Rect) -> Rect {
+        let w = (r.w - 40).min(620);
+        let h = (r.h - 76).min(600);
+        Rect::new(r.x + (r.w - w) / 2, r.y + 62, w, h)
+    }
+
+    /// Where things go in the panel: Done, Look again, the first row of networks, how many
+    /// rows fit, and the top of the part below them.
+    fn wifi_layout(p: Rect) -> (Rect, Rect, i32, usize, i32) {
+        let done = Rect::new(p.x + p.w - 98, p.y + 14, 84, 34);
+        let look = Rect::new(done.x - 124, p.y + 14, 116, 34);
+        let bottom = p.y + p.h - 176;
+        let top = p.y + 86;
+        (done, look, top, ((bottom - 8 - top) / WIFI_ROW).max(0) as usize, bottom)
+    }
+
+    fn wifi_row(p: Rect, top: i32, k: usize) -> Rect {
+        Rect::new(p.x + 14, top + k as i32 * WIFI_ROW, p.w - 28, WIFI_ROW - 4)
+    }
+
+    /// The picked network's part: the password box and Show, Join, Forget, and "Use the
+    /// cable".
+    fn wifi_controls(p: Rect, bottom: i32) -> (Rect, Rect, Rect, Rect, Rect) {
+        let field = Rect::new(p.x + 20, bottom + 26, p.w - 40 - 96, 38);
+        let show = Rect::new(field.x + field.w + 8, bottom + 26, 88, 38);
+        let join = Rect::new(p.x + 20, bottom + 76, 120, 38);
+        let forget = Rect::new(join.x + join.w + 10, bottom + 76, 120, 38);
+        let cable = Rect::new(p.x + p.w - 20 - 170, bottom + 126, 170, 36);
+        (field, show, join, forget, cable)
+    }
+
+    fn picked<'a>(&self, v: &'a WifiView) -> Option<&'a WifiNet> {
+        let s = self.wifi_pick.as_ref()?;
+        v.networks.iter().find(|n| &n.ssid == s)
+    }
+
+    /// The picked network takes a password (typed now, or saved).
+    fn wants_password(n: &WifiNet) -> bool {
+        n.locked && n.unusable.is_none() && !n.connected
+    }
+
+    fn draw_wifi(&self, c: &mut Canvas, r: Rect, v: &WifiView) {
+        let p = Self::wifi_panel(r);
+        c.round_rect(p.x - 1, p.y - 1, p.w + 2, p.h + 2, 14, rgb(206, 210, 220));
+        c.round_rect(p.x, p.y, p.w, p.h, 14, rgb(255, 255, 255));
+        let (done, look, top, rows, bottom) = Self::wifi_layout(p);
+        c.text(p.x + 20, p.y + 18, "Wi-Fi", Size::Medium, true, INK);
+        crate::docshell::button(c, done, "Done", true, ACCENT);
+        crate::docshell::button(c, look, if v.looking { "Looking..." } else { "Look again" }, false, ACCENT);
+        let state = crate::photos::ellipsize(&v.state, p.w - 40, Size::Small, false);
+        c.text(p.x + 20, p.y + 56, &state, Size::Small, false, if v.trouble { BAD } else { DIM });
+        if v.networks.is_empty() && v.active {
+            c.text(p.x + 20, top + 10, if v.looking { "Listening on each channel in turn..." } else { "No networks heard yet" }, Size::Small, false, DIM);
+        }
+        for (k, n) in v.networks.iter().take(rows).enumerate() {
+            let b = Self::wifi_row(p, top, k);
+            let sel = self.wifi_pick.as_ref() == Some(&n.ssid);
+            c.round_rect(b.x, b.y, b.w, b.h, 10, if sel { rgb(236, 226, 244) } else { rgb(246, 247, 250) });
+            draw_bars(c, b.x + 12, b.y + 14, bars(n.signal), if n.unusable.is_some() { DIM } else { ACCENT });
+            let name = crate::photos::ellipsize(&n.name, b.w - 100, Size::Small, true);
+            c.text(b.x + 52, b.y + 5, &name, Size::Small, true, if n.unusable.is_some() { DIM } else { INK });
+            let what = if n.connected {
+                String::from("Joined")
+            } else if let Some(why) = n.unusable {
+                format!("Can't be joined: it uses {}", why)
+            } else if n.saved {
+                String::from("Saved")
+            } else if n.locked {
+                String::from("Needs its password")
+            } else {
+                String::from("Open: no password")
+            };
+            let what = crate::photos::ellipsize(&what, b.w - 100, Size::Small, false);
+            c.text(b.x + 52, b.y + 25, &what, Size::Small, false, if n.connected { GOOD } else { DIM });
+            if n.locked {
+                draw_lock(c, b.x + b.w - 26, b.y + 15, DIM);
+            }
+        }
+        if v.networks.len() > rows && rows > 0 {
+            c.text(p.x + 20, top + rows as i32 * WIFI_ROW - 2, &format!("and {} more, further away", v.networks.len() - rows), Size::Small, false, DIM);
+        }
+        // The picked network.
+        c.fill_rect(p.x + 14, bottom, p.w - 28, 1, rgb(228, 230, 236));
+        let (field, show, join, forget, cable) = Self::wifi_controls(p, bottom);
+        match self.picked(v) {
+            None => {
+                c.text(p.x + 20, bottom + 14, if v.networks.is_empty() { "" } else { "Choose the house's network above." }, Size::Small, false, DIM);
+            }
+            Some(n) => {
+                if Self::wants_password(n) {
+                    c.text(p.x + 20, bottom + 4, &crate::photos::ellipsize(&format!("The password of \"{}\"", n.name), p.w - 40, Size::Small, false), Size::Small, true, INK);
+                    c.round_rect(field.x, field.y, field.w, field.h, 6, rgb(255, 255, 255));
+                    c.outline_rect(field.x, field.y, field.w, field.h, rgb(46, 134, 222));
+                    let typed = self.password.as_ref().map_or("", |f| f.text.as_str());
+                    let shown: String = if self.show_password { String::from(typed) } else { typed.chars().map(|_| '\u{2022}').collect() };
+                    if typed.is_empty() {
+                        c.text(field.x + 10, field.y + 11, if n.saved { "Saved (type a new one if it changed)" } else { "Type it here" }, Size::Small, false, DIM);
+                    } else {
+                        let s = crate::photos::ellipsize_left(&shown, field.w - 24, Size::Small, false);
+                        let tw = c.text(field.x + 10, field.y + 11, &s, Size::Small, false, INK);
+                        c.fill_rect(field.x + 11 + tw, field.y + 8, 2, field.h - 16, rgb(46, 134, 222));
+                    }
+                    crate::docshell::button(c, show, if self.show_password { "Hide" } else { "Show" }, false, ACCENT);
+                } else if let Some(why) = n.unusable {
+                    for (k, l) in crate::docshell::wrap_lines(&format!("Solon can't join \"{}\": it uses {}.", n.name, why), p.w - 40, 2).iter().enumerate() {
+                        c.text(p.x + 20, bottom + 14 + 22 * k as i32, l, Size::Small, false, INK);
+                    }
+                } else {
+                    c.text(p.x + 20, bottom + 14, &crate::photos::ellipsize(&n.name, p.w - 40, Size::Small, true), Size::Small, true, INK);
+                }
+                if n.unusable.is_none() && !n.connected {
+                    crate::docshell::button(c, join, "Join", true, ACCENT);
+                }
+                if n.saved {
+                    crate::docshell::button(c, forget, "Forget", false, ACCENT);
+                }
+            }
+        }
+        if let Some(m) = &self.wifi_msg {
+            let x = if self.picked(v).is_some_and(|n| n.saved) { forget.x + forget.w + 12 } else { join.x + join.w + 12 };
+            let m = crate::photos::ellipsize(m, p.x + p.w - 20 - x, Size::Small, false);
+            c.text(x, join.y + 10, &m, Size::Small, false, BAD);
+        }
+        let note = crate::photos::ellipsize("Printers and scanners only: never the internet.", if v.cable { cable.x - p.x - 32 } else { p.w - 40 }, Size::Small, false);
+        c.text(p.x + 20, cable.y + 9, &note, Size::Small, false, DIM);
+        if v.cable && v.active {
+            crate::docshell::button(c, cable, "Use the cable", false, ACCENT);
+        }
+    }
+
+    fn wifi_press(&mut self, x: i32, y: i32, r: Rect, v: &WifiView) -> PrintersAction {
+        let p = Self::wifi_panel(r);
+        let (done, look, top, rows, bottom) = Self::wifi_layout(p);
+        if done.contains(x, y) {
+            self.wifi_open = false;
+            return PrintersAction::Redraw;
+        }
+        if look.contains(x, y) {
+            return PrintersAction::WifiLook;
+        }
+        for (k, n) in v.networks.iter().take(rows).enumerate() {
+            if Self::wifi_row(p, top, k).contains(x, y) {
+                if self.wifi_pick.as_ref() != Some(&n.ssid) {
+                    self.wifi_pick = Some(n.ssid.clone());
+                    self.password = Self::wants_password(n).then(|| TextField::any("", 63, false));
+                    self.wifi_msg = None;
+                }
+                return PrintersAction::Redraw;
+            }
+        }
+        let (_, show, join, forget, cable) = Self::wifi_controls(p, bottom);
+        if v.cable && v.active && cable.contains(x, y) {
+            self.wifi_open = false;
+            return PrintersAction::UseCable;
+        }
+        let Some(n) = self.picked(v) else { return PrintersAction::None };
+        if Self::wants_password(n) && show.contains(x, y) {
+            self.show_password = !self.show_password;
+            return PrintersAction::Redraw;
+        }
+        if n.unusable.is_none() && !n.connected && join.contains(x, y) {
+            return self.join(n);
+        }
+        if n.saved && forget.contains(x, y) {
+            let s = n.ssid.clone();
+            self.password = None;
+            return PrintersAction::WifiForget(s);
+        }
+        PrintersAction::None
+    }
+
+    fn join(&mut self, n: &WifiNet) -> PrintersAction {
+        let typed = self.password.as_ref().map(|f| f.text.clone()).filter(|t| !t.is_empty());
+        if n.locked && typed.is_none() && !n.saved {
+            self.wifi_msg = Some(String::from("Type the network's password first"));
+            return PrintersAction::Redraw;
+        }
+        self.wifi_msg = None;
+        if let Some(f) = &mut self.password {
+            f.text.clear();
+        }
+        PrintersAction::WifiJoin(n.ssid.clone(), typed)
+    }
+
+    /// Keys while the Wi-Fi panel is open (the password box takes them). None: not for the
+    /// panel.
+    pub fn wifi_key(&mut self, sc: u8, net: &NetView) -> Option<PrintersAction> {
+        if !self.wifi_open {
+            return None;
+        }
+        let v = net.wifi_view.as_ref()?;
+        let picked = self.picked(v).filter(|n| Self::wants_password(n)).cloned();
+        match (&mut self.password, picked) {
+            (Some(f), Some(n)) => Some(match f.on_key(sc) {
+                TextEvent::Submit => self.join(&n),
+                TextEvent::Cancel => {
+                    self.wifi_open = false;
+                    PrintersAction::Redraw
+                }
+                TextEvent::Changed => {
+                    self.wifi_msg = None;
+                    PrintersAction::Redraw
+                }
+                TextEvent::None => PrintersAction::None,
+            }),
+            _ if sc == 0x01 => {
+                self.wifi_open = false;
+                Some(PrintersAction::Redraw)
+            }
+            _ => Some(PrintersAction::None),
+        }
     }
 
     pub fn on_key(&mut self, sc: u8, n: usize) -> Option<bool> {

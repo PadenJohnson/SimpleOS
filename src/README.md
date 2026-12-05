@@ -57,8 +57,10 @@ summary of what it does.
 |---|---|
 | `desktop.rs` | Windows (moved, resized by any edge or corner, maximized), the taskbar on every screen, menus, the clock and wallpaper |
 | `settings.rs`, `settingsui.rs` | Saved settings and the Settings window |
+| `people.rs` | The people who use the computer: their names, pictures and PINs (People.txt), "Who's using the computer?", and adding someone |
 | `photos.rs`, `editor.rs`, `edit.rs`, `frame.rs`, `import.rs` | Photos, the photo editor, Photo Frame and the screensaver, Import |
-| `net/`, `lan.rs`, `e1000.rs`, `rtl8169.rs` | The local network: printers and scanners in the house, never the internet. `net/mod.rs` is the rule (only this link: no gateway learnt, far addresses refused, hop limit 1, nothing listening, no IPv6) with ARP, IPv4, UDP, DHCP and link-local addresses; `net/tcp.rs` connections opened from here; `net/mdns.rs` finding printers by asking the link. `lan.rs` is the kernel's side (the card, the switch, network printers and scanners over HTTP); `e1000.rs` Intel's wired cards, `rtl8169.rs` Realtek's |
+| `net/`, `lan.rs`, `e1000.rs`, `rtl8169.rs` | The local network: printers and scanners in the house, never the internet. `net/mod.rs` is the rule (only this link: no gateway learnt, far addresses refused, hop limit 1, nothing listening, no IPv6) with ARP, IPv4, UDP, DHCP and link-local addresses; `net/tcp.rs` connections opened from here; `net/mdns.rs` finding printers by asking the link. `lan.rs` is the kernel's side (the card or the Wi-Fi, the switch, saved Wi-Fi networks, network printers and scanners over HTTP); `e1000.rs` Intel's wired cards, `rtl8169.rs` Realtek's |
+| `wifi/`, `iwl.rs` | Wi-Fi as another link for the local network. `wifi/sta.rs` the station (looking round, joining, the WPA2 handshakes, CCMP), `wifi/crypto.rs` SHA-1, HMAC, PBKDF2, the key expansion, AES, key wrap and CCMP, `wifi/frame.rs` 802.11 frames and beacons; `iwl.rs` the radio driver for Intel's Centrino Advanced-N 6205, 6200 and Ultimate-N 6300 (firmware loading, calibration, tuning, frames in and out) |
 | `files.rs`, `diskmgr.rs` | Files and Disks |
 | `videos.rs`, `movie.rs`, `movieui.rs` | Videos and the Video Editor |
 | `music.rs`, `soundedit.rs` | Music (songs, albums, artists and the player) and the Sound Editor |

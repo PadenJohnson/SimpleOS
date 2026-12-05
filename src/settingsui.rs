@@ -44,6 +44,21 @@ pub enum SettingsAction {
     TrySpeech,
     /// Choose the grown-up PIN (and then turn kids mode on, if `then_on`).
     KidsPin { then_on: bool },
+    /// The people who use the computer (`people.rs`).
+    People(PersonAct),
+}
+
+/// What Settings > People asks the desktop for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PersonAct {
+    /// Someone new.
+    Add,
+    /// The name and picture of the person using the computer.
+    Edit,
+    /// Their own PIN: choose one, or none.
+    Pin,
+    NoPin,
+    Remove(u32),
 }
 
 /// The sections in the sidebar.
@@ -57,12 +72,13 @@ pub enum Page {
     Bluetooth,
     Spelling,
     Kids,
+    People,
     ThisPc,
     About,
 }
 
 impl Page {
-    pub const ALL: [Page; 10] = [Page::Appearance, Page::DateTime, Page::Display, Page::Sound, Page::Mouse, Page::Bluetooth, Page::Spelling, Page::Kids, Page::ThisPc, Page::About];
+    pub const ALL: [Page; 11] = [Page::Appearance, Page::DateTime, Page::Display, Page::Sound, Page::Mouse, Page::Bluetooth, Page::Spelling, Page::Kids, Page::People, Page::ThisPc, Page::About];
     pub fn name(self) -> &'static str {
         match self {
             Page::Appearance => "Appearance",
@@ -73,6 +89,7 @@ impl Page {
             Page::Bluetooth => "Bluetooth",
             Page::Spelling => "Spelling",
             Page::Kids => "Kids",
+            Page::People => "People",
             Page::ThisPc => "This PC",
             Page::About => "About",
         }
@@ -87,6 +104,7 @@ impl Page {
             Page::Bluetooth => "Keyboards, mice, sound",
             Page::Spelling => "Language, your words",
             Page::Kids => "Kids mode, grown-up PIN",
+            Page::People => "Who uses this computer",
             Page::ThisPc if crate::aml::latest().is_some_and(|p| p.has_battery()) => "Battery, CPU, memory",
             Page::ThisPc => "CPU, memory, sensors",
             Page::About => "Version, screen, graphics",
@@ -166,6 +184,10 @@ enum Act {
     BtPair([u8; 6]),
     BtForget([u8; 6]),
     DeepSleep(bool),
+    /// People: someone new, one's own name and picture or PIN, removing someone (asked
+    /// first, then done).
+    Person(PersonAct),
+    AskRemove(u32),
 }
 
 /// One thing on a page.
@@ -188,6 +210,8 @@ enum It {
     Radio { on: bool, act: Act },
     /// A row that can be clicked anywhere (not drawn).
     Hit { act: Act },
+    /// A person's picture.
+    Face { colour: u32, initial: char },
 }
 
 impl It {
@@ -303,6 +327,8 @@ pub struct SettingsApp {
     custom_thumb: Option<crate::image::Image>,
     /// Sound: show every output, not only what's connected.
     all_outputs: bool,
+    /// People: "Remove" was clicked for this person (the button now asks to be sure).
+    remove_ask: Option<u32>,
 }
 
 /// The resolutions offered: the PC's modes that are big enough for Solon's desktop.
@@ -333,7 +359,7 @@ const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
 impl SettingsApp {
     pub fn new() -> SettingsApp {
         let thumbs = PHOTOS.iter().filter_map(|p| crate::image::decode(p.2).ok()).collect();
-        let mut s = SettingsApp { page: Page::Appearance, t: (2026, 1, 1, 0, 0), edited: false, month: (2026, 1), open: None, bg_picker: false, scroll: 0, thumbs, custom_thumb: None, all_outputs: false };
+        let mut s = SettingsApp { page: Page::Appearance, t: (2026, 1, 1, 0, 0), edited: false, month: (2026, 1), open: None, bg_picker: false, scroll: 0, thumbs, custom_thumb: None, all_outputs: false, remove_ask: None };
         s.reload_time();
         s
     }
@@ -413,6 +439,7 @@ impl SettingsApp {
                 ui.end_card();
             }
             Page::Spelling => self.spelling(&mut ui, s),
+            Page::People => self.people(&mut ui),
             Page::Kids => {
                 ui.card("Kids mode");
                 let row = ui.row("Kids mode", "Only the apps below; nothing can be deleted or changed", ROW + 8);
@@ -590,6 +617,61 @@ impl SettingsApp {
         ui.items.push((Rect::new(row.x + row.w - 52, row.y + (row.h - 28) / 2, 52, 28), It::Toggle { on: s.read_notices, act: Act::ReadNotices }));
         let row = ui.row("Hear it", "A sentence in this voice", ROW + 8);
         ui.button(Rect::new(row.x + row.w - 110, row.y + (row.h - 36) / 2, 110, 36), "Try it", false, Act::TrySpeech);
+        ui.end_card();
+    }
+
+    fn people(&self, ui: &mut Ui) {
+        let (list, me) = crate::people::STATUS.lock().clone();
+        ui.card("People who use this computer");
+        if list.is_empty() {
+            ui.row("Just one person so far", "To give each person a desktop of their own, start with your name and picture", ROW + 8);
+            let row = ui.row("", "", ROW);
+            ui.button(Rect::new(row.x, row.y + (row.h - 38) / 2, 230, 38), "Your name and picture", true, Act::Person(PersonAct::Edit));
+            ui.end_card();
+        } else {
+            for p in &list {
+                let you = p.id == me;
+                let help = match (you, p.has_pin()) {
+                    (true, true) => "You: your PIN is asked for when you're picked",
+                    (true, false) => "You",
+                    (false, true) => "Has a PIN",
+                    (false, false) => "",
+                };
+                let row = ui.row("", "", ROW + 14);
+                ui.items.push((Rect::new(row.x, row.y + 8, 52, 52), It::Face { colour: p.colour(), initial: p.initial() }));
+                let name = crate::photos::ellipsize(&p.name, row.w - 400, Size::Small, true);
+                ui.text(row.x + 66, row.y + if help.is_empty() { 26 } else { 15 }, &name, Size::Small, true, INK);
+                if !help.is_empty() {
+                    ui.text(row.x + 66, row.y + 38, help, Size::Small, false, DIM);
+                }
+                let by = row.y + (row.h - 36) / 2;
+                if you {
+                    let (pin_label, pin_act) = if p.has_pin() { ("No PIN", PersonAct::NoPin) } else { ("Choose a PIN", PersonAct::Pin) };
+                    let w1 = text_width(pin_label, Size::Small, true) + 32;
+                    ui.button(Rect::new(row.x + row.w - w1, by, w1, 36), pin_label, false, Act::Person(pin_act));
+                    if p.has_pin() {
+                        ui.button(Rect::new(row.x + row.w - w1 - 8 - 132, by, 132, 36), "Change PIN", false, Act::Person(PersonAct::Pin));
+                    }
+                    let x = row.x + row.w - w1 - 8 - if p.has_pin() { 140 } else { 0 };
+                    ui.button(Rect::new(x - 172, by, 164, 36), "Name and picture", false, Act::Person(PersonAct::Edit));
+                } else if p.id != 1 {
+                    if self.remove_ask == Some(p.id) {
+                        ui.button(Rect::new(row.x + row.w - 170, by, 170, 36), "Yes, remove", true, Act::Person(PersonAct::Remove(p.id)));
+                    } else {
+                        ui.button(Rect::new(row.x + row.w - 110, by, 110, 36), "Remove", false, Act::AskRemove(p.id));
+                    }
+                }
+            }
+            let row = ui.row("", "", ROW);
+            ui.button(Rect::new(row.x, row.y + (row.h - 38) / 2, 170, 38), "Add a person", true, Act::Person(PersonAct::Add));
+            ui.end_card();
+        }
+        ui.card("How it works");
+        ui.row("With two or more people", "Solon asks \"Who's using the computer?\" when it starts", ROW + 8);
+        ui.row("Switch person", "is in the power menu (bottom right): the open windows close", ROW + 8);
+        ui.row("Each person's own", "Background, text size, pointer, colours, voice, kids mode", ROW + 8);
+        ui.row("Shared by everyone", "Photos, music, videos, documents; the screens, sound and network", ROW + 8);
+        ui.row("A child", "can have kids mode on their desktop: give grown-ups a PIN", ROW + 8);
         ui.end_card();
     }
 
@@ -1241,6 +1323,7 @@ impl SettingsApp {
                 }
                 c.text_centered(b.x + b.w / 2, b.y + b.h / 2 - 9, label, Size::Small, true, fg);
             }
+            It::Face { colour, initial } => crate::people::draw_face(c, b.x + b.w / 2, b.y + b.h / 2, b.w / 2, *colour, *initial),
             It::Toggle { on, .. } => {
                 c.round_rect(b.x, b.y, b.w, b.h, b.h / 2, if *on { ON } else { rgb(204, 208, 214) });
                 let k = b.h - 6;
@@ -1416,6 +1499,14 @@ impl SettingsApp {
             Act::KidsApp(i) => n.kids_apps ^= 1 << i,
             Act::KidsBreak(i) => n.kids_break = i,
             Act::KidsPin => return SettingsAction::KidsPin { then_on: false },
+            Act::Person(a) => {
+                self.remove_ask = None;
+                return SettingsAction::People(a);
+            }
+            Act::AskRemove(id) => {
+                self.remove_ask = Some(id);
+                return SettingsAction::Redraw;
+            }
             Act::Colours(i) => n.colours = i,
             Act::BoldText => n.bold_text = !n.bold_text,
             Act::Magnifier(i) => n.magnifier = i,

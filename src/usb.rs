@@ -1519,7 +1519,7 @@ impl Usb {
 
     /// A firmware file by its linux-firmware path ("intel/ibt-17-16-1.sfi"): in the "firmware"
     /// folder of the Solon stick (or of another drive), following links.txt there.
-    fn firmware_file(&mut self, name: &str) -> Option<Vec<u8>> {
+    pub fn firmware_file(&mut self, name: &str) -> Option<Vec<u8>> {
         let ids: Vec<u32> = {
             let mut v: Vec<(bool, u32)> = self.drives.iter().map(|d| (!d.is_boot, d.id)).collect();
             v.sort();

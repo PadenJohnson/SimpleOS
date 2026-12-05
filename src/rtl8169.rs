@@ -163,6 +163,10 @@ impl Rtl {
         self.w8(CMD, 0);
     }
 
+    pub fn diag(&mut self) -> alloc::string::String {
+        alloc::format!("command {:#04x}, PHY status {:#04x}; Solon at receive {} send {}", self.r8(CMD), self.r8(PHY_STATUS), self.rx_at, self.tx_at)
+    }
+
     pub fn speed(&self) -> &'static str {
         let s = self.r8(PHY_STATUS);
         if s & 0x10 != 0 { "1000 Mbit/s" } else if s & 0x08 != 0 { "100 Mbit/s" } else { "10 Mbit/s" }

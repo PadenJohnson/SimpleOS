@@ -169,6 +169,39 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// These settings with the computer's own (screens, sound output, sleep, daylight
+    /// saving, the processor's idle states, the local network) taken from `from`: what's the
+    /// same whoever is using it (`people.rs`).
+    pub fn with_computer(mut self, from: &Settings) -> Settings {
+        self.install_notice = from.install_notice;
+        self.resolution = from.resolution;
+        self.screens = from.screens;
+        self.main_screen = from.main_screen;
+        self.side = from.side;
+        self.align = from.align;
+        self.sound_out = from.sound_out;
+        self.dst_auto = from.dst_auto;
+        self.dst_on = from.dst_on;
+        self.sleep_wait = from.sleep_wait;
+        self.lid_sleep = from.lid_sleep;
+        self.deep_sleep = from.deep_sleep;
+        self.deep_chosen = from.deep_chosen;
+        self.deep_pending = from.deep_pending;
+        self.deep_idle = from.deep_idle;
+        self.local_network = from.local_network;
+        self
+    }
+
+    /// The computer's own settings are the same in both.
+    pub fn same_computer(&self, other: &Settings) -> bool {
+        self.with_computer(other) == *self
+    }
+
+    /// A new person's settings: the defaults, with the computer's own from `from`.
+    pub fn for_new_person(from: &Settings, screen_w: usize, screen_h: usize) -> Settings {
+        Settings::defaults(screen_w, screen_h).with_computer(from)
+    }
+
     /// First-boot defaults: bigger text on very high-resolution screens.
     pub fn defaults(screen_w: usize, screen_h: usize) -> Settings {
         let mut s = Settings {

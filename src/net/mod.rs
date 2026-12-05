@@ -105,6 +105,8 @@ pub struct Lan {
     /// Printers and scanners heard of.
     pub browser: mdns::Browser,
     pub counts: Counts,
+    /// When the link-local address was taken.
+    own_since: u64,
     buf: Vec<u8>,
 }
 
@@ -144,7 +146,7 @@ pub fn transport_checksum(src: Ip, dst: Ip, proto: u8, seg: &[u8]) -> u16 {
 impl Lan {
     pub fn new(mac: Mac, seed: u32) -> Lan {
         let seed = seed ^ u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]) ^ 0x9E37_79B9;
-        Lan { mac, ip: [0; 4], mask: [0; 4], addressing: Addressing::Down, arp: Vec::new(), asked: Vec::new(), xid: seed, ident: seed as u16, seed, conns: Vec::new(), next_port: 49152 + (seed % 12000) as u16, browser: mdns::Browser::new(), counts: Counts::default(), buf: vec![0; 2048] }
+        Lan { mac, ip: [0; 4], mask: [0; 4], addressing: Addressing::Down, arp: Vec::new(), asked: Vec::new(), xid: seed, ident: seed as u16, seed, conns: Vec::new(), next_port: 49152 + (seed % 12000) as u16, browser: mdns::Browser::new(), counts: Counts::default(), own_since: 0, buf: vec![0; 2048] }
     }
 
     fn random(&mut self) -> u32 {
@@ -378,7 +380,9 @@ impl Lan {
         match self.addressing {
             Addressing::Down => {}
             Addressing::Asking(n, at) if now >= at => {
-                if n >= 4 {
+                // (Half a minute in all: a switch may hold a new cable's traffic back for
+                // that long while it works out where the cable goes.)
+                if n >= 6 {
                     // Nobody hands out addresses here (a cable straight to a printer, say):
                     // take one from the link-local range, if nobody else has it.
                     self.ip = self.link_local();
@@ -386,7 +390,7 @@ impl Lan {
                     self.addressing = Addressing::Probing(0, now);
                 } else {
                     self.dhcp(nic, 1, None, now);
-                    self.addressing = Addressing::Asking(n + 1, now + (1000u64 << n).min(4000));
+                    self.addressing = Addressing::Asking(n + 1, now + (1000u64 << n).min(8000));
                 }
             }
             Addressing::Requesting(ip, server, n, at) if now >= at => {
@@ -401,7 +405,8 @@ impl Lan {
             Addressing::Probing(n, at) if now >= at => {
                 if n >= 3 {
                     self.mask = [255, 255, 0, 0];
-                    self.addressing = Addressing::Own { retry: now + 60_000 };
+                    self.addressing = Addressing::Own { retry: now + 15_000 };
+                    self.own_since = now;
                     // Tell the link whose address this is now.
                     let p = self.arp_packet(1, [0; 6], self.ip, self.ip);
                     self.frame(nic, [0xFF; 6], 0x0806, &p);
@@ -414,9 +419,10 @@ impl Lan {
                 }
             }
             Addressing::Own { retry } if now >= retry => {
-                // A DHCP server may have appeared since.
+                // A DHCP server may have appeared since (often, every 15 seconds for the
+                // first two minutes).
                 self.dhcp(nic, 1, None, now);
-                self.addressing = Addressing::Own { retry: now + 60_000 };
+                self.addressing = Addressing::Own { retry: now + if now < self.own_since + 120_000 { 15_000 } else { 60_000 } };
             }
             Addressing::Leased { server, until, renew } => {
                 if now >= until {

@@ -1,5 +1,5 @@
-//! The local network in the kernel: the card it runs on, switching it on and off, and the
-//! printers and scanners found on it.
+//! The local network in the kernel: the card it runs on (by cable, or the computer's Wi-Fi),
+//! switching it on and off, and the printers and scanners found on it.
 //!
 //! `net` is the part that decides what may be sent (only ever to the same link: see there);
 //! this is the part that touches hardware and the rest of Solon. Nothing here runs until the
@@ -11,11 +11,14 @@
 //! TCP connection instead of USB pipes. Older network printers that only take print data
 //! straight on a port (9100) get PCL or PostScript there.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::e1000::{self, E1000};
+use crate::iwl::{self, Iwl};
+use crate::wifi::{self, Wifi};
 use crate::rtl8169::{self, Rtl};
 use crate::net::mdns::Kind;
 use crate::net::{Ip, Lan, Nic};
@@ -109,6 +112,7 @@ enum Wired {
 enum Card {
     Intel(E1000),
     Realtek(Rtl),
+    Wifi(Box<Wifi<Iwl>>),
 }
 
 impl Card {
@@ -116,12 +120,28 @@ impl Card {
         match self {
             Card::Intel(c) => c.stop(),
             Card::Realtek(c) => c.stop(),
+            Card::Wifi(w) => {
+                w.disconnect();
+                w.radio.stop_radio();
+            }
         }
     }
     fn speed(&self) -> String {
         match self {
             Card::Intel(c) => c.speed().join(", "),
             Card::Realtek(c) => String::from(c.speed()),
+            Card::Wifi(w) => match &w.sta.bss {
+                Some(b) => format!("Wi-Fi \"{}\", channel {}, signal {} dBm", b.name(), b.channel, b.signal),
+                None => String::from("Wi-Fi"),
+            },
+        }
+    }
+    /// What the card counted (for the log, when something doesn't work).
+    fn diag(&mut self) -> String {
+        match self {
+            Card::Intel(c) => c.diag(),
+            Card::Realtek(c) => c.diag(),
+            Card::Wifi(w) => format!("{:?}; {}", w.sta.phase, w.radio.diag()),
         }
     }
 }
@@ -131,26 +151,68 @@ impl Nic for Card {
         match self {
             Card::Intel(c) => c.mac(),
             Card::Realtek(c) => c.mac(),
+            Card::Wifi(w) => Nic::mac(w.as_ref()),
         }
     }
     fn link(&mut self) -> bool {
         match self {
             Card::Intel(c) => c.link(),
             Card::Realtek(c) => c.link(),
+            Card::Wifi(w) => w.link(),
         }
     }
     fn send(&mut self, frame: &[u8]) -> bool {
         match self {
             Card::Intel(c) => c.send(frame),
             Card::Realtek(c) => c.send(frame),
+            Card::Wifi(w) => Nic::send(w.as_mut(), frame),
         }
     }
     fn receive(&mut self, buf: &mut [u8]) -> Option<usize> {
         match self {
             Card::Intel(c) => c.receive(buf),
             Card::Realtek(c) => c.receive(buf),
+            Card::Wifi(w) => w.receive(buf),
         }
     }
+}
+
+/// A Wi-Fi network heard, for the Printers app.
+#[derive(Clone)]
+pub struct WifiNet {
+    pub ssid: Vec<u8>,
+    pub name: String,
+    /// dBm.
+    pub signal: i8,
+    pub locked: bool,
+    /// Why Solon can't join it, if it can't.
+    pub unusable: Option<&'static str>,
+    pub connected: bool,
+    pub saved: bool,
+}
+
+/// The Wi-Fi, for the Printers app.
+pub struct WifiView {
+    /// The local network is running over the Wi-Fi (or trying to).
+    pub active: bool,
+    /// There's a cable card to go back to.
+    pub cable: bool,
+    /// Where it stands, in words; and whether that's something gone wrong.
+    pub state: String,
+    pub trouble: bool,
+    pub looking: bool,
+    pub networks: Vec<WifiNet>,
+}
+
+/// Where the Wi-Fi's start-up has got to.
+enum Radio {
+    /// Not wanted (the cable is in use, or the network is off).
+    Off,
+    /// Its firmware has been asked for.
+    WantsFirmware,
+    Running,
+    /// It couldn't be started: why.
+    Failed(String),
 }
 
 pub struct Net {
@@ -158,6 +220,20 @@ pub struct Net {
     pub on: bool,
     /// The wired card Solon can use, if there is one. Not touched while the network is off.
     wired: Option<(pci::Device, Wired)>,
+    /// The Wi-Fi chip Solon can use, if there is one (not touched while the network is off),
+    /// whether the network runs on it rather than the cable, and how its start went.
+    wifi_chip: Option<pci::Device>,
+    use_wifi: bool,
+    radio: Radio,
+    /// Wi-Fi networks joined before (name, key), the last joined first; and that the list
+    /// has changed since it was last saved (`WiFi.txt`).
+    pub saved: Vec<(Vec<u8>, [u8; 32])>,
+    pub saved_changed: bool,
+    /// A network being joined that isn't saved yet (it is once joined).
+    joining: Option<(Vec<u8>, [u8; 32])>,
+    /// Boot option "testwifi": the Printers app shows a Wi-Fi panel with made-up networks
+    /// (to see it in an emulator, which has no Wi-Fi chip).
+    pub pretend_wifi: bool,
     card: Option<Card>,
     pub lan: Option<Lan>,
     link: bool,
@@ -214,17 +290,34 @@ fn card_name(d: &pci::Device) -> (String, bool) {
 impl Net {
     /// Look at what network hardware there is (nothing is switched on).
     pub fn new() -> Net {
-        let mut n = Net { on: false, wired: None, card: None, lan: None, link: false, printers: Vec::new(), next_id: 1, seen: 0, hardware: Vec::new(), said: [0; 4] };
+        let mut n = Net { on: false, wired: None, wifi_chip: None, use_wifi: false, radio: Radio::Off, saved: Vec::new(), saved_changed: false, joining: None, pretend_wifi: false, card: None, lan: None, link: false, printers: Vec::new(), next_id: 1, seen: 0, hardware: Vec::new(), said: [0; 4] };
         for d in pci::scan().into_iter().filter(|d| d.class == 0x02 || (d.class == 0x0D && d.subclass == 0x80)) {
             let (name, wireless) = card_name(&d);
             let kind = if wireless { None } else { e1000::kind(d.vendor, d.device).map(Wired::Intel).or(rtl8169::kind(d.vendor, d.device).map(Wired::Realtek)) };
-            let usable = kind.is_some() && n.wired.is_none();
-            if usable {
+            let radio = wireless && iwl::model(d.vendor, d.device).is_some() && n.wifi_chip.is_none();
+            let usable = (kind.is_some() && n.wired.is_none()) || radio;
+            if radio {
+                n.wifi_chip = Some(d);
+            } else if usable {
                 n.wired = Some((d, kind.unwrap()));
             }
-            kprintln!("net: {}: {}", name, if usable { "Solon can use it (it's off until the local network is switched on)" } else if wireless { "no driver in Solon yet (a cable to the router reaches wireless printers too)" } else { "no driver in Solon yet" });
+            kprintln!(
+                "net: {}: {}",
+                name,
+                if radio {
+                    format!("Solon can use it, with Intel's firmware file {} (it's off until the local network is switched on)", iwl::firmware_name(d.device))
+                } else if usable {
+                    String::from("Solon can use it (it's off until the local network is switched on)")
+                } else if wireless {
+                    String::from("no driver in Solon yet (a cable to the router reaches wireless printers too)")
+                } else {
+                    String::from("no driver in Solon yet")
+                }
+            );
             n.hardware.push(Hardware { name, wireless, usable });
         }
+        // Wi-Fi when there's no cable card; else the cable, until a Wi-Fi network is joined.
+        n.use_wifi = n.wifi_chip.is_some() && n.wired.is_none();
         if n.hardware.is_empty() {
             kprintln!("net: no network card found");
         }
@@ -233,7 +326,217 @@ impl Net {
 
     /// There's a card the local network can run on.
     pub fn possible(&self) -> bool {
-        self.wired.is_some()
+        self.wired.is_some() || self.wifi_chip.is_some()
+    }
+
+    /// The Wi-Fi networks saved, as `WiFi.txt` holds them: one a line, the name and the key
+    /// in hex. (The key is worked out from the password and the name; the password itself
+    /// isn't kept.)
+    pub fn load_saved(&mut self, text: &str) {
+        let hex = |s: &str| -> Option<Vec<u8>> { (s.len() % 2 == 0).then(|| (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>()).flatten() };
+        self.saved.clear();
+        for line in text.lines() {
+            let mut it = line.split_whitespace();
+            let (Some(name), Some(key)) = (it.next().and_then(hex), it.next().and_then(hex)) else { continue };
+            if key.len() == 32 && !name.is_empty() && name.len() <= 32 {
+                let mut k = [0u8; 32];
+                k.copy_from_slice(&key);
+                self.saved.push((name, k));
+            }
+        }
+        if !self.saved.is_empty() {
+            self.choose_wifi(true);
+        }
+        kprintln!("net: {} Wi-Fi network(s) saved", self.saved.len());
+    }
+
+    pub fn saved_text(&self) -> String {
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{:02x}", x)).collect::<String>();
+        self.saved.iter().map(|(n, k)| format!("{} {}\n", hex(n), hex(k))).collect()
+    }
+
+    /// The Wi-Fi's firmware is wanted: the name of its file (in linux-firmware, under the
+    /// stick's "firmware" folder).
+    pub fn wants_firmware(&self) -> Option<&'static str> {
+        match (&self.radio, self.wifi_chip) {
+            (Radio::WantsFirmware, Some(d)) if self.on => Some(iwl::firmware_name(d.device)),
+            _ => None,
+        }
+    }
+
+    /// The firmware file (None: not found): start the Wi-Fi with it.
+    pub fn firmware(&mut self, data: Option<Vec<u8>>) {
+        let Some(dev) = self.wifi_chip else { return };
+        let name = iwl::firmware_name(dev.device);
+        let Some(data) = data else {
+            let file = name.rsplit('/').next().unwrap_or(name);
+            kprintln!("net: the Wi-Fi's firmware ({}) isn't in the \"firmware\" folder of any drive", name);
+            self.radio = Radio::Failed(format!("The Wi-Fi needs Intel's firmware file {} in the \"firmware\" folder of the Solon stick", file));
+            return;
+        };
+        let t = crate::cpu::now_us();
+        match Iwl::start(&dev, &data) {
+            Ok(radio) => {
+                let mac = wifi::Radio::mac(&radio);
+                kprintln!("net: the Wi-Fi started in {} ms; only this link is ever talked to", (crate::cpu::now_us() - t) / 1000);
+                let seed = (crate::cpu::now_us() ^ crate::rtc::fat_timestamp() as u64).to_le_bytes();
+                let mut w = Wifi::new(radio, &seed, ms);
+                // The network joined last time, or a look round.
+                match self.saved.first() {
+                    Some((ssid, key)) => w.connect(ssid, Some(*key)),
+                    None => w.scan(),
+                }
+                self.lan = Some(Lan::new(mac, crate::cpu::now_us() as u32 ^ crate::rtc::fat_timestamp()));
+                self.card = Some(Card::Wifi(Box::new(w)));
+                self.link = false;
+                self.radio = Radio::Running;
+            }
+            Err(e) => {
+                kprintln!("net: the Wi-Fi didn't start: {}", e);
+                self.radio = Radio::Failed(format!("The Wi-Fi didn't start: {}", e));
+            }
+        }
+    }
+
+    fn pretend_view() -> WifiView {
+        let net = |name: &str, signal: i8, locked: bool, unusable: Option<&'static str>, saved: bool| WifiNet { ssid: name.as_bytes().to_vec(), name: String::from(name), signal, locked, unusable, connected: false, saved };
+        WifiView {
+            active: true,
+            cable: true,
+            state: String::from("Choose a network to join"),
+            trouble: false,
+            looking: false,
+            networks: Vec::from([
+                net("Spare Room", -45, true, None, true),
+                net("DIRECT-5C-OfficeJet 8020", -58, true, None, false),
+                net("Garden Office", -71, false, None, false),
+                net("Neighbours 5G", -83, true, Some("WPA3 only (set the router to WPA2/WPA3)"), false),
+            ]),
+        }
+    }
+
+    fn wifi_mut(&mut self) -> Option<&mut Wifi<Iwl>> {
+        match &mut self.card {
+            Some(Card::Wifi(w)) => Some(w),
+            _ => None,
+        }
+    }
+
+    /// Use the Wi-Fi (true) or the cable (false) for the local network.
+    pub fn choose_wifi(&mut self, wifi: bool) {
+        let wifi = wifi && self.wifi_chip.is_some();
+        if wifi == self.use_wifi || (!wifi && self.wired.is_none()) {
+            return;
+        }
+        kprintln!("net: the local network goes over {}", if wifi { "the Wi-Fi" } else { "the cable" });
+        self.use_wifi = wifi;
+        if self.on {
+            self.set_on(false);
+            self.set_on(true);
+        }
+    }
+
+    /// Look round for Wi-Fi networks.
+    pub fn wifi_look(&mut self) {
+        if !self.use_wifi {
+            self.choose_wifi(true);
+        }
+        if let Some(w) = self.wifi_mut() {
+            if !w.sta.connected() {
+                w.scan();
+            }
+        }
+    }
+
+    /// Join a Wi-Fi network, with its password (None: an open network). Err: why not.
+    pub fn wifi_join(&mut self, ssid: &[u8], password: Option<&str>) -> Result<(), &'static str> {
+        let key = match password {
+            None => None,
+            // 64 hex digits: the key itself.
+            Some(p) if p.len() == 64 && p.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                let mut k = [0u8; 32];
+                for i in 0..32 {
+                    k[i] = u8::from_str_radix(&p[2 * i..2 * i + 2], 16).unwrap_or(0);
+                }
+                Some(k)
+            }
+            Some(p) if p.len() < 8 => return Err("A Wi-Fi password has at least 8 letters, numbers or signs"),
+            Some(p) if p.len() > 63 => return Err("That password is too long for a Wi-Fi password (63 at most)"),
+            Some(p) => Some(wifi::crypto::wpa_psk(p, ssid)),
+        };
+        // (A saved network's key is used again.)
+        let key = key.or_else(|| self.saved.iter().find(|s| s.0 == ssid).map(|s| s.1));
+        let Some(w) = self.wifi_mut() else { return Err("The Wi-Fi isn't running") };
+        w.connect(ssid, key);
+        self.joining = key.map(|k| (ssid.to_vec(), k));
+        Ok(())
+    }
+
+    /// Forget a saved network (and leave it, if joined).
+    pub fn wifi_forget(&mut self, ssid: &[u8]) {
+        self.saved.retain(|s| s.0 != ssid);
+        self.saved_changed = true;
+        if let Some(w) = self.wifi_mut() {
+            if w.sta.bss.as_ref().is_some_and(|b| b.ssid == ssid) || w.sta.phase != wifi::Phase::Connected {
+                w.disconnect();
+                w.scan();
+            }
+        }
+    }
+
+    pub fn wifi_view(&self) -> Option<WifiView> {
+        if self.wifi_chip.is_none() && self.pretend_wifi {
+            return Some(Self::pretend_view());
+        }
+        self.wifi_chip?;
+        let w = match &self.card {
+            Some(Card::Wifi(w)) => Some(w.as_ref()),
+            _ => None,
+        };
+        let state = if !self.on {
+            String::from("Off")
+        } else if !self.use_wifi {
+            String::from("The local network is using the cable")
+        } else {
+            match (&self.radio, w) {
+                (Radio::Failed(why), _) => why.clone(),
+                (Radio::WantsFirmware, _) | (Radio::Off, _) => String::from("Starting the Wi-Fi..."),
+                (Radio::Running, Some(w)) => match (&w.sta.phase, &w.sta.bss, &w.sta.problem) {
+                    (wifi::Phase::Connected, Some(b), _) => format!("Joined \"{}\"", b.name()),
+                    (wifi::Phase::Scanning { .. }, _, _) => String::from("Looking for Wi-Fi networks..."),
+                    (wifi::Phase::Idle, _, Some(p)) => p.text(),
+                    (wifi::Phase::Idle, _, None) => String::from("Choose a network to join"),
+                    (_, Some(b), _) => format!("Joining \"{}\"...", b.name()),
+                    _ => String::from("Joining..."),
+                },
+                _ => String::from("Starting the Wi-Fi..."),
+            }
+        };
+        let mut networks: Vec<WifiNet> = Vec::new();
+        if let Some(w) = w {
+            for b in &w.sta.found {
+                if b.ssid.is_empty() || networks.iter().any(|n| n.ssid == b.ssid) {
+                    continue;
+                }
+                let unusable = match b.security {
+                    wifi::frame::Security::Unsupported(why) => Some(why),
+                    wifi::frame::Security::Wpa2Psk { group_tkip: true } => Some("older mixed WPA/WPA2 security"),
+                    _ => None,
+                };
+                networks.push(WifiNet {
+                    ssid: b.ssid.clone(),
+                    name: b.name(),
+                    signal: b.signal,
+                    locked: !matches!(b.security, wifi::frame::Security::Open),
+                    unusable,
+                    connected: w.sta.connected() && w.sta.bss.as_ref().is_some_and(|x| x.ssid == b.ssid),
+                    saved: self.saved.iter().any(|s| s.0 == b.ssid),
+                });
+            }
+        }
+        let looking = w.is_some_and(|w| matches!(w.sta.phase, wifi::Phase::Scanning { .. }));
+        let trouble = self.use_wifi && (matches!(self.radio, Radio::Failed(_)) || w.is_some_and(|w| w.sta.phase == wifi::Phase::Idle && w.sta.problem.is_some()));
+        Some(WifiView { active: self.on && self.use_wifi, cable: self.wired.is_some(), state, trouble, looking, networks })
     }
 
     /// Switch the local network on or off.
@@ -249,8 +552,16 @@ impl Net {
             self.card = None;
             self.lan = None;
             self.link = false;
+            self.radio = Radio::Off;
+            self.joining = None;
             self.printers.clear();
             kprintln!("net: the local network is off");
+            return;
+        }
+        if self.use_wifi && self.wifi_chip.is_some() {
+            // (The firmware comes from a drive: `wants_firmware`, then `firmware`.)
+            kprintln!("net: the local network is on, over the Wi-Fi; asking for its firmware");
+            self.radio = Radio::WantsFirmware;
             return;
         }
         let Some((dev, kind)) = self.wired else {
@@ -286,15 +597,29 @@ impl Net {
         let (Some(lan), Some(card)) = (self.lan.as_mut(), self.card.as_mut()) else { return false };
         let now = ms();
         let mut changed = false;
+        let mut joined = None;
+        if let Card::Wifi(w) = card {
+            let before = (core::mem::discriminant(&w.sta.phase), w.sta.found.len(), w.sta.problem);
+            w.sta.stir(crate::cpu::now_us());
+            w.tick();
+            for l in w.sta.said.drain(..) {
+                kprintln!("{}", l);
+            }
+            changed |= before != (core::mem::discriminant(&w.sta.phase), w.sta.found.len(), w.sta.problem);
+            if w.sta.connected() {
+                joined = w.sta.bss.as_ref().map(|b| b.ssid.clone());
+            }
+        }
+        let wifi = matches!(card, Card::Wifi(_));
         let link = card.link();
         if link != self.link {
             self.link = link;
             changed = true;
             if link {
-                kprintln!("net: cable in ({})", card.speed());
+                kprintln!("net: {} ({})", if wifi { "joined the Wi-Fi network" } else { "cable in" }, card.speed());
                 lan.up(now);
             } else {
-                kprintln!("net: cable out");
+                kprintln!("net: {}", if wifi { "off the Wi-Fi network" } else { "cable out" });
                 lan.down();
                 self.said = [0; 4];
             }
@@ -303,6 +628,10 @@ impl Net {
         if lan.ready() && lan.ip != self.said {
             self.said = lan.ip;
             changed = true;
+            // No DHCP server answered: what went over the cable, in case one should have.
+            if matches!(lan.addressing, crate::net::Addressing::Own { .. }) {
+                kprintln!("net: no DHCP server answered: {} frames sent and {} received by Solon, {} dropped as from beyond the link; the card: {}", lan.counts.sent, lan.counts.received, lan.counts.dropped_far, card.diag());
+            }
             kprintln!("net: address {} (mask {}), {}", ip_text(lan.ip), ip_text(lan.mask), if matches!(lan.addressing, crate::net::Addressing::Own { .. }) { "taken from the link-local range: nothing here hands addresses out" } else { "from the network's DHCP server" });
         }
         if lan.browser.changes != self.seen {
@@ -314,6 +643,27 @@ impl Net {
         if let Some(k) = self.printers.iter().position(|p| !p.asked) {
             self.ask(k);
             changed = true;
+        }
+        // A Wi-Fi network joined: saved (the last joined first), so it's joined by itself next
+        // time.
+        if let Some(ssid) = joined {
+            let key = match self.joining.take() {
+                Some((s, k)) if s == ssid => Some(k),
+                Some(other) => {
+                    self.joining = Some(other);
+                    None
+                }
+                None => None,
+            };
+            let key = key.or_else(|| self.saved.iter().find(|s| s.0 == ssid).map(|s| s.1));
+            if let Some(k) = key {
+                if self.saved.first().map(|s| (&s.0, s.1)) != Some((&ssid, k)) {
+                    self.saved.retain(|s| s.0 != ssid);
+                    self.saved.insert(0, (ssid, k));
+                    self.saved.truncate(8);
+                    self.saved_changed = true;
+                }
+            }
         }
         changed
     }
@@ -330,6 +680,9 @@ impl Net {
 
     /// "Look again".
     pub fn look_now(&mut self) {
+        if let (Some(lan), Some(card)) = (self.lan.as_ref(), self.card.as_mut()) {
+            kprintln!("net: looking again ({:?}): {} frames sent, {} received; the card: {}", lan.addressing, lan.counts.sent, lan.counts.received, card.diag());
+        }
         if let Some(lan) = &mut self.lan {
             lan.browser.look_now(ms());
         }
@@ -344,16 +697,27 @@ impl Net {
             return (String::from("Off"), false);
         }
         let Some(lan) = &self.lan else {
+            if self.use_wifi {
+                return (self.wifi_view().map_or(String::new(), |v| v.state), false);
+            }
             return (String::from(if self.hardware.iter().any(|h| h.wireless) { "This computer's Wi-Fi isn't supported yet, and there's no cable network card Solon can use" } else { "No network card Solon can use was found" }), false);
         };
+        let wifi = matches!(self.card, Some(Card::Wifi(_)));
         if !self.link {
+            if wifi {
+                return (self.wifi_view().map_or(String::new(), |v| v.state), false);
+            }
             return (String::from("No cable: plug a network cable into the router (or straight into the printer)"), false);
         }
         if !lan.ready() {
             return (String::from("Getting an address..."), false);
         }
         let n = self.printers.len();
-        (format!("On, by cable ({})  \u{b7}  {}", ip_text(lan.ip), match n { 0 => String::from("nothing found yet"), 1 => String::from("1 printer or scanner found"), n => format!("{} printers and scanners found", n) }), true)
+        let by = match &self.card {
+            Some(Card::Wifi(w)) => format!("by Wi-Fi, \"{}\"", w.sta.bss.as_ref().map_or(String::new(), |b| b.name())),
+            _ => String::from("by cable"),
+        };
+        (format!("On, {} ({})  \u{b7}  {}", by, ip_text(lan.ip), match n { 0 => String::from("nothing found yet"), 1 => String::from("1 printer or scanner found"), n => format!("{} printers and scanners found", n) }), true)
     }
 
     /// Make the list of printers match what's been heard on the link: one for each machine.

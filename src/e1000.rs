@@ -17,7 +17,13 @@ use crate::pci;
 const CTRL: usize = 0x0000;
 const STATUS: usize = 0x0008;
 const EERD: usize = 0x0014;
+const CTRL_EXT: usize = 0x0018;
 const IMC: usize = 0x00D8;
+const RXCSUM: usize = 0x5000;
+const RFCTL: usize = 0x5008;
+const MRQC: usize = 0x5818;
+const MANC: usize = 0x5820;
+const FWSM: usize = 0x5B54;
 const RCTL: usize = 0x0100;
 const TCTL: usize = 0x0400;
 const TIPG: usize = 0x0410;
@@ -62,6 +68,10 @@ pub fn kind(vendor: u16, device: u16) -> Option<bool> {
 pub struct E1000 {
     regs: u64,
     mac: Mac,
+    /// A PCI Express kind (has the registers the old PCI ones lack).
+    pcie: bool,
+    /// Its statistics so far (the card's own counters clear when read).
+    stats: [u64; 8],
     rx: Dma,
     tx: Dma,
     rx_bufs: Dma,
@@ -102,7 +112,8 @@ impl E1000 {
         }
         dev.enable();
         let regs = crate::mmio::map_mmio(base, size.min(0x20000));
-        let mut c = E1000 { regs, mac: [0; 6], rx: Dma::new(RING * 16, 4096), tx: Dma::new(RING * 16, 4096), rx_bufs: Dma::new(RING * BUF, 4096), tx_bufs: Dma::new(RING * BUF, 4096), rx_at: 0, tx_at: 0 };
+        let pcie = !matches!(dev.device, 0x1000..=0x1028 | 0x1075..=0x107C | 0x108A | 0x1099 | 0x10B5);
+        let mut c = E1000 { regs, mac: [0; 6], pcie, stats: [0; 8], rx: Dma::new(RING * 16, 4096), tx: Dma::new(RING * 16, 4096), rx_bufs: Dma::new(RING * BUF, 4096), tx_bufs: Dma::new(RING * BUF, 4096), rx_at: 0, tx_at: 0 };
         c.w(IMC, 0xFFFF_FFFF);
         // Receiving and sending off while the rings are changed.
         c.w(RCTL, 0);
@@ -130,6 +141,18 @@ impl E1000 {
             return None;
         }
         c.mac = mac;
+        if c.pcie {
+            // Tell the card's management firmware (Intel AMT on business laptops) that a
+            // driver has taken the card over, as Linux does; otherwise the firmware may go on
+            // treating the network as its own.
+            c.w(CTRL_EXT, c.r(CTRL_EXT) | 1 << 28);
+            // The plain descriptors Solon uses, whatever the firmware's own driver chose
+            // (extended ones put the status elsewhere); one receive queue, no offloads.
+            c.w(RFCTL, c.r(RFCTL) & !(1 << 15));
+            c.w(MRQC, 0);
+            c.w(RXCSUM, 0);
+            kprintln!("net: Intel card: management firmware {:#010x}, MANC {:#010x}, CTRL_EXT {:#010x}", c.r(FWSM), c.r(MANC), c.r(CTRL_EXT));
+        }
         c.w(RAL, u32::from_le_bytes([mac[0], mac[1], mac[2], mac[3]]));
         c.w(RAL + 4, u16::from_le_bytes([mac[4], mac[5]]) as u32 | 1 << 31);
         // The link: let the PHY settle speed and duplex itself, and use what it finds.
@@ -171,10 +194,29 @@ impl E1000 {
         Some(c)
     }
 
-    /// Stop receiving and sending (the local network was switched off).
+    /// Stop receiving and sending (the local network was switched off), and give the card
+    /// back to its management firmware.
     pub fn stop(&mut self) {
         self.w(RCTL, 0);
         self.w(TCTL, 0);
+        if self.pcie {
+            self.w(CTRL_EXT, self.r(CTRL_EXT) & !(1 << 28));
+        }
+    }
+
+    /// What the card itself has counted, for the log when something doesn't work: frames
+    /// sent and received by the card, and where the rings stand.
+    pub fn diag(&mut self) -> alloc::string::String {
+        // Good frames received, broadcast, multicast, missed (no room), no buffer, CRC
+        // errors; good frames sent, all frames sent.
+        for (k, reg) in [0x4074usize, 0x4078, 0x407C, 0x4010, 0x40A0, 0x4000, 0x4080, 0x40D4].iter().enumerate() {
+            self.stats[k] += self.r(*reg) as u64;
+        }
+        let s = &self.stats;
+        alloc::format!(
+            "received {} ({} broadcast, {} multicast, {} missed, {} without a buffer, {} damaged), sent {} of {}; RCTL {:#x} TCTL {:#x} CTRL {:#x} STATUS {:#x}; receive ring {}/{} (Solon at {}), send ring {}/{} (Solon at {})",
+            s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], self.r(RCTL), self.r(TCTL), self.r(CTRL), self.r(STATUS), self.r(RDH), self.r(RDT), self.rx_at, self.r(TDH), self.r(TDT), self.tx_at
+        )
     }
 
     /// What's wired up, for the log.

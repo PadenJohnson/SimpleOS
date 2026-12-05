@@ -59,6 +59,8 @@ mod lan;
 mod net;
 mod e1000;
 mod rtl8169;
+mod iwl;
+mod wifi;
 mod desktop;
 mod disk;
 mod raid;
@@ -124,6 +126,7 @@ mod photos;
 mod power;
 mod print;
 mod printers;
+mod people;
 mod printlang;
 mod printui;
 mod ps2;
@@ -819,6 +822,11 @@ extern "C" fn kernel_main() -> ! {
         if let Some(name) = w.strip_prefix("open=") {
             desktop.open_named(name);
         }
+    }
+    // Boot option "testwifi": the Printers app's Wi-Fi panel with made-up networks (an emulator
+    // has no Wi-Fi chip to show it with).
+    if cmdline.split_whitespace().any(|w| w == "testwifi") {
+        desktop.pretend_wifi();
     }
     // Boot option "testmenu": open the Applications menu at startup (screenshots, layout checks).
     if cmdline.split_whitespace().any(|w| w == "testmenu") {
