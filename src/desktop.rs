@@ -24,6 +24,7 @@ use crate::movieui::{MovieAction, MovieApp};
 use crate::videos::{VideosAction, VideosApp};
 use crate::music::{MusicAction, MusicApp};
 use crate::books::{BooksAction, BooksApp};
+use crate::mailui::{MailAction, MailApp};
 use crate::wiki::{WikiAction, WikiApp};
 use crate::soundedit::{EditAction, SoundEditor};
 use crate::usb::Usb;
@@ -61,6 +62,7 @@ pub enum App {
     Clock,
     Notes,
     Contacts,
+    Mail,
     Recorder,
     Camera,
     Viewer3d,
@@ -116,6 +118,7 @@ impl App {
             App::Clock => "Clock",
             App::Notes => "Notes",
             App::Contacts => "Contacts",
+            App::Mail => "Mail",
             App::Recorder => "Voice Recorder",
             App::Camera => "Camera",
         }
@@ -159,6 +162,7 @@ impl App {
             App::Clock => ("Alarms, timers and a stopwatch", "alarm timer stopwatch time"),
             App::Notes => ("Quick notes and lists", "note list reminder"),
             App::Contacts => ("Names, phone numbers, addresses and birthdays", "address book phone people"),
+            App::Mail => ("Read email you bring on a USB stick, with its attachments", "email e-mail message inbox letter eml mbox"),
             App::Recorder => ("Record your voice, a message or a song, from the microphone", "voice record microphone mic memo"),
             App::Camera => ("Take photos with a webcam or the laptop's camera", "webcam photo selfie picture"),
         }
@@ -199,6 +203,7 @@ impl App {
             App::Clock => (640, 520),
             App::Notes => (640, 440),
             App::Contacts => (680, 520),
+            App::Mail => (680, 480),
             App::Recorder => (600, 440),
             App::Camera => (640, 520),
             App::PhotoFrame | App::Backup | App::Import | App::Disks | App::Files => (640, 440),
@@ -242,7 +247,7 @@ const INK_DIM: u32 = rgb(96, 104, 116);
 const WIN_BG: u32 = rgb(251, 251, 253);
 
 /// The Applications menu, in order (folders open in place).
-const APPS: [MenuEntry; 27] = [
+const APPS: [MenuEntry; 28] = [
     MenuEntry::App(App::Photos),
     MenuEntry::App(App::PhotoFrame),
     MenuEntry::App(App::Camera),
@@ -261,6 +266,7 @@ const APPS: [MenuEntry; 27] = [
     MenuEntry::App(App::Calendar),
     MenuEntry::App(App::Clock),
     MenuEntry::App(App::Contacts),
+    MenuEntry::App(App::Mail),
     MenuEntry::App(App::Notes),
     MenuEntry::App(App::Calculator),
     MenuEntry::App(App::Printers),
@@ -734,6 +740,7 @@ pub struct Desktop {
     videos: VideosApp,
     music: MusicApp,
     books: BooksApp,
+    mail: MailApp,
     wiki: WikiApp,
     guide: crate::guide::GuideApp,
     /// "Show me" in a guide: a ring around the real button, until then (ticks).
@@ -954,6 +961,7 @@ impl Desktop {
             videos: VideosApp::new(),
             music: MusicApp::new(),
             books: BooksApp::new(),
+            mail: MailApp::new(),
             wiki: WikiApp::new(),
             guide: crate::guide::GuideApp::new(),
             hint: None,
@@ -4289,6 +4297,9 @@ impl Desktop {
         if app == App::Encyclopedia {
             self.wiki.opened(&mut self.storage, &mut self.usb);
         }
+        if app == App::Mail {
+            self.mail.opened(&mut self.storage, &mut self.usb);
+        }
         if app == App::Guide {
             self.guide.opened();
         }
@@ -5134,6 +5145,7 @@ impl Desktop {
                 App::Videos => self.videos.draw(c, body),
                 App::Music => self.music.draw(c, body),
                 App::Books => self.books.draw(c, body),
+                App::Mail => self.mail.draw(c, body),
                 App::Encyclopedia => self.wiki.draw(c, body, &mut self.storage, &mut self.usb),
                 App::Guide => self.guide.draw(c, body),
                 App::SoundEditor => self.sound_edit.draw(c, body),
@@ -5233,7 +5245,7 @@ impl Desktop {
             let body = win.body();
             let kind = match win.app {
                 App::Photos => self.photos.touch_kind(),
-                App::Settings | App::Files | App::Import | App::Music | App::Videos | App::Books | App::Encyclopedia | App::Guide | App::Contacts | App::Disks | App::Printers | App::Backup | App::Pdf => Kind::Scroll,
+                App::Settings | App::Files | App::Import | App::Music | App::Videos | App::Books | App::Mail | App::Encyclopedia | App::Guide | App::Contacts | App::Disks | App::Printers | App::Backup | App::Pdf => Kind::Scroll,
                 _ => Kind::Drag,
             };
             a.push((body.x, body.y, body.w, body.h, kind));
@@ -5334,6 +5346,7 @@ impl Desktop {
                 self.books_action(a)
             }
             App::Encyclopedia => self.wiki.on_wheel(wheel, body),
+            App::Mail => self.mail.on_wheel(wheel, body),
             App::SoundEditor => self.sound_edit.on_wheel(wheel, x, body),
             App::Viewer3d => self.viewer3d.on_wheel(wheel, x, body),
             App::Editor3d => self.editor3d.on_wheel(wheel, x, y, body),
@@ -5357,6 +5370,7 @@ impl Desktop {
             App::Videos => self.videos.scroll_info(body),
             App::Music => self.music.scroll_info(body),
             App::Encyclopedia => self.wiki.scroll_info(body),
+            App::Mail => self.mail.scroll_info(body),
             App::SoundEditor => self.sound_edit.scroll_info(body),
             App::Settings => self.settings_app.scroll_info(body, &self.settings, self.screen),
             app => self.doc_index(app).and_then(|k| self.doc_apps[k].1.scroll_info(body)),
@@ -5373,6 +5387,7 @@ impl Desktop {
             App::Videos => self.videos.set_scroll(v),
             App::Music => self.music.set_scroll(v),
             App::Encyclopedia => self.wiki.set_scroll(v),
+            App::Mail => self.mail.set_scroll(v),
             App::SoundEditor => self.sound_edit.set_scroll(v),
             App::Settings => self.settings_app.set_scroll(v),
             app => {
@@ -5495,6 +5510,10 @@ impl Desktop {
             App::Encyclopedia => {
                 let a = self.wiki.on_press(x, y, body, &mut self.storage, &mut self.usb);
                 redraw |= matches!(a, WikiAction::Redraw);
+            }
+            App::Mail => {
+                let a = self.mail.on_press(x, y, body, &mut self.storage, &mut self.usb);
+                redraw |= matches!(a, MailAction::Redraw);
             }
             App::Guide => {
                 let a = self.guide.on_press(x, y, body);
@@ -5682,6 +5701,7 @@ impl Desktop {
             App::Editor3d => self.editor3d.on_key(sc),
             App::Books => self.books.on_key(sc).map(|a| self.books_action(a)),
             App::Encyclopedia => self.wiki.on_key(sc, &mut self.storage, &mut self.usb).map(|a| matches!(a, WikiAction::Redraw)),
+            App::Mail => self.mail.on_key(sc, &mut self.storage, &mut self.usb).map(|a| matches!(a, MailAction::Redraw)),
             App::Guide => {
                 let a = self.guide.on_key(sc);
                 Some(self.guide_action(a))

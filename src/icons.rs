@@ -22,6 +22,7 @@ pub fn tile_colors(app: App) -> (u32, u32) {
         App::Calendar => (rgb(255, 255, 255), rgb(232, 235, 242)),
         App::Clock => (rgb(70, 74, 88), rgb(22, 24, 30)),
         App::Contacts => (rgb(150, 210, 90), rgb(60, 150, 50)),
+        App::Mail => (rgb(120, 160, 250), rgb(60, 90, 210)),
         App::Notes => (rgb(255, 230, 100), rgb(250, 188, 30)),
         App::Calculator => (rgb(255, 175, 60), rgb(240, 110, 10)),
         App::Viewer3d => (rgb(92, 104, 226), rgb(52, 58, 168)),
@@ -425,6 +426,12 @@ pub fn draw(c: &mut Canvas, app: App, x: i32, y: i32) {
             c.circle(x + 32, y + 35, 8, rgb(120, 180, 240));
             c.circle(x + 29, y + 32, 2, WHITE);
             c.fill_rect(x + 45, y + 24, 5, 3, bg);
+        }
+        App::Mail => {
+            // An envelope: the body, and its flap as two lines meeting in the middle.
+            c.round_rect(x + 10, y + 18, 44, 30, 4, WHITE);
+            c.line_thick(x + 12, y + 21, x + 32, y + 36, 3, bg);
+            c.line_thick(x + 52, y + 21, x + 32, y + 36, 3, bg);
         }
         App::Guide => {}
     }

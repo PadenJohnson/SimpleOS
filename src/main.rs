@@ -151,6 +151,8 @@ mod html;
 mod reader;
 mod epub;
 mod books;
+mod mail;
+mod mailui;
 mod optical;
 mod search;
 mod stamp;
