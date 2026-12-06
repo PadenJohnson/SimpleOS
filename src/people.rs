@@ -12,10 +12,19 @@
 //! The first person's settings are `Settings.txt` (as before there were people), the others'
 //! `Settings-<number>.txt`. A PIN keeps the family out of each other's desktops; it isn't a
 //! lock on the files (anyone with the stick can read those).
+//!
+//! Each person's own files besides (`OWN_FILES`): notes, contacts, calendar, favourite photos,
+//! what they had open lately, their places in books and videos, their playlists and their
+//! desktop picture; the first person's under the old names, the others' with "-<number>"
+//! before the dot (`own_file`). A photo can be a person's picture: a 256-pixel square of it
+//! in `People-<number>.png`.
 
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
+
+use crate::image::Image;
 
 use crate::gfx::{rgb, text_width, Canvas, Rect, Size};
 use crate::settings::NO_PIN;
@@ -59,6 +68,147 @@ impl Person {
 /// Where a person's settings are kept.
 pub fn settings_file(id: u32) -> String {
     if id <= 1 { String::from("Settings.txt") } else { format!("Settings-{}.txt", id) }
+}
+
+/// The files in the library that are each person's own (by their first person's names).
+pub const OWN_FILES: [&str; 10] = [
+    "Notes.txt", "Contacts.vcf", "Calendar.txt", "Favorites.txt", "Recent.txt", "Books.txt", "Videos.txt", "Playlists.txt",
+    "Desktop picture.jpg", "Desktop picture.png",
+];
+
+/// Person `id`'s copy of one of `OWN_FILES` (anything else is everyone's, its name as it is).
+pub fn own_file(name: &str, id: u32) -> String {
+    if id <= 1 || !OWN_FILES.iter().any(|f| f.eq_ignore_ascii_case(name)) {
+        return String::from(name);
+    }
+    match name.rfind('.') {
+        Some(k) => format!("{}-{}{}", &name[..k], id, &name[k..]),
+        None => format!("{}-{}", name, id),
+    }
+}
+
+/// The name a person's copy has for the first person ("Calendar-3.txt" -> "Calendar.txt"),
+/// for Settings and the files in `OWN_FILES`; other names as they are.
+pub fn base_name(name: &str) -> String {
+    let (stem, ext) = match name.rfind('.') {
+        Some(k) => (&name[..k], &name[k..]),
+        None => (name, ""),
+    };
+    if let Some(d) = stem.rfind('-') {
+        let digits = &stem[d + 1..];
+        if !digits.is_empty() && digits.len() <= 4 && digits.bytes().all(|b| b.is_ascii_digit()) {
+            let base = format!("{}{}", &stem[..d], ext);
+            if base.eq_ignore_ascii_case("Settings.txt") || OWN_FILES.iter().any(|f| f.eq_ignore_ascii_case(&base)) {
+                return base;
+            }
+        }
+    }
+    String::from(name)
+}
+
+/// Where a person's picture (a photo of theirs) is kept.
+pub fn picture_file(id: u32) -> String {
+    format!("People-{}.png", id)
+}
+
+/// Whether a file at the top of the library is People's own (People.txt, the pictures).
+pub fn is_people_file(name: &str) -> bool {
+    if name.eq_ignore_ascii_case("People.txt") {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.strip_prefix("people-").and_then(|r| r.strip_suffix(".png")).is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The people's pictures that are photos (256-pixel squares), by person.
+pub static PICTURES: spin::Mutex<Vec<(u32, Arc<Image>)>> = spin::Mutex::new(Vec::new());
+
+pub fn picture(id: u32) -> Option<Arc<Image>> {
+    PICTURES.lock().iter().find(|p| p.0 == id).map(|p| p.1.clone())
+}
+
+pub fn set_picture(id: u32, img: Option<Image>) {
+    let mut p = PICTURES.lock();
+    p.retain(|q| q.0 != id);
+    if let Some(img) = img {
+        p.push((id, Arc::new(img)));
+    }
+}
+
+/// Side of a person's picture, in pixels.
+pub const PICTURE: usize = 256;
+
+/// A person's picture from a photo: the middle square (a little above the middle in a tall
+/// photo, where faces usually are), made `PICTURE` pixels a side.
+pub fn picture_from(img: &Image) -> Image {
+    let side = img.w.min(img.h).max(1);
+    let x0 = (img.w - side) / 2;
+    let y0 = if img.h > img.w { (img.h - side) * 2 / 5 } else { (img.h - side) / 2 };
+    // Each picture pixel the average of the photo's pixels under it (or the nearest, when
+    // the photo is smaller).
+    let mut px = Vec::with_capacity(PICTURE * PICTURE);
+    for y in 0..PICTURE {
+        let (sy0, sy1) = (y0 + y * side / PICTURE, (y0 + ((y + 1) * side).div_ceil(PICTURE)).max(y0 + y * side / PICTURE + 1).min(img.h));
+        for x in 0..PICTURE {
+            let (sx0, sx1) = (x0 + x * side / PICTURE, (x0 + ((x + 1) * side).div_ceil(PICTURE)).max(x0 + x * side / PICTURE + 1).min(img.w));
+            let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+            for sy in sy0..sy1 {
+                for &p in &img.px[sy * img.w + sx0..sy * img.w + sx1] {
+                    r += (p >> 16) & 255;
+                    g += (p >> 8) & 255;
+                    b += p & 255;
+                    n += 1;
+                }
+            }
+            let n = n.max(1);
+            px.push(0xFF00_0000 | (r / n) << 16 | (g / n) << 8 | (b / n));
+        }
+    }
+    Image { w: PICTURE, h: PICTURE, px, opaque: true }
+}
+
+/// A person's picture, as they chose it: their photo in a circle, or their colour with their
+/// initial.
+pub fn draw_person(c: &mut Canvas, cx: i32, cy: i32, r: i32, p: &Person) {
+    match picture(p.id) {
+        Some(img) => draw_photo_face(c, cx, cy, r, &img),
+        None => draw_face(c, cx, cy, r, p.colour(), p.initial()),
+    }
+}
+
+/// A square picture in a circle of radius `r`, with a smooth edge; each screen pixel the
+/// average of 2 x 2 samples of the picture.
+pub fn draw_photo_face(c: &mut Canvas, cx: i32, cy: i32, r: i32, img: &Image) {
+    if r <= 0 || img.w == 0 {
+        return;
+    }
+    let scale = img.w as f32 / (2 * r) as f32;
+    let at = |fx: f32, fy: f32| -> u32 {
+        let x = (fx * scale).clamp(0.0, img.w as f32 - 1.0) as usize;
+        let y = (fy * scale).clamp(0.0, img.h as f32 - 1.0) as usize;
+        img.px[y * img.w + x]
+    };
+    for dy in -r - 1..=r {
+        for dx in -r - 1..=r {
+            // Coverage of the pixel by the circle, in sixteenths (as `circle_alpha` does it).
+            // (The pixel's middle is half a pixel from its corner: distances in halves.)
+            let (ex, ey) = (2 * dx + 1, 2 * dy + 1);
+            let cov = (r * 16 + 8 - crate::gfx::isqrt((ex * ex + ey * ey) * 64)).clamp(0, 16) as u32;
+            if cov == 0 {
+                continue;
+            }
+            let (fx, fy) = ((dx + r) as f32, (dy + r) as f32);
+            let mut acc = [0u32; 3];
+            for (ox, oy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                let p = at(fx + ox, fy + oy);
+                acc[0] += (p >> 16) & 255;
+                acc[1] += (p >> 8) & 255;
+                acc[2] += p & 255;
+            }
+            let col = rgb((acc[0] / 4) as u8, (acc[1] / 4) as u8, (acc[2] / 4) as u8);
+            c.blend(cx + dx, cy + dy, col, 255 * cov / 16);
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -182,7 +332,7 @@ impl WhoScreen {
             } else {
                 c.round_rect(t.x, t.y, t.w, t.h, 18, rgb(236, 239, 245));
             }
-            draw_face(c, t.x + t.w / 2, t.y + 82, 62, p.colour(), p.initial());
+            draw_person(c, t.x + t.w / 2, t.y + 82, 62, p);
             let name = crate::photos::ellipsize(&p.name, t.w - 20, Size::Medium, true);
             c.text_centered(t.x + t.w / 2, t.y + 160, &name, Size::Medium, true, rgb(32, 36, 44));
             if p.has_pin() {
@@ -235,8 +385,9 @@ pub enum FormAction {
     None,
     Redraw,
     Cancel,
-    /// Done: the name, the colour, and (someone new) whether they're a child.
-    Save { name: String, colour: u8, child: bool },
+    /// Done: the name, the colour, (someone new) whether they're a child, and whether their
+    /// photo stops being their picture.
+    Save { name: String, colour: u8, child: bool, no_photo: bool },
 }
 
 /// Adding someone, or changing the name and picture of the person using the computer.
@@ -250,11 +401,20 @@ pub struct PersonForm {
     pub child: bool,
     pub can_be_child: bool,
     pub problem: Option<&'static str>,
+    /// Their picture is a photo (and "No photo" wasn't pressed).
+    pub photo: Option<Arc<Image>>,
+    pub no_photo: bool,
 }
 
 impl PersonForm {
     pub fn new(id: Option<u32>, name: &str, colour: u8, can_be_child: bool) -> PersonForm {
-        PersonForm { id, name: TextField::any(name, 24, false), colour, child: false, can_be_child, problem: None }
+        let photo = id.and_then(picture);
+        PersonForm { id, name: TextField::any(name, 24, false), colour, child: false, can_be_child, problem: None, photo, no_photo: false }
+    }
+
+    /// Editing someone whose picture is a photo: "No photo" (where a child's box would be).
+    fn no_photo_button(b: Rect) -> Rect {
+        Rect::new(b.x + b.w - 24 - 140, b.y + 280, 140, 38)
     }
 
     pub fn rect(screen: Rect) -> Rect {
@@ -289,7 +449,10 @@ impl PersonForm {
         let ink = rgb(32, 36, 44);
         let dim = rgb(108, 114, 126);
         c.text(b.x + 24, b.y + 24, if self.id.is_some() { "Your name and picture" } else { "Add a person" }, Size::Medium, true, ink);
-        draw_face(c, b.x + 74, b.y + 150, 50, COLOURS[self.colour as usize % COLOURS.len()], self.name.text.chars().find(|c| c.is_alphanumeric()).map_or('?', |c| c.to_uppercase().next().unwrap_or(c)));
+        match (&self.photo, self.no_photo) {
+            (Some(img), false) => draw_photo_face(c, b.x + 74, b.y + 150, 50, img),
+            _ => draw_face(c, b.x + 74, b.y + 150, 50, COLOURS[self.colour as usize % COLOURS.len()], self.name.text.chars().find(|c| c.is_alphanumeric()).map_or('?', |c| c.to_uppercase().next().unwrap_or(c))),
+        }
         c.text(b.x + 150, b.y + 62, "Name", Size::Small, true, ink);
         self.name.draw(c, Self::field(b));
         for (k, &col) in COLOURS.iter().enumerate() {
@@ -310,6 +473,13 @@ impl PersonForm {
             c.text(cb.x + 40, cb.y + 6, "A child: their desktop is in kids mode", Size::Small, true, if self.can_be_child { ink } else { dim });
             let help = if self.can_be_child { "With your grown-up PIN to turn it off" } else { "Choose a grown-up PIN first (Settings > Kids)" };
             c.text(cb.x + 40, cb.y + 28, help, Size::Small, false, dim);
+        } else if self.photo.is_some() && !self.no_photo {
+            c.text(b.x + 24, b.y + 280, "Your picture is a photo", Size::Small, true, ink);
+            c.text(b.x + 24, b.y + 302, "(the colour shows without it)", Size::Small, false, dim);
+            crate::docshell::button(c, Self::no_photo_button(b), "No photo", false, rgb(46, 134, 222));
+        } else {
+            c.text(b.x + 24, b.y + 280, "A photo as your picture:", Size::Small, true, ink);
+            c.text(b.x + 24, b.y + 302, "open it in Photos and press \"My picture\"", Size::Small, false, dim);
         }
         if let Some(p) = self.problem {
             c.text(b.x + 24, b.y + b.h - 54, p, Size::Small, false, rgb(200, 50, 40));
@@ -325,7 +495,7 @@ impl PersonForm {
             self.problem = Some("Type a name first");
             return FormAction::Redraw;
         }
-        FormAction::Save { name, colour: self.colour, child: self.child && self.can_be_child && self.id.is_none() }
+        FormAction::Save { name, colour: self.colour, child: self.child && self.can_be_child && self.id.is_none(), no_photo: self.no_photo }
     }
 
     pub fn on_press(&mut self, x: i32, y: i32, screen: Rect) -> FormAction {
@@ -342,6 +512,10 @@ impl PersonForm {
                 self.colour = k as u8;
                 return FormAction::Redraw;
             }
+        }
+        if self.id.is_some() && self.photo.is_some() && !self.no_photo && Self::no_photo_button(b).contains(x, y) {
+            self.no_photo = true;
+            return FormAction::Redraw;
         }
         if self.id.is_none() && self.can_be_child && Self::child_box(b).contains(x, y) {
             self.child = !self.child;

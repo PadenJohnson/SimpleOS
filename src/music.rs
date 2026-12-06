@@ -195,6 +195,8 @@ pub struct MusicApp {
     playlists: Vec<(String, Vec<String>)>,
     pl_loaded: bool,
     pl_dirty: bool,
+    /// Where they're kept: Playlists.txt, or the person's own copy (`people::own_file`).
+    pl_file: String,
     /// A song's menu, if open; the name being typed for a new playlist (and its first song);
     /// "Delete playlist" pressed once (it asks to be pressed again), until this tick.
     menu: Option<SongMenu>,
@@ -257,6 +259,7 @@ impl MusicApp {
             playlists: Vec::new(),
             pl_loaded: false,
             pl_dirty: false,
+            pl_file: String::from("Playlists.txt"),
             menu: None,
             naming: None,
             pl_delete_armed: 0,
@@ -1118,16 +1121,11 @@ impl MusicApp {
         if storage.library.is_some() {
             if !self.pl_loaded {
                 self.pl_loaded = true;
-                if let Some(t) = storage.read_root_file(usb, "Playlists.txt") {
+                if let Some(t) = storage.read_root_file(usb, &self.pl_file) {
                     self.load_playlists(&String::from_utf8_lossy(&t));
                 }
             }
-            if core::mem::take(&mut self.pl_dirty) {
-                let text = self.playlists_text();
-                if let Err(e) = storage.write_root_file(usb, "Playlists.txt", text.as_bytes()) {
-                    kprintln!("music: couldn't save Playlists.txt: {:?}", e);
-                }
-            }
+            self.save_playlists(storage, usb);
         }
         let mut io = LibIo { storage, usb };
         if visible && self.scanned && (self.tag_next < self.songs.len() || self.art_pending) {
@@ -1177,6 +1175,25 @@ impl MusicApp {
         } else {
             MusicAction::None
         }
+    }
+
+    /// Playlists that changed, saved now.
+    pub fn save_playlists(&mut self, storage: &mut Storage, usb: &mut Usb) {
+        if storage.library.is_some() && core::mem::take(&mut self.pl_dirty) {
+            let text = self.playlists_text();
+            if let Err(e) = storage.write_root_file(usb, &self.pl_file, text.as_bytes()) {
+                kprintln!("music: couldn't save {}: {:?}", self.pl_file, e);
+            }
+        }
+    }
+
+    /// Someone else is using the computer: the last person's playlists saved, theirs read
+    /// from `file` next time.
+    pub fn for_person(&mut self, storage: &mut Storage, usb: &mut Usb, file: String) {
+        self.save_playlists(storage, usb);
+        self.playlists.clear();
+        self.pl_loaded = false;
+        self.pl_file = file;
     }
 
     pub fn closed(&mut self) {

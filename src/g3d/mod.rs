@@ -54,9 +54,7 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-mod f4;
 pub mod math;
 pub mod mesh;
 pub mod path;
@@ -64,6 +62,7 @@ pub mod pbr;
 pub mod poly;
 pub mod post;
 pub mod rt;
+pub mod simplify;
 
 pub type V4 = [f32; 4];
 /// How many interpolated vectors a shader may pass from vertex to fragment stage.
@@ -376,24 +375,14 @@ pub struct Stats {
 
 // ---- spreading work over the cores -------------------------------------------------------
 
-/// The function that runs `f(0) .. f(n - 1)` on every core (0: none set, one after another).
-static RUNNER: AtomicUsize = AtomicUsize::new(0);
-static THREADS: AtomicUsize = AtomicUsize::new(1);
-
-/// Give the renderer something to spread its work with (in the kernel: `smp::run`).
+/// Give the renderer something to spread its work with (in the kernel: `smp::run`): the
+/// mathematics core's runner, shared with the voice.
 pub fn set_runner(run: fn(usize, &(dyn Fn(usize) + Sync)), threads: usize) {
-    RUNNER.store(run as usize, Relaxed);
-    THREADS.store(threads.max(1), Relaxed);
+    crate::math::par::set_runner(run, threads);
 }
 
 fn run(n: usize, f: &(dyn Fn(usize) + Sync)) {
-    let r = RUNNER.load(Relaxed);
-    if r == 0 || n <= 1 {
-        (0..n).for_each(f);
-    } else {
-        let run: fn(usize, &(dyn Fn(usize) + Sync)) = unsafe { core::mem::transmute(r) };
-        run(n, f);
-    }
+    crate::math::par::run(n, f);
 }
 
 /// A pointer several cores write through, each to its own part.
@@ -506,7 +495,7 @@ pub fn draw<S: Shader>(t: &mut Target, vp: &Viewport, pipe: &Pipeline, shader: &
         return stats;
     }
     // Bands of rows, each rasterized by one core, its triangles in the order drawn.
-    let band_h = (t.h / (THREADS.load(Relaxed) * 4).max(1)).clamp(16, 128);
+    let band_h = (t.h / (crate::math::par::threads() * 4).max(1)).clamp(16, 128);
     let nbands = t.h.div_ceil(band_h);
     let mut bins: Vec<Vec<u32>> = vec![Vec::new(); nbands];
     for (k, tri) in tris.iter().enumerate() {

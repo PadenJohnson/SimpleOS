@@ -381,6 +381,7 @@ enum Item {
     Colour(usize),
     Smooth,
     Finish,
+    Simplify,
     Duplicate,
     Delete,
     Op(Op),
@@ -1188,7 +1189,7 @@ impl Editor3d {
         }
         let tlas = Tlas::build(&instances);
         let glass = self.objects.iter().any(|o| !o.hidden && o.finish == 4);
-        let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 0.0, 1.0], [0.45, -0.5, 0.72]), bounces: if glass { 8 } else { 5 } };
+        let scene = Scene::new(&tlas, &things, Sky::day([0.0, 0.0, 1.0], [0.45, -0.5, 0.72]), if glass { 8 } else { 5 });
         let cam = crate::g3d::path::Camera { eye: if v.ortho { math::add(v.eye, math::scale(v.back, v.behind)) } else { v.eye }, right: v.right, up: v.up, back: v.back, tan_half: libm::tanf(FOV / 2.0), ortho: v.ortho.then_some(v.half_h), lens: 0.0, focus: 1.0 };
         let before = self.picture.shown;
         self.picture.step(&scene, &cam, size, key, SAMPLES, &crate::g3d::post::Develop::new(0.8), &mut self.traced, (w, h), &crate::cpu::now_us, SLICE_US);
@@ -1675,6 +1676,16 @@ impl Editor3d {
             c.text(finish.x + finish.w - 12 - text_width(name, Size::Small, true), finish.y + 7, name, Size::Small, true, INK);
         }
         out.push((finish, Item::Finish));
+        y += 38;
+        // Fewer triangles, the shape kept (quadric error metrics): for big models.
+        let simplify = Rect::new(s.x + pad, y, inner, 30);
+        if let Some(c) = c.as_deref_mut() {
+            c.round_rect(simplify.x, simplify.y, simplify.w, simplify.h, 8, BTN);
+            c.text(simplify.x + 12, simplify.y + 7, "Simplify", Size::Small, false, INK);
+            let n = format!("{} triangles", o.poly.triangles());
+            c.text(simplify.x + simplify.w - 12 - text_width(&n, Size::Small, false), simplify.y + 7, &n, Size::Small, false, DIM);
+        }
+        out.push((simplify, Item::Simplify));
         y += 38;
         for (k, (item, label)) in [(Item::Duplicate, "Copy"), (Item::Delete, "Delete")].iter().enumerate() {
             let rect = Rect::new(s.x + pad + k as i32 * (bw + 8), y, bw, 30);
@@ -2180,6 +2191,32 @@ impl Editor3d {
                     self.objects[a].finish = next;
                     if !self.rendered {
                         self.say(format!("Made of: {}. The Rendered view shows it", FINISHES[next]));
+                    }
+                }
+            }
+            // Half the triangles, the shape kept (again for half again).
+            Item::Simplify => {
+                if self.active.is_some() {
+                    self.remember();
+                    let (mut before, mut after) = (0, 0);
+                    for o in self.objects.iter_mut().filter(|o| o.selected) {
+                        let n = o.poly.triangles();
+                        if n < 8 {
+                            continue;
+                        }
+                        let p = o.poly.simplified(n / 2);
+                        before += n;
+                        after += p.triangles();
+                        o.poly = p;
+                        o.vsel = alloc::vec![false; o.poly.pts.len()];
+                        o.stale();
+                    }
+                    if before == 0 {
+                        self.undo.pop();
+                        self.say(String::from("Too few triangles to simplify"));
+                    } else {
+                        kprintln!("3d editor: simplified {} triangles to {}", before, after);
+                        self.say(format!("Simplified: {} triangles now {} (Undo goes back)", before, after));
                     }
                 }
             }

@@ -910,10 +910,12 @@ impl Job {
         self.dst.open(storage, usb, &dir, true)?;
         let existing = self.dst.file(&rec.path);
         let top = dir.is_empty();
-        let merged = top && MERGED.iter().any(|n| n.eq_ignore_ascii_case(&name));
+        // (Each person's copies of these too: "Calendar-2.txt" is merged like Calendar.txt.)
+        let base = crate::people::base_name(&name);
+        let merged = top && MERGED.iter().any(|n| n.eq_ignore_ascii_case(&base));
         let mut target = name.clone();
         if let Some(cur) = &existing {
-            if top && KEEP_CURRENT.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            if top && KEEP_CURRENT.iter().any(|n| n.eq_ignore_ascii_case(&base)) {
                 return Ok(self.skip(rec.size));
             }
             if cur.size == rec.size && !merged {

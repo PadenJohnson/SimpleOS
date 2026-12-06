@@ -61,6 +61,8 @@ pub enum PhotoAction {
     Print(usize),
     /// Use this photo as the desktop background.
     Wallpaper(usize),
+    /// Use this photo as the picture of the person using the computer (Settings > People).
+    Picture(usize),
     /// Print these photos.
     DoPrint { indices: Vec<usize>, layout: crate::print::Layout, printer: crate::print::PrinterInfo },
 }
@@ -428,6 +430,11 @@ impl Photos {
 
     /// Favorites and albums from the library (Favorites.txt: a "folder/name" per line;
     /// Albums.txt: "[Album name]" then its photos a line each).
+    /// Favourites and albums are in use (the library is shown).
+    pub fn has_collections(&self) -> bool {
+        self.collections
+    }
+
     pub fn set_collections(&mut self, favorites: Option<&str>, albums: Option<&str>) {
         self.collections = true;
         self.favorites = favorites.unwrap_or("").lines().map(|l| String::from(l.trim())).filter(|l| !l.is_empty()).collect();
@@ -904,8 +911,16 @@ impl Photos {
         Rect::new(r.x + PAD + (k as i32 % cols) * 220, a.y + 12 + (k as i32 / cols) * 210, 204, 196)
     }
     /// Viewer: the heart and "Add to album", left of the other buttons.
-    fn heart_button(r: Rect) -> Rect {
+    /// "My picture" is offered once the computer has people (Settings > People).
+    fn picture_offered() -> bool {
+        !crate::people::STATUS.lock().0.is_empty()
+    }
+    fn picture_button(r: Rect) -> Rect {
         let w = Self::wallpaper_button(r);
+        Rect::new(w.x - 10 - 120, r.y + 8, 120, 32)
+    }
+    fn heart_button(r: Rect) -> Rect {
+        let w = if Self::picture_offered() { Self::picture_button(r) } else { Self::wallpaper_button(r) };
         Rect::new(w.x - 10 - 44, r.y + 8, 44, 32)
     }
     fn album_button(r: Rect) -> Rect {
@@ -1233,7 +1248,13 @@ impl Photos {
             format!("{}   |   {} of {}", p.name, i + 1, self.photos.len())
         };
         // Left, between the back button and the buttons on the right.
-        let right = if self.collections { Self::album_button(r).x } else { Self::wallpaper_button(r).x };
+        let right = if self.collections {
+            Self::album_button(r).x
+        } else if Self::picture_offered() {
+            Self::picture_button(r).x
+        } else {
+            Self::wallpaper_button(r).x
+        };
         let left = Self::back_button(r).x + Self::back_button(r).w + 16;
         let info = ellipsize(&info, right - left - 16, Size::Small, false);
         c.text(left, r.y + 15, &info, Size::Small, false, VIEW_TEXT);
@@ -1247,6 +1268,11 @@ impl Photos {
             let wb = Self::wallpaper_button(r);
             c.round_rect(wb.x, wb.y, wb.w, wb.h, 8, rgb(60, 64, 74));
             c.text_centered(wb.x + wb.w / 2, wb.y + 7, "Desktop picture", Size::Small, true, VIEW_TEXT);
+            if Self::picture_offered() {
+                let mb = Self::picture_button(r);
+                c.round_rect(mb.x, mb.y, mb.w, mb.h, 8, rgb(60, 64, 74));
+                c.text_centered(mb.x + mb.w / 2, mb.y + 7, "My picture", Size::Small, true, VIEW_TEXT);
+            }
         }
         if self.collections && !self.photos[i].key.is_empty() {
             let hb = Self::heart_button(r);
@@ -1531,6 +1557,10 @@ impl Photos {
             Mode::View(i) => {
                 if Self::wallpaper_button(r).contains(x, y) && self.has_full(i) {
                     self.pending = Some(PhotoAction::Wallpaper(i));
+                    return true;
+                }
+                if Self::picture_offered() && Self::picture_button(r).contains(x, y) && self.has_full(i) {
+                    self.pending = Some(PhotoAction::Picture(i));
                     return true;
                 }
                 if Self::edit_button(r).contains(x, y) && self.has_full(i) {

@@ -40,9 +40,12 @@ pub const SOLON_FILES: [&str; 21] = [
     "Bluetooth.txt", "Clock.txt", "Calendar.txt", "Notes.txt", "Contacts.vcf", "Backup.txt", "Wiki.txt", "Kids.txt", "Reminders.txt", "Videos.txt", "Recent.txt", "Playlists.txt", "PhotoDates.txt",
 ];
 
-/// Whether a file at the top of Solon storage is one of Solon's own.
+/// Whether a file at the top of Solon storage is one of Solon's own: those above, each
+/// person's copies of them ("Notes-2.txt", "Settings-3.txt"), People's files and the saved
+/// Wi-Fi networks. (The desktop pictures stay visible: they're photos the person chose.)
 pub fn is_solon_file(name: &str) -> bool {
-    SOLON_FILES.iter().any(|f| f.eq_ignore_ascii_case(name))
+    let base = crate::people::base_name(name);
+    SOLON_FILES.iter().any(|f| f.eq_ignore_ascii_case(&base)) || crate::people::is_people_file(name) || name.eq_ignore_ascii_case("WiFi.txt")
 }
 const BIN_INDEX: &str = "RecycleBin.txt";
 

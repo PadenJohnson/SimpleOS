@@ -103,6 +103,13 @@ impl BooksApp {
         self.places_loaded
     }
 
+    /// Someone else is using the computer: their places are read when Books next opens.
+    pub fn forget_places(&mut self) {
+        self.places.clear();
+        self.places_loaded = false;
+        self.size = 2;
+    }
+
     /// Books.txt: "size=n" (the text size), then "key|chapter|per mille" per book.
     pub fn load_places(&mut self, text: Option<&str>) {
         let text = text.unwrap_or("");

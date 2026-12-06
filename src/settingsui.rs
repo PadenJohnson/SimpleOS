@@ -211,7 +211,7 @@ enum It {
     /// A row that can be clicked anywhere (not drawn).
     Hit { act: Act },
     /// A person's picture.
-    Face { colour: u32, initial: char },
+    Face { person: crate::people::Person },
 }
 
 impl It {
@@ -638,7 +638,7 @@ impl SettingsApp {
                     (false, false) => "",
                 };
                 let row = ui.row("", "", ROW + 14);
-                ui.items.push((Rect::new(row.x, row.y + 8, 52, 52), It::Face { colour: p.colour(), initial: p.initial() }));
+                ui.items.push((Rect::new(row.x, row.y + 8, 52, 52), It::Face { person: p.clone() }));
                 let name = crate::photos::ellipsize(&p.name, row.w - 400, Size::Small, true);
                 ui.text(row.x + 66, row.y + if help.is_empty() { 26 } else { 15 }, &name, Size::Small, true, INK);
                 if !help.is_empty() {
@@ -670,6 +670,8 @@ impl SettingsApp {
         ui.row("With two or more people", "Solon asks \"Who's using the computer?\" when it starts", ROW + 8);
         ui.row("Switch person", "is in the power menu (bottom right): the open windows close", ROW + 8);
         ui.row("Each person's own", "Background, text size, pointer, colours, voice, kids mode", ROW + 8);
+        ui.row("and their own", "Notes, contacts, calendar, favourite photos, places in books and videos, playlists", ROW + 8);
+        ui.row("A PIN", "is asked for when the computer starts and when it wakes from sleep", ROW + 8);
         ui.row("Shared by everyone", "Photos, music, videos, documents; the screens, sound and network", ROW + 8);
         ui.row("A child", "can have kids mode on their desktop: give grown-ups a PIN", ROW + 8);
         ui.end_card();
@@ -1323,7 +1325,7 @@ impl SettingsApp {
                 }
                 c.text_centered(b.x + b.w / 2, b.y + b.h / 2 - 9, label, Size::Small, true, fg);
             }
-            It::Face { colour, initial } => crate::people::draw_face(c, b.x + b.w / 2, b.y + b.h / 2, b.w / 2, *colour, *initial),
+            It::Face { person } => crate::people::draw_person(c, b.x + b.w / 2, b.y + b.h / 2, b.w / 2, person),
             It::Toggle { on, .. } => {
                 c.round_rect(b.x, b.y, b.w, b.h, b.h / 2, if *on { ON } else { rgb(204, 208, 214) });
                 let k = b.h - 6;

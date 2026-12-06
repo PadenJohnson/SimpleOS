@@ -1,0 +1,25 @@
+//! Solon's mathematics core: the numerical pieces several parts of Solon share, written once,
+//! checked once (`tools/mathtest`), and kept free of the kernel (only `core`, `alloc` and
+//! `libm`), so the host tools that check the 3D core, the voice and the rest build them too.
+//!
+//! - `f4`: four numbers at once in the processor's vector registers (NEON, SSE2, or plain).
+//! - `par`: spreading a loop over the processor's cores (the kernel gives `smp::run`).
+//! - `trig`: sines and cosines of a fraction of a turn, for the many random angles of
+//!   sampling: a polynomial on an eighth of a turn, six times quicker than `libm`'s and
+//!   within 2e-7 of it.
+//! - `seq`: numbers that spread out (Owen-scrambled Sobol, Burley 2020) and a plain random
+//!   hash (PCG), the same on every core and every run.
+//! - `sh`: spherical harmonics up to the second band: light from all round in nine numbers,
+//!   and what a matt surface facing any way gathers from it (Ramamoorthi and Hanrahan).
+//!
+//! Not here: what belongs to one part (the codecs' transforms, the 3D core's matrices with
+//! Vulkan's conventions).
+
+// (All of each piece is here and `tools/mathtest` checks all of it; the kernel uses part.)
+#![allow(dead_code)]
+
+pub mod f4;
+pub mod par;
+pub mod seq;
+pub mod sh;
+pub mod trig;

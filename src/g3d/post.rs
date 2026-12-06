@@ -106,7 +106,7 @@ impl Pass<'_> {
     /// picture: the same sums as `weight`'s, four at a time (`f4`).
     #[inline(never)]
     fn four(&self, x: usize, y: usize, up: usize, down: usize) -> [[f32; 4]; 3] {
-        use super::f4::*;
+        use crate::math::f4::*;
         let (w, step) = (self.w, self.step);
         let at = y * w + x;
         let g0: [F4; 5] = core::array::from_fn(|k| load(self.guide[k], at));

@@ -17,6 +17,7 @@ mod bootscreen;
 mod calculator;
 mod editor3d;
 mod g3d;
+mod math;
 mod viewer3d;
 mod calendar;
 mod clock;
@@ -859,6 +860,11 @@ extern "C" fn kernel_main() -> ! {
     if cmdline.split_whitespace().any(|w| w == "selftest=grain") {
         let worst = g3d::post::check_fours();
         kprintln!("selftest: grain {} (largest difference {:e})", if worst < 1e-5 { "PASSED" } else { "FAILED" }, worst);
+    }
+    // Boot option "selftest=people": each person's own notes, a photo as a picture, the PIN
+    // after sleep.
+    if cmdline.split_whitespace().any(|w| w == "selftest=people") {
+        desktop.self_test_people();
     }
     // Boot option "selftest=kids": kids mode's lock on family files.
     if cmdline.split_whitespace().any(|w| w == "selftest=kids") {

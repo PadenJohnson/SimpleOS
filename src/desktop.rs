@@ -860,14 +860,36 @@ impl Desktop {
             return false;
         }
         self.photos.set(String::from("Solon library"), items, None);
-        let fav = self.storage.read_root_file(&mut self.usb, "Favorites.txt");
-        let alb = self.storage.read_root_file(&mut self.usb, "Albums.txt");
+        self.load_collections();
         let dates = self.storage.read_root_file(&mut self.usb, "PhotoDates.txt");
-        let text = |b: &Option<Vec<u8>>| b.as_deref().and_then(|b| core::str::from_utf8(b).ok()).map(String::from);
-        let (fav, alb, dates) = (text(&fav), text(&alb), text(&dates));
-        self.photos.set_collections(fav.as_deref(), alb.as_deref());
+        let dates = dates.as_deref().and_then(|b| core::str::from_utf8(b).ok()).map(String::from);
         self.photos.set_dates(dates.as_deref());
         true
+    }
+
+    /// Photos' favourites (the person's own) and albums (everyone's), from Solon storage.
+    fn load_collections(&mut self) {
+        let fav = self.read_own("Favorites.txt");
+        let alb = self.storage.read_root_file(&mut self.usb, "Albums.txt");
+        let text = |b: &Option<Vec<u8>>| b.as_deref().and_then(|b| core::str::from_utf8(b).ok()).map(String::from);
+        let (fav, alb) = (text(&fav), text(&alb));
+        self.photos.set_collections(fav.as_deref(), alb.as_deref());
+    }
+
+    /// The name of one of the library's files for the person using the computer: their own
+    /// copy of notes, contacts, the calendar... (`people::own_file`), anything else as it is.
+    fn own(&self, name: &str) -> String {
+        crate::people::own_file(name, self.person)
+    }
+
+    fn read_own(&mut self, name: &str) -> Option<Vec<u8>> {
+        let f = self.own(name);
+        self.storage.read_root_file(&mut self.usb, &f)
+    }
+
+    fn write_own(&mut self, name: &str, data: &[u8]) -> Result<(), FsError> {
+        let f = self.own(name);
+        self.storage.write_root_file(&mut self.usb, &f, data)
     }
 
     /// `w`, `h`: the (possibly scaled-down) desktop size; `screen`: the physical screen size.
@@ -1012,7 +1034,9 @@ impl Desktop {
         if let Some(t) = d.storage.read_root_file(&mut d.usb, "People.txt") {
             d.people = crate::people::People::from_text(core::str::from_utf8(&t).unwrap_or(""));
             kprintln!("people: {} on this computer", d.people.list.len());
-            if d.people.several() {
+            d.load_pictures();
+            // (Just one person, with a PIN: it's asked for too.)
+            if d.people.several() || d.people.get(1).is_some_and(|p| p.has_pin()) {
                 let first = d.people.list.iter().position(|p| p.id == 1).unwrap_or(0);
                 d.who = Some(crate::people::WhoScreen::new(true, first));
             }
@@ -1942,7 +1966,7 @@ impl Desktop {
         // Where a video was stopped: saved for next time.
         if let Some(t) = self.videos.take_resume() {
             if self.storage.library.is_some() {
-                if let Err(e) = self.storage.write_root_file(&mut self.usb, "Videos.txt", t.as_bytes()) {
+                if let Err(e) = self.write_own("Videos.txt", t.as_bytes()) {
                     kprintln!("videos: couldn't save Videos.txt: {:?}", e);
                 }
             }
@@ -2395,7 +2419,7 @@ impl Desktop {
         // Started in a resolution being tried? Ask whether to keep it; go back if nobody answers.
         // Load the calendar once Solon storage is there (for today's events on the desktop).
         if !self.calendar.loaded() && self.storage.library.is_some() {
-            let t = self.storage.read_root_file(&mut self.usb, "Calendar.txt");
+            let t = self.read_own("Calendar.txt");
             self.calendar.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
             redraw = true;
         }
@@ -2403,7 +2427,7 @@ impl Desktop {
         // what's being watched, read or played now is noted.
         if !self.recent_loaded && self.storage.library.is_some() {
             self.recent_loaded = true;
-            let t = self.storage.read_root_file(&mut self.usb, "Recent.txt");
+            let t = self.read_own("Recent.txt");
             self.recent = t
                 .as_deref()
                 .and_then(|b| core::str::from_utf8(b).ok())
@@ -2440,7 +2464,7 @@ impl Desktop {
             self.clock_app.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
         }
         if !self.contacts.loaded() && self.storage.library.is_some() {
-            let t = self.storage.read_root_file(&mut self.usb, "Contacts.vcf");
+            let t = self.read_own("Contacts.vcf");
             self.contacts.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
             self.calendar.birthdays = self.contacts.birthdays();
             redraw = true;
@@ -2725,14 +2749,16 @@ impl Desktop {
                 self.pending_save = Some((i, choice, edits));
             }
             PhotoAction::Wallpaper(i) => self.use_as_wallpaper(i),
+            PhotoAction::Picture(i) => self.use_as_picture(i),
             PhotoAction::Dates(text) => {
                 if let Err(e) = self.storage.write_root_file(&mut self.usb, "PhotoDates.txt", text.as_bytes()) {
                     kprintln!("photos: couldn't save PhotoDates.txt: {:?}", e);
                 }
             }
             PhotoAction::Collections(fav, alb) => {
-                for (name, text) in [("Favorites.txt", fav), ("Albums.txt", alb)] {
-                    if let Err(e) = self.storage.write_root_file(&mut self.usb, name, text.as_bytes()) {
+                // (Favourites are each person's own; the albums are everyone's.)
+                for (name, text) in [(self.own("Favorites.txt"), fav), (String::from("Albums.txt"), alb)] {
+                    if let Err(e) = self.storage.write_root_file(&mut self.usb, &name, text.as_bytes()) {
                         kprintln!("photos: couldn't save {}: {:?}", name, e);
                     }
                 }
@@ -2859,6 +2885,58 @@ impl Desktop {
         }
     }
 
+    /// The people's pictures that are photos, from Solon storage.
+    fn load_pictures(&mut self) {
+        let ids: Vec<u32> = self.people.list.iter().map(|p| p.id).collect();
+        for id in ids {
+            let img = self.storage.read_root_file(&mut self.usb, &crate::people::picture_file(id)).and_then(|b| crate::image::decode(&b).ok());
+            let img = img.map(|i| if i.w == crate::people::PICTURE && i.h == crate::people::PICTURE { i } else { crate::people::picture_from(&i) });
+            crate::people::set_picture(id, img);
+        }
+    }
+
+    /// Photos: "My picture" on photo `i`: a square of it is the person's picture from now on.
+    fn use_as_picture(&mut self, i: usize) {
+        let bytes = match self.photos.source(i).cloned() {
+            Some(Source::Memory(b)) => Ok(b.to_vec()),
+            Some(Source::Usb { drive, vol, entry }) => self.usb.read_file(drive, vol, &entry),
+            Some(Source::Library { entry, .. }) => self.storage.read_file(&mut self.usb, &entry),
+            Some(Source::Boot { entry }) => crate::display::boot_read_part(&mut self.storage, &mut self.usb, &entry, 0, entry.size as usize).ok_or(crate::fs::FsError::Corrupt),
+            None => return,
+        };
+        let Some(img) = bytes.ok().and_then(|b| crate::image::decode(&b).ok()) else {
+            self.toast = Some((String::from("Couldn't read that photo"), Self::now() + 5 * HZ));
+            return;
+        };
+        let pic = crate::people::picture_from(&img);
+        let id = self.person;
+        if self.storage.library.is_some() {
+            if let Err(e) = self.storage.write_root_file(&mut self.usb, &crate::people::picture_file(id), &crate::image::encode_png(&pic)) {
+                kprintln!("people: couldn't save the picture: {:?}", e);
+                self.toast = Some((String::from("Couldn't save your picture"), Self::now() + 5 * HZ));
+                return;
+            }
+        }
+        crate::people::set_picture(id, Some(pic));
+        kprintln!("people: person {} has a photo for a picture", id);
+        self.people_status();
+        self.toast = Some((String::from("This photo is your picture now (Settings > People)"), Self::now() + 5 * HZ));
+    }
+
+    /// Back from sleep: someone with a PIN is asked for it before their desktop shows again
+    /// (or someone else can be picked).
+    fn lock_after_sleep(&mut self) {
+        if self.people.get(self.person).is_some_and(|p| p.has_pin()) && self.who.is_none() {
+            let at = self.people.list.iter().position(|p| p.id == self.person).unwrap_or(0);
+            self.who = Some(crate::people::WhoScreen::new(true, at));
+            self.pin_pad = None;
+            self.apps_menu = None;
+            self.dock_menu = None;
+            self.desk_menu = None;
+            kprintln!("people: asking for person {}'s PIN after sleep", self.person);
+        }
+    }
+
     /// "Who's using the computer?" (Switch person).
     fn ask_who(&mut self) {
         let at = self.people.list.iter().position(|p| p.id == self.person).unwrap_or(0);
@@ -2874,7 +2952,7 @@ impl Desktop {
         if let Some(f) = &mut self.person_form {
             match f.on_press(x, y, m) {
                 FormAction::Cancel => self.person_form = None,
-                FormAction::Save { name, colour, child } => self.form_saved(name, colour, child),
+                FormAction::Save { name, colour, child, no_photo } => self.form_saved(name, colour, child, no_photo),
                 FormAction::None | FormAction::Redraw => {}
             }
             return;
@@ -2892,7 +2970,7 @@ impl Desktop {
         if let Some(f) = &mut self.person_form {
             match f.on_key(sc) {
                 FormAction::Cancel => self.person_form = None,
-                FormAction::Save { name, colour, child } => self.form_saved(name, colour, child),
+                FormAction::Save { name, colour, child, no_photo } => self.form_saved(name, colour, child, no_photo),
                 FormAction::None => return false,
                 FormAction::Redraw => {}
             }
@@ -2930,6 +3008,23 @@ impl Desktop {
         for a in open {
             self.close_app(a);
         }
+        // What was the last person's own is saved (closing the windows saved the rest) and
+        // put away; the new person's is read when it's wanted, the desktop's cards and
+        // today's events straight away.
+        self.music.for_person(&mut self.storage, &mut self.usb, crate::people::own_file("Playlists.txt", id));
+        self.notes = crate::notes::NotesApp::new();
+        self.contacts = crate::contacts::ContactsApp::new();
+        self.calendar = crate::calendar::CalendarApp::new();
+        self.recent.clear();
+        self.recent_loaded = false;
+        self.books.forget_places();
+        self.videos.forget_resume();
+        self.find_index = None;
+        self.custom_wallpaper = None;
+        self.custom_checked = false;
+        self.settings_app.set_custom_thumb(None);
+        self.wallpaper = None;
+        self.screen_walls.clear();
         let file = crate::people::settings_file(id);
         let (sw, sh) = self.screen;
         let n = match self.storage.read_root_file(&mut self.usb, &file) {
@@ -2939,6 +3034,9 @@ impl Desktop {
         .with_computer(&self.settings);
         kprintln!("people: person {} is using the computer ({} window(s) left open)", id, self.windows.len());
         self.person = id;
+        if self.photos.has_collections() {
+            self.load_collections();
+        }
         self.people_status();
         self.apply_settings(n);
         if let Some(p) = self.people.get(id) {
@@ -2968,6 +3066,8 @@ impl Desktop {
             }
             PersonAct::Remove(id) if id != self.person && id != 1 => {
                 self.people.list.retain(|p| p.id != id);
+                let _ = self.storage.remove_root_file(&mut self.usb, &crate::people::picture_file(id));
+                crate::people::set_picture(id, None);
                 kprintln!("people: person {} removed ({} left)", id, self.people.list.len());
                 self.save_people();
             }
@@ -2977,10 +3077,15 @@ impl Desktop {
 
     /// A name and picture: the person using the computer's own (the first time, that makes
     /// them the first person), or someone new (with settings of their own from the start).
-    fn form_saved(&mut self, name: String, colour: u8, child: bool) {
+    fn form_saved(&mut self, name: String, colour: u8, child: bool, no_photo: bool) {
         let Some(f) = self.person_form.take() else { return };
         match f.id {
             Some(id) => {
+                if no_photo {
+                    let _ = self.storage.remove_root_file(&mut self.usb, &crate::people::picture_file(id));
+                    crate::people::set_picture(id, None);
+                    kprintln!("people: person {}'s picture is their colour again", id);
+                }
                 match self.people.get_mut(id) {
                     Some(p) => {
                         p.name = name;
@@ -3214,6 +3319,85 @@ impl Desktop {
         &mut self.usb
     }
 
+    /// Boot option "selftest=people": two people, each with notes of their own, a photo for a
+    /// picture, and a PIN asked for after sleep (needs Solon storage; leaves the two people
+    /// there, so "Who's using the computer?" shows them).
+    pub fn self_test_people(&mut self) {
+        let r = self.people_checks();
+        kprintln!("selftest: people {}", if r.is_ok() { "PASSED" } else { "FAILED" });
+        if let Err(e) = r {
+            kprintln!("selftest: {}", e);
+        }
+    }
+
+    fn people_checks(&mut self) -> Result<(), String> {
+        use crate::people::{base_name, own_file, Person};
+        let check = |ok: bool, what: &str| if ok { Ok(()) } else { Err(String::from(what)) };
+        check(own_file("Notes.txt", 2) == "Notes-2.txt" && own_file("Notes.txt", 1) == "Notes.txt" && own_file("Albums.txt", 3) == "Albums.txt", "own_file")?;
+        check(base_name("Calendar-3.txt") == "Calendar.txt" && base_name("Settings-12.txt") == "Settings.txt" && base_name("Trip-2.txt") == "Trip-2.txt", "base_name")?;
+        let hidden = crate::library::is_solon_file;
+        check(hidden("Notes-2.txt") && hidden("People.txt") && hidden("People-2.png") && hidden("WiFi.txt") && hidden("Settings-4.txt"), "files hidden")?;
+        check(!hidden("Notes-x.txt") && !hidden("Desktop picture-2.jpg") && !hidden("Holiday-2.txt"), "files shown")?;
+        if self.storage.library.is_none() {
+            return Err(String::from("needs Solon storage"));
+        }
+        self.people.list = alloc::vec![
+            Person { id: 1, name: String::from("Ann"), colour: 0, pin: settings::NO_PIN },
+            Person { id: 2, name: String::from("Ben"), colour: 3, pin: settings::NO_PIN },
+        ];
+        self.person = 1;
+        self.save_people();
+        // Each person's notes in a file of their own.
+        self.save_everyday("Notes.txt", "~~~ note 0 2026-12-06 10:00\nAnn's shopping\n", "notes");
+        self.switch_person(2);
+        check(self.person == 2 && !self.notes.loaded(), "notes put away on switching")?;
+        self.open(App::Notes);
+        check(self.notes.loaded() && self.notes.notes.is_empty(), "Ben starts with no notes")?;
+        self.save_everyday("Notes.txt", "~~~ note 1 2026-12-06 10:05\nBen's homework\n", "notes");
+        let read = |d: &mut Self, f: &str| d.storage.read_root_file(&mut d.usb, f).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        check(read(self, "Notes.txt").contains("Ann's shopping") && !read(self, "Notes.txt").contains("Ben's"), "Notes.txt is Ann's")?;
+        check(read(self, "Notes-2.txt").contains("Ben's homework"), "Notes-2.txt is Ben's")?;
+        self.close_app(App::Notes);
+        self.switch_person(1);
+        self.open(App::Notes);
+        check(self.notes.notes.len() == 1 && self.notes.notes[0].text.contains("Ann's shopping"), "Ann's notes back")?;
+        self.close_app(App::Notes);
+        // A photo for Ben's picture: kept as a 256-pixel square, read back at start.
+        let photo = crate::image::Image { w: 400, h: 300, px: (0..400 * 300).map(|i| 0xFF00_0000 | ((i % 400) * 255 / 400) << 16 | ((i / 400) * 255 / 300) << 8 | 0x60).collect(), opaque: true };
+        let pic = crate::people::picture_from(&photo);
+        check(pic.w == 256 && pic.h == 256, "picture size")?;
+        // (Its middle: the photo's middle, x 200 of 400, y 150 of 300: red ~127, green ~127.)
+        let mid = pic.px[128 * 256 + 128];
+        check(((mid >> 16) & 255).abs_diff(127) <= 3 && ((mid >> 8) & 255).abs_diff(127) <= 3, "picture is the middle square")?;
+        self.storage.write_root_file(&mut self.usb, &crate::people::picture_file(2), &crate::image::encode_png(&pic)).map_err(|e| format!("saving the picture: {:?}", e))?;
+        crate::people::set_picture(2, None);
+        self.load_pictures();
+        check(crate::people::picture(2).is_some_and(|p| p.w == 256 && p.px == pic.px) && crate::people::picture(1).is_none(), "picture read back")?;
+        // A PIN is asked for after sleep (and not without one).
+        self.asleep = true;
+        self.wake("selftest");
+        check(self.who.is_none(), "no PIN, no question after sleep")?;
+        self.switch_person(2);
+        if let Some(p) = self.people.get_mut(2) {
+            p.pin = 1234;
+        }
+        self.save_people();
+        self.asleep = true;
+        self.wake("selftest");
+        check(self.who.as_ref().is_some_and(|w| w.at_start), "PIN asked for after sleep")?;
+        self.picked_person(2);
+        check(matches!(self.pin_pad.as_ref().map(|p| p.purpose), Some(PinFor::Person(2))), "PIN pad for Ben")?;
+        self.pin_pad = None;
+        self.who = None;
+        // Ben's PIN off again, and Ann using the computer (as at start).
+        if let Some(p) = self.people.get_mut(2) {
+            p.pin = settings::NO_PIN;
+        }
+        self.save_people();
+        self.switch_person(1);
+        Ok(())
+    }
+
     pub fn self_test_kids(&mut self) {
         let r = self.storage.self_test_kids(&mut self.usb);
         kprintln!("selftest: kids {}", if r.is_ok() { "PASSED" } else { "FAILED" });
@@ -3356,7 +3540,8 @@ impl Desktop {
     fn custom_image(&mut self) -> Option<crate::image::Image> {
         if self.custom_wallpaper.is_none() && !self.custom_checked && self.storage.library.is_some() {
             self.custom_checked = true;
-            self.custom_wallpaper = CUSTOM_NAMES.iter().find_map(|n| self.storage.read_root_file(&mut self.usb, n));
+            let names: Vec<String> = CUSTOM_NAMES.iter().map(|n| self.own(n)).collect();
+            self.custom_wallpaper = names.iter().find_map(|n| self.storage.read_root_file(&mut self.usb, n));
         }
         let img = crate::image::decode(self.custom_wallpaper.as_ref()?).ok()?;
         self.settings_app.set_custom_thumb(Some(crate::image::Image { w: 192, h: 120, px: crate::frame::cover(&img, 192, 120), opaque: true }));
@@ -3382,11 +3567,12 @@ impl Desktop {
         }
         // Kept in Solon storage so it's there after a restart (only one at a time).
         if self.storage.library.is_some() {
-            let name = if crate::image::sniff(&bytes) == Some(crate::image::Format::Png) { CUSTOM_NAMES[1] } else { CUSTOM_NAMES[0] };
-            for other in CUSTOM_NAMES.iter().filter(|n| **n != name) {
-                let _ = self.storage.remove_root_file(&mut self.usb, other);
+            // (Each person's own: "Desktop picture-2.jpg" for the second person.)
+            let name = self.own(if crate::image::sniff(&bytes) == Some(crate::image::Format::Png) { CUSTOM_NAMES[1] } else { CUSTOM_NAMES[0] });
+            for other in CUSTOM_NAMES.iter().map(|n| self.own(n)).filter(|n| *n != name).collect::<Vec<_>>() {
+                let _ = self.storage.remove_root_file(&mut self.usb, &other);
             }
-            if let Err(e) = self.storage.write_root_file(&mut self.usb, name, &bytes) {
+            if let Err(e) = self.storage.write_root_file(&mut self.usb, &name, &bytes) {
                 kprintln!("solon: couldn't save the desktop picture: {:?}", e);
             }
         }
@@ -3416,7 +3602,7 @@ impl Desktop {
                     }
                 }
                 if calendar_changed {
-                    let t = self.storage.read_root_file(&mut self.usb, "Calendar.txt");
+                    let t = self.read_own("Calendar.txt");
                     self.calendar.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
                 }
                 true
@@ -3497,7 +3683,7 @@ impl Desktop {
             CalAction::Redraw => true,
             CalAction::Save(text) => {
                 if self.storage.library.is_some() {
-                    if let Err(e) = self.storage.write_root_file(&mut self.usb, "Calendar.txt", text.as_bytes()) {
+                    if let Err(e) = self.write_own("Calendar.txt", text.as_bytes()) {
                         kprintln!("calendar: couldn't save: {:?}", e);
                         self.toast = Some((String::from("Couldn't save the calendar"), Self::now() + 5 * HZ));
                     }
@@ -3534,7 +3720,7 @@ impl Desktop {
         self.recent.truncate(12);
         if self.storage.library.is_some() {
             let text: String = self.recent.iter().map(|r| format!("{}\t{}\t{}\t{}\n", r.app.name(), r.size, r.name, r.title.replace(['\t', '\n'], " "))).collect();
-            if let Err(e) = self.storage.write_root_file(&mut self.usb, "Recent.txt", text.as_bytes()) {
+            if let Err(e) = self.write_own("Recent.txt", text.as_bytes()) {
                 kprintln!("solon: couldn't save Recent.txt: {:?}", e);
             }
         }
@@ -3604,7 +3790,7 @@ impl Desktop {
 
     fn save_everyday(&mut self, file: &str, text: &str, what: &str) {
         if self.storage.library.is_some() {
-            if let Err(e) = self.storage.write_root_file(&mut self.usb, file, text.as_bytes()) {
+            if let Err(e) = self.write_own(file, text.as_bytes()) {
                 kprintln!("{}: couldn't save: {:?}", what, e);
                 self.toast = Some((format!("Couldn't save your {}", what), Self::now() + 5 * HZ));
             } else {
@@ -4613,7 +4799,7 @@ impl Desktop {
         }
         if app == App::Calendar {
             if !self.calendar.loaded() {
-                let t = self.storage.read_root_file(&mut self.usb, "Calendar.txt");
+                let t = self.read_own("Calendar.txt");
                 self.calendar.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
             }
             self.calendar.opened(self.date);
@@ -4622,7 +4808,7 @@ impl Desktop {
             self.settings_app.reload_time();
         }
         if app == App::Notes && !self.notes.loaded() {
-            let t = self.storage.read_root_file(&mut self.usb, "Notes.txt");
+            let t = self.read_own("Notes.txt");
             self.notes.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
         }
         if app == App::Clock && !self.clock_app.loaded() {
@@ -4630,7 +4816,7 @@ impl Desktop {
             self.clock_app.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
         }
         if app == App::Contacts && !self.contacts.loaded() {
-            let t = self.storage.read_root_file(&mut self.usb, "Contacts.vcf");
+            let t = self.read_own("Contacts.vcf");
             self.contacts.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
             self.calendar.birthdays = self.contacts.birthdays();
         }
@@ -4659,7 +4845,7 @@ impl Desktop {
         }
         if app == App::Videos {
             if !self.videos.resume_loaded() {
-                let t = self.storage.read_root_file(&mut self.usb, "Videos.txt");
+                let t = self.read_own("Videos.txt");
                 self.videos.load_resume(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
             }
             self.videos.opened(&mut self.storage, &mut self.usb);
@@ -4669,7 +4855,7 @@ impl Desktop {
         }
         if app == App::Books {
             if !self.books.places_loaded() {
-                let t = self.storage.read_root_file(&mut self.usb, "Books.txt");
+                let t = self.read_own("Books.txt");
                 self.books.load_places(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
             }
             self.books.opened(&mut self.storage, &mut self.usb);
@@ -4718,7 +4904,7 @@ impl Desktop {
             self.videos.closed();
             if let Some(t) = self.videos.take_resume() {
                 if self.storage.library.is_some() {
-                    let _ = self.storage.write_root_file(&mut self.usb, "Videos.txt", t.as_bytes());
+                    let _ = self.write_own("Videos.txt", t.as_bytes());
                 }
             }
         }
@@ -5050,11 +5236,11 @@ impl Desktop {
             // People and notes are looked through too: read them if their apps haven't yet.
             if self.storage.library.is_some() {
                 if !self.notes.loaded() {
-                    let t = self.storage.read_root_file(&mut self.usb, "Notes.txt");
+                    let t = self.read_own("Notes.txt");
                     self.notes.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
                 }
                 if !self.contacts.loaded() {
-                    let t = self.storage.read_root_file(&mut self.usb, "Contacts.vcf");
+                    let t = self.read_own("Contacts.vcf");
                     self.contacts.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
                     self.calendar.birthdays = self.contacts.birthdays();
                 }
@@ -5829,7 +6015,7 @@ impl Desktop {
         if self.storage.library.is_none() {
             return;
         }
-        if let Err(e) = self.storage.write_root_file(&mut self.usb, "Books.txt", text.as_bytes()) {
+        if let Err(e) = self.write_own("Books.txt", text.as_bytes()) {
             kprintln!("books: couldn't save Books.txt: {:?}", e);
         }
     }
@@ -7035,6 +7221,7 @@ impl Desktop {
         self.screen_off = false;
         self.last_input = Self::now();
         crate::backlight::wake();
+        self.lock_after_sleep();
         // (Deep sleep cut the network card's power: it starts afresh.)
         if why.starts_with("deep sleep") {
             self.net.restart();

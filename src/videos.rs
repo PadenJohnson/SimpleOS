@@ -525,6 +525,13 @@ impl VideosApp {
         self.resume_loaded
     }
 
+    /// Someone else is using the computer: their places are read when Videos next opens.
+    pub fn forget_resume(&mut self) {
+        self.resume.clear();
+        self.resume_loaded = false;
+        self.resume_changed = false;
+    }
+
     /// The places to save, if they changed.
     pub fn take_resume(&mut self) -> Option<String> {
         if !core::mem::take(&mut self.resume_changed) {

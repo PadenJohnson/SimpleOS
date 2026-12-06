@@ -48,6 +48,9 @@ const FOVY: f32 = 0.7;
 /// the average shown: its edges come out smooth.
 const SMOOTH: u32 = 16;
 const SUN: math::V3 = [0.45, 0.7, 0.55];
+/// Models with more triangles than this get a lighter copy for turning, in this many.
+const LIGHT_OVER: usize = 100_000;
+const LIGHT_TRIANGLES: usize = 50_000;
 
 /// What ray tracing the model needs, kept while it's shown.
 struct Traced {
@@ -62,6 +65,9 @@ struct Traced {
 
 pub struct Viewer3d {
     mesh: Mesh,
+    /// A big model's lighter copy (`Mesh::simplified`), drawn while it turns or is dragged
+    /// round; the whole of it is drawn when it stands still.
+    light: Option<Mesh>,
     middle: math::V3,
     radius: f32,
     /// Model files found in Solon storage: the folder each is in, and the file.
@@ -115,7 +121,7 @@ impl Viewer3d {
         }
         let mesh = Mesh::torus(0.7, 0.3, 96, 48);
         let (middle, radius) = mesh.bounds();
-        Viewer3d { mesh, middle, radius, files: Vec::new(), chosen: 2, yaw: 0.6, pitch: 0.5, zoom: 1.0, turning: true, checkered: false, colour: 0, drag: None, scroll: 0, frame: Canvas::new(1, 1), depth: Vec::new(), checks: Texture::new(64, 64, px).with_mips(), took_us: 0, drawn: 0, next_turn: 0, pictures: 0, trouble: None, want_edit: false, traced: false, material: 0, rt: None, gather: post::Gather::new(1, 1), gather_key: 0 }
+        Viewer3d { mesh, light: None, middle, radius, files: Vec::new(), chosen: 2, yaw: 0.6, pitch: 0.5, zoom: 1.0, turning: true, checkered: false, colour: 0, drag: None, scroll: 0, frame: Canvas::new(1, 1), depth: Vec::new(), checks: Texture::new(64, 64, px).with_mips(), took_us: 0, drawn: 0, next_turn: 0, pictures: 0, trouble: None, want_edit: false, traced: false, material: 0, rt: None, gather: post::Gather::new(1, 1), gather_key: 0 }
     }
 
     /// The window was opened: look for models again.
@@ -143,6 +149,13 @@ impl Viewer3d {
             Ok(m) => {
                 kprintln!("3d: showing {} ({} triangles)", self.name_of(which), m.triangles());
                 (self.middle, self.radius) = m.bounds();
+                // A big model turns smoothly as a copy in fewer triangles, the shape kept.
+                self.light = (m.triangles() > LIGHT_OVER).then(|| {
+                    let t = crate::cpu::now_us();
+                    let l = m.simplified(LIGHT_TRIANGLES);
+                    kprintln!("3d: a copy in {} triangles for turning, made in {} ms", l.triangles(), (crate::cpu::now_us() - t) / 1000);
+                    l
+                });
                 self.mesh = m;
                 self.rt = None;
                 self.fresh();
@@ -291,7 +304,7 @@ impl Viewer3d {
             Thing { mesh, material, normals: rt::normal_matrix(&model), texture: self.checkered.then_some((&*checks, Sampler::new(Filter::Linear, Address::Repeat))) },
             Thing { mesh: &rt.floor, material: Material { roughness: 0.55, ..Material::matt([0.3, 0.3, 0.32]) }, normals: Mat4::IDENTITY, texture: None },
         ];
-        let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 1.0, 0.0], SUN), bounces: if self.material == 2 { 8 } else { 5 } };
+        let scene = Scene::new(&tlas, &things, Sky::day([0.0, 1.0, 0.0], SUN), if self.material == 2 { 8 } else { 5 });
         let before = rt.picture.shown;
         rt.picture.step(&scene, &cam, size, key, SAMPLES, &post::Develop::new(0.8), &mut frame.px, (w, h), &crate::cpu::now_us, SLICE_US);
         self.took_us = crate::cpu::now_us() - t0;
@@ -314,7 +327,9 @@ impl Viewer3d {
         }
         // The same picture as last time: one more of it, a part of a pixel aside, for the
         // average (or nothing, once there are enough).
-        let key = [self.yaw.to_bits(), self.pitch.to_bits(), self.zoom.to_bits(), self.colour as u32, self.checkered as u32, self.chosen as u32, w as u32, h as u32].iter().fold(0xCBF2_9CE4_8422_2325u64, |k, v| (k ^ *v as u64).wrapping_mul(0x100_0000_01B3));
+        // (The lighter copy's picture isn't averaged with the whole model's.)
+        let light = self.light.is_some() && (self.turning || self.drag.is_some());
+        let key = [self.yaw.to_bits(), self.pitch.to_bits(), self.zoom.to_bits(), self.colour as u32, self.checkered as u32, self.chosen as u32, w as u32, h as u32, light as u32].iter().fold(0xCBF2_9CE4_8422_2325u64, |k, v| (k ^ *v as u64).wrapping_mul(0x100_0000_01B3));
         if key != self.gather_key || self.gather.w != w || self.gather.h != h {
             self.gather_key = key;
             if self.gather.w != w || self.gather.h != h {
@@ -356,7 +371,12 @@ impl Viewer3d {
         let pipe = Pipeline { cull: if self.chosen < 3 { Cull::Back } else { Cull::None }, ..Pipeline::SOLID };
         let mut target = Target::new(w, h, &mut self.frame.px, Some(&mut self.depth));
         let vp = Viewport { x: aside.0, y: aside.1, ..Viewport::whole(&target) };
-        let stats = g3d::draw(&mut target, &vp, &pipe, &shader, &self.mesh.vertices, Some(&self.mesh.indices));
+        // (Moving: the lighter copy, if there is one.)
+        let mesh = match &self.light {
+            Some(l) if self.turning || self.drag.is_some() => l,
+            _ => &self.mesh,
+        };
+        let stats = g3d::draw(&mut target, &vp, &pipe, &shader, &mesh.vertices, Some(&mesh.indices));
         self.drawn = stats.drawn;
         self.took_us = crate::cpu::now_us() - t0;
         self.gather.add_screen(&self.frame.px);
@@ -441,7 +461,10 @@ impl Viewer3d {
         let (info, short) = match (&self.rt, self.traced) {
             (Some(t), true) => (format!("Ray traced: {}  \u{b7}  {} on {} core{}", t.picture.progress(), t.picture.speed(), cores, if cores == 1 { "" } else { "s" }), t.picture.progress()),
             _ => (
-                format!("{} triangles, {} in view  \u{b7}  {}.{} ms a picture on {} core{}", self.mesh.triangles(), self.drawn, self.took_us / 1000, self.took_us % 1000 / 100, cores, if cores == 1 { "" } else { "s" }),
+                match &self.light {
+                    Some(l) if self.turning || self.drag.is_some() => format!("{} triangles ({} while it moves), {} in view  \u{b7}  {}.{} ms a picture on {} core{}", self.mesh.triangles(), l.triangles(), self.drawn, self.took_us / 1000, self.took_us % 1000 / 100, cores, if cores == 1 { "" } else { "s" }),
+                    _ => format!("{} triangles, {} in view  \u{b7}  {}.{} ms a picture on {} core{}", self.mesh.triangles(), self.drawn, self.took_us / 1000, self.took_us % 1000 / 100, cores, if cores == 1 { "" } else { "s" }),
+                },
                 // (As much of it as there's room for.)
                 format!("{}.{} ms a picture", self.took_us / 1000, self.took_us % 1000 / 100),
             ),

@@ -81,6 +81,21 @@ impl Mesh {
         }
     }
 
+    /// The same shape in no more than `target` triangles (`simplify`): flat or gently
+    /// curved parts thinned out first, corners and creases kept; normals worked out again
+    /// (with the crease angle), texture coordinates from the corners that stayed.
+    pub fn simplified(&self, target: usize) -> Mesh {
+        let positions: Vec<V3> = self.vertices.iter().map(|v| v.pos).collect();
+        let s = super::simplify::simplify(&positions, &self.indices, target);
+        let faces: Vec<[u32; 3]> = s.indices.chunks_exact(3).map(|f| [f[0], f[1], f[2]]).collect();
+        let mut m = Mesh::flat(&s.positions, &faces);
+        // (`flat` gives each triangle its own three corners, in order.)
+        for (k, v) in m.vertices.iter_mut().enumerate() {
+            v.uv = self.vertices[s.from[s.indices[k] as usize] as usize].uv;
+        }
+        m
+    }
+
     /// A cube from -1 to 1 each way, each side with the whole texture.
     pub fn cube() -> Mesh {
         let mut m = Mesh::default();

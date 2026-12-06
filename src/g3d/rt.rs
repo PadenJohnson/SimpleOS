@@ -260,7 +260,7 @@ fn widen(nodes: &[Node], items: usize) -> Vec<Wide> {
 /// Boxes entered beyond `far` are passed over.
 #[inline]
 fn walk(wide: &[Wide], o: V3, inv: V3, tmin: f32, far: &mut f32, mut leaf: impl FnMut(u32, u32, &mut f32) -> bool) {
-    use super::f4::*;
+    use crate::math::f4::*;
     let (ox, oy, oz) = (splat(o[0]), splat(o[1]), splat(o[2]));
     let (ix, iy, iz) = (splat(inv[0]), splat(inv[1]), splat(inv[2]));
     let near_limit = splat(tmin);
@@ -526,8 +526,9 @@ pub struct Instance {
 
 struct Placed {
     blas: Arc<Blas>,
-    /// From the world into the mesh's space.
+    /// From the world into the mesh's space, and back.
     inverse: Mat4,
+    transform: Mat4,
     custom: u32,
     mask: u8,
     /// Its place in the list given.
@@ -565,13 +566,19 @@ impl Tlas {
             items.push(Item { lo, hi, id: k as u32 });
         }
         let nodes = build(&mut items, 1);
-        let placed = items.iter().map(|it| { let i = &instances[it.id as usize]; Placed { blas: i.blas.clone(), inverse: inverses[it.id as usize], custom: i.custom, mask: i.mask, id: it.id } }).collect();
+        let placed = items.iter().map(|it| { let i = &instances[it.id as usize]; Placed { blas: i.blas.clone(), inverse: inverses[it.id as usize], transform: i.transform, custom: i.custom, mask: i.mask, id: it.id } }).collect();
         let (lo, hi) = if items.is_empty() { ([0.0; 3], [0.0; 3]) } else { (nodes[0].lo, nodes[0].hi) };
         Tlas { wide: widen(&nodes, items.len()), placed, lo, hi }
     }
 
     pub fn instances(&self) -> usize {
         self.placed.len()
+    }
+
+    /// The instances placed: each one's place in the list given, its own number, and its
+    /// matrix (from the mesh's space to the world).
+    pub fn placed(&self) -> impl Iterator<Item = (u32, u32, &Mat4)> + '_ {
+        self.placed.iter().map(|p| (p.id, p.custom, &p.transform))
     }
 
     /// The nearest thing the ray hits (with `TERMINATE_ON_FIRST_HIT`: the first found),

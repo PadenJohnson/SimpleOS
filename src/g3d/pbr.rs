@@ -24,6 +24,7 @@
 //! All colours here are linear red, green, blue.
 
 use super::math::{self, V3};
+use crate::math::{seq, trig};
 
 pub const PI: f32 = core::f32::consts::PI;
 
@@ -170,45 +171,9 @@ pub struct Rng {
     state: u32,
 }
 
-/// A good 32-bit integer hash (Wellons' "lowbias32").
-fn hash(mut x: u32) -> u32 {
-    x ^= x >> 16;
-    x = x.wrapping_mul(0x7feb_352d);
-    x ^= x >> 15;
-    x = x.wrapping_mul(0x846c_a68b);
-    x ^ (x >> 16)
-}
-
-/// Laine and Karras's random permutation of a number's bits, as Burley improved it: each
-/// bit flipped or not by those below it. On a number's bits reversed (and the result
-/// reversed back), it's Owen scrambling: the binary tree of the bits, from the top, shuffled.
-fn lk(mut v: u32, seed: u32) -> u32 {
-    v = v.wrapping_add(seed);
-    v ^= v.wrapping_mul(0x6c50_b47c);
-    v ^= v.wrapping_mul(0xb82f_1e52);
-    v ^= v.wrapping_mul(0xc7af_e638);
-    v ^= v.wrapping_mul(0x8d22_f6e6);
-    v
-}
-
-/// Sobol's second dimension with its bits reversed (its first is the index's bits
-/// reversed, so reversed it's the index itself): the direction numbers of x + 1, each the
-/// last with itself shifted one place added, read the other way round.
-fn sobol1_reversed(mut index: u32) -> u32 {
-    let (mut v, mut x) = (1u32, 0u32);
-    while index != 0 {
-        if index & 1 != 0 {
-            x ^= v;
-        }
-        index >>= 1;
-        v ^= v << 1;
-    }
-    x
-}
-
 impl Rng {
     pub fn new(x: u32, y: u32, sample: u32) -> Rng {
-        Rng { seed: hash(x ^ hash(y ^ 0x5017_0017)), sample, dim: 0, spare: None, white: false, state: 0 }
+        Rng { seed: seq::hash(x ^ seq::hash(y ^ 0x5017_0017)), sample, dim: 0, spare: None, white: false, state: 0 }
     }
 
     /// Plain random numbers (PCG's hash), as the path tracer had before: to measure the
@@ -221,9 +186,10 @@ impl Rng {
     }
 
     fn pcg(&mut self) -> u32 {
-        self.state = self.state.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
-        let w = ((self.state >> ((self.state >> 28) + 4)) ^ self.state).wrapping_mul(277_803_737);
-        (w >> 22) ^ w
+        let mut p = seq::Pcg(self.state);
+        let v = p.next_u32();
+        self.state = p.0;
+        v
     }
 
     /// The choices from here on are group `k`'s (a path's bounce `k`).
@@ -235,18 +201,13 @@ impl Rng {
     /// The next pair of numbers, each from 0 up to (not reaching) 1: for a choice made with
     /// two (a direction, a place on a disc).
     pub fn next2(&mut self) -> (f32, f32) {
-        let f = |v: u32| (v >> 8) as f32 / 16_777_216.0;
         if self.white {
-            return (f(self.pcg()), f(self.pcg()));
+            return (seq::unit(self.pcg()), seq::unit(self.pcg()));
         }
-        // (A seed for the pair; the sample's index shuffled with it, keeping each block of a
-        // power of two samples together; then each dimension scrambled with its own. The bit
-        // reversals that cancel are left out: Owen scrambling of the first dimension,
-        // reverse(lk(reverse(reverse(i)))), is reverse(lk(i)).)
-        let s = hash(self.seed.wrapping_add(self.dim.wrapping_mul(0x9e37_79b9)));
+        // (Each pair of dimensions its own seed: the pixel's, moved on by the pair's number.)
+        let pair = seq::sobol2(self.sample, self.seed.wrapping_add(self.dim.wrapping_mul(0x9e37_79b9)));
         self.dim += 1;
-        let i = lk(self.sample.reverse_bits(), s).reverse_bits();
-        (f(lk(i, s.wrapping_mul(0xa511_e9b3) ^ 0x68e3_1da4).reverse_bits()), f(lk(sobol1_reversed(i), s.wrapping_mul(0x63d8_3595) ^ 0xc2b2_ae35).reverse_bits()))
+        pair
     }
 
     /// The next number, from 0 up to (not reaching) 1.
@@ -265,7 +226,8 @@ impl Rng {
 pub fn cosine_direction(n: V3, u1: f32, u2: f32) -> V3 {
     let (t, b) = basis(n);
     let r = libm::sqrtf(u1);
-    let (x, y) = (r * libm::cosf(2.0 * PI * u2), r * libm::sinf(2.0 * PI * u2));
+    let (sn, cs) = trig::sincos_turns(u2);
+    let (x, y) = (r * cs, r * sn);
     let z = libm::sqrtf((1.0 - u1).max(0.0));
     math::normalize([t[0] * x + b[0] * y + n[0] * z, t[1] * x + b[1] * y + n[1] * z, t[2] * x + b[2] * y + n[2] * z])
 }
@@ -280,10 +242,10 @@ pub fn ggx_normal(n: V3, v: V3, alpha: f32, u1: f32, u2: f32) -> V3 {
     let t1 = if lensq > 1e-12 { math::scale([-ve[1], ve[0], 0.0], 1.0 / libm::sqrtf(lensq)) } else { [1.0, 0.0, 0.0] };
     let t2 = math::cross(ve, t1);
     let r = libm::sqrtf(u1);
-    let phi = 2.0 * PI * u2;
-    let p1 = r * libm::cosf(phi);
+    let (sin_phi, cos_phi) = trig::sincos_turns(u2);
+    let p1 = r * cos_phi;
     let s = 0.5 * (1.0 + ve[2]);
-    let p2 = (1.0 - s) * libm::sqrtf((1.0 - p1 * p1).max(0.0)) + s * r * libm::sinf(phi);
+    let p2 = (1.0 - s) * libm::sqrtf((1.0 - p1 * p1).max(0.0)) + s * r * sin_phi;
     let nh = math::add(math::add(math::scale(t1, p1), math::scale(t2, p2)), math::scale(ve, libm::sqrtf((1.0 - p1 * p1 - p2 * p2).max(0.0))));
     let h = math::normalize([alpha * nh[0], alpha * nh[1], nh[2].max(0.0)]);
     math::normalize([t[0] * h[0] + b[0] * h[1] + n[0] * h[2], t[1] * h[0] + b[1] * h[1] + n[1] * h[2], t[2] * h[0] + b[2] * h[1] + n[2] * h[2]])
@@ -300,6 +262,51 @@ pub struct Bounce {
     pub weight: V3,
     /// It left by the shine (true) or the matt layer.
     pub shine: bool,
+    /// How likely this direction was to be chosen (per steradian, the layer's choice
+    /// included): for weighing it against aiming at the lights.
+    pub pdf: f32,
+}
+
+/// The surface's answer split into its two layers, and how likely `bounce` is to choose
+/// `l` by each (per steradian, the choice of layer included): (shine, matt, shine's
+/// likelihood, matt's). For aiming at lights and weighing that against bouncing, layer by
+/// layer (multiple importance sampling).
+pub fn lobes(m: &Material, n: V3, v: V3, l: V3) -> (V3, V3, f32, f32) {
+    let (nl, nv) = (math::dot(n, l), math::dot(n, v).max(1e-4));
+    if nl <= 0.0 {
+        return ([0.0; 3], [0.0; 3], 0.0, 0.0);
+    }
+    let h = math::normalize(math::add(v, l));
+    let (nh, vh) = (math::dot(n, h).max(0.0), math::dot(v, h).max(0.0));
+    let f = fresnel(m.f0(), vh);
+    let alpha = m.alpha();
+    let dh = ggx_d(nh, alpha);
+    let s = dh * ggx_v(nl, nv, alpha);
+    let d = m.diffuse();
+    let spec = math::scale(f, s);
+    let matt = core::array::from_fn(|k| (1.0 - f[k]) * d[k] / PI);
+    let ps = shine_share(m, nv);
+    // (Visible normals: G1(v) D(h) / 4 n.v; the matt layer: cosine.)
+    (spec, matt, ps * ggx_g1(nv, alpha) * dh / (4.0 * nv), (1.0 - ps) * nl / PI)
+}
+
+/// How often `bounce` takes the shine rather than the matt layer, seen at `nv`.
+fn shine_share(m: &Material, nv: f32) -> f32 {
+    let f = fresnel(m.f0(), nv);
+    let d = m.diffuse();
+    let (ws, wd) = (luminance(f), luminance(d) * (1.0 - luminance(f)));
+    if wd <= 0.0 { 1.0 } else { (ws / (ws + wd)).clamp(0.1, 0.9) }
+}
+
+/// The weight of one way of finding light against another (Veach's power heuristic): `a`
+/// and `b` how likely each was to make the same path; infinite `a` (a mirror, the eye):
+/// nothing else could have.
+pub fn mis(a: f32, b: f32) -> f32 {
+    if a.is_infinite() {
+        return 1.0;
+    }
+    let (a2, b2) = (a * a, b * b);
+    if a2 + b2 > 0.0 { a2 / (a2 + b2) } else { 0.0 }
 }
 
 /// Choose where light arriving at a surface seen from `v` came from, the likelier
@@ -307,10 +314,8 @@ pub struct Bounce {
 /// direction chosen is under the surface (the light is lost).
 pub fn bounce(m: &Material, n: V3, v: V3, rng: &mut Rng) -> Option<Bounce> {
     let nv = math::dot(n, v).max(1e-4);
-    let f = fresnel(m.f0(), nv);
     let d = m.diffuse();
-    let (ws, wd) = (luminance(f), luminance(d) * (1.0 - luminance(f)));
-    let ps = if wd <= 0.0 { 1.0 } else { (ws / (ws + wd)).clamp(0.1, 0.9) };
+    let ps = shine_share(m, nv);
     let alpha = m.alpha();
     // (The direction from a pair, then the layer from one number.)
     let (u1, u2) = rng.next2();
@@ -325,7 +330,8 @@ pub fn bounce(m: &Material, n: V3, v: V3, rng: &mut Rng) -> Option<Bounce> {
         // directions over that of the view's alone.
         let fh = fresnel(m.f0(), math::dot(v, h).max(0.0));
         let g = ggx_v(nl, nv, alpha) * 4.0 * nl * nv / (ggx_g1(nv, alpha) * ps);
-        Some(Bounce { dir: l, weight: math::scale(fh, g), shine: true })
+        let pdf = ps * ggx_g1(nv, alpha) * ggx_d(math::dot(n, h).max(0.0), alpha) / (4.0 * nv);
+        Some(Bounce { dir: l, weight: math::scale(fh, g), shine: true, pdf })
     } else {
         let l = cosine_direction(n, u1, u2);
         if math::dot(n, l) <= 0.0 {
@@ -334,7 +340,7 @@ pub fn bounce(m: &Material, n: V3, v: V3, rng: &mut Rng) -> Option<Bounce> {
         // What the mirrors facing halfway let through to the matt layer.
         let f = fresnel(m.f0(), math::dot(v, math::normalize(math::add(v, l))).max(0.0));
         let k = 1.0 / (1.0 - ps);
-        Some(Bounce { dir: l, weight: [(1.0 - f[0]) * d[0] * k, (1.0 - f[1]) * d[1] * k, (1.0 - f[2]) * d[2] * k], shine: false })
+        Some(Bounce { dir: l, weight: [(1.0 - f[0]) * d[0] * k, (1.0 - f[1]) * d[1] * k, (1.0 - f[2]) * d[2] * k], shine: false, pdf: (1.0 - ps) * math::dot(n, l) / PI })
     }
 }
 
@@ -392,7 +398,27 @@ impl Sky {
 
     /// The sun's disc as a solid angle.
     fn sun_angle(&self) -> f32 {
-        2.0 * PI * (1.0 - libm::cosf(self.sun_size))
+        2.0 * PI * (1.0 - self.sun_cos())
+    }
+
+    /// The cosine of the disc's angular radius.
+    fn sun_cos(&self) -> f32 {
+        trig::sincos(self.sun_size).1
+    }
+
+    /// How likely `to_sun` is to give any one direction on the disc (per steradian).
+    pub fn sun_pdf(&self) -> f32 {
+        1.0 / self.sun_angle()
+    }
+
+    /// Whether direction `d` (one long) looks at the sun's disc.
+    pub fn in_sun(&self, d: V3) -> bool {
+        math::dot(d, self.sun) >= self.sun_cos()
+    }
+
+    /// The light from each point of the sun's disc.
+    pub fn sun_radiance(&self) -> V3 {
+        math::scale(self.sun_light, 1.0 / self.sun_angle())
     }
 
     /// The light coming from direction `d`, without the sun's own disc.
@@ -410,7 +436,7 @@ impl Sky {
     /// The same with the sun's disc (what a ray that looks straight at the sky sees).
     pub fn radiance(&self, d: V3) -> V3 {
         let mut c = self.dome(d);
-        if math::dot(d, self.sun) >= libm::cosf(self.sun_size) {
+        if self.in_sun(d) {
             let k = 1.0 / self.sun_angle();
             c = math::add(c, math::scale(self.sun_light, k));
         }
@@ -420,19 +446,29 @@ impl Sky {
     /// A direction to somewhere on the sun's disc.
     pub fn to_sun(&self, u1: f32, u2: f32) -> V3 {
         let (t, b) = basis(self.sun);
-        let cos = 1.0 - u1 * (1.0 - libm::cosf(self.sun_size));
+        let cos = 1.0 - u1 * (1.0 - self.sun_cos());
         let sin = libm::sqrtf((1.0 - cos * cos).max(0.0));
-        let (x, y) = (sin * libm::cosf(2.0 * PI * u2), sin * libm::sinf(2.0 * PI * u2));
+        let (sn, cs) = trig::sincos_turns(u2);
+        let (x, y) = (sin * cs, sin * sn);
         math::normalize([t[0] * x + b[0] * y + self.sun[0] * cos, t[1] * x + b[1] * y + self.sun[1] * cos, t[2] * x + b[2] * y + self.sun[2] * cos])
     }
 
     /// The dome's light gathered by a matt surface facing `n` (per unit of what it then
-    /// scatters): a blend of the sky's and the ground's by how far it faces up. Close to
-    /// what the path tracer finds, for the rasterizer.
+    /// scatters), for the rasterizer. The dome depends only on the height above the horizon,
+    /// so its spherical harmonics are three numbers a colour, worked out exactly from its
+    /// formula (`dome`), and what a matt surface gathers is within a few percent of what
+    /// those give (`crate::math::sh`).
     pub fn ambient(&self, n: V3) -> V3 {
-        let t = math::dot(n, self.up) * 0.5 + 0.5;
-        let sky: V3 = core::array::from_fn(|i| self.horizon[i] * 0.45 + self.zenith[i] * 0.55);
-        let low: V3 = core::array::from_fn(|i| self.horizon[i] * 0.3 + self.ground[i] * 0.7);
-        core::array::from_fn(|i| low[i] + (sky[i] - low[i]) * t)
+        crate::math::sh::zonal_ambient(self.dome_legendre(), math::dot(n, self.up))
+    }
+
+    /// The dome's integrals against Legendre's first three polynomials over the height
+    /// from -1 to 1: above the horizon H + (Z - H) √t, below H + (G - H) min(6|t|, 1).
+    fn dome_legendre(&self) -> [V3; 3] {
+        let (h, z, g) = (self.horizon, self.zenith, self.ground);
+        let i0 = core::array::from_fn(|k| h[k] + (z[k] - h[k]) * (2.0 / 3.0) + h[k] + (g[k] - h[k]) * (11.0 / 12.0));
+        let i1 = core::array::from_fn(|k| h[k] * 0.5 + (z[k] - h[k]) * 0.4 - (h[k] * 0.5 + (g[k] - h[k]) * (107.0 / 216.0)));
+        let i2 = core::array::from_fn(|k| (z[k] - h[k]) * (2.0 / 21.0) + (g[k] - h[k]) * (71.0 / 1728.0));
+        [i0, i1, i2]
     }
 }

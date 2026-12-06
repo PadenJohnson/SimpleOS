@@ -26,25 +26,18 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 // ---- spreading work over the cores (as `g3d`) ----------------------------------------------
 
-static RUNNER: AtomicUsize = AtomicUsize::new(0);
-
-/// Give the voice something to spread its work with (in the kernel: `smp::run`).
+/// Give the voice something to spread its work with (in the kernel: `smp::run`): the
+/// mathematics core's runner, shared with the 3D core.
 pub fn set_runner(run: fn(usize, &(dyn Fn(usize) + Sync))) {
-    RUNNER.store(run as usize, Relaxed);
+    let threads = crate::math::par::threads();
+    crate::math::par::set_runner(run, threads);
 }
 
 fn par(n: usize, f: &(dyn Fn(usize) + Sync)) {
-    let r = RUNNER.load(Relaxed);
-    if r == 0 || n <= 1 {
-        (0..n).for_each(f);
-    } else {
-        let run: fn(usize, &(dyn Fn(usize) + Sync)) = unsafe { core::mem::transmute(r) };
-        run(n, f);
-    }
+    crate::math::par::run(n, f);
 }
 
 struct Shared(*mut f32);
@@ -289,58 +282,6 @@ fn layer_norm(x: &mut T2, gamma: &[f32], beta: &[f32]) {
 /// Time steps worked on at once: four output channels' worth stays in the first-level cache.
 const TB: usize = 128;
 
-/// Four numbers at once: SSE2 on PCs, NEON on 64-bit ARM (both always there), else plain.
-mod simd {
-    #[cfg(target_arch = "x86_64")]
-    pub use core::arch::x86_64::__m128 as V;
-    #[cfg(target_arch = "aarch64")]
-    pub use core::arch::aarch64::float32x4_t as V;
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    #[derive(Clone, Copy)]
-    pub struct V([f32; 4]);
-
-    /// Load four numbers (any alignment).
-    #[inline(always)]
-    pub unsafe fn load(p: *const f32) -> V {
-        #[cfg(target_arch = "x86_64")]
-        return unsafe { core::arch::x86_64::_mm_loadu_ps(p) };
-        #[cfg(target_arch = "aarch64")]
-        return unsafe { core::arch::aarch64::vld1q_f32(p) };
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        return V(unsafe { [*p, *p.add(1), *p.add(2), *p.add(3)] });
-    }
-    #[inline(always)]
-    pub unsafe fn store(p: *mut f32, v: V) {
-        #[cfg(target_arch = "x86_64")]
-        unsafe { core::arch::x86_64::_mm_storeu_ps(p, v) };
-        #[cfg(target_arch = "aarch64")]
-        unsafe { core::arch::aarch64::vst1q_f32(p, v) };
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        for k in 0..4 {
-            unsafe { *p.add(k) = v.0[k] };
-        }
-    }
-    #[inline(always)]
-    pub fn splat(x: f32) -> V {
-        #[cfg(target_arch = "x86_64")]
-        return unsafe { core::arch::x86_64::_mm_set1_ps(x) };
-        #[cfg(target_arch = "aarch64")]
-        return unsafe { core::arch::aarch64::vdupq_n_f32(x) };
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        return V([x; 4]);
-    }
-    /// a + b * c
-    #[inline(always)]
-    pub fn madd(a: V, b: V, c: V) -> V {
-        #[cfg(target_arch = "x86_64")]
-        return unsafe { core::arch::x86_64::_mm_add_ps(a, core::arch::x86_64::_mm_mul_ps(b, c)) };
-        #[cfg(target_arch = "aarch64")]
-        return unsafe { core::arch::aarch64::vfmaq_f32(a, b, c) };
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        return V(core::array::from_fn(|k| a.0[k] + b.0[k] * c.0[k]));
-    }
-}
-
 /// Output channels worked on at once: 64-bit ARM has 32 vector registers (room for 16
 /// sums), the PC's SSE2 16 (room for 8).
 #[cfg(target_arch = "aarch64")]
@@ -355,7 +296,7 @@ const GW: usize = 4;
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 unsafe fn micro(x: *const f32, xw: usize, w: *const f32, cig: usize, k: usize, dil: usize, bias: [f32; GW], out: *mut f32, t: usize, on: usize, m: usize) {
-    use simd::*;
+    use crate::math::f4::{load_ptr as load, madd, splat, store_ptr as store, F4 as V};
     let mut a: [V; 2 * GW] = core::array::from_fn(|i| splat(bias[i / 2]));
     let mut wp = w;
     for ci in 0..cig {

@@ -179,6 +179,19 @@ impl Poly {
         self.faces.iter().map(|f| f.len().saturating_sub(2)).sum()
     }
 
+    /// The same shape in no more than `target` triangles (`simplify`: quadric error
+    /// metrics), its faces made triangles.
+    pub fn simplified(&self, target: usize) -> Poly {
+        let mut idx = Vec::with_capacity(self.triangles() * 3);
+        for f in self.faces.iter().filter(|f| f.len() >= 3 && f.iter().all(|&i| (i as usize) < self.pts.len())) {
+            for k in 1..f.len() - 1 {
+                idx.extend_from_slice(&[f[0], f[k], f[k + 1]]);
+            }
+        }
+        let s = super::simplify::simplify(&self.pts, &idx, target);
+        Poly { pts: s.positions, faces: s.indices.chunks_exact(3).map(|t| t.to_vec()).collect() }
+    }
+
     /// Triangles to draw: each face a fan from its first corner, each corner a vertex of its
     /// own. `smooth`: a corner's normal is the average of the faces meeting there that bend
     /// less than about 40 degrees from its own (so a ball looks round and a cylinder keeps

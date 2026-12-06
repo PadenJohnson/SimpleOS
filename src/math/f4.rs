@@ -1,6 +1,6 @@
 //! Four numbers worked on at once, in the processor's vector registers: NEON on 64-bit ARM,
-//! SSE2 on a PC (every 64-bit PC has it), four plain numbers anywhere else. Only what the
-//! grain filter (`post.rs`) and the ray tracer's tree of boxes (`rt.rs`) need.
+//! SSE2 on a PC (every 64-bit PC has it), four plain numbers anywhere else. What the 3D
+//! core's grain filter and tree of boxes, and the natural voice's convolutions, need.
 
 #[cfg(target_arch = "aarch64")]
 mod imp {
@@ -73,6 +73,25 @@ mod imp {
         unsafe { vst1q_f32(out.as_mut_ptr(), a) };
         out
     }
+    /// `a + b * c` (fused: one rounding).
+    #[inline(always)]
+    pub fn madd(a: F4, b: F4, c: F4) -> F4 {
+        unsafe { vfmaq_f32(a, b, c) }
+    }
+    /// Four numbers from `p` on (any alignment).
+    ///
+    /// # Safety
+    /// `p` to `p + 3` must be readable.
+    #[inline(always)]
+    pub unsafe fn load_ptr(p: *const f32) -> F4 {
+        unsafe { vld1q_f32(p) }
+    }
+    /// # Safety
+    /// `p` to `p + 3` must be writable.
+    #[inline(always)]
+    pub unsafe fn store_ptr(p: *mut f32, a: F4) {
+        unsafe { vst1q_f32(p, a) }
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -143,6 +162,25 @@ mod imp {
         unsafe { _mm_storeu_ps(out.as_mut_ptr(), a) };
         out
     }
+    /// `a + b * c` (SSE2 has no fused form: two roundings).
+    #[inline(always)]
+    pub fn madd(a: F4, b: F4, c: F4) -> F4 {
+        unsafe { _mm_add_ps(a, _mm_mul_ps(b, c)) }
+    }
+    /// Four numbers from `p` on (any alignment).
+    ///
+    /// # Safety
+    /// `p` to `p + 3` must be readable.
+    #[inline(always)]
+    pub unsafe fn load_ptr(p: *const f32) -> F4 {
+        unsafe { _mm_loadu_ps(p) }
+    }
+    /// # Safety
+    /// `p` to `p + 3` must be writable.
+    #[inline(always)]
+    pub unsafe fn store_ptr(p: *mut f32, a: F4) {
+        unsafe { _mm_storeu_ps(p, a) }
+    }
 }
 
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
@@ -193,6 +231,21 @@ mod imp {
     }
     pub fn store(a: F4) -> [f32; 4] {
         a
+    }
+    pub fn madd(a: F4, b: F4, c: F4) -> F4 {
+        core::array::from_fn(|i| a[i] + b[i] * c[i])
+    }
+    /// # Safety
+    /// `p` to `p + 3` must be readable.
+    pub unsafe fn load_ptr(p: *const f32) -> F4 {
+        core::array::from_fn(|i| unsafe { *p.add(i) })
+    }
+    /// # Safety
+    /// `p` to `p + 3` must be writable.
+    pub unsafe fn store_ptr(p: *mut f32, a: F4) {
+        for (i, v) in a.iter().enumerate() {
+            unsafe { *p.add(i) = *v };
+        }
     }
 }
 

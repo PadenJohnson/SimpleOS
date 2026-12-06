@@ -7,10 +7,16 @@
 //!   on the lens through the plane that's in focus (which is what blurs the rest).
 //! - **Closest hit**: the triangle's corners' normals and texture coordinates are blended
 //!   by the hit's weights; the material answers. Light the thing gives off is added. Then
-//!   one ray goes towards the sun (somewhere on its disc): if nothing is in the way, the sun
-//!   lights the place (clear glass in the way lets it through, tinted). And one ray carries
-//!   on: reflected by the shine, scattered by the matt layer or bent through glass, chosen
-//!   by how much light each returns.
+//!   one ray goes towards the sun (somewhere on its disc) and one towards a lamp (a point on
+//!   a glowing triangle, the brighter and bigger ones chosen more often): where nothing is
+//!   in the way, they light the place (clear glass in the way lets light through, tinted).
+//!   And one ray carries on: reflected by the shine, scattered by the matt layer or bent
+//!   through glass, chosen by how much light each returns.
+//! - **Two ways to the same light, weighed**: a lamp or the sun can be found by aiming at
+//!   it or by a bounced ray happening on it. Each way counts by how likely it was to find
+//!   that light there against the other (Veach's multiple importance sampling, the power
+//!   heuristic): aiming wins for small lights and matt surfaces, bouncing for big lights
+//!   and shiny ones, so neither leaves speckles where the other is good.
 //! - **Miss**: the sky's colour in that direction.
 //!
 //! Each pixel's path is followed for up to `bounces` turns (after the third it's ended at
@@ -95,6 +101,136 @@ pub struct Scene<'a> {
     pub sky: Sky,
     /// How many times light may turn on its way (4 is plenty outdoors; glass wants more).
     pub bounces: u32,
+    /// The glowing triangles, for aiming at.
+    pub lamps: Lamps,
+}
+
+impl<'a> Scene<'a> {
+    pub fn new(tlas: &'a Tlas, things: &'a [Thing<'a>], sky: Sky, bounces: u32) -> Scene<'a> {
+        Scene { tlas, things, sky, bounces, lamps: Lamps::gather(tlas, things) }
+    }
+}
+
+/// A glowing triangle in the world.
+#[derive(Clone, Copy)]
+struct Lamp {
+    a: V3,
+    e1: V3,
+    e2: V3,
+    /// Its facing (one long) and size.
+    n: V3,
+    area: f32,
+    emission: V3,
+    /// How likely it is to be aimed at.
+    chance: f32,
+}
+
+/// The scene's glowing triangles, each chosen by how much light it gives (brightness times
+/// size).
+#[derive(Default)]
+pub struct Lamps {
+    list: Vec<Lamp>,
+    /// Running totals of the chances, for choosing with one number.
+    cdf: Vec<f32>,
+    /// For each instance (its place in the list given to the TLAS): where its triangles
+    /// start in `list` (u32::MAX: it doesn't glow).
+    first: Vec<u32>,
+    /// All of them together: brightness times size, and a ball round them (for guessing
+    /// how much light they bring to a place, against the sun's).
+    power: f32,
+    centre: V3,
+    radius: f32,
+}
+
+impl Lamps {
+    pub fn gather(tlas: &Tlas, things: &[Thing]) -> Lamps {
+        let mut l = Lamps::default();
+        let mut placed: Vec<(u32, u32, Mat4)> = tlas.placed().map(|(id, c, t)| (id, c, *t)).collect();
+        placed.sort_by_key(|p| p.0);
+        for (id, custom, t) in placed {
+            let Some(thing) = things.get(custom as usize) else { continue };
+            if pbr::luminance(thing.material.emission) <= 0.0 {
+                continue;
+            }
+            if l.first.len() <= id as usize {
+                l.first.resize(id as usize + 1, u32::MAX);
+            }
+            l.first[id as usize] = l.list.len() as u32;
+            let v = &thing.mesh.vertices;
+            for f in thing.mesh.indices.chunks_exact(3) {
+                let a = t.point(v[f[0] as usize].pos);
+                let (e1, e2) = (math::sub(t.point(v[f[1] as usize].pos), a), math::sub(t.point(v[f[2] as usize].pos), a));
+                let c = math::cross(e1, e2);
+                let len = math::length(c);
+                let n = if len > 0.0 { math::scale(c, 1.0 / len) } else { [0.0, 0.0, 1.0] };
+                l.list.push(Lamp { a, e1, e2, n, area: 0.5 * len, emission: thing.material.emission, chance: 0.0 });
+            }
+        }
+        let total: f32 = l.list.iter().map(|q| pbr::luminance(q.emission) * q.area).sum();
+        if total <= 0.0 {
+            return Lamps::default();
+        }
+        let mut run = 0.0;
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for q in l.list.iter_mut() {
+            q.chance = pbr::luminance(q.emission) * q.area / total;
+            run += q.chance;
+            l.cdf.push(run);
+            for c in [q.a, math::add(q.a, q.e1), math::add(q.a, q.e2)] {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(c[k]);
+                    hi[k] = hi[k].max(c[k]);
+                }
+            }
+        }
+        l.power = total;
+        l.centre = core::array::from_fn(|k| 0.5 * (lo[k] + hi[k]));
+        l.radius = 0.5 * math::length(math::sub(hi, lo));
+        l
+    }
+
+    /// About how much light the lamps bring to `p` (as the light falling on a surface facing
+    /// them, to set against the sun's `sun_light`): their light times the area they show,
+    /// over the distance squared. (A solid shows a quarter of its surface on average,
+    /// Cauchy's theorem; a lamp that's a flat sheet, glowing both sides, half of one side.)
+    fn guess_at(&self, p: V3) -> f32 {
+        let to = math::sub(self.centre, p);
+        0.375 * self.power / math::dot(to, to).max(self.radius * self.radius).max(1e-6)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    /// A point on a lamp, from three numbers: (the point, the lamp's facing, its light, how
+    /// likely that point was per unit of area).
+    fn sample(&self, u0: f32, u1: f32, u2: f32) -> (V3, V3, V3, f32) {
+        // (The first whose running total passes u0: never one of no size, as at a sphere's
+        // poles, whose total doesn't move.)
+        let k = self.cdf.partition_point(|&c| c <= u0 * self.cdf[self.cdf.len() - 1]).min(self.list.len() - 1);
+        let q = &self.list[k];
+        // Evenly over the triangle (the square folded onto it).
+        let r = libm::sqrtf(u1);
+        let (b1, b2) = (1.0 - r, u2 * r);
+        let p = math::add(q.a, math::add(math::scale(q.e1, b1), math::scale(q.e2, b2)));
+        (p, q.n, q.emission, q.chance / q.area.max(1e-12))
+    }
+
+    /// How likely aiming at lamps is to pick a point (per unit of area), on triangle
+    /// `primitive` of instance `instance`, with its facing (0: not a lamp).
+    fn chance_at(&self, instance: u32, primitive: u32) -> (f32, V3) {
+        match self.first.get(instance as usize) {
+            Some(&f) if f != u32::MAX => match self.list.get((f + primitive) as usize) {
+                Some(q) => (q.chance / q.area.max(1e-12), q.n),
+                None => (0.0, [0.0; 3]),
+            },
+            _ => (0.0, [0.0; 3]),
+        }
+    }
 }
 
 /// What a pixel's first surface looks like, for the noise filter.
@@ -195,7 +331,8 @@ impl Film {
 /// A place on a disc of radius 1, evenly.
 fn disc(u1: f32, u2: f32) -> (f32, f32) {
     let r = libm::sqrtf(u1);
-    (r * libm::cosf(2.0 * pbr::PI * u2), r * libm::sinf(2.0 * pbr::PI * u2))
+    let (s, c) = crate::math::trig::sincos_turns(u2);
+    (r * c, r * s)
 }
 
 /// A little off a surface, so a ray starting there doesn't hit it again.
@@ -204,27 +341,83 @@ fn off(p: V3, n: V3) -> V3 {
     math::add(p, math::scale(n, k))
 }
 
+/// How much light gets from `from` along `dir` (one long) for `tmax`: None if something
+/// opaque is in the way; panes of clear glass (up to eight) let it through, tinted.
+fn shadow(scene: &Scene, mut from: V3, dir: V3, mut tmax: f32, rays: &mut u64) -> Option<V3> {
+    // First anything at all in the way (the search stops at the first thing found): nothing,
+    // or something opaque, settles it. Only glass needs the things in the way in order.
+    *rays += 1;
+    match scene.tlas.trace(&Ray { origin: from, dir, tmin: 0.0, tmax }, super::rt::TERMINATE_ON_FIRST_HIT, 0xFF) {
+        None => return Some([1.0; 3]),
+        Some(h) => {
+            let t = scene.things.get(h.custom as usize)?;
+            if t.material.transmission * (1.0 - t.material.metallic) <= 0.0 {
+                return None;
+            }
+        }
+    }
+    let mut tint = [1.0f32; 3];
+    for _ in 0..8 {
+        *rays += 1;
+        match scene.tlas.trace(&Ray { origin: from, dir, tmin: 0.0, tmax }, 0, 0xFF) {
+            None => return Some(tint),
+            Some(h) => {
+                let t = scene.things.get(h.custom as usize)?;
+                let pane = t.material.transmission * (1.0 - t.material.metallic);
+                if pane <= 0.0 {
+                    return None;
+                }
+                tint = pbr::mul(tint, t.material.base.map(|c| libm::sqrtf(c) * pane * 0.92));
+                let step = h.t + 2e-4 * (1.0 + h.t);
+                from = math::add(from, math::scale(dir, step));
+                tmax -= step;
+                if tmax <= 0.0 {
+                    return Some(tint);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// The light arriving along a ray, by following it through the scene.
 fn radiance(scene: &Scene, mut ray: Ray, rng: &mut Rng, rays: &mut u64, mut seen: Option<&mut Option<Seen>>) -> V3 {
-    // Indirect light brighter than this is cut (a rare path to something very bright
-    // would otherwise leave a white speck that takes thousands of samples to average away).
+    // Light reached after a rough bounce (scattered, not mirrored) brighter than this is cut:
+    // a rare path to something very bright would otherwise leave a white speck that takes
+    // thousands of samples to average away. Light a surface gets straight from a lamp or the
+    // sun, or seen in a mirror or through glass, is left as it is.
     const SPECK: f32 = 12.0;
     let mut through = [1.0f32; 3];
     let mut sum = [0.0f32; 3];
-    // The ray left the eye, a mirror or glass: it sees the sun's disc itself.
-    let mut sharp = true;
+    // How likely the last surface's bounce was to send the ray this way (infinite: the eye,
+    // nothing to weigh against), and where that surface is (glass between is taken as
+    // straight through, as the rays aimed at lights take it).
+    let mut last_pdf = f32::INFINITY;
+    let mut last_p = ray.origin;
+    // How often the last surface aimed at the sun rather than a lamp.
+    let mut last_sun_share = 1.0f32;
+    let sun_bright = pbr::luminance(scene.sky.sun_light);
     let mut dist = 0.0;
-    let add = |sum: &mut V3, c: V3, bounce: u32| {
+    // Whether a rough bounce came before this surface; and before the surface the ray now
+    // travelling left (for what it finds).
+    let mut rough_before = false;
+    let mut found_after_rough = false;
+    let add = |sum: &mut V3, c: V3, cut: bool| {
         let l = pbr::luminance(c);
-        let k = if bounce > 0 && l > SPECK { SPECK / l } else { 1.0 };
+        let k = if cut && l > SPECK { SPECK / l } else { 1.0 };
         *sum = math::add(*sum, math::scale(c, k));
     };
     for bounce in 0..=scene.bounces {
         rng.group(bounce + 1);
         *rays += 1;
         let Some(hit) = scene.tlas.trace(&ray, 0, 0xFF) else {
-            let sky = if sharp { scene.sky.radiance(ray.dir) } else { scene.sky.dome(ray.dir) };
-            add(&mut sum, pbr::mul(through, sky), bounce);
+            let d = math::normalize(ray.dir);
+            let mut sky = scene.sky.dome(d);
+            // The sun's disc, weighed against aiming at the sun from the last surface.
+            if scene.sky.in_sun(d) {
+                sky = math::add(sky, math::scale(scene.sky.sun_radiance(), pbr::mis(last_pdf, last_sun_share * scene.sky.sun_pdf())));
+            }
+            add(&mut sum, pbr::mul(through, sky), found_after_rough);
             if let Some(s) = seen.take() {
                 *s = Some(Seen { albedo: [1.0; 3], normal: [0.0; 3], depth: 1e30 });
             }
@@ -261,7 +454,21 @@ fn radiance(scene: &Scene, mut ray: Ray, rng: &mut Rng, rays: &mut u64, mut seen
             let x = t.sample(s, uv[0], uv[1]);
             m.base = pbr::mul(m.base, [pbr::srgb_to_linear(x[0]), pbr::srgb_to_linear(x[1]), pbr::srgb_to_linear(x[2])]);
         }
-        add(&mut sum, pbr::mul(through, m.emission), bounce);
+        // Light the thing gives off; on a lamp found by bouncing, weighed against aiming at it
+        // from the last surface.
+        if pbr::luminance(m.emission) > 0.0 {
+            let mut w = 1.0;
+            if !last_pdf.is_infinite() {
+                let (chance, ln) = scene.lamps.chance_at(hit.instance, hit.primitive);
+                let to = math::sub(p, last_p);
+                let d2 = math::dot(to, to);
+                let cos_l = if d2 > 0.0 { (math::dot(ln, to) / libm::sqrtf(d2)).abs() } else { 0.0 };
+                if chance > 0.0 && cos_l > 1e-4 {
+                    w = pbr::mis(last_pdf, (1.0 - last_sun_share) * chance * d2 / cos_l);
+                }
+            }
+            add(&mut sum, math::scale(pbr::mul(through, m.emission), w), found_after_rough);
+        }
         let clear = m.transmission * (1.0 - m.metallic);
         let mirror = m.roughness < 0.1;
         // The guides: the first thing seen that isn't a mirror or glass (what shows in
@@ -279,32 +486,45 @@ fn radiance(scene: &Scene, mut ray: Ray, rng: &mut Rng, rays: &mut u64, mut seen
                 through = pbr::mul(through, m.base.map(libm::sqrtf));
             }
             ray = Ray { origin: off(p, if went_through { math::scale(ng, -1.0) } else { ng }), dir, tmin: 0.0, tmax: f32::MAX };
-            sharp = true;
             continue;
         }
-        // The sun, if it's above this surface and nothing stands in the way.
+        // One ray towards a light, if nothing stands in the way: the sun or a lamp, each
+        // chosen by about how much light it brings here (with a share for the lesser, so
+        // neither is left out); each layer of the surface weighed against the bounce finding
+        // the same light.
+        let sun_share = if scene.lamps.is_empty() {
+            1.0
+        } else if sun_bright <= 0.0 {
+            0.0
+        } else {
+            let lamps = scene.lamps.guess_at(p);
+            (sun_bright / (sun_bright + lamps)).clamp(0.1, 0.9)
+        };
+        // (Without lamps there's nothing to choose between.)
+        let (pick, u0) = if scene.lamps.is_empty() { (0.0, 0.0) } else { rng.next2() };
         let (u1, u2) = rng.next2();
-        let l = scene.sky.to_sun(u1, u2);
-        if math::dot(n, l) > 0.0 && math::dot(ng, l) > 0.0 {
-            let mut light = pbr::mul(pbr::mul(scene.sky.sun_light, pbr::brdf(&m, n, v, l, !mirror)), [math::dot(n, l); 3]);
-            let mut from = off(p, ng);
-            // (Through up to eight panes of glass.)
-            for _ in 0..8 {
-                *rays += 1;
-                match scene.tlas.trace(&Ray { origin: from, dir: l, tmin: 0.0, tmax: f32::MAX }, 0, 0xFF) {
-                    None => {
-                        add(&mut sum, pbr::mul(through, light), bounce);
-                        break;
-                    }
-                    Some(h) => {
-                        let Some(t) = scene.things.get(h.custom as usize) else { break };
-                        let pane = t.material.transmission * (1.0 - t.material.metallic);
-                        if pane <= 0.0 {
-                            break;
-                        }
-                        light = pbr::mul(light, t.material.base.map(|c| libm::sqrtf(c) * pane * 0.92));
-                        from = math::add(from, math::scale(l, h.t + 2e-4 * (1.0 + h.t)));
-                    }
+        // (Where the light is, its light, how likely that direction was, how far to look.)
+        let aim = if pick < sun_share {
+            let l = scene.sky.to_sun(u1, u2);
+            // (The sun's light over the chance of its direction is `sun_light`.)
+            Some((l, math::scale(scene.sky.sun_light, scene.sky.sun_pdf()), sun_share * scene.sky.sun_pdf(), f32::MAX))
+        } else {
+            let (q, ln, le, chance) = scene.lamps.sample(u0, u1, u2);
+            let to = math::sub(q, p);
+            let d2 = math::dot(to, to);
+            let d = libm::sqrtf(d2);
+            let l = math::scale(to, 1.0 / d.max(1e-12));
+            let cos_l = math::dot(ln, l).abs();
+            // (Stopping short of the lamp itself.)
+            (d2 > 1e-12 && cos_l > 1e-4).then(|| (l, le, (1.0 - sun_share) * chance * d2 / cos_l, d * (1.0 - 1e-3) - 1e-4))
+        };
+        if let Some((l, le, pl, reach)) = aim {
+            if pl > 0.0 && pl.is_finite() && math::dot(n, l) > 0.0 && math::dot(ng, l) > 0.0 {
+                let (fs, fd, ps, pd) = pbr::lobes(&m, n, v, l);
+                let f: V3 = core::array::from_fn(|k| fs[k] * pbr::mis(pl, ps) + fd[k] * pbr::mis(pl, pd));
+                if let Some(tint) = shadow(scene, off(p, ng), l, reach, rays) {
+                    let light = math::scale(pbr::mul(le, f), math::dot(n, l) / pl);
+                    add(&mut sum, pbr::mul(pbr::mul(through, light), tint), rough_before);
                 }
             }
         }
@@ -324,7 +544,11 @@ fn radiance(scene: &Scene, mut ray: Ray, rng: &mut Rng, rays: &mut u64, mut seen
             }
             through = math::scale(through, 1.0 / keep);
         }
-        sharp = mirror && next.shine;
+        last_pdf = next.pdf;
+        last_p = p;
+        last_sun_share = sun_share;
+        found_after_rough = rough_before;
+        rough_before |= !(next.shine && mirror);
         ray = Ray { origin: off(p, ng), dir: next.dir, tmin: 0.0, tmax: f32::MAX };
     }
     sum
