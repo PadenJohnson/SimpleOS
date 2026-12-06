@@ -18,7 +18,7 @@ use std::sync::Arc;
 use g3d::math::Mat4;
 use g3d::mesh::Mesh;
 use g3d::path::{Camera, Film, Scene, Thing};
-use g3d::pbr::{self, Material, Sky};
+use g3d::pbr::{self, Material, Rng, Sky};
 use g3d::post;
 use g3d::rt::{self, Blas, Instance, Tlas};
 use g3d::{Blend, Compare, Cull, Lit, Pipeline, Shader, Target, Topology, Varyings, Viewport, V4};
@@ -556,7 +556,7 @@ fn write_ppm(path: &str, w: usize, h: usize, px: &[u32]) {
 /// `g3dtest traced <out.ppm> [width height samples]`: the showcase scene path traced, with
 /// how fast; `<out>-1.ppm` is the first sample alone and `<out>-1d.ppm` that with the grain
 /// taken out.
-fn traced(path: &str, w: usize, h: usize, samples: u32) {
+fn traced(path: &str, w: usize, h: usize, samples: u32, white: bool) {
     g3d::set_runner(threads, 4);
     let stage = Stage::showcase();
     let t0 = std::time::Instant::now();
@@ -566,6 +566,7 @@ fn traced(path: &str, w: usize, h: usize, samples: u32) {
     let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]), bounces: 6 };
     let cam = Camera { lens: 0.0, focus: 7.5, ..look([0.6, 2.6, 7.2], [0.0, 0.8, 0.0], 0.7) };
     let mut film = Film::new(w, h);
+    film.white = white;
     let dev = post::Develop::new(1.0);
     let show = |film: &Film, clean: f32, file: &str| {
         let n = film.samples.max(1) as f32;
@@ -656,6 +657,18 @@ fn viewer(w: usize, h: usize, n_threads: usize) {
     }
     let render = now() - t;
     let rays = film.rays.load(std::sync::atomic::Ordering::Relaxed);
+    {
+        let mut plain = Film::new(w, h);
+        plain.white = true;
+        let t = now();
+        for _ in 0..4 {
+            plain.render(&scene, &cam, h);
+        }
+        let took = now() - t;
+        let r = plain.rays.load(std::sync::atomic::Ordering::Relaxed);
+        println!("  with plain random numbers instead: {} ms, {} rays ({:.2} million a second)", took / 1000, r, r as f64 / took as f64);
+        println!("  with the Sobol numbers: {} rays", rays);
+    }
     let mut light: Vec<[f32; 3]> = film.sum.iter().map(|c| [c[0] / 4.0, c[1] / 4.0, c[2] / 4.0]).collect();
     let t = now();
     post::denoise(w, h, &mut light, &film.albedo, &film.normal, &film.depth, 0.5);
@@ -669,6 +682,45 @@ fn viewer(w: usize, h: usize, n_threads: usize) {
     }
     let develop = now() - t;
     println!("  4 samples alone: {} ms ({:.2} million rays a second); once each: grain filter {} ms, glow {} ms, colours {} ms", render / 1000, rays as f64 / render as f64, denoise / 1000, bloom / 1000, develop / 1000);
+}
+
+/// A small showcase picture's error (root mean square, against `reference` samples) at
+/// `samples` samples: with the scrambled Sobol numbers, and with plain random ones.
+#[allow(dead_code)]
+fn sampling_error(w: usize, h: usize, samples: u32, reference: u32) -> (f64, f64) {
+    let (s, w2, _, _) = sampling_errors(w, h, samples, reference);
+    (s, w2)
+}
+
+/// As `sampling_error`, also as the eye sees it: the mean difference after light is
+/// squeezed as a screen shows it (x / (1 + x)), where a rare very bright path counts for
+/// little. (Sobol's, plain random's) root mean square, then (Sobol's, plain's) squeezed.
+fn sampling_errors(w: usize, h: usize, samples: u32, reference: u32) -> (f64, f64, f64, f64) {
+    let stage = Stage::showcase();
+    let tlas = stage.tlas();
+    let things = stage.things();
+    let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]), bounces: 4 };
+    let cam = Camera { lens: 0.0, focus: 7.5, ..look([0.6, 2.6, 7.2], [0.0, 0.8, 0.0], 0.7) };
+    let average = |white: bool, n: u32| -> Vec<[f32; 3]> {
+        let mut f = Film::new(w, h);
+        f.white = white;
+        for _ in 0..n {
+            f.render(&scene, &cam, h);
+        }
+        f.sum.iter().map(|c| [c[0] / n as f32, c[1] / n as f32, c[2] / n as f32]).collect()
+    };
+    let truth = average(false, reference);
+    let rms = |img: &[[f32; 3]]| -> f64 {
+        let s: f64 = img.iter().zip(&truth).map(|(a, b)| (0..3).map(|k| ((a[k] - b[k]) as f64).powi(2)).sum::<f64>()).sum();
+        (s / (img.len() * 3) as f64).sqrt()
+    };
+    let squeezed = |img: &[[f32; 3]]| -> f64 {
+        let q = |v: f32| v as f64 / (1.0 + v as f64);
+        let s: f64 = img.iter().zip(&truth).map(|(a, b)| (0..3).map(|k| (q(a[k]) - q(b[k])).abs()).sum::<f64>()).sum();
+        s / (img.len() * 3) as f64
+    };
+    let (sob, wht) = (average(false, samples), average(true, samples));
+    (rms(&sob), rms(&wht), squeezed(&sob), squeezed(&wht))
 }
 
 /// The grain filter as it was first written (`post::denoise` before it worked out what it
@@ -829,6 +881,8 @@ fn ray_tracing() {
     check("rays: a shadow ray stops at any hit exactly when there is one", any_same == rays, any_same);
     check("rays: the hit's weights give the place the ray reached", on_ray == rays, on_ray);
     check("rays: the tree is far smaller work than every triangle", blas.triangles() == 64 * 32 * 2, blas.triangles());
+    let (same, hits) = rt::check_tree(2000);
+    check("rays: the four-wide tree (four boxes at once) against every triangle, rays from all around a ring", same == 2000 && hits > 200, (same, hits));
     // A ball at the origin: from outside its front is hit at distance minus radius, and
     // each side can be left out.
     let ball = Mesh::sphere(48, 96);
@@ -1117,6 +1171,33 @@ fn developing() {
         let fours = post::check_fours();
         check("grain: four pixels at a time (the processor's vector instructions) as one at a time", fours < 1e-5, fours);
     }
+    // The path tracer's numbers: a pixel's first 16 samples put one pair in each sixteenth
+    // of the square, its first 64 one in each sixty-fourth, for every pair of dimensions.
+    {
+        let mut even = true;
+        for (px, py) in [(0u32, 0u32), (17, 3), (400, 251)] {
+            for group in 0..4 {
+                for (n, cells) in [(16u32, 4usize), (64, 8)] {
+                    let mut seen = vec![0u32; cells * cells];
+                    for s in 0..n {
+                        let mut rng = Rng::new(px, py, s);
+                        rng.group(group);
+                        let _ = rng.next2();
+                        let (a, b) = rng.next2();
+                        seen[(b * cells as f32) as usize * cells + (a * cells as f32) as usize] += 1;
+                    }
+                    even &= seen.iter().all(|&k| k == 1);
+                }
+            }
+        }
+        check("sampling: a pixel's samples fill each pair of dimensions evenly (one in each of 16, then 64 cells)", even, ());
+    }
+    // And that leaves less grain than plain random numbers: a small picture's error against
+    // one of many samples, at 16 samples, as the eye sees it.
+    {
+        let (_, _, e_sobol, e_white) = sampling_errors(32, 18, 16, 256);
+        check("sampling: at 16 samples, less grain than with plain random numbers (as seen)", e_sobol < e_white * 0.9, (e_sobol, e_white));
+    }
     // A lamp glows onto its surroundings; a picture with nothing bright is left alone.
     let mut dark = vec![[0.1f32; 3]; 64 * 64];
     let plain = dark.clone();
@@ -1368,6 +1449,15 @@ fn main() {
     refining();
     g3d::set_runner(|n, f| (0..n).for_each(f), 1);
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("sampling") {
+        // The grain left at 4, 16 and 64 samples, scrambled Sobol against plain random.
+        g3d::set_runner(threads, 4);
+        for n in [4u32, 16, 64, 256] {
+            let (s, w, sq, wq) = sampling_errors(96, 54, n, 2048);
+            println!("{} samples: root mean square {:.4} Sobol, {:.4} plain ({:.2} times less); as seen {:.5} Sobol, {:.5} plain ({:.2} times less)", n, s, w, w / s, sq, wq, wq / sq);
+        }
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("denoisebench") {
         // The grain filter alone on a picture of `w` by `h` (a showcase sample), one thread.
         let n = |k: usize, d: usize| args.get(k).and_then(|s| s.parse().ok()).unwrap_or(d);
@@ -1394,7 +1484,7 @@ fn main() {
         viewer(n(2, 1324), n(3, 779), n(4, 4));
     } else if args.get(1).map(|s| s.as_str()) == Some("traced") {
         let n = |k: usize, d: usize| args.get(k).and_then(|s| s.parse().ok()).unwrap_or(d);
-        traced(&args[2], n(3, 960), n(4, 540), n(5, 64) as u32);
+        traced(&args[2], n(3, 960), n(4, 540), n(5, 64) as u32, args.get(6).is_some_and(|a| a == "plain"));
     } else if let Some(path) = args.get(1) {
         picture(path);
     }
