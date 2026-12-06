@@ -149,25 +149,114 @@ pub fn basis(n: V3) -> (V3, V3) {
     ([1.0 + s * n[0] * n[0] * a, s * b, -s * n[0]], [b, s + n[1] * n[1] * a, -n[1]])
 }
 
-/// Numbers that look random, the same every time for the same pixel and sample (so a
-/// picture doesn't depend on which core drew what): PCG's hash.
-pub struct Rng(u32);
+/// The numbers a path's choices are made with, the same every time for the same pixel and
+/// sample (so a picture doesn't depend on which core drew what).
+///
+/// Not just random: an Owen-scrambled Sobol sequence (Burley, "Practical Hash-based Owen
+/// Scrambling", 2020). A pixel's samples, taken in order, fill each pair of dimensions
+/// evenly (the first 4 one in each quarter, the first 16 one in each sixteenth...), so the
+/// average settles much sooner than with numbers that are merely random. Each pair of
+/// dimensions has its own scramble and its own shuffle of the samples, so pairs don't move
+/// in step; `group` starts a path's next bounce at the same dimensions whatever the
+/// bounces before it did, so each bounce's choices stay spread across the samples.
+pub struct Rng {
+    seed: u32,
+    sample: u32,
+    dim: u32,
+    /// The second number of the last pair, for a choice made with one number.
+    spare: Option<f32>,
+    /// Plain random numbers instead (PCG's hash), to compare against.
+    white: bool,
+    state: u32,
+}
+
+/// A good 32-bit integer hash (Wellons' "lowbias32").
+fn hash(mut x: u32) -> u32 {
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^ (x >> 16)
+}
+
+/// Laine and Karras's random permutation of a number's bits, as Burley improved it: each
+/// bit flipped or not by those below it. On a number's bits reversed (and the result
+/// reversed back), it's Owen scrambling: the binary tree of the bits, from the top, shuffled.
+fn lk(mut v: u32, seed: u32) -> u32 {
+    v = v.wrapping_add(seed);
+    v ^= v.wrapping_mul(0x6c50_b47c);
+    v ^= v.wrapping_mul(0xb82f_1e52);
+    v ^= v.wrapping_mul(0xc7af_e638);
+    v ^= v.wrapping_mul(0x8d22_f6e6);
+    v
+}
+
+/// Sobol's second dimension with its bits reversed (its first is the index's bits
+/// reversed, so reversed it's the index itself): the direction numbers of x + 1, each the
+/// last with itself shifted one place added, read the other way round.
+fn sobol1_reversed(mut index: u32) -> u32 {
+    let (mut v, mut x) = (1u32, 0u32);
+    while index != 0 {
+        if index & 1 != 0 {
+            x ^= v;
+        }
+        index >>= 1;
+        v ^= v << 1;
+    }
+    x
+}
 
 impl Rng {
     pub fn new(x: u32, y: u32, sample: u32) -> Rng {
-        let mut r = Rng(x.wrapping_mul(0x9E37_79B9) ^ y.wrapping_mul(0x85EB_CA6B) ^ sample.wrapping_mul(0xC2B2_AE35) ^ 0x27D4_EB2F);
-        r.bits();
-        r.bits();
+        Rng { seed: hash(x ^ hash(y ^ 0x5017_0017)), sample, dim: 0, spare: None, white: false, state: 0 }
+    }
+
+    /// Plain random numbers (PCG's hash), as the path tracer had before: to measure the
+    /// difference.
+    pub fn white(x: u32, y: u32, sample: u32) -> Rng {
+        let mut r = Rng { seed: 0, sample, dim: 0, spare: None, white: true, state: x.wrapping_mul(0x9E37_79B9) ^ y.wrapping_mul(0x85EB_CA6B) ^ sample.wrapping_mul(0xC2B2_AE35) ^ 0x27D4_EB2F };
+        r.pcg();
+        r.pcg();
         r
     }
-    fn bits(&mut self) -> u32 {
-        self.0 = self.0.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
-        let w = ((self.0 >> ((self.0 >> 28) + 4)) ^ self.0).wrapping_mul(277_803_737);
+
+    fn pcg(&mut self) -> u32 {
+        self.state = self.state.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+        let w = ((self.state >> ((self.state >> 28) + 4)) ^ self.state).wrapping_mul(277_803_737);
         (w >> 22) ^ w
     }
-    /// From 0 up to (not reaching) 1.
+
+    /// The choices from here on are group `k`'s (a path's bounce `k`).
+    pub fn group(&mut self, k: u32) {
+        self.dim = k * 8;
+        self.spare = None;
+    }
+
+    /// The next pair of numbers, each from 0 up to (not reaching) 1: for a choice made with
+    /// two (a direction, a place on a disc).
+    pub fn next2(&mut self) -> (f32, f32) {
+        let f = |v: u32| (v >> 8) as f32 / 16_777_216.0;
+        if self.white {
+            return (f(self.pcg()), f(self.pcg()));
+        }
+        // (A seed for the pair; the sample's index shuffled with it, keeping each block of a
+        // power of two samples together; then each dimension scrambled with its own. The bit
+        // reversals that cancel are left out: Owen scrambling of the first dimension,
+        // reverse(lk(reverse(reverse(i)))), is reverse(lk(i)).)
+        let s = hash(self.seed.wrapping_add(self.dim.wrapping_mul(0x9e37_79b9)));
+        self.dim += 1;
+        let i = lk(self.sample.reverse_bits(), s).reverse_bits();
+        (f(lk(i, s.wrapping_mul(0xa511_e9b3) ^ 0x68e3_1da4).reverse_bits()), f(lk(sobol1_reversed(i), s.wrapping_mul(0x63d8_3595) ^ 0xc2b2_ae35).reverse_bits()))
+    }
+
+    /// The next number, from 0 up to (not reaching) 1.
     pub fn next(&mut self) -> f32 {
-        (self.bits() >> 8) as f32 / 16_777_216.0
+        if let Some(v) = self.spare.take() {
+            return v;
+        }
+        let (a, b) = self.next2();
+        self.spare = Some(b);
+        a
     }
 }
 
@@ -223,8 +312,10 @@ pub fn bounce(m: &Material, n: V3, v: V3, rng: &mut Rng) -> Option<Bounce> {
     let (ws, wd) = (luminance(f), luminance(d) * (1.0 - luminance(f)));
     let ps = if wd <= 0.0 { 1.0 } else { (ws / (ws + wd)).clamp(0.1, 0.9) };
     let alpha = m.alpha();
+    // (The direction from a pair, then the layer from one number.)
+    let (u1, u2) = rng.next2();
     if rng.next() < ps {
-        let h = ggx_normal(n, v, alpha, rng.next(), rng.next());
+        let h = ggx_normal(n, v, alpha, u1, u2);
         let l = reflect(v, h);
         let nl = math::dot(n, l);
         if nl <= 0.0 {
@@ -236,7 +327,7 @@ pub fn bounce(m: &Material, n: V3, v: V3, rng: &mut Rng) -> Option<Bounce> {
         let g = ggx_v(nl, nv, alpha) * 4.0 * nl * nv / (ggx_g1(nv, alpha) * ps);
         Some(Bounce { dir: l, weight: math::scale(fh, g), shine: true })
     } else {
-        let l = cosine_direction(n, rng.next(), rng.next());
+        let l = cosine_direction(n, u1, u2);
         if math::dot(n, l) <= 0.0 {
             return None;
         }
@@ -251,7 +342,12 @@ pub fn bounce(m: &Material, n: V3, v: V3, rng: &mut Rng) -> Option<Bounce> {
 /// for the tiny mirror it meets. `n` faces the side the ray came from; `entering`: from
 /// outside. Gives the new direction and whether it went through.
 pub fn glass(m: &Material, n: V3, v: V3, entering: bool, rng: &mut Rng) -> (V3, bool) {
-    let h = if m.roughness > 0.02 { ggx_normal(n, v, m.alpha(), rng.next(), rng.next()) } else { n };
+    let h = if m.roughness > 0.02 {
+        let (u1, u2) = rng.next2();
+        ggx_normal(n, v, m.alpha(), u1, u2)
+    } else {
+        n
+    };
     let cos_i = math::dot(v, h).clamp(0.0, 1.0);
     let eta = if entering { 1.0 / m.ior } else { m.ior };
     let sin2_t = eta * eta * (1.0 - cos_i * cos_i);

@@ -848,6 +848,12 @@ extern "C" fn kernel_main() -> ! {
     if cmdline.split_whitespace().any(|w| w == "screentimetest") {
         desktop.fast_minutes = true;
     }
+    // Boot option "selftest=rays": the 3D core's four-wide tree of boxes (with the processor's
+    // vector instructions) against trying every triangle.
+    if cmdline.split_whitespace().any(|w| w == "selftest=rays") {
+        let (same, hits) = g3d::rt::check_tree(2000);
+        kprintln!("selftest: rays {} ({} of 2000 rays found the same nearest triangle as trying every one; {} hit)", if same == 2000 && hits > 200 { "PASSED" } else { "FAILED" }, same, hits);
+    }
     // Boot option "selftest=grain": the 3D core's grain filter, four pixels at a time with the
     // processor's vector instructions, against one at a time.
     if cmdline.split_whitespace().any(|w| w == "selftest=grain") {

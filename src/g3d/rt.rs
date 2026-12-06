@@ -199,8 +199,130 @@ fn build(items: &mut [Item], leaf: usize) -> Vec<Node> {
     nodes
 }
 
+/// Four boxes side by side: a node of the four-wide tree (each axis's lows and highs as four
+/// numbers, so one test in the processor's vector registers asks a ray about all four).
+#[derive(Clone, Copy)]
+struct Wide {
+    lo: [[f32; 4]; 3],
+    hi: [[f32; 4]; 3],
+    /// Each child: a wide node's index, or a leaf's first item ...
+    child: [u32; 4],
+    /// ... and 0 for a node, else how many items the leaf holds.
+    count: [u32; 4],
+    /// Which of the four are there (bits 0 to 3).
+    used: u32,
+}
+
+const NO_WIDE: Wide = Wide { lo: [[0.0; 4]; 3], hi: [[0.0; 4]; 3], child: [0; 4], count: [0; 4], used: 0 };
+
+/// The binary tree made four-wide, as Embree's BVH4 is: under each node its four biggest
+/// descendants. Half as many steps down, and four boxes asked at once.
+fn widen(nodes: &[Node], items: usize) -> Vec<Wide> {
+    let mut out = vec![NO_WIDE];
+    if items == 0 {
+        return out;
+    }
+    let area = |k: usize| half_area(nodes[k].lo, nodes[k].hi);
+    let mut todo = vec![(0usize, 0usize)];
+    while let Some((b, w)) = todo.pop() {
+        let mut kids: Vec<usize> = if nodes[b].count == 0 { vec![nodes[b].first as usize, nodes[b].first as usize + 1] } else { vec![b] };
+        // (Open up the biggest node among them until there are four.)
+        while kids.len() < 4 {
+            let Some(i) = (0..kids.len()).filter(|&i| nodes[kids[i]].count == 0).max_by(|&a, &c| area(kids[a]).total_cmp(&area(kids[c]))) else { break };
+            let k = kids.swap_remove(i);
+            kids.push(nodes[k].first as usize);
+            kids.push(nodes[k].first as usize + 1);
+        }
+        for (slot, &k) in kids.iter().enumerate() {
+            for a in 0..3 {
+                out[w].lo[a][slot] = nodes[k].lo[a];
+                out[w].hi[a][slot] = nodes[k].hi[a];
+            }
+            out[w].used |= 1 << slot;
+            if nodes[k].count == 0 {
+                let nw = out.len();
+                out.push(NO_WIDE);
+                out[w].child[slot] = nw as u32;
+                out[w].count[slot] = 0;
+                todo.push((k, nw));
+            } else {
+                out[w].child[slot] = nodes[k].first;
+                out[w].count[slot] = nodes[k].count;
+            }
+        }
+    }
+    out
+}
+
+/// A ray from `o` (`inv`: one over each part of its direction) through the four-wide tree
+/// between `tmin` and `far`, the nearer boxes first, each leaf it reaches handed to `leaf`
+/// (with its first item and how many), which may bring `far` nearer or say to stop.
+/// Boxes entered beyond `far` are passed over.
+#[inline]
+fn walk(wide: &[Wide], o: V3, inv: V3, tmin: f32, far: &mut f32, mut leaf: impl FnMut(u32, u32, &mut f32) -> bool) {
+    use super::f4::*;
+    let (ox, oy, oz) = (splat(o[0]), splat(o[1]), splat(o[2]));
+    let (ix, iy, iz) = (splat(inv[0]), splat(inv[1]), splat(inv[2]));
+    let near_limit = splat(tmin);
+    // (A child, its leaf's size (0: a node), where the ray comes into its box. Left
+    // unfilled: only what's been pushed is read, and filling 1.5 KiB for every ray costs.)
+    let mut stack: [core::mem::MaybeUninit<(u32, u32, f32)>; 128] = [const { core::mem::MaybeUninit::uninit() }; 128];
+    stack[0].write((0, 0, tmin));
+    let mut top = 1;
+    while top > 0 {
+        top -= 1;
+        // SAFETY: entries below `top` have all been written.
+        let (c, n, t) = unsafe { stack[top].assume_init() };
+        if t > *far {
+            continue;
+        }
+        if n != 0 {
+            if leaf(c, n, far) {
+                return;
+            }
+            continue;
+        }
+        let node = &wide[c as usize];
+        let slabs = |lo: &[f32; 4], hi: &[f32; 4], o: F4, i: F4| (mul(sub(load(lo, 0), o), i), mul(sub(load(hi, 0), o), i));
+        let (ax, bx) = slabs(&node.lo[0], &node.hi[0], ox, ix);
+        let (ay, by) = slabs(&node.lo[1], &node.hi[1], oy, iy);
+        let (az, bz) = slabs(&node.lo[2], &node.hi[2], oz, iz);
+        let enter = max(max(min(ax, bx), min(ay, by)), max(min(az, bz), near_limit));
+        let leave = min(min(max(ax, bx), max(ay, by)), min(max(az, bz), splat(*far)));
+        let mut hit = bits(le(enter, leave)) & node.used;
+        if hit == 0 {
+            continue;
+        }
+        let at = store(enter);
+        // The children hit, the furthest pushed first so the nearest comes off next.
+        let mut kids = [(0u32, 0u32, 0f32); 4];
+        let mut k = 0;
+        while hit != 0 {
+            let i = hit.trailing_zeros() as usize;
+            hit &= hit - 1;
+            kids[k] = (node.child[i], node.count[i], at[i]);
+            k += 1;
+        }
+        for a in 1..k {
+            let mut b = a;
+            while b > 0 && kids[b - 1].2 < kids[b].2 {
+                kids.swap(b - 1, b);
+                b -= 1;
+            }
+        }
+        if top + k > stack.len() {
+            continue;
+        }
+        for kid in &kids[..k] {
+            stack[top].write(*kid);
+            top += 1;
+        }
+    }
+}
+
 /// Where a ray is inside a box, if anywhere between `tmin` and `tmax`: where it comes in.
 #[inline]
+#[allow(dead_code)]
 fn slab(lo: &V3, hi: &V3, o: &V3, inv: &V3, tmin: f32, tmax: f32) -> Option<f32> {
     let (mut t0, mut t1) = (tmin, tmax);
     for k in 0..3 {
@@ -278,7 +400,7 @@ impl Along {
 
 /// A bottom-level acceleration structure: a mesh's triangles under a tree of boxes.
 pub struct Blas {
-    nodes: Vec<Node>,
+    wide: Vec<Wide>,
     tris: Vec<Tri>,
     /// Each triangle's place in the mesh's index list.
     ids: Vec<u32>,
@@ -311,7 +433,7 @@ impl Blas {
             })
             .collect();
         let (lo, hi) = if items.is_empty() { ([0.0; 3], [0.0; 3]) } else { (nodes[0].lo, nodes[0].hi) };
-        Blas { nodes, tris, ids: items.iter().map(|it| it.id).collect(), lo, hi }
+        Blas { wide: widen(&nodes, items.len()), tris, ids: items.iter().map(|it| it.id).collect(), lo, hi }
     }
 
     pub fn triangles(&self) -> usize {
@@ -329,59 +451,65 @@ impl Blas {
         let along = Along::new(d);
         let mut best: Option<(f32, [f32; 2], u32, bool)> = None;
         let mut far = tmax;
-        let mut stack = [0u32; 64];
-        let mut top = 1;
-        while top > 0 {
-            top -= 1;
-            let node = &self.nodes[stack[top] as usize];
-            if slab(&node.lo, &node.hi, &o, &inv, tmin, far).is_none() {
-                continue;
-            }
-            if node.count == 0 {
-                // The nearer child first (it's looked at last pushed), so the further one
-                // can often be skipped.
-                let (a, b) = (node.first, node.first + 1);
-                let (na, nb) = (&self.nodes[a as usize], &self.nodes[b as usize]);
-                let ta = slab(&na.lo, &na.hi, &o, &inv, tmin, far);
-                let tb = slab(&nb.lo, &nb.hi, &o, &inv, tmin, far);
-                if top + 2 > stack.len() {
-                    continue;
-                }
-                match (ta, tb) {
-                    (Some(x), Some(y)) => {
-                        let (near, further) = if x <= y { (a, b) } else { (b, a) };
-                        stack[top] = further;
-                        stack[top + 1] = near;
-                        top += 2;
-                    }
-                    (Some(_), None) => {
-                        stack[top] = a;
-                        top += 1;
-                    }
-                    (None, Some(_)) => {
-                        stack[top] = b;
-                        top += 1;
-                    }
-                    (None, None) => {}
-                }
-                continue;
-            }
-            for k in node.first as usize..(node.first + node.count) as usize {
+        walk(&self.wide, o, inv, tmin, &mut far, |first, count, far| {
+            for k in first as usize..(first + count) as usize {
                 let Some((t, bary, front)) = along.hit(&o, &self.tris[k]) else { continue };
                 if (!front && flags & CULL_BACK_FACING != 0) || (front && flags & CULL_FRONT_FACING != 0) {
                     continue;
                 }
-                if t > tmin && t < far {
-                    far = t;
+                if t > tmin && t < *far {
+                    *far = t;
                     best = Some((t, bary, self.ids[k], front));
                     if flags & TERMINATE_ON_FIRST_HIT != 0 {
-                        return best;
+                        return true;
                     }
                 }
             }
-        }
+            false
+        });
         best
     }
+}
+
+/// The four-wide tree against trying every triangle, for rays through a ring from all
+/// around (for the kernel's `selftest=rays`, which runs it with a PC's SSE): how many of
+/// `rays` found the same nearest triangle at the same distance, and how many hit at all.
+pub fn check_tree(rays: u32) -> (u32, u32) {
+    let ring = super::mesh::Mesh::torus(1.0, 0.4, 48, 24);
+    let positions: Vec<V3> = ring.vertices.iter().map(|v| v.pos).collect();
+    let blas = Blas::build(&positions, &ring.indices);
+    let tris: Vec<Tri> = ring.indices.chunks_exact(3).map(|f| Tri { a: positions[f[0] as usize], b: positions[f[1] as usize], c: positions[f[2] as usize] }).collect();
+    let mut seed = 0x2545_f491u32;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed >> 8) as f32 / 16_777_216.0 * 2.0 - 1.0
+    };
+    let (mut same, mut hits) = (0, 0);
+    for _ in 0..rays {
+        let o = math::scale([next(), next(), next()], 3.0);
+        let target = math::scale([next(), next(), next()], 0.8);
+        let d = math::sub(target, o);
+        let along = Along::new(d);
+        let mut best: Option<(f32, u32)> = None;
+        for (k, t) in tris.iter().enumerate() {
+            if let Some((tt, _, _)) = along.hit(&o, t) {
+                if tt > 0.0 && best.is_none_or(|b| tt < b.0) {
+                    best = Some((tt, k as u32));
+                }
+            }
+        }
+        let tree = blas.trace(o, d, 0.0, f32::MAX, 0);
+        let agree = match (best, tree) {
+            (None, None) => true,
+            (Some((t, k)), Some((t2, _, k2, _))) => k == k2 && (t - t2).abs() <= 1e-5 * t.max(1.0),
+            _ => false,
+        };
+        same += agree as u32;
+        hits += best.is_some() as u32;
+    }
+    (same, hits)
 }
 
 /// VkAccelerationStructureInstanceKHR: a mesh standing somewhere in the world.
@@ -408,7 +536,7 @@ struct Placed {
 
 /// A top-level acceleration structure: the scene rays are traced against.
 pub struct Tlas {
-    nodes: Vec<Node>,
+    wide: Vec<Wide>,
     placed: Vec<Placed>,
     pub lo: V3,
     pub hi: V3,
@@ -439,7 +567,7 @@ impl Tlas {
         let nodes = build(&mut items, 1);
         let placed = items.iter().map(|it| { let i = &instances[it.id as usize]; Placed { blas: i.blas.clone(), inverse: inverses[it.id as usize], custom: i.custom, mask: i.mask, id: it.id } }).collect();
         let (lo, hi) = if items.is_empty() { ([0.0; 3], [0.0; 3]) } else { (nodes[0].lo, nodes[0].hi) };
-        Tlas { nodes, placed, lo, hi }
+        Tlas { wide: widen(&nodes, items.len()), placed, lo, hi }
     }
 
     pub fn instances(&self) -> usize {
@@ -455,57 +583,24 @@ impl Tlas {
         let inv = inverse(ray.dir);
         let mut best: Option<Hit> = None;
         let mut far = ray.tmax;
-        let mut stack = [0u32; 64];
-        let mut top = 1;
-        while top > 0 {
-            top -= 1;
-            let node = &self.nodes[stack[top] as usize];
-            if slab(&node.lo, &node.hi, &ray.origin, &inv, ray.tmin, far).is_none() {
-                continue;
-            }
-            if node.count == 0 {
-                let (a, b) = (node.first, node.first + 1);
-                let (na, nb) = (&self.nodes[a as usize], &self.nodes[b as usize]);
-                let ta = slab(&na.lo, &na.hi, &ray.origin, &inv, ray.tmin, far);
-                let tb = slab(&nb.lo, &nb.hi, &ray.origin, &inv, ray.tmin, far);
-                if top + 2 > stack.len() {
-                    continue;
-                }
-                match (ta, tb) {
-                    (Some(x), Some(y)) => {
-                        let (near, further) = if x <= y { (a, b) } else { (b, a) };
-                        stack[top] = further;
-                        stack[top + 1] = near;
-                        top += 2;
-                    }
-                    (Some(_), None) => {
-                        stack[top] = a;
-                        top += 1;
-                    }
-                    (None, Some(_)) => {
-                        stack[top] = b;
-                        top += 1;
-                    }
-                    (None, None) => {}
-                }
-                continue;
-            }
-            for p in &self.placed[node.first as usize..(node.first + node.count) as usize] {
+        walk(&self.wide, ray.origin, inv, ray.tmin, &mut far, |first, count, far| {
+            for p in &self.placed[first as usize..(first + count) as usize] {
                 if p.mask & mask == 0 {
                     continue;
                 }
                 // The same ray in the mesh's space: distances along it stay the same.
                 let o = p.inverse.point(ray.origin);
                 let d = p.inverse.direction(ray.dir);
-                if let Some((t, bary, primitive, front)) = p.blas.trace(o, d, ray.tmin, far, flags) {
-                    far = t;
+                if let Some((t, bary, primitive, front)) = p.blas.trace(o, d, ray.tmin, *far, flags) {
+                    *far = t;
                     best = Some(Hit { t, instance: p.id, custom: p.custom, primitive, bary, front });
                     if flags & TERMINATE_ON_FIRST_HIT != 0 {
-                        return best;
+                        return true;
                     }
                 }
             }
-        }
+            false
+        });
         best
     }
 

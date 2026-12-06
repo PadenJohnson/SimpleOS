@@ -118,11 +118,13 @@ pub struct Film {
     pub row: usize,
     /// Rays traced since it was cleared.
     pub rays: AtomicU64,
+    /// Plain random numbers instead of the scrambled Sobol sequence (to compare the two).
+    pub white: bool,
 }
 
 impl Film {
     pub fn new(w: usize, h: usize) -> Film {
-        Film { w, h, sum: vec![[0.0; 3]; w * h], albedo: vec![[1.0; 3]; w * h], normal: vec![[0.0; 3]; w * h], depth: vec![0.0; w * h], samples: 0, row: 0, rays: AtomicU64::new(0) }
+        Film { w, h, sum: vec![[0.0; 3]; w * h], albedo: vec![[1.0; 3]; w * h], normal: vec![[0.0; 3]; w * h], depth: vec![0.0; w * h], samples: 0, row: 0, rays: AtomicU64::new(0), white: false }
     }
 
     pub fn clear(&mut self) {
@@ -151,16 +153,18 @@ impl Film {
         let sum = Shared(self.sum.as_mut_ptr());
         let guides = (Shared(self.albedo.as_mut_ptr()), Shared(self.normal.as_mut_ptr()), Shared(self.depth.as_mut_ptr()));
         let rays = &self.rays;
+        let white = self.white;
         super::run(bands, &|b| {
             let (sum, guides) = (&sum, &guides);
             let mut count = 0u64;
             for y in (y0 + b * BAND)..(y0 + (b + 1) * BAND).min(y1) {
                 for x in 0..w {
-                    let mut rng = Rng::new(x as u32, y as u32, sample);
+                    let mut rng = if white { Rng::white(x as u32, y as u32, sample) } else { Rng::new(x as u32, y as u32, sample) };
                     // (The first sample goes through the pixel's middle, so the guides are
                     // what's there.)
-                    let (jx, jy) = if sample == 0 { (0.5, 0.5) } else { (rng.next(), rng.next()) };
-                    let (lu, lv) = if cam.lens > 0.0 { disc(rng.next(), rng.next()) } else { (0.0, 0.0) };
+                    let jitter = rng.next2();
+                    let (jx, jy) = if sample == 0 { (0.5, 0.5) } else { jitter };
+                    let (lu, lv) = if cam.lens > 0.0 { let (a, b) = rng.next2(); disc(a, b) } else { (0.0, 0.0) };
                     let (o, d) = cam.ray(w, h, x as f32 + jx, y as f32 + jy, lu, lv);
                     let mut seen = None;
                     let c = radiance(scene, Ray { origin: o, dir: d, tmin: 0.0, tmax: f32::MAX }, &mut rng, &mut count, if sample == 0 { Some(&mut seen) } else { None });
@@ -216,6 +220,7 @@ fn radiance(scene: &Scene, mut ray: Ray, rng: &mut Rng, rays: &mut u64, mut seen
         *sum = math::add(*sum, math::scale(c, k));
     };
     for bounce in 0..=scene.bounces {
+        rng.group(bounce + 1);
         *rays += 1;
         let Some(hit) = scene.tlas.trace(&ray, 0, 0xFF) else {
             let sky = if sharp { scene.sky.radiance(ray.dir) } else { scene.sky.dome(ray.dir) };
@@ -278,7 +283,8 @@ fn radiance(scene: &Scene, mut ray: Ray, rng: &mut Rng, rays: &mut u64, mut seen
             continue;
         }
         // The sun, if it's above this surface and nothing stands in the way.
-        let l = scene.sky.to_sun(rng.next(), rng.next());
+        let (u1, u2) = rng.next2();
+        let l = scene.sky.to_sun(u1, u2);
         if math::dot(n, l) > 0.0 && math::dot(ng, l) > 0.0 {
             let mut light = pbr::mul(pbr::mul(scene.sky.sun_light, pbr::brdf(&m, n, v, l, !mirror)), [math::dot(n, l); 3]);
             let mut from = off(p, ng);
