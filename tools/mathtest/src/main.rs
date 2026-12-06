@@ -11,10 +11,12 @@ extern crate alloc;
 mod math;
 #[path = "../../../src/sim/mod.rs"]
 mod sim;
+#[path = "../../../src/retouch.rs"]
+mod retouch;
 
-use math::fft::{synth2, Cosines, Fft};
+use math::fft::{synth2, Cosines, Fft, Fft2};
 use math::fluid::Fluid;
-use math::poisson::Multigrid;
+use math::poisson::{Fill, Multigrid};
 use math::wave::Pond;
 use math::{f4, par, seq, sh, trig};
 use std::time::Instant;
@@ -441,6 +443,297 @@ fn poisson_checks() {
     println!("      a V-cycle on 320x192: {:.2} ms", t0.elapsed().as_secs_f64() * 20.0);
 }
 
+/// A hole: a disc, a ring, a hair a cell wide and a blob at the grid's left wall.
+fn holes(w: usize, h: usize) -> Vec<bool> {
+    let mut free = vec![false; w * h];
+    for j in 0..h {
+        for i in 0..w {
+            let (x, y) = (i as f32, j as f32);
+            let disc = (x - w as f32 * 0.3).powi(2) + (y - h as f32 * 0.5).powi(2) < (h as f32 * 0.3).powi(2);
+            let r = ((x - w as f32 * 0.72).powi(2) + (y - h as f32 * 0.4).powi(2)).sqrt();
+            let ring = r > h as f32 * 0.12 && r < h as f32 * 0.2;
+            let hair = (y - (h as f32 * 0.85 + 6.0 * (x * 0.05).sin())).abs() < 0.6 && x > 10.0 && x < w as f32 - 10.0;
+            let wall = i < 12 && (y - h as f32 * 0.2).abs() < 8.0;
+            free[j * w + i] = disc || ring || hair || wall;
+        }
+    }
+    free
+}
+
+fn fill_checks() {
+    // A smooth field the five-point Laplacian calls flat (x² - y² and lines are), held
+    // round holes of every shape: filling them gives it back. (Flat across the left wall,
+    // as the wall asks: the same either side of it.)
+    let (w, h) = (300usize, 200usize);
+    let truth = |i: usize, j: usize| -> [f32; 4] {
+        let (x, y) = (i as f32 + 0.5, j as f32);
+        [(x * x - y * y) / 400.0 + 60.0, 120.0 - 0.4 * y, 60.0 + 0.2 * y + (x * x - y * y) / 800.0, 0.0]
+    };
+    let free = holes(w, h);
+    let mut x: Vec<[f32; 4]> = (0..w * h).map(|k| if free[k] { [0.0; 4] } else { truth(k % w, k / w) }).collect();
+    let mut fill = Fill::new(w, h, &free);
+    let (left, cycles) = fill.solve(&mut x, None, 1e-3, 30);
+    let err = (0..w * h).filter(|&k| free[k]).map(|k| { let t = truth(k % w, k / w); (0..3).map(|c| (x[k][c] - t[c]).abs()).fold(0.0f32, f32::max) }).fold(0.0f32, f32::max);
+    println!("      holes of {} cells over {} grids filled in {} cycles: what's left {:.1e}, the field within {:.1e}", fill.count(), fill.levels(), cycles, left, err);
+    check("fill: holes of any shape (a disc, a ring, a hair, one at a wall) filled with the smooth field round them", err < 0.02 && cycles <= 12, (err, cycles));
+    // Poisson's equation asked inside: a bumpy field's own Laplacian, its edge held, gives
+    // the field back.
+    let bumpy = |i: usize, j: usize| -> [f32; 4] {
+        let (x, y) = (i as f32, j as f32);
+        [40.0 * (x * 0.21).sin() * (y * 0.13).cos(), 30.0 * (x * 0.05 + y * 0.31).sin(), 10.0 * ((x - y) * 0.4).cos(), 0.0]
+    };
+    let field: Vec<[f32; 4]> = (0..w * h).map(|k| bumpy(k % w, k / w)).collect();
+    let mut rhs = vec![[0.0f32; 4]; w * h];
+    for c in 0..3 {
+        let one: Vec<f32> = field.iter().map(|v| v[c]).collect();
+        let l = laplacian(w, h, &one);
+        for k in 0..w * h {
+            rhs[k][c] = l[k];
+        }
+    }
+    let mut x: Vec<[f32; 4]> = (0..w * h).map(|k| if free[k] { [0.0; 4] } else { field[k] }).collect();
+    let (left, cycles) = Fill::new(w, h, &free).solve(&mut x, Some(&rhs), 1e-3, 30);
+    let err = (0..w * h).filter(|&k| free[k]).map(|k| (0..3).map(|c| (x[k][c] - field[k][c]).abs()).fold(0.0f32, f32::max)).fold(0.0f32, f32::max);
+    println!("      with its Laplacian asked: {} cycles, what's left {:.1e}, the field within {:.1e}", cycles, left, err);
+    check("fill: with Poisson's equation asked inside, a bumpy field comes back from its Laplacian and edge", err < 0.02 && cycles <= 12, (err, cycles));
+    // As quick for a big hole as a small one.
+    let mut rates = Vec::new();
+    for size in [64usize, 256, 1024] {
+        let free: Vec<bool> = (0..size * size).map(|k| { let (i, j) = ((k % size) as f32, (k / size) as f32); let c = size as f32 / 2.0; (i - c).powi(2) + (j - c).powi(2) < (c * 0.85).powi(2) }).collect();
+        let mut p = seq::Pcg(5);
+        let mut x: Vec<[f32; 4]> = (0..size * size).map(|_| [255.0 * p.next(), 255.0 * p.next(), 0.0, 0.0]).collect();
+        let mut f = Fill::new(size, size, &free);
+        let (start, _) = f.solve(&mut x, None, 0.0, 0);
+        let t = Instant::now();
+        let (left, _) = f.solve(&mut x, None, 0.0, 4);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        let rate = (start / left).powf(0.25);
+        println!("      a hole {} wide ({} cells, {} grids): what's left {:.1e} to {:.1e} in 4 cycles, {:.1} times smaller a cycle; {:.1} ms", size, f.count(), f.levels(), start, left, rate, ms);
+        rates.push(rate);
+    }
+    check("fill: each cycle makes what's left at least five times smaller, for small and big holes alike", rates.iter().all(|&r| r > 5.0), &rates);
+}
+
+fn fft2_checks() {
+    let (w, h) = (16usize, 8usize);
+    let mut p = seq::Pcg(9);
+    let (re0, im0): (Vec<f32>, Vec<f32>) = (0..w * h).map(|_| (p.next() - 0.5, p.next() - 0.5)).unzip();
+    let (mut re, mut im) = (re0.clone(), im0.clone());
+    let f = Fft2::new(w, h);
+    f.run(&mut re, &mut im, false);
+    let mut worst = 0.0f64;
+    for v in 0..h {
+        for u in 0..w {
+            let (mut sr, mut si) = (0.0f64, 0.0f64);
+            for y in 0..h {
+                for x in 0..w {
+                    let a = -2.0 * std::f64::consts::PI * ((u * x) as f64 / w as f64 + (v * y) as f64 / h as f64);
+                    let (c, s) = (a.cos(), a.sin());
+                    let (xr, xi) = (re0[y * w + x] as f64, im0[y * w + x] as f64);
+                    sr += xr * c - xi * s;
+                    si += xr * s + xi * c;
+                }
+            }
+            worst = worst.max((sr - re[v * w + u] as f64).abs()).max((si - im[v * w + u] as f64).abs());
+        }
+    }
+    f.run(&mut re, &mut im, true);
+    let back = re.iter().zip(&re0).chain(im.iter().zip(&im0)).map(|(a, b)| (a / (w * h) as f32 - b).abs()).fold(0.0f32, f32::max);
+    check("fft2: a 16x8 grid, as the double sum worked out term by term, and back", worst < 1e-4 && back < 1e-5, (worst, back));
+}
+
+/// A test photo: a pattern (repeating `period` across and down) under light that changes
+/// slowly from one side to the other, and a blob on it to take away.
+fn patterned(w: usize, h: usize, period: usize, light: bool) -> Vec<u32> {
+    (0..w * h)
+        .map(|k| {
+            let (x, y) = (k % w, k / w);
+            let (fx, fy) = ((x % period) as f32 / period as f32, (y % period) as f32 / period as f32);
+            let t = (fx * std::f32::consts::TAU).sin() * 0.5 + (fy * std::f32::consts::TAU).cos() * 0.3 + if (x / period + y / period) % 2 == 0 { 0.2 } else { -0.2 };
+            let lit = if light { 0.75 + 0.5 * x as f32 / w as f32 } else { 1.0 };
+            let c = |base: f32, amp: f32| ((base + amp * t) * lit).clamp(0.0, 255.0) as u32;
+            0xFF00_0000 | c(120.0, 60.0) << 16 | c(140.0, 40.0) << 8 | c(90.0, 50.0)
+        })
+        .collect()
+}
+
+fn diff(a: u32, b: u32) -> i32 {
+    (0..3).map(|s| (((a >> (s * 8)) & 0xFF) as i32 - ((b >> (s * 8)) & 0xFF) as i32).abs()).max().unwrap()
+}
+
+fn retouch_checks() {
+    // A blob on a repeating pattern: the cover is found where the pattern lines up, and once
+    // blended in the pattern is back.
+    let (w, h, period) = (480usize, 320usize, 24usize);
+    let clean = patterned(w, h, period, false);
+    let mut px = clean.clone();
+    let (bx, by, br) = (230.0f32, 150.0f32, 17.0f32);
+    for j in 0..h {
+        for i in 0..w {
+            if (i as f32 + 0.5 - bx).powi(2) + (j as f32 + 0.5 - by).powi(2) < (br - 3.0).powi(2) {
+                px[j * w + i] = 0xFF20_1810;
+            }
+        }
+    }
+    let pts = [(bx, by)];
+    let t = Instant::now();
+    let off = retouch::find_source(&px, w, h, &pts, br);
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    println!("      a blob {} wide on a pattern repeating every {}: the cover from {:?}, found in {:.1} ms", 2.0 * br, period, off, ms);
+    let ok = matches!(off, Some((dx, dy)) if dx.rem_euclid(period as i32) == 0 && dy.rem_euclid(period as i32) == 0 && (dx.abs() > 2 * br as i32 || dy.abs() > 2 * br as i32));
+    check("retouch: a spot's cover found where the pattern round it lines up, away from the spot", ok, off);
+    let n = retouch::heal(&mut px, w, h, &pts, br, off.unwrap_or((0, 0)));
+    let worst = (0..w * h).map(|k| diff(px[k], clean[k])).max().unwrap();
+    check("retouch: covered and blended in, the pattern is back (every pixel within 2 levels) and nothing else changed", worst <= 2 && n > 0, (worst, n));
+    // Under light that changes across: a cover from elsewhere is lighter or darker, and the
+    // blending makes it meet its surroundings with no edge.
+    let clean = patterned(w, h, period, true);
+    let mut px = clean.clone();
+    let mut pasted = clean.clone();
+    let off = (6 * period as i32, 0);
+    retouch::heal(&mut px, w, h, &pts, br, off);
+    for j in 0..h {
+        for i in 0..w {
+            if (i as f32 + 0.5 - bx).powi(2) + (j as f32 + 0.5 - by).powi(2) <= br * br {
+                pasted[j * w + i] = clean[(j as i32 + off.1) as usize * w + (i as i32 + off.0) as usize];
+            }
+        }
+    }
+    let edge = |img: &[u32]| -> f32 {
+        let (mut sum, mut n) = (0.0f32, 0.0f32);
+        for j in 0..h {
+            for i in 0..w {
+                let d = ((i as f32 + 0.5 - bx).powi(2) + (j as f32 + 0.5 - by).powi(2)).sqrt();
+                if (d - br).abs() < 2.0 {
+                    sum += diff(img[j * w + i], clean[j * w + i]) as f32;
+                    n += 1.0;
+                }
+            }
+        }
+        sum / n
+    };
+    let (blended, copied) = (edge(&px), edge(&pasted));
+    println!("      a cover from 144 pixels to the right, where the light is 15% brighter: at its edge {:.2} levels off blended, {:.2} pasted", blended, copied);
+    check("retouch: a cover from brighter light blended in meets its edge (a fifth of the step pasting leaves, or less)", blended < copied * 0.2 && blended < 1.5, (blended, copied));
+    // Dust and hairs on a smooth, grainy photo: specks and hairs filled; a lamp post and a
+    // wire across the picture, being too big for dust, kept.
+    let (w, h) = (900usize, 600usize);
+    let mut p = seq::Pcg(21);
+    let clean: Vec<u32> = (0..w * h)
+        .map(|k| {
+            let (x, y) = ((k % w) as f32, (k / w) as f32);
+            let g = (p.next() - 0.5) * 6.0;
+            let c = |v: f32| v.clamp(0.0, 255.0) as u32;
+            0xFF00_0000 | c(90.0 + 80.0 * x / w as f32 + g) << 16 | c(110.0 + 60.0 * y / h as f32 + g) << 8 | c(150.0 - 40.0 * x / w as f32 + g)
+        })
+        .collect();
+    let mut px = clean.clone();
+    let mut specks = Vec::new();
+    let mut s = 0;
+    while specks.len() < 40 {
+        let (cx, cy, r) = (30.0 + p.next() * (w as f32 - 60.0), 30.0 + p.next() * (h as f32 - 60.0), 0.8 + p.next() * 1.8);
+        // (Not on the lamp post or the wire, below.)
+        if (cx > 690.0 && cx < 730.0 && cy > 190.0) || (cy - 80.0 - cx / 30.0).abs() < 8.0 {
+            continue;
+        }
+        s += 1;
+        let col = if s % 2 == 0 { 0xFFF0_F0F0 } else { 0xFF14_1414 };
+        specks.push((cx, cy, r));
+        for j in (cy - r - 1.0) as usize..=(cy + r + 1.0) as usize {
+            for i in (cx - r - 1.0) as usize..=(cx + r + 1.0) as usize {
+                if (i as f32 + 0.5 - cx).powi(2) + (j as f32 + 0.5 - cy).powi(2) <= r * r {
+                    px[j * w + i] = col;
+                }
+            }
+        }
+    }
+    // Two hairs.
+    for (k, (x0, y0)) in [(120.0f32, 420.0f32), (600.0, 120.0)].iter().enumerate() {
+        for t in 0..90 {
+            let (x, y) = (x0 + t as f32, y0 + 14.0 * (t as f32 * 0.07 + k as f32).sin());
+            px[y as usize * w + x as usize] = 0xFF1C_1A18;
+        }
+    }
+    // A lamp post (a dark bar 20 wide) and a wire right across.
+    for j in 200..560 {
+        for i in 700..720 {
+            px[j * w + i] = 0xFF30_3030;
+        }
+    }
+    for i in 0..w {
+        let y = 80 + i / 30;
+        px[y * w + i] = 0xFF22_2222;
+    }
+    let before = px.clone();
+    let t = Instant::now();
+    let n = retouch::dust(&mut px, w, h);
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    let speck_err = specks.iter().map(|&(cx, cy, _)| diff(px[cy as usize * w + cx as usize], clean[cy as usize * w + cx as usize])).max().unwrap();
+    let hair_err = (0..90).map(|t| { let (x, y) = (120.0 + t as f32, 420.0 + 14.0 * (t as f32 * 0.07).sin()); let k = y as usize * w + x as usize; diff(px[k], clean[k]) }).max().unwrap();
+    let post_kept = (200..560).all(|j| (700..720).all(|i| px[j * w + i] == before[j * w + i]));
+    let wire_kept = (0..w).filter(|&i| px[(80 + i / 30) * w + i] == before[(80 + i / 30) * w + i]).count() as f32 / w as f32;
+    println!("      dust on a 900x600 photo: {} specks and hairs filled in {:.1} ms; specks within {} levels, hairs {}; the lamp post kept: {}, the wire {:.0}%", n, ms, speck_err, hair_err, post_kept, wire_kept * 100.0);
+    check("retouch: dust and hairs found and filled (within 12 levels of the photo under them)", speck_err <= 12 && hair_err <= 12 && n >= 40, (n, speck_err, hair_err));
+    check("retouch: what's too big to be dust (a lamp post, a wire across the picture) kept", post_kept && wire_kept > 0.97, (post_kept, wire_kept));
+    // A faded print (greys from black to white, a red, a green and a blue patch): each
+    // colour's range squeezed and shifted unevenly, brought back.
+    let (w, h) = (300usize, 200usize);
+    let truth: Vec<[f32; 3]> = (0..w * h)
+        .map(|k| {
+            let (x, y) = (k % w, k / w);
+            let g = 255.0 * x as f32 / (w - 1) as f32;
+            match (y * 5 / h, x * 3 / w) {
+                (0, 0) => [200.0, 40.0, 40.0],
+                (0, 1) => [40.0, 180.0, 60.0],
+                (0, 2) => [40.0, 60.0, 200.0],
+                _ => [g, g, g],
+            }
+        })
+        .collect();
+    let faded: Vec<[u8; 3]> = truth.iter().map(|t| [(70.0 + t[0] * 0.7) as u8, (40.0 + t[1] * 0.6) as u8, (30.0 + t[2] * 0.5) as u8]).collect();
+    let mut hist = vec![[0u32; 256]; 3];
+    for f in &faded {
+        for c in 0..3 {
+            hist[c][f[c] as usize] += 1;
+        }
+    }
+    let tables = retouch::faded_tables(&hist);
+    let err = |img: &dyn Fn(usize, usize) -> f32| (0..w * h).map(|k| (0..3).map(|c| (img(k, c) - truth[k][c]).abs()).sum::<f32>() / 3.0).sum::<f32>() / (w * h) as f32;
+    let (was, now) = (err(&|k, c| faded[k][c] as f32), err(&|k, c| tables[c][faded[k][c] as usize] as f32));
+    println!("      a faded print: {:.1} levels off on average, {:.1} brought back", was, now);
+    check("retouch: a faded print's colours brought back (a quarter as far off, or less)", now < was * 0.25, (was, now));
+    let s = retouch::self_test();
+    check("retouch: Solon's own self-test (selftest=retouch) passes here too", s.is_ok(), &s);
+}
+
+fn read_ppm(path: &str) -> (usize, usize, Vec<u32>) {
+    let b = std::fs::read(path).unwrap();
+    let mut fields = Vec::new();
+    let mut i = 0;
+    while fields.len() < 4 {
+        while b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let s = i;
+        while !b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        fields.push(String::from_utf8_lossy(&b[s..i]).to_string());
+    }
+    i += 1;
+    let (w, h): (usize, usize) = (fields[1].parse().unwrap(), fields[2].parse().unwrap());
+    let px = b[i..i + w * h * 3].chunks(3).map(|c| 0xFF00_0000 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32).collect();
+    (w, h, px)
+}
+
+fn write_ppm(path: &str, w: usize, h: usize, px: &[u32]) {
+    let mut out = format!("P6\n{} {}\n255\n", w, h).into_bytes();
+    for p in px {
+        out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]);
+    }
+    std::fs::write(path, out).unwrap();
+}
+
 fn fluid_checks() {
     let (w, h) = (128usize, 96usize);
     // A flow from nowhere in particular, then made to squeeze nothing.
@@ -702,6 +995,70 @@ fn main() {
             std::fs::write(&args[2], out).unwrap();
             return;
         }
+        // mathtest heal in.ppm out.ppm x y radius [x y ...]: the spot along those points
+        // covered, its cover found; mathtest dust in.ppm out.ppm: dust and hairs filled.
+        Some(kind @ ("heal" | "dust")) if args.len() >= 4 => {
+            par::set_runner(pool::run, 4);
+            let (w, h, mut px) = read_ppm(&args[2]);
+            let t = Instant::now();
+            if kind == "dust" {
+                let n = retouch::dust_counted(&mut px, w, h);
+                println!("dust: {} specks and hairs filled in {:.1} ms ({}x{}, squares {} wide); left alone: {} too big, {} in crowds, {} part of something", n.filled, t.elapsed().as_secs_f64() * 1000.0, w, h, 2 * retouch::dust_size(w, h) + 1, n.too_big, n.crowded, n.joined);
+            } else {
+                let f = |k: usize| args.get(k).and_then(|s| s.parse::<f32>().ok());
+                let r = f(6).unwrap_or(20.0);
+                let mut pts = vec![(f(4).unwrap(), f(5).unwrap())];
+                let mut k = 7;
+                while let (Some(x), Some(y)) = (f(k), f(k + 1)) {
+                    pts.push((x, y));
+                    k += 2;
+                }
+                let off = retouch::find_source(&px, w, h, &pts, r);
+                let found = t.elapsed().as_secs_f64() * 1000.0;
+                let t = Instant::now();
+                let n = retouch::heal(&mut px, w, h, &pts, r, off.unwrap_or((0, 0)));
+                println!("heal: cover from {:?} found in {:.1} ms; {} pixels covered in {:.1} ms", off, found, n, t.elapsed().as_secs_f64() * 1000.0);
+            }
+            write_ppm(&args[3], w, h, &px);
+            return;
+        }
+        // mathtest birdfill: a dark wing on bright sky, filled (what the membrane gives).
+        Some("birdfill") => {
+            let (w, h) = (40usize, 30usize);
+            let mut free = vec![false; w * h];
+            for t in 0..30 {
+                let (x, y) = (5 + t, 15 - (t as i32 - 15).abs() / 3);
+                for d in 0..3 {
+                    free[(y as usize + d) * w + x] = true;
+                }
+            }
+            let mut x: Vec<[f32; 4]> = (0..w * h).map(|k| if free[k] { [0.0; 4] } else { [240.0, 200.0, 170.0, 0.0] }).collect();
+            let mut f = Fill::new(w, h, &free);
+            for c in 0..8 {
+                let (left, done) = f.solve(&mut x, None, 0.0, 1);
+                let most = (0..w * h).filter(|&k| free[k]).map(|k| x[k][0]).fold(f32::MIN, f32::max);
+                let least = (0..w * h).filter(|&k| free[k]).map(|k| x[k][0]).fold(f32::MAX, f32::min);
+                println!("cycle {}: left {:.2e} ({} done), red from {:.2} to {:.2}; {} grids", c, left, done, least, most, f.levels());
+            }
+            return;
+        }
+        // mathtest fill [size cycles threads]: a round hole filled, timed.
+        Some("fill") => {
+            if n(4, 4) > 1 {
+                par::set_runner(pool::run, n(4, 4));
+            }
+            let (size, cycles) = (n(2, 1024), n(3, 20));
+            let free: Vec<bool> = (0..size * size).map(|k| { let (i, j) = ((k % size) as f32, (k / size) as f32); let c = size as f32 / 2.0; (i - c).powi(2) + (j - c).powi(2) < (c * 0.85).powi(2) }).collect();
+            let mut p = seq::Pcg(5);
+            let mut x: Vec<[f32; 4]> = (0..size * size).map(|_| [255.0 * p.next(), 255.0 * p.next(), 0.0, 0.0]).collect();
+            let t = Instant::now();
+            let mut f = Fill::new(size, size, &free);
+            let made = t.elapsed().as_secs_f64() * 1000.0;
+            let t = Instant::now();
+            let (left, done) = f.solve(&mut x, None, 0.0, cycles);
+            println!("fill: {} cells, {} grids made in {:.1} ms; {} cycles in {:.1} ms ({:.1} ms a cycle), what's left {:.1e}", f.count(), f.levels(), made, done, t.elapsed().as_secs_f64() * 1000.0, t.elapsed().as_secs_f64() * 1000.0 / done as f64, left);
+            return;
+        }
         Some("fluid") | Some("pond") => {
             if n(5, 4) > 1 {
                 par::set_runner(pool::run, 4);
@@ -717,7 +1074,10 @@ fn main() {
     }
     par::set_runner(pool::run, 4);
     fft_checks();
+    fft2_checks();
     poisson_checks();
+    fill_checks();
+    retouch_checks();
     fluid_checks();
     wave_checks();
     par::set_runner(|n, f| (0..n).for_each(f), 1);
