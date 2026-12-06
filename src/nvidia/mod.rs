@@ -41,6 +41,7 @@ pub mod bios;
 pub mod audio;
 pub mod light;
 pub mod optimus;
+pub mod evo;
 
 /// A connector on the card, from the VBIOS, and what's plugged into it.
 pub struct Conn {

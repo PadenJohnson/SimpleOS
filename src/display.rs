@@ -200,11 +200,11 @@ pub fn light_waiting() -> String {
 
 /// The second monitor a driver lit: (CPU address, width, height, bytes a row) of its picture.
 pub fn lit_monitor() -> Option<(u64, u32, u32, u32)> {
-    crate::nvidia::light::second_screen().or_else(crate::intel::second_screen)
+    crate::nvidia::light::second_screen().or_else(crate::nvidia::evo::second_screen).or_else(crate::intel::second_screen)
 }
 
 pub fn lit_name() -> Option<String> {
-    crate::nvidia::light::second_name().or_else(crate::intel::second_name)
+    crate::nvidia::light::second_name().or_else(crate::nvidia::evo::second_name).or_else(crate::intel::second_name)
 }
 
 pub fn init(modes: &[(u32, u32, u16)], current: (u32, u32), edid: Option<&[u8]>) {

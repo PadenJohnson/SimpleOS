@@ -848,6 +848,12 @@ extern "C" fn kernel_main() -> ! {
     if cmdline.split_whitespace().any(|w| w == "screentimetest") {
         desktop.fast_minutes = true;
     }
+    // Boot option "selftest=grain": the 3D core's grain filter, four pixels at a time with the
+    // processor's vector instructions, against one at a time.
+    if cmdline.split_whitespace().any(|w| w == "selftest=grain") {
+        let worst = g3d::post::check_fours();
+        kprintln!("selftest: grain {} (largest difference {:e})", if worst < 1e-5 { "PASSED" } else { "FAILED" }, worst);
+    }
     // Boot option "selftest=kids": kids mode's lock on family files.
     if cmdline.split_whitespace().any(|w| w == "selftest=kids") {
         desktop.self_test_kids();
@@ -952,6 +958,24 @@ extern "C" fn kernel_main() -> ! {
             let (hh, mm, _) = rtc::time();
             redraw |= desktop.set_clock(hh, mm);
             redraw |= desktop.set_date(rtc::date());
+            // A monitor lit after the desktop started, on another core (a laptop's second
+            // NVIDIA chip is started from its VBIOS then): the desktop spreads onto it.
+            if nvidia::evo::take_fresh() && second.is_none() && !no_light && desktop.settings().screens != 2 {
+                if let Some(found) = display::lit_monitor() {
+                    cursor.hide(&screen);
+                    second = Some(use_second(found, false));
+                    let (old, at) = (lay, ps2::mouse_pos());
+                    lay = spread(&mut desktop, &mut canvas, (lw, lh), second.as_ref(), scale);
+                    carry_pointer(&old, &lay, at);
+                    blank_unused(&lay, &screen, view.dst, second.as_ref());
+                    (mx, my) = ps2::mouse_pos();
+                    cursor.set_zoom(lay.cursor_zoom(0, &screen, view.dst));
+                    if let Some(s2) = &second {
+                        cursor2.set_zoom(lay.cursor_zoom(1, s2, full_of(s2)));
+                    }
+                    redraw = true;
+                }
+            }
         }
 
         match desktop.take_request() {

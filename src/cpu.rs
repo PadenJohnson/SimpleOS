@@ -186,6 +186,31 @@ pub fn enable_simd() {
         }
         SIMD.store(have, Relaxed);
     }
+    tiny_as_zero();
+}
+
+/// Numbers too small to be normal (below about 1e-38) taken as 0, as results (flush to zero)
+/// and, where the processor can, as inputs (denormals are zero): on Intel and AMD processors
+/// an operation with one takes around a hundred times as long (a microcode assist), and the
+/// 3D core's weights and light can underflow into them; no picture or sound changes by
+/// anything that small. (ARM's cores work with them at full speed.) Every core, and again
+/// after deep sleep, which resets it.
+pub fn tiny_as_zero() {
+    #[repr(C, align(16))]
+    struct Fx([u8; 512]);
+    let mut fx = Fx([0; 512]);
+    unsafe {
+        // Which MXCSR bits the processor has (0 in the saved state means the default mask).
+        core::arch::asm!("fxsave [{}]", in(reg) fx.0.as_mut_ptr(), options(nostack));
+        let mask = match u32::from_le_bytes([fx.0[28], fx.0[29], fx.0[30], fx.0[31]]) {
+            0 => 0xFFBF,
+            m => m,
+        };
+        let mut mxcsr: u32 = 0;
+        core::arch::asm!("stmxcsr [{}]", in(reg) &mut mxcsr, options(nostack));
+        mxcsr |= 1 << 15 | (mask & 1 << 6);
+        core::arch::asm!("ldmxcsr [{}]", in(reg) &mxcsr, options(nostack));
+    }
 }
 
 /// The processor has AVX2 (and Solon switched it on).
@@ -228,6 +253,7 @@ pub fn before_sleep() {
 pub fn after_sleep() {
     let raw = unsafe { _rdtsc() };
     TSC_OFFSET.store(TSC_AT_SLEEP.load(Relaxed).wrapping_sub(raw), Relaxed);
+    tiny_as_zero();
 }
 
 /// Microseconds since start (from the time-stamp counter), for timing work.

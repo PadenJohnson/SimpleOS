@@ -74,6 +74,8 @@ pub struct Pll {
     pub n_max: u32,
     pub p_min: u32,
     pub p_max: u32,
+    /// The PLL's registers (table version 0x40; 0 in version 0x50, where they're known).
+    pub reg: u32,
 }
 
 impl<'a> Bios<'a> {
@@ -349,7 +351,8 @@ impl<'a> Bios<'a> {
     }
 
     /// PLL limits for a PLL type (0x80 + head for the pixel clocks), from the table BIT 'C'
-    /// points at (nouveau nvbios_pll_parse; table version 0x50, Volta and newer).
+    /// points at (nouveau nvbios_pll_parse): version 0x50 (Volta and newer), or 0x40 (Fermi:
+    /// the limits in a block of their own, with the PLL's registers).
     pub fn pll(&self, ty: u8) -> Option<Pll> {
         let (v, l, off) = self.bit(b'C')?;
         let data = match v {
@@ -357,12 +360,31 @@ impl<'a> Bios<'a> {
             2 if l >= 4 => self.rd32(off),
             _ => 0,
         };
-        if data == 0 || self.rd8(data) != 0x50 {
+        let ver = if data == 0 { 0 } else { self.rd8(data) };
+        if ver != 0x50 && ver != 0x40 {
             return None;
         }
         let (hdr, len, cnt) = (self.rd8(data + 1) as u32, self.rd8(data + 2) as u32, self.rd8(data + 3) as u32);
         let d = (0..cnt).map(|k| data + hdr + k * len).find(|&d| self.rd8(d) == ty)?;
+        if ver == 0x40 {
+            let lim = self.rd16(d + 1) as u32;
+            return Some(Pll {
+                refclk: self.rd16(d + 9) as u32 * 1000,
+                vco_min: self.rd16(lim) as u32 * 1000,
+                vco_max: self.rd16(lim + 2) as u32 * 1000,
+                in_min: self.rd16(lim + 4) as u32 * 1000,
+                in_max: self.rd16(lim + 6) as u32 * 1000,
+                m_min: self.rd8(lim + 8) as u32,
+                m_max: self.rd8(lim + 9) as u32,
+                n_min: self.rd8(lim + 10) as u32,
+                n_max: self.rd8(lim + 11) as u32,
+                p_min: self.rd8(lim + 12) as u32,
+                p_max: self.rd8(lim + 13) as u32,
+                reg: self.rd32(d + 3),
+            });
+        }
         Some(Pll {
+            reg: 0,
             refclk: self.rd16(d + 1) as u32 * 1000,
             vco_min: self.rd16(d + 5) as u32 * 1000,
             vco_max: self.rd16(d + 7) as u32 * 1000,

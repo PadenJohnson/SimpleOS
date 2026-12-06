@@ -1190,10 +1190,11 @@ impl Editor3d {
         let glass = self.objects.iter().any(|o| !o.hidden && o.finish == 4);
         let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 0.0, 1.0], [0.45, -0.5, 0.72]), bounces: if glass { 8 } else { 5 } };
         let cam = crate::g3d::path::Camera { eye: if v.ortho { math::add(v.eye, math::scale(v.back, v.behind)) } else { v.eye }, right: v.right, up: v.up, back: v.back, tan_half: libm::tanf(FOV / 2.0), ortho: v.ortho.then_some(v.half_h), lens: 0.0, focus: 1.0 };
-        let before = self.picture.film.samples;
+        let before = self.picture.shown;
         self.picture.step(&scene, &cam, size, key, SAMPLES, &crate::g3d::post::Develop::new(0.8), &mut self.traced, (w, h), &crate::cpu::now_us, SLICE_US);
-        if before == 3 && self.picture.film.samples == 4 {
-            kprintln!("3d editor: rendered {}x{}: 4 samples, {} rays in {} ms on {} core(s)", size.0, size.1, self.picture.rays(), self.picture.spent_us / 1000, crate::smp::threads());
+        if before < 4 && self.picture.shown == 4 {
+            let p = &self.picture;
+            kprintln!("3d editor: rendered {}x{}: 4 samples, {} rays in {} ms of tracing ({}) and {} ms taking the grain out, on {} core(s)", size.0, size.1, p.rays(), p.trace_us / 1000, p.speed(), p.filter_us / 1000, crate::smp::threads());
         }
         frame.px.copy_from_slice(&self.traced);
     }

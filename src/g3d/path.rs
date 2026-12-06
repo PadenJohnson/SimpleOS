@@ -338,13 +338,18 @@ pub struct Progressive {
     rows: usize,
     /// The samples the picture last shown had (0: the quick first look).
     pub shown: u32,
-    /// Time spent on this picture so far (µs).
+    /// Time spent on this picture so far (µs): all of it, tracing rays, and taking the grain
+    /// out.
     pub spent_us: u64,
+    pub trace_us: u64,
+    pub filter_us: u64,
+    /// The grain being taken out of the picture of this many samples, a pass at a time.
+    grain: Option<(super::post::Grain, u32)>,
 }
 
 impl Progressive {
     pub fn new() -> Progressive {
-        Progressive { film: Film::new(1, 1), small: Film::new(1, 1), light: Vec::new(), key: 0, previewed: false, rows: 16, shown: 0, spent_us: 0 }
+        Progressive { film: Film::new(1, 1), small: Film::new(1, 1), light: Vec::new(), key: 0, previewed: false, rows: 16, shown: 0, spent_us: 0, trace_us: 0, filter_us: 0, grain: None }
     }
 
     /// The size to trace at for a view `w` by `h` with `room` bytes of memory to spare: the
@@ -360,9 +365,10 @@ impl Progressive {
         self.film.rays.load(Relaxed) + self.small.rays.load(Relaxed)
     }
 
-    /// How fast it's going, in words: "4.2 million rays a second".
+    /// How fast rays are traced (the time spent tracing, not taking the grain out), in
+    /// words: "4.2 million rays a second".
     pub fn speed(&self) -> alloc::string::String {
-        let per_s = self.rays() as f64 * 1e6 / self.spent_us.max(1) as f64;
+        let per_s = self.rays() as f64 * 1e6 / self.trace_us.max(1) as f64;
         if per_s >= 1e6 {
             alloc::format!("{:.1} million rays a second", per_s / 1e6)
         } else {
@@ -379,9 +385,9 @@ impl Progressive {
         }
     }
 
-    /// There's more to do (up to `samples` a pixel).
+    /// There's more to do (up to `samples` a pixel, and the grain out of the last shown).
     pub fn unfinished(&self, samples: u32) -> bool {
-        !self.previewed || self.film.samples < samples
+        !self.previewed || self.film.samples < samples || self.grain.is_some()
     }
 
     /// Do a little more: about `slice_us` of tracing (`now` gives the time in µs) at `size`.
@@ -404,35 +410,65 @@ impl Progressive {
             self.previewed = false;
             self.shown = 0;
             self.spent_us = 0;
+            self.trace_us = 0;
+            self.filter_us = 0;
+            self.grain = None;
         }
         let mut better = false;
         if !self.previewed {
+            let t = now();
             self.small.render(scene, cam, self.small.h);
+            let t1 = now();
+            self.trace_us += t1 - t;
             let mut light = self.small.sum.clone();
             post::denoise(self.small.w, self.small.h, &mut light, &self.small.albedo, &self.small.normal, &self.small.depth, 1.0);
+            self.filter_us += now() - t1;
             post::enlarge(&light, self.small.w, self.small.h, &mut self.light, w, h);
             self.previewed = true;
             better = true;
+        } else if let Some((grain, _)) = &mut self.grain {
+            // Taking the grain out of the picture to show, a pass at a time, as many as fit
+            // the time there is (at least one).
+            let done = loop {
+                let t = now();
+                let done = grain.pass();
+                let t1 = now();
+                self.filter_us += t1 - t;
+                if done || t1 - t0 + (t1 - t) > slice_us {
+                    break done;
+                }
+            };
+            if done {
+                let (grain, n) = self.grain.take().unwrap();
+                grain.finish(&mut self.light);
+                post::bloom(w, h, &mut self.light, 2.0, 0.08, 24);
+                self.shown = n;
+                better = true;
+            }
         } else if self.film.samples < samples {
             let t = now();
             let whole = self.film.render(scene, cam, self.rows);
             // As many rows next time as fit the time there is.
             let took = (now() - t).max(1);
+            self.trace_us += took;
             self.rows = ((self.rows as u64 * slice_us / took) as usize).clamp(8, h.max(8));
             let n = self.film.samples;
             // Shown when it has clearly got better: after 1, 2, 4, 8 and 16 samples with
-            // less and less of the grain filter, then every sixteen as it is.
+            // less and less of the grain filter (taken out over the next few times), then
+            // every sixteen as it is.
             if whole && (n.is_power_of_two() && n <= 16 || n % 16 == 0) {
                 let k = 1.0 / n as f32;
                 for (l, s) in self.light.iter_mut().zip(&self.film.sum) {
                     *l = [s[0] * k, s[1] * k, s[2] * k];
                 }
-                if n <= 16 {
-                    post::denoise(w, h, &mut self.light, &self.film.albedo, &self.film.normal, &self.film.depth, 1.0 / libm::sqrtf(n as f32));
+                let t = now();
+                self.grain = if n <= 16 { post::Grain::new(w, h, &self.light, &self.film.albedo, &self.film.normal, &self.film.depth, 1.0 / libm::sqrtf(n as f32)).map(|g| (g, n)) } else { None };
+                self.filter_us += now() - t;
+                if self.grain.is_none() {
+                    post::bloom(w, h, &mut self.light, 2.0, 0.08, 24);
+                    self.shown = n;
+                    better = true;
                 }
-                post::bloom(w, h, &mut self.light, 2.0, 0.08, 24);
-                self.shown = n;
-                better = true;
             }
         }
         if better {

@@ -312,7 +312,42 @@ pub fn start(why: &str) -> bool {
         r.rd(0x10f20c)
     );
     look(&rom, from.split(", VBIOS from ").nth(1).and_then(|s| s.split(',').next()).unwrap_or("the firmware"));
+    if started {
+        light_tmds(&r, &rom);
+    }
     started
+}
+
+/// Stage 3: the first HDMI or DVI socket with a monitor that answered, lit (`evo.rs`).
+fn light_tmds(r: &Bar0, rom: &[u8]) {
+    let bios = Bios { b: rom };
+    let outs = bios.dcb_outputs();
+    let conns: Vec<(u8, Vec<u8>, String)> = REPORT.lock().as_ref().map(|rep| rep.connectors.iter().filter(|c| !c.edid.is_empty()).map(|c| (c.index, c.edid.clone(), c.label.clone())).collect()).unwrap_or_default();
+    for (index, edid, label) in conns {
+        if label.starts_with("LVDS") || label.starts_with("eDP") {
+            continue;
+        }
+        let Some(o) = outs.iter().find(|o| o.connector == index && o.ty == 2) else { continue };
+        kprintln!("nvidia: {}: lighting it", label);
+        match super::evo::light(r, rom, *o, &edid) {
+            Ok(what) => kprintln!("nvidia: {}: lit, {}", label, what),
+            Err(e) => kprintln!("nvidia: {}: not lit: {}", label, e),
+        }
+        // (The registers as they are now, for the log saved with them.)
+        let mut regs = Vec::new();
+        for &(start, count) in SNAPSHOT.iter() {
+            regs.extend_from_slice(&start.to_le_bytes());
+            regs.extend_from_slice(&count.to_le_bytes());
+            for k in 0..count {
+                regs.extend_from_slice(&r.rd(start + k * 4).to_le_bytes());
+            }
+        }
+        if let Some(rep) = REPORT.lock().as_mut() {
+            rep.regs = regs;
+        }
+        NEW.store(true, SeqCst);
+        return;
+    }
 }
 
 /// The sockets the VBIOS lists, what's plugged into them, and the files for F12, then S.
@@ -386,8 +421,8 @@ fn look(rom: &[u8], from: &str) -> bool {
 
 /// Register ranges saved to the stick (start, number of 32-bit registers): the older display
 /// engine's, as nouveau's nv50 and gf100 code names them.
-const SNAPSHOT: [(u32, u32); 16] = [
-    (0x000000, 0x80),   // PMC: identification, interrupts, engine enables
+const SNAPSHOT: [(u32, u32); 18] = [
+    (0x000000, 0xa0),   // PMC: identification, interrupts, engine enables (0x200)
     (0x001700, 0x10),   // PRAMIN window, BAR1 and BAR3 instance blocks
     (0x00e000, 0x200),  // GPIO lines, I2C ports, AUX channels (0xe4c0 and up)
     (0x022400, 0x80),   // straps: memory partitions (0x22438), started (0x2240c), engines off (0x22500)
@@ -398,6 +433,8 @@ const SNAPSHOT: [(u32, u32); 16] = [
     (0x610000, 0x100),  // display: interrupts, the object table's address (0x610010), channels
     (0x610200, 0x40),   // display channels' control and state
     (0x610780, 0xc0),   // heads' and outputs' armed state
+    (0x610a80, 0x40),   // head 0's asked and armed timings and clock (0x610ad0)
+    (0x640000, 0x2),    // the core channel's write and read places
     (0x614000, 0x80),   // display clocks
     (0x614100, 0x40),   // head 0 pixel clock (PLL)
     (0x614900, 0x40),   // head 1 pixel clock (PLL)

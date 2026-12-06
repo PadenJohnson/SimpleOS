@@ -23,6 +23,299 @@ use super::math::V3;
 use super::pbr;
 use super::Shared;
 
+/// Four numbers worked on at once, in the processor's vector registers: NEON on 64-bit ARM,
+/// SSE2 on a PC (every 64-bit PC has it), four plain numbers anywhere else. Only what the
+/// grain filter needs.
+mod f4 {
+    #[cfg(target_arch = "aarch64")]
+    mod imp {
+        use core::arch::aarch64::*;
+        pub type F4 = float32x4_t;
+        pub type M4 = uint32x4_t;
+        #[inline(always)]
+        pub fn load(p: &[f32], q: usize) -> F4 {
+            // SAFETY: the caller keeps q + 4 within p (the filter's taps stay in the picture).
+            unsafe { vld1q_f32(p.as_ptr().add(q)) }
+        }
+        #[inline(always)]
+        pub fn splat(v: f32) -> F4 {
+            unsafe { vdupq_n_f32(v) }
+        }
+        #[inline(always)]
+        pub fn add(a: F4, b: F4) -> F4 {
+            unsafe { vaddq_f32(a, b) }
+        }
+        #[inline(always)]
+        pub fn sub(a: F4, b: F4) -> F4 {
+            unsafe { vsubq_f32(a, b) }
+        }
+        #[inline(always)]
+        pub fn mul(a: F4, b: F4) -> F4 {
+            unsafe { vmulq_f32(a, b) }
+        }
+        #[inline(always)]
+        pub fn abs(a: F4) -> F4 {
+            unsafe { vabsq_f32(a) }
+        }
+        #[inline(always)]
+        pub fn max(a: F4, b: F4) -> F4 {
+            unsafe { vmaxnmq_f32(a, b) }
+        }
+        #[inline(always)]
+        pub fn min(a: F4, b: F4) -> F4 {
+            unsafe { vminnmq_f32(a, b) }
+        }
+        #[inline(always)]
+        pub fn eq(a: F4, b: F4) -> M4 {
+            unsafe { vceqq_f32(a, b) }
+        }
+        #[inline(always)]
+        pub fn and(a: M4, b: M4) -> M4 {
+            unsafe { vandq_u32(a, b) }
+        }
+        /// `a` where the mask is set, else `b`.
+        #[inline(always)]
+        pub fn select(m: M4, a: F4, b: F4) -> F4 {
+            unsafe { vbslq_f32(m, a, b) }
+        }
+        #[inline(always)]
+        pub fn store(a: F4) -> [f32; 4] {
+            let mut out = [0.0f32; 4];
+            unsafe { vst1q_f32(out.as_mut_ptr(), a) };
+            out
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    mod imp {
+        use core::arch::x86_64::*;
+        pub type F4 = __m128;
+        pub type M4 = __m128;
+        #[inline(always)]
+        pub fn load(p: &[f32], q: usize) -> F4 {
+            // SAFETY: the caller keeps q + 4 within p (the filter's taps stay in the picture).
+            unsafe { _mm_loadu_ps(p.as_ptr().add(q)) }
+        }
+        #[inline(always)]
+        pub fn splat(v: f32) -> F4 {
+            unsafe { _mm_set1_ps(v) }
+        }
+        #[inline(always)]
+        pub fn add(a: F4, b: F4) -> F4 {
+            unsafe { _mm_add_ps(a, b) }
+        }
+        #[inline(always)]
+        pub fn sub(a: F4, b: F4) -> F4 {
+            unsafe { _mm_sub_ps(a, b) }
+        }
+        #[inline(always)]
+        pub fn mul(a: F4, b: F4) -> F4 {
+            unsafe { _mm_mul_ps(a, b) }
+        }
+        #[inline(always)]
+        pub fn abs(a: F4) -> F4 {
+            unsafe { _mm_andnot_ps(_mm_set1_ps(-0.0), a) }
+        }
+        // (SSE's max and min differ from Rust's only when a number is NaN, which the
+        // filter's aren't.)
+        #[inline(always)]
+        pub fn max(a: F4, b: F4) -> F4 {
+            unsafe { _mm_max_ps(a, b) }
+        }
+        #[inline(always)]
+        pub fn min(a: F4, b: F4) -> F4 {
+            unsafe { _mm_min_ps(a, b) }
+        }
+        #[inline(always)]
+        pub fn eq(a: F4, b: F4) -> M4 {
+            unsafe { _mm_cmpeq_ps(a, b) }
+        }
+        #[inline(always)]
+        pub fn and(a: M4, b: M4) -> M4 {
+            unsafe { _mm_and_ps(a, b) }
+        }
+        /// `a` where the mask is set, else `b`.
+        #[inline(always)]
+        pub fn select(m: M4, a: F4, b: F4) -> F4 {
+            unsafe { _mm_or_ps(_mm_and_ps(m, a), _mm_andnot_ps(m, b)) }
+        }
+        #[inline(always)]
+        pub fn store(a: F4) -> [f32; 4] {
+            let mut out = [0.0f32; 4];
+            unsafe { _mm_storeu_ps(out.as_mut_ptr(), a) };
+            out
+        }
+    }
+
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    mod imp {
+        pub type F4 = [f32; 4];
+        pub type M4 = [bool; 4];
+        fn map(a: F4, b: F4, f: impl Fn(f32, f32) -> f32) -> F4 {
+            core::array::from_fn(|i| f(a[i], b[i]))
+        }
+        pub fn load(p: &[f32], q: usize) -> F4 {
+            core::array::from_fn(|i| p[q + i])
+        }
+        pub fn splat(v: f32) -> F4 {
+            [v; 4]
+        }
+        pub fn add(a: F4, b: F4) -> F4 {
+            map(a, b, |x, y| x + y)
+        }
+        pub fn sub(a: F4, b: F4) -> F4 {
+            map(a, b, |x, y| x - y)
+        }
+        pub fn mul(a: F4, b: F4) -> F4 {
+            map(a, b, |x, y| x * y)
+        }
+        pub fn abs(a: F4) -> F4 {
+            a.map(f32::abs)
+        }
+        pub fn max(a: F4, b: F4) -> F4 {
+            map(a, b, f32::max)
+        }
+        pub fn min(a: F4, b: F4) -> F4 {
+            map(a, b, f32::min)
+        }
+        pub fn eq(a: F4, b: F4) -> M4 {
+            core::array::from_fn(|i| a[i] == b[i])
+        }
+        pub fn and(a: M4, b: M4) -> M4 {
+            core::array::from_fn(|i| a[i] & b[i])
+        }
+        pub fn select(m: M4, a: F4, b: F4) -> F4 {
+            core::array::from_fn(|i| if m[i] { a[i] } else { b[i] })
+        }
+        pub fn store(a: F4) -> [f32; 4] {
+            a
+        }
+    }
+
+    pub use imp::*;
+}
+
+// The grain filter's taps' weights before the edges are asked: (1 4 6 4 1)/16 each way.
+const K: [f32; 5] = [1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0];
+const TAP: [[f32; 5]; 5] = {
+    let mut t = [[0.0; 5]; 5];
+    let mut i = 0;
+    while i < 5 {
+        let mut j = 0;
+        while j < 5 {
+            t[i][j] = K[i] * K[j];
+            j += 1;
+        }
+        i += 1;
+    }
+    t
+};
+
+/// One pass of the grain filter: what it reads.
+struct Pass<'a> {
+    w: usize,
+    step: usize,
+    per_sigma: f32,
+    /// Facing (x, y, z), distance, the reciprocal of the distance's tolerance.
+    guide: [&'a [f32]; 5],
+    /// Brightness, the reciprocal of its tolerance.
+    bright: [&'a [f32]; 2],
+    cur: [&'a [f32]; 3],
+}
+
+impl Pass<'_> {
+    /// How much a tap counts, on top of its place in the kernel: about the same distance
+    /// (the nearer's tolerance), not lit too differently (the brighter's), and facing the
+    /// same way (the cosine to a high power, 1 when the two face exactly alike: both the
+    /// sky, or one flat side). The middle tap needs no case of its own: no difference in any
+    /// of those gives it its whole weight.
+    #[inline(always)]
+    fn weight(&self, g0: [f32; 5], b0: [f32; 2], g1: [f32; 5], b1: [f32; 2]) -> f32 {
+        let dd = (g0[3] - g1[3]).abs() * g0[4].max(g1[4]);
+        let dl = (b0[0] - b1[0]).abs() * b0[1].min(b1[1]) * self.per_sigma;
+        // (Falling off like e to the minus that, without the cost.)
+        let f = (1.0 - (dd + dl) * 0.25).max(0.0);
+        let f2 = f * f;
+        let nn = (g0[0] * g1[0] + g0[1] * g1[1] + g0[2] * g1[2]).max(0.0);
+        let n2 = nn * nn;
+        let n4 = n2 * n2;
+        let n8 = n4 * n4;
+        let n32 = n8 * n8 * n8 * n8;
+        let same_n = if g0[0] == g1[0] && g0[1] == g1[1] && g0[2] == g1[2] { 1.0 } else { n32 };
+        same_n * f2 * f2
+    }
+
+    #[inline(always)]
+    fn at(&self, q: usize) -> ([f32; 5], [f32; 2], V3) {
+        // SAFETY: callers keep every tap inside the picture, so `q` is below the picture's
+        // size, which is every list's length.
+        unsafe {
+            let g = |k: usize| *self.guide[k].get_unchecked(q);
+            ([g(0), g(1), g(2), g(3), g(4)], [*self.bright[0].get_unchecked(q), *self.bright[1].get_unchecked(q)], [*self.cur[0].get_unchecked(q), *self.cur[1].get_unchecked(q), *self.cur[2].get_unchecked(q)])
+        }
+    }
+
+    /// Pixel (x, y) filtered, its taps asked one by one (near the picture's sides).
+    fn one(&self, x: usize, y: usize, up: usize, down: usize) -> V3 {
+        let (w, step) = (self.w, self.step);
+        let (left, right) = ((x / step).min(2), ((w - 1 - x) / step).min(2));
+        let (g0, b0, c0) = self.at(y * w + x);
+        let mut sum = [0.0f32; 3];
+        let mut weight = 0.0f32;
+        for ty in 2 - up..=2 + down {
+            let row = (y + ty * step - 2 * step) * w;
+            for tx in 2 - left..=2 + right {
+                let (g1, b1, c) = self.at(row + x + tx * step - 2 * step);
+                let k = TAP[ty][tx] * self.weight(g0, b0, g1, b1);
+                sum = [sum[0] + c[0] * k, sum[1] + c[1] * k, sum[2] + c[2] * k];
+                weight += k;
+            }
+        }
+        if weight > 0.0 { [sum[0] / weight, sum[1] / weight, sum[2] / weight] } else { c0 }
+    }
+
+    /// Four pixels side by side from (x, y), all of whose taps across are inside the
+    /// picture: the same sums as `weight`'s, four at a time (`f4`).
+    #[inline(never)]
+    fn four(&self, x: usize, y: usize, up: usize, down: usize) -> [[f32; 4]; 3] {
+        use f4::*;
+        let (w, step) = (self.w, self.step);
+        let at = y * w + x;
+        let g0: [F4; 5] = core::array::from_fn(|k| load(self.guide[k], at));
+        let b0 = [load(self.bright[0], at), load(self.bright[1], at)];
+        let (ps, one, zero, quarter) = (splat(self.per_sigma), splat(1.0), splat(0.0), splat(0.25));
+        let mut sum = [zero; 3];
+        let mut weight = zero;
+        for ty in 2 - up..=2 + down {
+            let row = (y + ty * step - 2 * step) * w;
+            for tx in 0..5 {
+                let q = row + x + tx * step - 2 * step;
+                let g1: [F4; 5] = core::array::from_fn(|k| load(self.guide[k], q));
+                let b1 = [load(self.bright[0], q), load(self.bright[1], q)];
+                let dd = mul(abs(sub(g0[3], g1[3])), max(g0[4], g1[4]));
+                let dl = mul(mul(abs(sub(b0[0], b1[0])), min(b0[1], b1[1])), ps);
+                let f = max(sub(one, mul(add(dd, dl), quarter)), zero);
+                let f2 = mul(f, f);
+                let nn = max(add(add(mul(g0[0], g1[0]), mul(g0[1], g1[1])), mul(g0[2], g1[2])), zero);
+                let n2 = mul(nn, nn);
+                let n4 = mul(n2, n2);
+                let n8 = mul(n4, n4);
+                let n16 = mul(n8, n8);
+                let n32 = mul(n16, n16);
+                let same = and(and(eq(g0[0], g1[0]), eq(g0[1], g1[1])), eq(g0[2], g1[2]));
+                let k = mul(splat(TAP[ty][tx]), mul(select(same, one, n32), mul(f2, f2)));
+                for (s, plane) in sum.iter_mut().zip(self.cur) {
+                    *s = add(*s, mul(load(plane, q), k));
+                }
+                weight = add(weight, k);
+            }
+        }
+        let (weight, sum) = (store(weight), sum.map(store));
+        let c0: [[f32; 4]; 3] = core::array::from_fn(|k| store(load(self.cur[k], at)));
+        core::array::from_fn(|k| core::array::from_fn(|i| if weight[i] > 0.0 { sum[k][i] / weight[i] } else { c0[k][i] }))
+    }
+}
+
 /// Exposure, the film curve and sRGB, as a table from light to a byte.
 pub struct Develop {
     table: Vec<u8>,
@@ -61,98 +354,259 @@ impl Develop {
 
 /// Take the grain out of `colour` (linear light, `w` by `h`), guided by what each pixel's
 /// first surface is like. `strength`: about 1 for a picture of one sample, less as there are
-/// more (0 leaves it alone).
+/// more (0 leaves it alone). All five passes at once: `Grain` does them one at a time.
 pub fn denoise(w: usize, h: usize, colour: &mut [V3], albedo: &[V3], normal: &[V3], depth: &[f32], strength: f32) {
-    if w == 0 || h == 0 || strength <= 0.0 || colour.len() < w * h || albedo.len() < w * h || normal.len() < w * h || depth.len() < w * h {
-        return;
+    if let Some(mut g) = Grain::new(w, h, colour, albedo, normal, depth, strength) {
+        while !g.pass() {}
+        g.finish(colour);
     }
-    // The light without the surface's own colour.
-    for (c, a) in colour.iter_mut().zip(albedo) {
-        *c = [c[0] / a[0].max(0.02), c[1] / a[1].max(0.02), c[2] / a[2].max(0.02)];
-    }
-    let mut other = vec![[0.0f32; 3]; w * h];
-    // Specks first: a pixel much brighter than every one of its neighbours is one rare
-    // path's luck, and is brought down to the brightest of them.
-    other.copy_from_slice(&colour[..w * h]);
-    for y in 0..h {
-        for x in 0..w {
-            let l = pbr::luminance(other[y * w + x]);
-            let mut top = 0.0f32;
-            for (dx, dy) in [(-1i32, -1i32), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
-                let (xx, yy) = (x as i32 + dx, y as i32 + dy);
-                if xx >= 0 && yy >= 0 && xx < w as i32 && yy < h as i32 {
-                    top = top.max(pbr::luminance(other[yy as usize * w + xx as usize]));
-                }
-            }
-            if l > top * 3.0 + 1.0 {
-                let k = (top * 3.0 + 1.0) / l;
-                let c = &mut colour[y * w + x];
-                *c = [c[0] * k, c[1] * k, c[2] * k];
+}
+
+/// The grain filter a pass at a time, so whatever shows the picture can be drawn between
+/// them (a pass of a big picture takes a good part of a second on a slow computer).
+///
+/// What's the same for every tap is worked out once a pixel, not once a tap: the
+/// reciprocals of each pixel's distance's tolerance and (for the passes that ask) its
+/// brightness's. A tap's tolerance is the tighter of its two pixels', so it's the larger
+/// reciprocal of the distances' and the smaller of the brightnesses': multiplications where
+/// there were two divisions a tap. Each kind of value is in a list of its own, so where all
+/// of a pixel's taps are inside the picture four pixels go at once (`f4`); taps outside it
+/// are left out by the loops' bounds, not tried one by one. Pixels whose first surfaces face
+/// exactly alike (a flat side, the sky) skip the cosine's power.
+pub struct Grain {
+    w: usize,
+    h: usize,
+    strength: f32,
+    /// The surfaces' own colours (divided out first, put back at the end).
+    albedo: Vec<V3>,
+    /// Facing (x, y, z), distance, the reciprocal of the distance's tolerance.
+    guide: [Vec<f32>; 5],
+    /// The light (red, green, blue) as the last pass left it, and room for the next's.
+    cur: [Vec<f32>; 3],
+    next: [Vec<f32>; 3],
+    /// Brightness and the reciprocal of its tolerance (the passes that ask).
+    bright: [Vec<f32>; 2],
+    pass: usize,
+}
+
+const BAND: usize = 16;
+
+/// `K` lists of `n` numbers, number `at` of each from `f(at)`, filled on every core.
+fn planes<const K: usize>(n: usize, h: usize, w: usize, f: &(dyn Fn(usize) -> [f32; K] + Sync)) -> [Vec<f32>; K] {
+    let mut out: [Vec<f32>; K] = core::array::from_fn(|_| vec![0.0f32; n]);
+    let ptrs: [Shared<f32>; K] = core::array::from_fn(|k| Shared(out[k].as_mut_ptr()));
+    super::run(h.div_ceil(BAND), &|b| {
+        let ptrs = &ptrs;
+        for at in b * BAND * w..((b + 1) * BAND * w).min(n) {
+            let v = f(at);
+            for k in 0..K {
+                // SAFETY: each band writes its own numbers, all below `n`.
+                unsafe { *ptrs[k].0.add(at) = v[k] };
             }
         }
+    });
+    out
+}
+
+impl Grain {
+    /// Ready to filter `colour` (None: there's nothing to do).
+    pub fn new(w: usize, h: usize, colour: &[V3], albedo: &[V3], normal: &[V3], depth: &[f32], strength: f32) -> Option<Grain> {
+        if w == 0 || h == 0 || strength <= 0.0 || colour.len() < w * h || albedo.len() < w * h || normal.len() < w * h || depth.len() < w * h {
+            return None;
+        }
+        let n = w * h;
+        let bands = h.div_ceil(BAND);
+        let [ar, ag, ab] = planes(n, h, w, &|at| { let a = albedo[at]; [a[0].max(0.02), a[1].max(0.02), a[2].max(0.02)] });
+        let albedo: Vec<V3> = (0..n).map(|at| [ar[at], ag[at], ab[at]]).collect();
+        // The light without the surface's own colour.
+        let [wr, wg, wb, lum] = planes(n, h, w, &|at| {
+            let (c, a) = (colour[at], albedo[at]);
+            let v = [c[0] / a[0], c[1] / a[1], c[2] / a[2]];
+            [v[0], v[1], v[2], pbr::luminance(v)]
+        });
+        let mut work: Vec<V3> = (0..n).map(|at| [wr[at], wg[at], wb[at]]).collect();
+        // Specks first: a pixel much brighter than every one of its neighbours is one rare
+        // path's luck, and is brought down to the brightest of them.
+        {
+            let c = Shared(work.as_mut_ptr());
+            let lum = &lum;
+            super::run(bands, &|b| {
+                let c = &c;
+                for y in b * BAND..((b + 1) * BAND).min(h) {
+                    let (y0, y1) = (y.saturating_sub(1), (y + 1).min(h - 1));
+                    for x in 0..w {
+                        let (x0, x1) = (x.saturating_sub(1), (x + 1).min(w - 1));
+                        let mut top = 0.0f32;
+                        for yy in y0..=y1 {
+                            for xx in x0..=x1 {
+                                if yy != y || xx != x {
+                                    top = top.max(lum[yy * w + xx]);
+                                }
+                            }
+                        }
+                        let l = lum[y * w + x];
+                        if l > top * 3.0 + 1.0 {
+                            let k = (top * 3.0 + 1.0) / l;
+                            let p = unsafe { &mut *c.0.add(y * w + x) };
+                            *p = [p[0] * k, p[1] * k, p[2] * k];
+                        }
+                    }
+                }
+            });
+        }
+        let work = &work;
+        Some(Grain {
+            w,
+            h,
+            strength,
+            guide: planes(n, h, w, &|at| { let (nm, d) = (normal[at], depth[at]); [nm[0], nm[1], nm[2], d, 1.0 / (d.abs() * 0.05 + 1e-6)] }),
+            cur: planes(n, h, w, &|at| work[at]),
+            next: [vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n]],
+            bright: [vec![0.0f32; n], vec![0.0f32; n]],
+            albedo,
+            pass: 0,
+        })
     }
-    const KERNEL: [f32; 3] = [3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0];
-    for pass in 0..5 {
-        let step = 1i32 << pass;
+
+    /// The next pass. True when all five are done.
+    pub fn pass(&mut self) -> bool {
+        if self.pass >= 5 {
+            return true;
+        }
+        let (w, h, n) = (self.w, self.h, self.w * self.h);
+        let bands = h.div_ceil(BAND);
+        let step = 1usize << self.pass;
         // How different the light may be (as a share of the brighter) and still be blurred
         // together. Not asked in the first two passes: grain is nothing but differences, and
         // a dim pixel that turned its bright neighbours away would stay too dim. After
         // those, what's left of a difference is a shadow's edge or a reflection.
-        let sigma_l = if pass < 2 { f32::MAX } else { 0.35 * strength + 0.02 };
-        let out = Shared(other.as_mut_ptr());
-        let src: &[V3] = colour;
-        const BAND: usize = 16;
-        super::run(h.div_ceil(BAND), &|b| {
-            let out = &out;
-            for y in b * BAND..((b + 1) * BAND).min(h) {
-                for x in 0..w {
-                    let at = y * w + x;
-                    let (c0, n0, d0) = (src[at], normal[at], depth[at]);
-                    let l0 = pbr::luminance(c0);
-                    let mut sum = [0.0f32; 3];
-                    let mut weight = 0.0f32;
-                    for dy in -2i32..=2 {
-                        let yy = y as i32 + dy * step;
-                        if yy < 0 || yy >= h as i32 {
-                            continue;
-                        }
-                        for dx in -2i32..=2 {
-                            let xx = x as i32 + dx * step;
-                            if xx < 0 || xx >= w as i32 {
-                                continue;
-                            }
-                            let q = yy as usize * w + xx as usize;
-                            let mut k = KERNEL[dx.unsigned_abs() as usize] * KERNEL[dy.unsigned_abs() as usize];
-                            if q != at {
-                                let (n1, d1) = (normal[q], depth[q]);
-                                // Facing the same way (the cosine to a high power)...
-                                let nn = (n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2]).max(0.0);
-                                let same_n = if n0 == [0.0; 3] && n1 == [0.0; 3] { 1.0 } else { let n2 = nn * nn; let n4 = n2 * n2; let n8 = n4 * n4; n8 * n8 * n8 * n8 };
-                                // ... at about the same distance ...
-                                let dd = (d0 - d1).abs() / (d0.abs().min(d1.abs()) * 0.05 + 1e-6);
-                                // ... and not lit too differently.
-                                let l1 = pbr::luminance(src[q]);
-                                let dl = (l0 - l1).abs() / ((l0.max(l1) + 0.05) * sigma_l);
-                                // (Falling off like e to the minus that, without the cost.)
-                                let f = (1.0 - (dd + dl) * 0.25).max(0.0);
-                                let f2 = f * f;
-                                k *= same_n * f2 * f2;
-                            }
-                            let c = src[q];
-                            sum = [sum[0] + c[0] * k, sum[1] + c[1] * k, sum[2] + c[2] * k];
-                            weight += k;
-                        }
+        let lit = self.pass >= 2;
+        let per_sigma = if lit { 1.0 / (0.35 * self.strength + 0.02) } else { 0.0 };
+        // (The first two passes multiply the light's difference by 0, so what's there is
+        // left from before: all zeros the first time.)
+        if lit {
+            let (bl, bi) = (Shared(self.bright[0].as_mut_ptr()), Shared(self.bright[1].as_mut_ptr()));
+            let cur = &self.cur;
+            super::run(bands, &|b| {
+                let (bl, bi) = (&bl, &bi);
+                for at in b * BAND * w..((b + 1) * BAND * w).min(n) {
+                    let l = pbr::luminance([cur[0][at], cur[1][at], cur[2][at]]);
+                    unsafe {
+                        *bl.0.add(at) = l;
+                        *bi.0.add(at) = 1.0 / (l + 0.05);
                     }
-                    let r = if weight > 0.0 { [sum[0] / weight, sum[1] / weight, sum[2] / weight] } else { c0 };
-                    unsafe { *out.0.add(at) = r };
+                }
+            });
+        }
+        let outs = [Shared(self.next[0].as_mut_ptr()), Shared(self.next[1].as_mut_ptr()), Shared(self.next[2].as_mut_ptr())];
+        let g = &self.guide;
+        let pd = Pass { w, step, per_sigma, guide: [&g[0], &g[1], &g[2], &g[3], &g[4]], bright: [&self.bright[0], &self.bright[1]], cur: [&self.cur[0], &self.cur[1], &self.cur[2]] };
+        // The rows go a step apart (y, y + step, y + 2 step...), so the rows one pixel's
+        // taps read are mostly the next one's too, while they're still in the cache: in
+        // runs of up to BAND rows of one remainder by the step.
+        let runs: Vec<(usize, usize)> = (0..step.min(h)).flat_map(|r| { let rows = (h - r).div_ceil(step); (0..rows.div_ceil(BAND)).map(move |k| (r, k * BAND)) }).collect();
+        super::run(runs.len(), &|j| {
+            let (outs, pd) = (&outs, &pd);
+            let (r, first) = runs[j];
+            for y in (r + first * step..h).step_by(step).take(BAND) {
+                // The rows of taps that are inside the picture; the columns where all five
+                // are, which go four pixels at a time.
+                let (up, down) = ((y / step).min(2), ((h - 1 - y) / step).min(2));
+                let inner0 = (2 * step).min(w);
+                let inner1 = w.saturating_sub(2 * step).max(inner0);
+                let fours = (inner1 - inner0) / 4;
+                let put = |x: usize, c: V3| unsafe {
+                    *outs[0].0.add(y * w + x) = c[0];
+                    *outs[1].0.add(y * w + x) = c[1];
+                    *outs[2].0.add(y * w + x) = c[2];
+                };
+                for x in (0..inner0).chain(inner0 + 4 * fours..w) {
+                    put(x, pd.one(x, y, up, down));
+                }
+                for k in 0..fours {
+                    let x = inner0 + 4 * k;
+                    let c = pd.four(x, y, up, down);
+                    for i in 0..4 {
+                        put(x + i, [c[0][i], c[1][i], c[2][i]]);
+                    }
                 }
             }
         });
-        colour[..w * h].copy_from_slice(&other);
+        core::mem::swap(&mut self.cur, &mut self.next);
+        self.pass += 1;
+        self.pass >= 5
     }
-    for (c, a) in colour.iter_mut().zip(albedo) {
-        *c = [c[0] * a[0].max(0.02), c[1] * a[1].max(0.02), c[2] * a[2].max(0.02)];
+
+    /// The filtered light, with the surfaces' colours back, into `colour`.
+    pub fn finish(self, colour: &mut [V3]) {
+        for (at, (c, a)) in colour.iter_mut().zip(&self.albedo).enumerate() {
+            *c = [self.cur[0][at] * a[0], self.cur[1][at] * a[1], self.cur[2][at] * a[2]];
+        }
     }
+}
+
+/// The grain filter's four-at-a-time sums against its one-at-a-time ones, on a made-up
+/// picture with flat sides, curved ones, edges and the sky, for every step and both kinds of
+/// pass: the largest difference, as a share. (`tools/g3dtest` runs it on ARM, the kernel's
+/// `selftest=grain` on a PC: each processor's own vector instructions.)
+pub fn check_fours() -> f32 {
+    let (w, h) = (80, 40);
+    let n = w * h;
+    let mut seed = 0x1234_5678u32;
+    let mut rnd = move || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / 16_777_216.0
+    };
+    let mut guide: [Vec<f32>; 5] = core::array::from_fn(|_| vec![0.0f32; n]);
+    let mut cur: [Vec<f32>; 3] = core::array::from_fn(|_| vec![0.0f32; n]);
+    let mut bright = [vec![0.0f32; n], vec![0.0f32; n]];
+    for y in 0..h {
+        for x in 0..w {
+            let at = y * w + x;
+            // Flat blocks (the same facing), a curved part (a little different each pixel),
+            // and a strip of sky.
+            let nm = if y < 4 {
+                [0.0; 3]
+            } else if x < w / 2 {
+                [[0.0, 1.0, 0.0], [0.6, 0.8, 0.0], [0.0, 0.0, 1.0]][(x / 7 + y / 9) % 3]
+            } else {
+                let (a, b) = (x as f32 * 0.07, y as f32 * 0.05);
+                let v = [libm::sinf(a) * libm::cosf(b), libm::cosf(a), libm::sinf(b) * 0.4];
+                super::math::normalize(v)
+            };
+            let d = if y < 4 { 1e30 } else { 2.0 + (x / 11) as f32 * 0.7 + rnd() * 0.05 };
+            for k in 0..3 {
+                guide[k][at] = nm[k];
+                cur[k][at] = rnd() * if rnd() < 0.1 { 6.0 } else { 1.0 };
+            }
+            guide[3][at] = d;
+            guide[4][at] = 1.0 / (d.abs() * 0.05 + 1e-6);
+            let l = pbr::luminance([cur[0][at], cur[1][at], cur[2][at]]);
+            bright[0][at] = l;
+            bright[1][at] = 1.0 / (l + 0.05);
+        }
+    }
+    let mut worst = 0.0f32;
+    for step in [1usize, 2, 4, 8] {
+        for per_sigma in [0.0f32, 2.5] {
+            let pass = Pass { w, step, per_sigma, guide: [&guide[0], &guide[1], &guide[2], &guide[3], &guide[4]], bright: [&bright[0], &bright[1]], cur: [&cur[0], &cur[1], &cur[2]] };
+            for y in 0..h {
+                let (up, down) = ((y / step).min(2), ((h - 1 - y) / step).min(2));
+                let mut x = 2 * step;
+                while x + 4 <= w.saturating_sub(2 * step) {
+                    let c4 = pass.four(x, y, up, down);
+                    for i in 0..4 {
+                        let c1 = pass.one(x + i, y, up, down);
+                        for k in 0..3 {
+                            worst = worst.max((c4[k][i] - c1[k]).abs() / (c1[k].abs() + 1e-3));
+                        }
+                    }
+                    x += 4;
+                }
+            }
+        }
+    }
+    worst
 }
 
 /// Add a glow round what's brighter than `threshold`: `amount` of it, spread about
