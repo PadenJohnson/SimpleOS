@@ -9,6 +9,16 @@ hardware, but haven't been confirmed on a real PC yet.
 
 ## Desktop
 
+- **The look** (new): the same windows, dock and menus, drawn with light and depth. The dock,
+  the Applications menu, the right-click and power menus, the reading bar and the notices
+  are frosted glass: the picture behind them blurred and lifted towards light, so the
+  desktop's colours glow softly through; a window's title bar takes a hint of what's behind
+  it too. Windows, menus and dialogs cast two soft shadows from a light above (a wide one and
+  a close one, more for the window in front). The app icons are lit as cushions: a
+  bevelled edge, a soft highlight where the light falls, a fine shadow under each symbol.
+  Behind a dialog or the PIN pad the desktop is blurred rather than just dimmed, and dark
+  frosted glass behind "Who's using the computer?". Windows and menus fade in (about a
+  seventh of a second) instead of popping up. Dark colours turn the glass dark too.
 - Starting up: a sunrise over calm water with "SimpleOS", a progress bar and, in plain words,
   what's happening ("Looking for disks, USB drives and the keyboard and mouse..."). Once the
   processor's other cores are awake one of them keeps the bar moving smoothly (it creeps on

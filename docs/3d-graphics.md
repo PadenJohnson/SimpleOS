@@ -404,9 +404,43 @@ triangles goes to 100,000 in 4.5 seconds on the Raspberry Pi. The 3D Viewer make
 the whole of it when it stands still (tried in QEMU's ARM machine with a copy of 100,000
 of a 399,000-triangle model: made in 3.5 s, then 146 ms a picture on four cores); the 3D Editor's Simplify halves the chosen things' triangles (Undo goes back).
 
-**Still noted for later**: reusing the last picture while a model turns (reprojection);
-blue noise across pixels (Ahmed and Wonka's z-ordering of the Sobol samples); several
-light samples a surface where lamps are many (a tree of lights).
+## The last picture reused, lamps chosen by place, blue noise tried (2026-12-06, later)
+
+**The last picture moved along** (`path::Progressive`, `reproject`). When only the view or
+things' places change (the Viewer's model turned or dragged round, the Editor's view
+orbited or a thing moved), each pixel's first surface is found with one ray, taken back by
+its thing's own matrices to where it was, and found in the last picture: where the same thing
+showed at the same place (within three pixels' size), its light is carried over, the quick
+first look filling only what's newly in view. What's carried over is kept within the range
+of the new picture's pixels round it (a little wider), as temporal anti-aliasing does, so a
+highlight or shadow that moved with the turn isn't kept; it's worth half as much each time
+it's carried over (a long drag hands over to new samples soon) and at most 16 samples'
+worth, and as new samples come it gives way to them by worth. A change of colour, material
+or shape (the application's `look`) starts from nothing. Checked (`g3dtest`, the showcase's
+things turned on a turntable after 64 samples, against 256 samples of the new view): turned
+3 degrees, the first picture is 0.0092 off where starting afresh is 0.0267 (99% carried
+over); turned 15 degrees, 0.0189 against 0.0277. In QEMU's ARM machine, dragging the
+Viewer's ray traced ring round carried 98% of the picture along.
+
+**Lamps chosen by place** (a light tree one level deep). The glowing triangles are grouped
+by thing; at each surface a thing is chosen by about how much light it brings there (its
+light over the distance squared, nothing if all of it is behind the surface), then one of
+its triangles by brightness. Two lamp panels alike, one over the floor seen and one 30 away
+(`g3dtest`): at 16 samples 0.398 off the 1,024-sample picture, against 0.496 chosen by
+brightness alone (which spends half its rays on the far one): 1.25 times less; the same
+average (6.159 and 6.161). More than 64 glowing things are taken as one group.
+
+**Blue noise across pixels, tried and left out.** Ahmed and Wonka's z-ordering
+(`seq::tile_sample`): the pixels of 64 x 64 tiles share one scrambled sequence in Z order,
+samples in doubling stages so each pixel's own spread evenly. Measured (`g3dtest
+bluenoise`, the showcase at 128 x 72, 1 to 16 samples): each pixel's own grain 2 to 23%
+worse (doubling stages spread less evenly than a pixel's own sequence), the same within 3%
+after the grain filter, and better only blurred a little at 1 sample (11%). It broke a
+pixel's first 16 samples filling 16 cells, too. So each pixel keeps its own sequence;
+`Rng::blue` stays, to compare against.
+
+**Still noted for later**: a deeper light tree for scenes with hundreds of lamps;
+reprojection of the grain filter's own state (what it learnt) as well as the light.
 
 ## What comes next
 

@@ -79,6 +79,37 @@ the codecs' transforms (their numbers are checked against FFmpeg's to the last b
 core's matrices with Vulkan's conventions. Moving the voice onto it changed nothing it
 says: the same sentence comes out bit for bit the same.
 
+## The look: glass, light and motion
+
+How the desktop's surfaces are drawn (`src/gfx.rs`, `src/icons.rs`, `src/desktop.rs`):
+
+- `Canvas::glass(x, y, w, h, r, tint, alpha)`: frosted glass over what's already drawn in a
+  rounded rectangle. What's behind is averaged down to a quarter of the size, blurred there
+  (three box blurs, as smooth as a Gaussian), its colours lifted towards white (dark glass:
+  taken down) and made a little richer, the tint laid over at `alpha`, all worked out on the
+  small picture; the screen's pixels then only blend its finished colours (bilinear), with a
+  fine darker edge and a light line along the top. The dock (tint `GLASS` at 118), the
+  Applications menu (152), the small menus (170), dark notices (`DARK_GLASS` at 190), title
+  bars (178 in front, 215 behind) and dialog backdrops (black at 110 to 120, r = 0). A whole
+  redraw with the Applications menu open took 43 ms on a Raspberry Pi 4's processor (QEMU's
+  ARM machine under KVM, 1024 x 768, four cores); the log says it once
+  ("display: a redraw with the Applications menu open took ..."), for a real PC's figure. In
+  the PC emulator on the Pi (x86 emulated on ARM, far slower) the first blur at full size cost
+  3.8 s a frame, at a quarter of the size 0.46 s.
+- `Canvas::elevation(x, y, w, h, r, level)`: two shadows from a light above, a wide soft one
+  cast down and a close one where it nearly touches (1: a button, 2: a menu or the dock, 3:
+  the Applications menu, 4: the window in front or a dialog).
+- `icons::tile` lights each app tile as a cushion (a bevelled edge, a gently domed face, light
+  from above-left, a highlight on the bevel facing it); `icons::lit` paints each icon once
+  (on black and on white, for its transparency), finds its symbol where it differs from the
+  bare tile and gives that a fine shadow, and keeps it; every icon drawn after comes from
+  there (`icons::draw`, `icons::image` for the smaller sizes).
+- Fading in: `Desktop::draw` notes what's newly there (a window opened or brought back, the
+  Applications menu, the right-click and dock menus, the power menu) in `appear`; while it
+  fades (`FADE`, 140 ms) what was under it is kept (`Saved`) and mixed with it, quick at
+  first and settling (ease-out); `busy()` keeps the main loop from idling meanwhile (it can
+  otherwise sleep through several timer ticks, and the fade would stall on its first frame).
+
 ## Testing in QEMU
 
 `./test.sh --help` lists every option; `test.ps1` takes the same ones, written either way
