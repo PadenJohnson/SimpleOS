@@ -6,6 +6,8 @@
 //!
 //! Plays MP3, AAC/M4A, FLAC, Ogg Vorbis, Opus, WAV, AIFF, AMR, AC-3 and DTS (decoders in
 //! `media`); tags and covers come from `media::tags`, or a folder.jpg next to the songs.
+//! Slower or faster without going lower or higher (`math::stretch`), and the sound's
+//! spectrum moving as it plays (`math::spectral`).
 
 use alloc::format;
 use alloc::string::String;
@@ -181,7 +183,17 @@ struct Playing {
     /// Started without sound (no sound output): timed by the clock.
     tick: u64,
     sound: bool,
+    /// Played at another speed: the stretcher, and how far into the song it's been fed
+    /// (frames).
+    stretch: Option<crate::math::stretch::Stretch>,
+    fed: u64,
 }
+
+/// The speeds to play at (original seconds a second), in the order the button goes round.
+const SPEEDS: [(f32, &str); 4] = [(1.0, "1x"), (1.25, "1.25x"), (1.5, "1.5x"), (0.75, "0.75x")];
+/// Frames of what's played kept for the moving spectrum, and its bands.
+const SCOPE: usize = 1 << 15;
+const BANDS: usize = 24;
 
 pub enum MusicAction {
     None,
@@ -228,6 +240,14 @@ pub struct MusicApp {
     shuffle: bool,
     repeat: Repeat,
     volume: u32,
+    /// The speed (index into SPEEDS); what was played lately (one channel, by where it is in
+    /// the sound output), and the spectrum's bars as last drawn (dB).
+    speed: usize,
+    scope: Vec<f32>,
+    scope_end: u64,
+    bars: Vec<f32>,
+    bars_next: u64,
+    spectrum: Option<crate::math::spectral::Spectrum>,
     /// Dragging: 1 = the position, 2 = the volume.
     dragging: u8,
     last_click: Option<(usize, u64)>,
@@ -277,6 +297,12 @@ impl MusicApp {
             shuffle: false,
             repeat: Repeat::Off,
             volume: 80,
+            speed: 0,
+            scope: Vec::new(),
+            scope_end: 0,
+            bars: vec![-90.0; BANDS],
+            bars_next: 0,
+            spectrum: None,
             dragging: 0,
             last_click: None,
             rng: crate::cpu::timestamp() | 1,
@@ -899,7 +925,7 @@ impl MusicApp {
                         0
                     };
                     kprintln!("music: playing \"{}\" ({} ms)", self.songs[i].name, dur);
-                    self.playing = Some(Playing { song: i, engine: e, from: 0, base, pos: 0, dur, paused: false, tick: TICKS.load(Relaxed), sound });
+                    self.playing = Some(Playing { song: i, engine: e, from: 0, base, pos: 0, dur, paused: false, tick: TICKS.load(Relaxed), sound, stretch: None, fed: 0 });
                     self.selected = Some(i);
                     return true;
                 }
@@ -968,6 +994,7 @@ impl MusicApp {
             p.paused = false;
             p.from = p.pos;
             p.tick = TICKS.load(Relaxed);
+            p.stretch = None;
             if p.sound {
                 crate::hda::start(crate::hda::MUSIC);
                 p.base = crate::hda::write_pos();
@@ -986,6 +1013,7 @@ impl MusicApp {
         p.pos = ms.min(p.dur);
         p.from = p.pos;
         p.tick = TICKS.load(Relaxed);
+        p.stretch = None;
         if !p.paused && p.sound {
             crate::hda::stop(crate::hda::MUSIC);
             crate::hda::start(crate::hda::MUSIC);
@@ -1035,6 +1063,7 @@ impl MusicApp {
 
     /// Top the sound output up; one song runs straight into the next.
     fn queue_sound(&mut self, io: &mut LibIo) {
+        let speed = SPEEDS[self.speed].0;
         for _ in 0..2 {
             let Some(p) = self.playing.as_mut() else { return };
             if p.paused || !p.sound {
@@ -1045,7 +1074,8 @@ impl MusicApp {
                 return;
             }
             let at = crate::hda::write_pos();
-            let start = p.from * 48 + at.saturating_sub(p.base);
+            // (At another speed, a frame played is `speed` frames of the song.)
+            let start = p.from * 48 + (at.saturating_sub(p.base) as f64 * speed as f64) as u64;
             let src = self.songs[p.song].src.clone();
             if let Some(end) = p.engine.sound_end() {
                 if start >= end {
@@ -1067,11 +1097,47 @@ impl MusicApp {
                 return; // not worth it yet
             }
             let mut read = |off: u64, len: usize| io.read(&src, off, len);
-            let mut pcm = p.engine.sound(&mut read, start, n.max(1));
+            let mut pcm = if speed == 1.0 {
+                p.engine.sound(&mut read, start, n.max(1))
+            } else {
+                // Through the stretcher: fed the song from where it stands, a piece at a
+                // time, until it has as much as is wanted (silence after the song's end, so
+                // its last piece comes out too).
+                let n = want;
+                if p.stretch.is_none() {
+                    p.stretch = Some(crate::math::stretch::Stretch::new(speed));
+                    p.fed = start;
+                }
+                let end = p.engine.sound_end();
+                let st = p.stretch.as_mut().unwrap();
+                let mut guard = 0;
+                while st.ready() < n && guard < 64 {
+                    guard += 1;
+                    let need = st.wanted().max(4096);
+                    let left = end.map(|e| e.saturating_sub(p.fed) as usize).unwrap_or(need);
+                    if left == 0 {
+                        st.push(&vec![0.0; need * 2]);
+                        continue;
+                    }
+                    let take = need.min(left);
+                    let got = p.engine.sound(&mut read, p.fed, take);
+                    st.push(&crate::math::audio::to_f32(&got));
+                    p.fed += take as u64;
+                }
+                crate::math::audio::to_i16(&st.pull(n))
+            };
             let g = (self.volume * self.volume) as i32; // 0..10000: a curve that sounds even
             for s in pcm.iter_mut() {
                 *s = (*s as i32 * g / 10_000) as i16;
             }
+            // Kept for the moving spectrum, by where it plays in the output.
+            if self.scope.len() != SCOPE {
+                self.scope = vec![0.0; SCOPE];
+            }
+            for (i, f) in pcm.chunks_exact(2).enumerate() {
+                self.scope[(at as usize + i) % SCOPE] = (f[0] as f32 + f[1] as f32) * (1.0 / 65536.0);
+            }
+            self.scope_end = at + (pcm.len() / 2) as u64;
             crate::hda::queue(crate::hda::MUSIC, &pcm);
             return;
         }
@@ -1141,6 +1207,7 @@ impl MusicApp {
         if let Some(p) = self.playing.as_mut() {
             if !p.paused {
                 let elapsed = if p.sound { crate::hda::played().saturating_sub(p.base) * 1000 / 48_000 } else { now.saturating_sub(p.tick) * 1000 / HZ };
+                let elapsed = (elapsed as f64 * SPEEDS[self.speed].0 as f64) as u64;
                 if self.dragging != 1 {
                     p.pos = (p.from + elapsed).min(p.dur);
                 }
@@ -1148,7 +1215,8 @@ impl MusicApp {
         }
         self.queue_sound(&mut io);
         // The end of the last song (or a song played without sound): stop or go on.
-        let ended = self.playing.as_ref().is_some_and(|p| !p.paused && ((p.sound && p.engine.sound_end().is_some_and(|e| crate::hda::played().saturating_sub(p.base) + p.from * 48 >= e)) || (!p.sound && p.pos >= p.dur)));
+        let speed = SPEEDS[self.speed].0 as f64;
+        let ended = self.playing.as_ref().is_some_and(|p| !p.paused && ((p.sound && p.engine.sound_end().is_some_and(|e| (crate::hda::played().saturating_sub(p.base) as f64 * speed) as u64 + p.from * 48 >= e)) || (!p.sound && p.pos >= p.dur)));
         if ended {
             let last = self.qpos + 1 >= self.queue.len() && self.repeat == Repeat::Off;
             if last {
@@ -1168,6 +1236,13 @@ impl MusicApp {
         let sec = self.playing.as_ref().map(|p| p.pos / 1000 + (p.song as u64) * 100_000).unwrap_or(u64::MAX - 1);
         if sec != self.shown_sec {
             self.shown_sec = sec;
+            redraw = true;
+        }
+        // The moving spectrum, twenty times a second while it plays (and while the bars fall
+        // after).
+        let moving = self.playing.as_ref().is_some_and(|p| !p.paused && p.sound) || self.bars.iter().any(|&b| b > -50.0);
+        if visible && moving && now >= self.bars_next {
+            self.bars_next = now + HZ / 20;
             redraw = true;
         }
         if redraw && (visible || self.playing.is_some()) {
@@ -1628,10 +1703,61 @@ impl MusicApp {
         }
     }
 
+    /// The speed button (left of shuffle), and where the moving spectrum goes (under the
+    /// volume, if there's room).
+    fn speed_btn(r: Rect) -> Rect {
+        let (_, _, _, _, shuffle, _, _) = Self::controls(r);
+        Rect::new(shuffle.x - 72, shuffle.y + 6, 62, 28)
+    }
+    fn scope_rect(r: Rect) -> Option<Rect> {
+        let b = Self::bar(r);
+        let (_, _, _, seek, _, _, vol) = Self::controls(r);
+        let x0 = (vol.x - 30).max(seek.x + seek.w + 70);
+        let w = b.x + b.w - 20 - x0;
+        (w >= 96).then(|| Rect::new(x0, b.y + 54, w, 34))
+    }
+
+    /// The spectrum of what's playing now (the last 2048 frames before where the output is),
+    /// in bands; the bars fall back slowly.
+    fn update_bars(&mut self) {
+        let playing = self.playing.as_ref().is_some_and(|p| !p.paused && p.sound);
+        let played = crate::hda::played();
+        let have = playing && self.scope.len() == SCOPE && played >= 2048 && played <= self.scope_end && self.scope_end - played < (SCOPE - 4096) as u64;
+        let fresh: Vec<f32> = if have {
+            let n = 2048;
+            let x: Vec<f32> = (0..n).map(|i| self.scope[((played - n as u64) as usize + i) % SCOPE]).collect();
+            let s = self.spectrum.get_or_insert_with(|| crate::math::spectral::Spectrum::new(2048));
+            let mut p = vec![0.0f32; n / 2 + 1];
+            s.power(&x, &mut p);
+            // (A full-scale tone through the Hann window is 54 dB in these units.)
+            crate::math::spectral::bands(&p, 48_000.0, BANDS, 40.0, 16_000.0).iter().map(|d| d - 54.0).collect()
+        } else {
+            vec![-90.0; BANDS]
+        };
+        for (b, f) in self.bars.iter_mut().zip(fresh) {
+            *b = f.max(*b - 3.0);
+        }
+    }
+
     fn draw_bar(&mut self, c: &mut Canvas, r: Rect) {
         let b = Self::bar(r);
         c.fill_rect(b.x, b.y, b.w, b.h, PANEL);
         c.fill_rect(b.x, b.y, b.w, 1, LINE);
+        // The speed, and the moving spectrum.
+        let sb = Self::speed_btn(r);
+        let fast = self.speed != 0;
+        c.round_rect(sb.x, sb.y, sb.w, sb.h, 8, if fast { SEL } else { LINE });
+        c.text_centered(sb.x + sb.w / 2, sb.y + 5, SPEEDS[self.speed].1, Size::Small, true, if fast { ACCENT } else { DIM });
+        if let Some(sr) = Self::scope_rect(r) {
+            self.update_bars();
+            let bw = sr.w / BANDS as i32;
+            for (i, &d) in self.bars.iter().enumerate() {
+                let h = (((d + 50.0) / 50.0).clamp(0.0, 1.0) * sr.h as f32) as i32;
+                if h > 0 {
+                    c.round_rect(sr.x + i as i32 * bw, sr.y + sr.h - h, (bw - 2).max(1), h, 2, ACCENT);
+                }
+            }
+        }
         let (prev, play, next, seek, shuffle, repeat, vol) = Self::controls(r);
         // The song: cover, title, artist.
         let info = self.playing.as_ref().map(|p| (p.song, p.pos, p.dur, p.paused));
@@ -1801,7 +1927,14 @@ impl MusicApp {
         // The player bar.
         let (prev, play, next, seek, shuffle, repeat, vol) = Self::controls(r);
         if Self::bar(r).contains(x, y) {
-            if play.contains(x, y) {
+            if Self::speed_btn(r).contains(x, y) {
+                // The next speed; what's playing carries on from where it is, at it.
+                self.speed = (self.speed + 1) % SPEEDS.len();
+                kprintln!("music: speed {}", SPEEDS[self.speed].1);
+                if let Some(pos) = self.playing.as_ref().map(|p| p.pos) {
+                    self.seek(pos, &mut io);
+                }
+            } else if play.contains(x, y) {
                 self.toggle(&mut io);
             } else if prev.contains(x, y) {
                 self.previous(&mut io);

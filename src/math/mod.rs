@@ -33,6 +33,13 @@
 //!   deeper.
 //! - `orbit`: bodies pulling on each other by gravity, stepped by leapfrog so orbits keep
 //!   their energy.
+//! - `audio`: sound's filters (the cookbook's), loudness as broadcasters measure it (BS.1770),
+//!   a leveller and a limiter, and changing sample rate (windowed sinc).
+//! - `spectral`: a sound's spectrum over time (short-time FFT), and steady noise taken out.
+//! - `stretch`: slower or faster keeping the pitch (WSOLA), and higher or lower keeping the
+//!   pace.
+//! - `restore`: an old record's clicks found by prediction and filled in (Burg's method,
+//!   least-squares autoregressive interpolation).
 //!
 //! Not here: what belongs to one part (the codecs' transforms, the 3D core's matrices with
 //! Vulkan's conventions).
@@ -40,6 +47,7 @@
 // (All of each piece is here and `tools/mathtest` checks all of it; the kernel uses part.)
 #![allow(dead_code)]
 
+pub mod audio;
 pub mod dct;
 pub mod f4;
 pub mod fft;
@@ -53,7 +61,10 @@ pub mod pbd;
 pub mod pbf;
 pub mod poisson;
 pub mod rd;
+pub mod restore;
 pub mod seq;
 pub mod sh;
+pub mod spectral;
+pub mod stretch;
 pub mod trig;
 pub mod wave;

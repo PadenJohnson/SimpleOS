@@ -1279,6 +1279,7 @@ impl Desktop {
         if n.volume != old.volume {
             crate::hda::set_volume(n.volume);
         }
+        crate::soundfx::set(n.tone());
         let screens_changed = (n.screens, n.main_screen, n.side, n.align) != (old.screens, old.main_screen, old.side, old.align);
         if n.size != old.size || n.resolution != old.resolution || screens_changed {
             self.request = Some(PowerRequest::Rescale);
@@ -7345,6 +7346,7 @@ impl Desktop {
         }
         crate::hda::init(&crate::pci::scan());
         crate::hda::set_volume(self.settings.volume);
+        crate::soundfx::set(self.settings.tone());
         crate::hda::choose(self.settings.sound_out);
         // With interrupts off, as at start: the interrupt handler would take the mouse's
         // answers to the set-up commands.

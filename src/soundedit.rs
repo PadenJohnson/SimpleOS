@@ -1,6 +1,9 @@
 //! The Sound Editor: a song (any sound file Solon plays) shown as its waveform, to cut, copy,
 //! paste and delete parts of, keep only a part of, fade in or out, make louder or quieter,
-//! even out (bring the loudest part up to just below full) or silence; with undo and redo.
+//! even out (to the loudness streaming services play at, measured as broadcasters do) or
+//! silence; to mend (hiss taken out, an old record's clicks filled in); and to make slower,
+//! faster, higher or lower (one without the other). With undo and redo. The mending and
+//! changing are the mathematics core's (`math::audio`, `spectral`, `restore`, `stretch`).
 //! It plays from the cursor (or just the selection) and saves a copy as FLAC (lossless) or
 //! WAV in Solon storage's Music folder, never over the original.
 //!
@@ -93,13 +96,20 @@ enum Btn {
     ZoomIn,
     ZoomOut,
     Fit,
+    Hiss,
+    Clicks,
+    Slower,
+    Faster,
+    Higher,
+    Lower,
 }
 
 /// The buttons, in rows: (button, label).
-const ROWS: [&[(Btn, &str)]; 3] = [
+const ROWS: [&[(Btn, &str)]; 4] = [
     &[(Btn::Open, "Open a song"), (Btn::SaveFlac, "Save a copy (FLAC)"), (Btn::SaveWav, "Save a copy (WAV)"), (Btn::Undo, "Undo"), (Btn::Redo, "Redo")],
     &[(Btn::Play, "Play"), (Btn::Stop, "Stop"), (Btn::Cut, "Cut"), (Btn::Copy, "Copy"), (Btn::Paste, "Paste"), (Btn::Delete, "Delete"), (Btn::Keep, "Keep only this"), (Btn::All, "Select all")],
     &[(Btn::FadeIn, "Fade in"), (Btn::FadeOut, "Fade out"), (Btn::Louder, "Louder"), (Btn::Quieter, "Quieter"), (Btn::Even, "Even out"), (Btn::Silence, "Silence"), (Btn::ZoomOut, "Zoom out"), (Btn::ZoomIn, "Zoom in"), (Btn::Fit, "Whole song")],
+    &[(Btn::Hiss, "Less hiss"), (Btn::Clicks, "Remove clicks"), (Btn::Slower, "Slower"), (Btn::Faster, "Faster"), (Btn::Higher, "Higher"), (Btn::Lower, "Lower")],
 ];
 
 struct Play {
@@ -394,6 +404,53 @@ impl SoundEditor {
 
     /// Apply `f(frame index within the part, part length, sample)` over the selection (or the
     /// whole song when nothing is selected).
+    /// The selection (or the whole song) as two channels of full-scale-1 numbers, changed
+    /// by `f` (which may change its length), put back as one undoable change; returns the
+    /// new length (frames) and how long it took (ms).
+    fn reshape(&mut self, what: &'static str, f: &dyn Fn(&mut [Vec<f32>; 2])) -> (usize, u64) {
+        let t0 = TICKS.load(Relaxed);
+        let (a, z) = self.sel.filter(|s| s.1 > s.0).unwrap_or((0, self.frames()));
+        if z <= a {
+            return (0, 0);
+        }
+        let part = &self.pcm[a * 2..z * 2];
+        let mut ch: [Vec<f32>; 2] = [part.iter().step_by(2).map(|&v| v as f32 / 32768.0).collect(), part.iter().skip(1).step_by(2).map(|&v| v as f32 / 32768.0).collect()];
+        f(&mut ch);
+        let n = ch[0].len().min(ch[1].len());
+        let mut new = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            for c in &ch {
+                new.push(libm::roundf(c[i] * 32768.0).clamp(-32768.0, 32767.0) as i16);
+            }
+        }
+        self.change(a, z - a, new, what);
+        self.sel = Some((a, a + n));
+        (n, (TICKS.load(Relaxed) - t0) * 1000 / HZ)
+    }
+
+    /// Both channels changed at once (one on each of two cores).
+    fn each_channel(ch: &mut [Vec<f32>; 2], f: &(dyn Fn(&mut Vec<f32>) + Sync)) {
+        let p = crate::math::par::Shared(ch.as_mut_ptr());
+        crate::math::par::run(2, &|k| {
+            let p = &p;
+            // SAFETY: each core has its own channel.
+            f(unsafe { &mut *p.0.add(k) });
+        });
+    }
+
+    /// Interleaved again, changed by `f` as one stereo sound, split again.
+    fn as_stereo(ch: &mut [Vec<f32>; 2], f: &dyn Fn(&[f32]) -> Vec<f32>) {
+        let n = ch[0].len();
+        let mut st = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            st.push(ch[0][i]);
+            st.push(ch[1][i]);
+        }
+        let out = f(&st);
+        ch[0] = out.iter().step_by(2).copied().collect();
+        ch[1] = out.iter().skip(1).step_by(2).copied().collect();
+    }
+
     fn effect(&mut self, what: &'static str, f: impl Fn(usize, usize, i32) -> i32) {
         let (a, b) = self.sel.filter(|s| s.1 > s.0).unwrap_or((0, self.frames()));
         if b <= a {
@@ -462,13 +519,54 @@ impl SoundEditor {
             Btn::Louder => self.effect("Louder", |_, _, v| v * 1414 / 1000), // +3 dB
             Btn::Quieter => self.effect("Quieter", |_, _, v| v * 707 / 1000), // -3 dB
             Btn::Even => {
-                // The loudest sample up to 90% of full (about -1 dB).
+                // To -14 LUFS (where streaming services play songs), measured as BS.1770
+                // has it; a limiter keeps the peaks just under full.
                 let (a, z) = self.sel.filter(|s| s.1 > s.0).unwrap_or((0, self.frames()));
-                let peak = self.pcm[a * 2..z * 2].iter().map(|&v| (v as i32).abs()).max().unwrap_or(0);
-                if peak > 0 {
-                    let target = 29_490;
-                    self.effect("Even out", move |_, _, v| (v as i64 * target / peak as i64) as i32);
+                let mut meter = crate::math::audio::Loudness::new();
+                meter.push(&crate::math::audio::to_f32(&self.pcm[a * 2..z * 2]));
+                let was = meter.integrated();
+                if was > -69.0 {
+                    let gain = libm::powf(10.0, ((-14.0 - was) / 20.0) as f32);
+                    self.reshape("Even out", &|ch| {
+                        let mut lim = crate::math::audio::Limiter::new(0.97);
+                        for i in 0..ch[0].len() {
+                            let (l, r) = lim.run(ch[0][i] * gain, ch[1][i] * gain);
+                            ch[0][i] = l;
+                            ch[1][i] = r;
+                        }
+                    });
+                    self.message = Some((format!("Evened out: it was {:.1} LUFS, now about -14 (as streaming services play)", was), now + 5 * HZ));
+                    kprintln!("soundedit: evened out from {:.1} LUFS", was);
                 }
+            }
+            Btn::Hiss => {
+                let (_, ms) = self.reshape("Less hiss", &|ch| Self::each_channel(ch, &|c| {
+                    crate::math::spectral::reduce_noise(c, 0.7);
+                }));
+                kprintln!("soundedit: hiss taken out in {} ms", ms);
+                self.message = Some((String::from("Less hiss: the steady noise under it taken out"), now + 4 * HZ));
+            }
+            Btn::Clicks => {
+                let found = core::sync::atomic::AtomicUsize::new(0);
+                let (_, ms) = self.reshape("Remove clicks", &|ch| Self::each_channel(ch, &|c| {
+                    found.fetch_add(crate::math::restore::declick(c, 0.5), Relaxed);
+                }));
+                let n = found.load(Relaxed);
+                kprintln!("soundedit: {} clicks mended in {} ms", n, ms);
+                self.message = Some((if n == 0 { String::from("No clicks found") } else { format!("{} clicks mended", n) }, now + 4 * HZ));
+            }
+            Btn::Slower | Btn::Faster => {
+                let speed = if b == Btn::Slower { 0.8 } else { 1.25 };
+                let (n, ms) = self.reshape(if b == Btn::Slower { "Slower" } else { "Faster" }, &|ch| Self::as_stereo(ch, &|st| crate::math::stretch::stretch(st, speed)));
+                kprintln!("soundedit: {} ({} frames now) in {} ms", if b == Btn::Slower { "slower" } else { "faster" }, n, ms);
+                self.message = Some((String::from(if b == Btn::Slower { "A fifth slower, as high as it was" } else { "A quarter faster, as high as it was" }), now + 4 * HZ));
+                self.make_peaks();
+            }
+            Btn::Higher | Btn::Lower => {
+                let semis = if b == Btn::Higher { 1.0 } else { -1.0 };
+                let (_, ms) = self.reshape(if b == Btn::Higher { "Higher" } else { "Lower" }, &|ch| Self::as_stereo(ch, &|st| crate::math::stretch::shift_pitch(st, semis)));
+                kprintln!("soundedit: a semitone {} in {} ms", if b == Btn::Higher { "up" } else { "down" }, ms);
+                self.message = Some((String::from(if b == Btn::Higher { "A semitone higher, as fast as it was" } else { "A semitone lower, as fast as it was" }), now + 4 * HZ));
             }
             Btn::Silence => {
                 let Some((a, z)) = self.need_sel(now) else { return EditAction::Redraw };

@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::gfx::{mix, rgb, text_width, Canvas, Rect, Size};
-use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, POINTER_SIZES, DOUBLE_CLICK, VOICES, SPEECH_SPEEDS, COLOURS, MAGNIFIER, KIDS_CHOICES, NO_PIN, BREAKS, BEDTIMES, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS};
+use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, POINTER_SIZES, DOUBLE_CLICK, VOICES, SPEECH_SPEEDS, COLOURS, MAGNIFIER, KIDS_CHOICES, NO_PIN, BREAKS, BEDTIMES, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS, TONE_STEPS};
 use crate::wallpaper::{CUSTOM, FIRST_PHOTO, PHOTOS};
 
 const INK: u32 = rgb(32, 36, 44);
@@ -175,6 +175,10 @@ enum Act {
     SoundOut(u32),
     TestSound(u32),
     Volume(u8),
+    Bass(usize),
+    Treble(usize),
+    Voices,
+    Even,
     /// Show the outputs with nothing connected too (or not).
     AllOutputs,
     Brightness(u8),
@@ -576,6 +580,19 @@ impl SettingsApp {
         let row = ui.row("How loud", "For everything Solon plays", ROW + 8);
         let opts: Vec<(&str, bool, bool, Act)> = VOLUMES.iter().map(|&(l, v)| (l, s.volume == v, true, Act::Volume(v))).collect();
         ui.seg(row, &opts);
+        ui.end_card();
+        // How it sounds (soundfx): for everything too.
+        ui.card("How it sounds");
+        let row = ui.row("Bass", "Low notes: drums, bass", ROW + 8);
+        let opts: Vec<(&str, bool, bool, Act)> = TONE_STEPS.iter().enumerate().map(|(i, &(l, _))| (l, s.bass == i, true, Act::Bass(i))).collect();
+        ui.seg(row, &opts);
+        let row = ui.row("Treble", "High notes: cymbals, words", ROW + 8);
+        let opts: Vec<(&str, bool, bool, Act)> = TONE_STEPS.iter().enumerate().map(|(i, &(l, _))| (l, s.treble == i, true, Act::Treble(i))).collect();
+        ui.seg(row, &opts);
+        let row = ui.row("Clearer voices", "Speech stands out from music and noise, in films and the radio", ROW + 8);
+        ui.items.push((Rect::new(row.x + row.w - 52, row.y + (row.h - 28) / 2, 52, 28), It::Toggle { on: s.voices, act: Act::Voices }));
+        let row = ui.row("Even out loud and quiet", "Quiet parts louder and loud ones softer, as a TV's night mode", ROW + 8);
+        ui.items.push((Rect::new(row.x + row.w - 52, row.y + (row.h - 28) / 2, 52, 28), It::Toggle { on: s.even, act: Act::Even }));
         ui.end_card();
         // Microphones (and line in): what the Voice Recorder records from.
         let ins = crate::hda::inputs();
@@ -1533,6 +1550,10 @@ impl SettingsApp {
             }
             Act::TestSound(k) => return SettingsAction::TestSound(k),
             Act::Volume(v) => n.volume = v,
+            Act::Bass(i) => n.bass = i,
+            Act::Treble(i) => n.treble = i,
+            Act::Voices => n.voices = !n.voices,
+            Act::Even => n.even = !n.even,
             Act::LidSleep(v) => n.lid_sleep = v,
             Act::DeepSleep(v) => {
                 n.deep_sleep = v;

@@ -1340,6 +1340,7 @@ pub fn start(owner: u32) {
         }
         if !s.clock().0 {
             s.start_out(0, 0);
+            crate::soundfx::reset();
         }
     }
 }
@@ -1407,6 +1408,9 @@ pub fn queue(owner: u32, pcm: &[i16]) {
     if OWNER.load(Relaxed) != owner {
         return;
     }
+    // (Bass, treble, clearer voices, evening out: Settings > Sound.)
+    let changed = crate::soundfx::process(pcm);
+    let pcm = changed.as_deref().unwrap_or(pcm);
     if let Some(s) = SOUND.lock().as_mut() {
         if s.test_end.is_some() || !s.clock().0 {
             return;

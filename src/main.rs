@@ -78,6 +78,7 @@ mod docshell;
 mod editor;
 mod edit;
 mod retouch;
+mod soundfx;
 mod ehci;
 mod files;
 mod font;
@@ -635,6 +636,7 @@ extern "C" fn kernel_main() -> ! {
     }
     spell::set_mode(settings.spelling);
     hda::set_volume(settings.volume);
+    soundfx::set(settings.tone());
     hda::choose(settings.sound_out);
     if let Some(t) = storage.read_root_file(&mut usb, "Dictionary.txt") {
         spell::load_user(core::str::from_utf8(&t).unwrap_or(""));
@@ -870,6 +872,14 @@ extern "C" fn kernel_main() -> ! {
         match lab::self_test() {
             Ok(what) => kprintln!("selftest: experiments PASSED ({})", what),
             Err(e) => kprintln!("selftest: experiments FAILED: {}", e),
+        }
+    }
+    // Boot option "selftest=sound": the sound mathematics and the stage everything plays
+    // through.
+    if cmdline.split_whitespace().any(|w| w == "selftest=sound") {
+        match soundfx::self_test() {
+            Ok(what) => kprintln!("selftest: sound PASSED ({})", what),
+            Err(e) => kprintln!("selftest: sound FAILED: {}", e),
         }
     }
     // Boot option "selftest=retouch": spots covered and blended in, dust filled, with this

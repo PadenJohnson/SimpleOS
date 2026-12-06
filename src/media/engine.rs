@@ -627,36 +627,8 @@ fn resampler(rate: u32) -> Arc<Resampler> {
         return r.clone();
     }
     let fc = 0.5 * (48_000.0f64 / rate as f64).min(1.0) * 0.92; // cycles per input sample
-    let beta = 8.0;
-    let i0 = |x: f64| {
-        // The zeroth-order modified Bessel function, by its series.
-        let (mut sum, mut term, mut k) = (1.0f64, 1.0f64, 1.0f64);
-        while term > 1e-12 * sum {
-            term *= (x / (2.0 * k)) * (x / (2.0 * k));
-            sum += term;
-            k += 1.0;
-        }
-        sum
-    };
-    let norm = i0(beta);
-    let mut coef = vec![0f32; (PHASES + 1) * TAPS];
-    for p in 0..=PHASES {
-        let frac = p as f64 / PHASES as f64;
-        let mut row = [0f64; TAPS];
-        let mut sum = 0.0;
-        for (t, v) in row.iter_mut().enumerate() {
-            let d = (t as f64 - (TAPS / 2 - 1) as f64) - frac;
-            let x = 2.0 * fc * d;
-            let sinc = if x.abs() < 1e-9 { 1.0 } else { libm::sin(core::f64::consts::PI * x) / (core::f64::consts::PI * x) };
-            let w = d / (TAPS as f64 / 2.0);
-            let win = if w.abs() >= 1.0 { 0.0 } else { i0(beta * libm::sqrt(1.0 - w * w)) / norm };
-            *v = sinc * win;
-            sum += *v;
-        }
-        for t in 0..TAPS {
-            coef[p * TAPS + t] = (row[t] / sum) as f32;
-        }
-    }
+    // (The mathematics core's windowed sinc: a Kaiser window, β 8.)
+    let coef = crate::math::audio::sinc_table(fc, TAPS, PHASES);
     let r = Arc::new(Resampler { rate, coef });
     cache.push(r.clone());
     r

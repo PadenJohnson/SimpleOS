@@ -65,6 +65,8 @@ pub const POINTER_SIZES: [(&str, usize); 3] = [("Normal", 1), ("Large", 2), ("Ex
 /// What the screen shows when the computer isn't used.
 /// (In the order they were added: Settings.txt keeps the number.)
 pub const SAVERS: [&str; 7] = ["Show photos", "Show the clock", "Do nothing", "Swirling ink", "A rainy pond", "Planets", "Mandelbrot set"];
+/// Bass and treble, in Settings > Sound: what they're called and how many dB.
+pub const TONE_STEPS: [(&str, f32); 4] = [("Less", -6.0), ("Normal", 0.0), ("More", 6.0), ("Most", 10.0)];
 /// How loud everything is (percent), in Settings > Sound.
 pub const VOLUMES: [(&str, u8); 4] = [("Quiet", 25), ("Medium", 50), ("Loud", 75), ("Full", 100)];
 /// Minutes without use before it starts.
@@ -121,6 +123,12 @@ pub struct Settings {
     /// (percent).
     pub sound_out: u32,
     pub volume: u8,
+    /// Bass and treble (indexes into TONE_STEPS), a lift where speech is clearest, and loud
+    /// and quiet evened out (`soundfx`).
+    pub bass: usize,
+    pub treble: usize,
+    pub voices: bool,
+    pub even: bool,
     /// Move the clock for daylight saving time (US rules), and whether it shows daylight
     /// saving time now (None: not known yet, worked out from the date at the next check).
     pub dst_auto: bool,
@@ -226,6 +234,10 @@ impl Settings {
             dock_all: true,
             sound_out: crate::hda::AUTO,
             volume: 100,
+            bass: 1,
+            treble: 1,
+            voices: false,
+            even: false,
             dst_auto: true,
             dst_on: None,
             sleep_wait: 3,
@@ -324,7 +336,13 @@ impl Settings {
         t += &format!("kids_break={}\nbedtime={}\n", self.kids_break, self.bedtime);
         t += &format!("deep_idle={}\n", self.deep_idle);
         t += &format!("local_network={}\n", self.local_network as u8);
+        t += &format!("bass={}\ntreble={}\nvoices={}\neven={}\n", self.bass, self.treble, self.voices as u8, self.even as u8);
         t
+    }
+
+    /// The sound choices as `soundfx` takes them.
+    pub fn tone(&self) -> crate::soundfx::Tone {
+        crate::soundfx::Tone { bass: TONE_STEPS[self.bass.min(TONE_STEPS.len() - 1)].1, treble: TONE_STEPS[self.treble.min(TONE_STEPS.len() - 1)].1, voices: self.voices, even: self.even }
     }
 
     fn to_text_old(&self) -> String {
@@ -373,6 +391,10 @@ impl Settings {
                 "dock_all" if n <= 1 => s.dock_all = n == 1,
                 "sound_out" if n <= u32::MAX as usize => s.sound_out = n as u32,
                 "volume" if n <= 100 => s.volume = n as u8,
+                "bass" if n < TONE_STEPS.len() => s.bass = n,
+                "treble" if n < TONE_STEPS.len() => s.treble = n,
+                "voices" if n <= 1 => s.voices = n == 1,
+                "even" if n <= 1 => s.even = n == 1,
                 "dst" if n <= 1 => s.dst_auto = n == 1,
                 "dst_on" if n <= 1 => s.dst_on = Some(n == 1),
                 "sleep_wait" if n < SLEEP_WAIT.len() => s.sleep_wait = n,
