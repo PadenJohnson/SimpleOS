@@ -189,7 +189,14 @@ size traced at follows the memory that's free.
 (à-trous, the idea behind SVGF): five passes of a small blur with its taps 1, 2, 4, 8 and 16
 pixels apart, stopped at edges by what the film recorded of each pixel's first surface (its
 colour, which way it faces, how far it is). The surface's colour is divided out before and
-multiplied back after, so textures stay sharp. `post` also has the glow round very bright
+multiplied back after, so textures stay sharp. It does a pass at a time (`post::Grain`), as
+many as fit the time there is between two drawings of the window, so the window never
+waits for all five. What's the same for every tap is worked out once a pixel (the
+reciprocals of each pixel's tolerances, so a tap multiplies where it divided twice), each
+kind of value is kept in a list of its own, and where all of a pixel's taps are inside the
+picture four pixels go at once in the processor's vector registers (NEON on ARM, SSE2 on a
+PC; `f4` in post.rs, checked against one at a time by `g3dtest` on ARM and the kernel's
+`selftest=grain` on a PC). `post` also has the glow round very bright
 light (`bloom`) and `Gather`: the rasterizer's pictures drawn a fraction of a pixel aside
 from each other and averaged, for edges as smooth as the path tracer's.
 
@@ -283,9 +290,18 @@ way it works, not the speed.
 On a real PC, the Dell Latitude E6530 (a quad-core Ivy Bridge, 8 threads; its log of
 2026-12-06): the 3D Viewer drew a 9,216-triangle model at 1324 x 779 in 7.5 ms a picture
 on 8 cores, and ray traced a 12-triangle one at the same size, 4 samples, 14,090,933 rays
-in 4,777 ms: 2.9 million rays a second. That's fewer than the Raspberry Pi's ARM build
-manages (4.2 to 4.3 million on four cores), so why the PC build traces slower is the next
-thing to look into.
+in 4,777 ms: "2.9 million rays a second".
+
+That figure wasn't the tracing's. It was the rays over all the time the picture took,
+filtering included, and with a cube on a floor (3.3 rays a pixel) the filter, run at 1, 2
+and 4 samples, was most of it. `g3dtest viewer` does on the Pi exactly what the Viewer did
+there: 2.2 million rays a second the same way, under the PC's figure, while the 4 samples
+alone took 1,470 ms, 9.1 million rays a second, and each filtering 1,417 ms on four cores.
+So the PC wasn't slow; the filter was. It's now 2.2 times faster on the Pi's four cores
+(615 ms at 1324 x 779; on one core 5.1 s became 1.7 s), and a PC's SSE gains more, its
+vector registers doing all four lanes at once where the Pi's do two. The log gives tracing
+and filtering apart from now on ("N rays in T ms of tracing (S) and F ms taking the grain
+out"), and the Viewer's speed is the tracing's.
 
 ## What comes next
 

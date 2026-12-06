@@ -695,6 +695,10 @@ click.
   beyond the link) and, in QEMU, against a real one in a virtual machine: a Debian router
   and CUPS' reference IPP printer, found, printed to and scanned from, with every packet on
   the cable recorded. Waiting for a try with a real printer and a real PC's card.*
+- **A second monitor on a laptop's NVIDIA chip** (new): on laptops whose HDMI socket is
+  wired to the NVIDIA chip (Dell's Latitude E6430/E6530 with the NVS 5200M, and other
+  Fermi chips of 2010 to 2012), Solon starts the chip from its VBIOS and lights the monitor
+  at 1920 x 1080: a test picture, then the desktop spread onto it. *Waiting for a try.*
 - **Wi-Fi** (new), for the network printers: the Wi-Fi button in Printers lists the
   networks heard (signal, padlock, and why when one can't be joined); pick the house's,
   type its password, Join; it's joined by itself next time. WPA2 (and open networks), all
@@ -704,8 +708,8 @@ click.
   named, with the cable suggested. Same rules as the cable: nothing beyond the link, ever.
   *The station checked against a real router (Linux's hostapd on a simulated radio, 26
   checks: wrong password refused, joined, an address, the printer found and printed to,
-  the router's key change); the Intel driver is waiting for a try on a real laptop (the
-  log says how each step went).*
+  the router's key change); on a real laptop (a Latitude E6530's 6205) it found 9 networks,
+  joined the house's WPA2 one and got an address from its router, the first time it ran.*
 - **Scanning**: printer-scanners that scan "driverless" (eSCL, also called AirScan or Mopria
   Scan: nearly every one made since about 2017, from HP, Canon, Epson, Brother and others)
   get a **Scan** tab beside Print in the Printers app, with every choice in view as a row of

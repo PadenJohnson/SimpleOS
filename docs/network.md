@@ -74,7 +74,7 @@ something is missing), respect for the room the other side has, a gentle start.
 |---|---|
 | **A cable to the router** | Works. A Wi-Fi printer on that router is then on the same network as the computer, and is found. This is how a desktop PC is usually connected anyway. |
 | **A cable straight to the printer** | Works (both pick link-local addresses). |
-| **The computer's own Wi-Fi** | Intel's Centrino Advanced-N 6205 (and the 6200 and Ultimate-N 6300), with WPA2 or an open network: see below. Other Wi-Fi is named in Printers and the log, with the cable suggested. |
+| **The computer's own Wi-Fi** | Intel's Centrino Advanced-N 6205 (joined a WPA2 network and got an address on a Latitude E6530), and the 6200 and Ultimate-N 6300; WPA2 or an open network: see below. Other Wi-Fi is named in Printers and the log, with the cable suggested. |
 
 Network cards: Intel's wired ones (82540EM "e1000", 82574L and the rest of the "e1000e"
 family, and the ones built into Intel chipsets: 82567, 82577/8/9, I217, I218, I219), and
@@ -162,8 +162,15 @@ starting the card went. On the Latitude E6530 the built-in 82579LM started and s
 cable at 1000 Mbit/s, but no address came from the router; the card now says more in the log
 (what it counted, received and sent), tells the computer's management engine that a driver
 has it, turns off receive features the firmware may have left on, and asks for an address
-for longer before taking a link-local one. The Wi-Fi driver can't be tried in an emulator
-(none pretends to be a Wi-Fi chip), so it says in the log how each step went: the chip's
-memory (its address, aerials, channels), the firmware's two images, the calibration, each
-channel tuned, and why a frame wasn't delivered. The boot option `testwifi` shows the
-Printers Wi-Fi panel with made-up networks, to look at it in an emulator.
+for longer before taking a link-local one.
+
+**The Wi-Fi on a real laptop** (the Latitude E6530's Centrino Advanced-N 6205, its first
+try, 2026-12-05): its firmware (18.168.6.1) loaded and said it was alive, the radio
+calibrated (6 results), the runtime firmware started, the whole start took 412 ms; looking
+round all 37 channels the chip's memory allows found 9 networks; the house's WPA2 network
+was joined (associated, the four-way handshake done) and the router's DHCP server gave an
+address over it. No emulator pretends to be a Wi-Fi chip, so that was the driver's first run
+anywhere. It says in the log how each step went (the chip's memory, the firmware's two
+images, the calibration, each channel, and why a frame wasn't delivered), and the boot
+option `testwifi` shows the Printers Wi-Fi panel with made-up networks, to look at it in an
+emulator.

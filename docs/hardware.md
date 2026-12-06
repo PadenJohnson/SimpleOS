@@ -1077,6 +1077,27 @@ Solon is turned off or restarted from its menu, and once after a second graphics
 been looked at. And the next stage is in place for when the chip's VBIOS arrives: starting
 it from its scripts ([graphics.md](graphics.md), stage 2).
 
+**2026-12-05 (build 86cf4bc): the NVIDIA chip starts, and the HDMI monitor is read.** Its
+VBIOS came from the firmware's `_ROM` (59 KiB in 69 ms); its six start-up scripts ran (472
+register writes, 88 ms) and the chip said it was started, with 1 GiB of video memory. The
+DCB lists LVDS, two DisplayPort and three TMDS outputs and a VGA; the HDMI socket (TMDS on
+output resource 3) read the monitor plugged into it, an LG UltraGear, 2560 x 1440 at 100 Hz.
+The same log: the Centrino 6205's Wi-Fi joined the house's WPA2 network and got an address
+(see [network.md](network.md)).
+
+So the next stage lights it (`nvidia/evo.rs`): as soon as the chip has started with an HDMI
+or DVI monitor answering, the display engine's memory is set up in video memory (an object
+table and a context DMA over all of it), its core channel started with a command buffer in
+system memory, the head and the output set (1920 x 1080 at 60 Hz, which the monitor lists
+and one TMDS link carries; its native mode needs 241 MHz or more), and the engine's three
+supervisor requests answered: the pixel clock from the VBIOS's PLL table (version 0x40:
+reference 27 MHz; 148.5 MHz is N 32 and a half, M 1, P 6) and the HDMI output's own scripts
+for that clock (34 register writes to the output's drive settings, checked on the real VBIOS
+on the host: every opcode known, every script followed to its end). A test picture goes up
+first; then BAR1 is made to show it (an instance block, a page directory and a table of 4 KiB
+pages, nouveau's gf100 code), checked with one pixel, and the desktop spreads onto the
+monitor. *Written from nouveau without the chip: waiting for the next log.*
+
 ## Touch screens (2026-12-03)
 
 `hid.rs` tells a touch screen (digitizer application usage 0x04) from a touchpad (0x05) and
