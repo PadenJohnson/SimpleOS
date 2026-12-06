@@ -1082,6 +1082,228 @@ fn orbit_checks() {
     check("orbit: three bodies round the figure of eight come back after one period (within 1e-3), energy and turning kept", off < 1e-3 && ((f.energy() - e0) / e0).abs() < 1e-6 && (f.turning() - l0).abs() < 1e-9, off);
 }
 
+/// A test tune: three notes with a slow swell, stereo, `secs` long, full scale 1.
+fn tune(secs: f32) -> Vec<f32> {
+    let n = (secs * 48_000.0) as usize;
+    let mut v = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let t = i as f32 / 48_000.0;
+        let swell = 0.6 + 0.4 * (t * 0.7).sin();
+        let s = swell * (0.25 * (std::f32::consts::TAU * 220.0 * t).sin() + 0.15 * (std::f32::consts::TAU * 330.0 * t).sin() + 0.08 * (std::f32::consts::TAU * 1320.0 * t).sin());
+        v.push(s);
+        v.push(s * 0.9);
+    }
+    v
+}
+
+fn rms(x: &[f32]) -> f32 {
+    (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt()
+}
+
+/// A test melody: notes of a scale, a few a second, each struck and dying away, with a
+/// rest every few seconds (as music has), stereo, `secs` long, full scale 1.
+fn melody(secs: f32, seed: u32) -> Vec<f32> {
+    let n = (secs * 48_000.0) as usize;
+    let mut p = seq::Pcg(seed);
+    let scale = [261.6f32, 293.7, 329.6, 349.2, 392.0, 440.0, 493.9, 523.3];
+    let mut v = vec![0.0f32; n * 2];
+    let mut t = 0usize;
+    let mut phrase = 0usize;
+    while t < n {
+        let len = (48_000.0 * (0.25 + 0.3 * p.next())) as usize;
+        phrase += len;
+        if phrase > 48_000 * 3 {
+            // A rest.
+            t += 48_000 * 6 / 10;
+            phrase = 0;
+            continue;
+        }
+        let f = scale[(p.next() * 8.0) as usize % 8];
+        for i in 0..len.min(n - t) {
+            let s = i as f32 / 48_000.0;
+            // Struck, dying away, and let go over its last 5 ms (cut off dead, it would click).
+            let release = ((len - i) as f32 / 240.0).min(1.0);
+            let env = (s * 200.0).min(1.0) * (-s * 4.0).exp() * release;
+            let w = std::f32::consts::TAU * f * s;
+            let x = 0.3 * env * (w.sin() + 0.4 * (2.0 * w).sin() + 0.2 * (3.0 * w).sin());
+            v[(t + i) * 2] += x;
+            v[(t + i) * 2 + 1] += x * 0.9;
+        }
+        t += len;
+    }
+    // (The faint hiss every recording has, at -66 dB.)
+    for s in v.iter_mut() {
+        *s += 0.0005 * (p.next() - 0.5) * 3.46;
+    }
+    v
+}
+
+/// The loudest frequency of one channel (every other sample of `x`), by FFT.
+fn main_pitch(x: &[f32], ch: usize) -> f32 {
+    let n = 1 << 15;
+    let mut s = math::spectral::Spectrum::new(n);
+    let mono: Vec<f32> = x.iter().skip(ch).step_by(2).skip(4800).take(n).copied().collect();
+    let mut p = vec![0.0f32; n / 2 + 1];
+    s.power(&mono, &mut p);
+    let k = (1..p.len()).max_by(|&a, &b| p[a].partial_cmp(&p[b]).unwrap()).unwrap();
+    k as f32 * 48_000.0 / n as f32
+}
+
+fn sound_checks() {
+    use math::audio::{Biquad, Leveller, Limiter, Loudness};
+    let r = 48_000.0;
+    // Filters, against their formulas, and a tone through one measured.
+    let pk = Biquad::peak(1000.0, 1.0, 6.0, r);
+    let ls = Biquad::low_shelf(150.0, 6.0, r);
+    let hs = Biquad::high_shelf(6000.0, -6.0, r);
+    let lp = Biquad::low_pass(1000.0, 0.707, r);
+    let db = |g: f64| 20.0 * g.log10();
+    let ok_formula = (db(pk.gain_at(1000.0, r)) - 6.0).abs() < 0.05 && db(pk.gain_at(100.0, r)).abs() < 0.5 && (db(ls.gain_at(20.0, r)) - 6.0).abs() < 0.2 && db(ls.gain_at(5000.0, r)).abs() < 0.2 && (db(hs.gain_at(18000.0, r)) + 6.0).abs() < 0.3 && (db(lp.gain_at(1000.0, r)) + 3.0).abs() < 0.1 && db(lp.gain_at(10000.0, r)) < -35.0;
+    let mut f = pk;
+    let tone: Vec<f32> = (0..48_000).map(|i| (std::f32::consts::TAU * 1000.0 * i as f32 / 48_000.0).sin() * 0.25).collect();
+    let out: Vec<f32> = tone.iter().map(|&x| f.run(x, 0)).collect();
+    let measured = db((rms(&out[4800..]) / rms(&tone[4800..])) as f64);
+    println!("      a peak of +6 dB at 1 kHz: {:.2} dB by its formula, {:.2} dB measured on a tone; a low shelf +6 at 20 Hz {:.2}; a low pass at 1 kHz {:.2} dB there, {:.1} at 10 kHz", db(pk.gain_at(1000.0, r)), measured, db(ls.gain_at(20.0, r)), db(lp.gain_at(1000.0, r)), db(lp.gain_at(10000.0, r)));
+    check("audio: the cookbook's filters (peak, shelves, low pass) as their formulas say, and as measured", ok_formula && (measured - 6.0).abs() < 0.1, measured);
+    // Loudness: BS.1770's own check: a 997 Hz tone at full scale in one channel is -3.01.
+    let mut m = Loudness::new();
+    let one: Vec<f32> = (0..48_000 * 5).flat_map(|i| [(std::f32::consts::TAU * 997.0 * i as f32 / 48_000.0).sin(), 0.0]).collect();
+    m.push(&one);
+    let ref_lufs = m.integrated();
+    // Half silence: left out by the gate, the same.
+    let mut g = Loudness::new();
+    let mut half = vec![0.0f32; 48_000 * 5 * 2];
+    half.extend_from_slice(&one);
+    g.push(&half);
+    let gated = g.integrated();
+    println!("      a 997 Hz tone at full scale in one channel: {:.2} LUFS (the standard: -3.01); after as long a silence {:.2}", ref_lufs, gated);
+    // (The blocks that straddle the tone's start count, as the standard has it.)
+    check("audio: loudness as BS.1770 measures it (its 997 Hz check within 0.05 LU; silence gated out, within 0.2)", (ref_lufs + 3.01).abs() < 0.05 && (gated - ref_lufs).abs() < 0.2, (ref_lufs, gated));
+    // The limiter: a tune turned up four times never goes over.
+    let mut lim = Limiter::new(0.95);
+    let loud: Vec<f32> = tune(3.0).iter().map(|v| v * 4.0).collect();
+    let mut most = 0.0f32;
+    for fr in loud.chunks_exact(2) {
+        let (a, b) = lim.run(fr[0], fr[1]);
+        most = most.max(a.abs()).max(b.abs());
+    }
+    check("audio: the limiter keeps a tune turned up four times under its ceiling", most <= 0.9501, most);
+    // The leveller: a quiet stretch and a loud one both brought near its target.
+    let mut lev = Leveller::new(-18.0, 12.0);
+    let quiet: Vec<f32> = tune(12.0).iter().map(|v| v * 0.2).collect();
+    let loudp: Vec<f32> = tune(12.0).iter().map(|v| v * 0.9).collect();
+    let mut level_of = |x: &[f32]| -> f64 {
+        let mut y = x.to_vec();
+        for c in y.chunks_mut(4800) {
+            lev.run(c);
+        }
+        let mut lm = Loudness::new();
+        lm.push(&y[y.len() / 2..]);
+        lm.integrated()
+    };
+    let (q_in, l_in) = ({ let mut a = Loudness::new(); a.push(&quiet); a.integrated() }, { let mut a = Loudness::new(); a.push(&loudp); a.integrated() });
+    let (q_out, l_out) = (level_of(&quiet), level_of(&loudp));
+    println!("      the leveller (aiming at -18): a quiet passage {:.1} LUFS made {:.1}, a loud one {:.1} made {:.1}", q_in, q_out, l_in, l_out);
+    check("audio: the leveller brings a quiet passage and a loud one (13 LU apart) within 3 LU of its aim", (q_out + 18.0).abs() < 3.0 && (l_out + 18.0).abs() < 3.0, (q_out, l_out));
+    // Resampling: a 1 kHz tone from 44.1 kHz to 48: the same tone, clean.
+    let src: Vec<f32> = (0..44_100).flat_map(|i| { let v = (std::f32::consts::TAU * 1000.0 * i as f32 / 44_100.0).sin() * 0.5; [v, v] }).collect();
+    let out = math::audio::resample(&src, 44_100.0 / 48_000.0);
+    let mut err = 0.0f64;
+    let mut sig = 0.0f64;
+    for i in 2000..40_000 {
+        let want = ((std::f64::consts::TAU * 1000.0 * i as f64 / 48_000.0).sin() * 0.5) as f32;
+        err += ((out[i * 2] - want) as f64).powi(2);
+        sig += (want as f64).powi(2);
+    }
+    let snr = 10.0 * (sig / err.max(1e-30)).log10();
+    println!("      a 1 kHz tone from 44.1 kHz to 48: {:.1} dB clean", snr);
+    check("audio: changing rate with the windowed sinc keeps a tone clean (70 dB or more)", snr > 70.0, snr);
+}
+
+fn spectral_checks() {
+    use math::spectral::{bands, reduce_noise, Spectrum};
+    let mut s = Spectrum::new(2048);
+    let x: Vec<f32> = (0..2048).map(|i| (std::f32::consts::TAU * 3000.0 * i as f32 / 48_000.0).sin()).collect();
+    let mut p = vec![0.0f32; 1025];
+    s.power(&x, &mut p);
+    let k = (1..1025).max_by(|&a, &b| p[a].partial_cmp(&p[b]).unwrap()).unwrap();
+    let b = bands(&p, 48_000.0, 24, 40.0, 16_000.0);
+    let loudest = (0..24).max_by(|&i, &j| b[i].partial_cmp(&b[j]).unwrap()).unwrap();
+    check("spectral: a 3 kHz tone at its frequency, and in the band holding 3 kHz", (k as f32 * 48_000.0 / 2048.0 - 3000.0).abs() < 24.0 && { let lo = 40.0 * (400.0f32).powf(loudest as f32 / 24.0); let hi = 40.0 * (400.0f32).powf((loudest + 1) as f32 / 24.0); lo <= 3000.0 && hi >= 3000.0 }, (k, loudest));
+    // Hiss on a melody: taken out, the melody kept.
+    let clean = melody(20.0, 3);
+    let mut p = seq::Pcg(12);
+    let hiss: Vec<f32> = (0..clean.len()).map(|_| 0.03 * gauss(&mut p)).collect();
+    let noisy: Vec<f32> = clean.iter().zip(&hiss).map(|(a, b)| a + b).collect();
+    let mut ch: [Vec<f32>; 2] = [noisy.iter().step_by(2).copied().collect(), noisy.iter().skip(1).step_by(2).copied().collect()];
+    let t = Instant::now();
+    let mut lvl = 0.0;
+    for c in ch.iter_mut() {
+        lvl = reduce_noise(c, 0.8);
+    }
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    let back: Vec<f32> = (0..clean.len()).map(|i| ch[i % 2][i / 2]).collect();
+    let snr = |x: &[f32]| { let (mut e, mut s) = (0.0f64, 0.0f64); for i in 48_000..x.len() - 48_000 { e += ((x[i] - clean[i]) as f64).powi(2); s += (clean[i] as f64).powi(2); } 10.0 * (s / e).log10() };
+    let (before, after) = (snr(&noisy), snr(&back));
+    println!("      hiss on a 20 s melody (found at {:.1} dB): {:.1} dB clean before, {:.1} dB after; {:.0} ms for both channels", lvl, before, after, ms);
+    check("spectral: hiss taken out of a melody (6 dB nearer clean or more)", after > before + 6.0, (before, after));
+}
+
+fn stretch_checks() {
+    use math::stretch::{shift_pitch, stretch};
+    let tone: Vec<f32> = (0..48_000 * 4).flat_map(|i| { let v = (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin() * 0.5; [v, v] }).collect();
+    let t = Instant::now();
+    let slow = stretch(&tone, 0.75);
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    let fast = stretch(&tone, 1.5);
+    let (ps, pf) = (main_pitch(&slow, 0), main_pitch(&fast, 0));
+    let (ls, lf) = (slow.len() as f32 / tone.len() as f32, fast.len() as f32 / tone.len() as f32);
+    let (rs, rf) = (rms(&slow[9600..slow.len() - 96_000]) / rms(&tone), rms(&fast[9600..fast.len() - 48_000]) / rms(&tone));
+    println!("      440 Hz played at 0.75: {:.3} as long, {:.1} Hz, level {:.2} ({:.0} ms for 4 s); at 1.5: {:.3} as long, {:.1} Hz, level {:.2}", ls, ps, rs, ms, lf, pf, rf);
+    check("stretch: slower and faster, the same pitch (440 Hz within 2 Hz), the same level (within 10%), as long as asked", (ps - 440.0).abs() < 2.0 && (pf - 440.0).abs() < 2.0 && (ls - 1.0 / 0.75).abs() < 0.01 && (lf - 1.0 / 1.5).abs() < 0.01 && (rs - 1.0).abs() < 0.1 && (rf - 1.0).abs() < 0.1, (ps, pf, rs, rf));
+    // A whole song's worth (three minutes), timed: no slower for being long.
+    let song = melody(180.0, 9);
+    let t = Instant::now();
+    let long = stretch(&song, 1.25);
+    let song_ms = t.elapsed().as_secs_f64() * 1000.0;
+    println!("      three minutes of a melody played a quarter faster in {:.0} ms ({} frames)", song_ms, long.len() / 2);
+    let up = shift_pitch(&tone, 12.0);
+    let pu = main_pitch(&up, 0);
+    let down = shift_pitch(&tone, -5.0);
+    let pd = main_pitch(&down, 0);
+    println!("      an octave up: {:.1} Hz (880 wanted); five semitones down: {:.1} Hz ({:.1} wanted); as long as it was", pu, pd, 440.0 * 2f32.powf(-5.0 / 12.0));
+    check("stretch: higher or lower by semitones, as long as before", (pu - 880.0).abs() < 3.0 && (pd - 440.0 * 2f32.powf(-5.0 / 12.0)).abs() < 2.0 && up.len() == tone.len(), (pu, pd));
+}
+
+fn restore_checks() {
+    use math::restore::declick;
+    let clean: Vec<f32> = melody(10.0, 5).iter().step_by(2).copied().collect();
+    let mut p = seq::Pcg(77);
+    let mut x = clean.clone();
+    let mut clicks = Vec::new();
+    for _ in 0..60 {
+        let at = 2000 + (p.next() * (x.len() - 4000) as f32) as usize;
+        let len = 1 + (p.next() * 12.0) as usize;
+        let amp = (0.2 + 0.6 * p.next()) * if p.next() < 0.5 { -1.0 } else { 1.0 };
+        for k in 0..len {
+            x[at + k] += amp * (1.0 - k as f32 / len as f32);
+        }
+        clicks.push((at, len));
+    }
+    let err = |y: &[f32]| (clicks.iter().map(|&(a, l)| (a..a + l).map(|i| (y[i] - clean[i]).powi(2)).sum::<f32>()).sum::<f32>() / clicks.iter().map(|c| c.1).sum::<usize>() as f32).sqrt();
+    let before = err(&x);
+    let t = Instant::now();
+    let n = declick(&mut x, 0.5);
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    let after = err(&x);
+    // On the clean tune: almost nothing changed.
+    let mut c2 = clean.clone();
+    let false_found = declick(&mut c2, 0.5);
+    let changed = c2.iter().zip(&clean).filter(|(a, b)| (*a - *b).abs() > 1e-3).count();
+    println!("      60 clicks on 10 s of a melody: {} mended in {:.0} ms; {:.3} off at the clicks before, {:.4} after; on the clean tune {} found, {} samples changed", n, ms, before, after, false_found, changed);
+    check("restore: clicks found and filled in (a tenth as far off or less), a clean melody left alone (under 0.1% changed)", after < before / 10.0 && changed * 1000 < clean.len(), (before, after, changed));
+}
+
 fn read_ppm(path: &str) -> (usize, usize, Vec<u32>) {
     let b = std::fs::read(path).unwrap();
     let mut fields = Vec::new();
@@ -1592,6 +1814,10 @@ fn main() {
     rd_checks();
     fractal_checks();
     orbit_checks();
+    sound_checks();
+    spectral_checks();
+    stretch_checks();
+    restore_checks();
     fluid_checks();
     wave_checks();
     par::set_runner(|n, f| (0..n).for_each(f), 1);
