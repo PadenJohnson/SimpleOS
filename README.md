@@ -64,6 +64,10 @@ extends the desktop), with the choices in Settings for anyone who wants them.
     <td><img src="docs/screenshots/editor3d.jpg" alt="The 3D Editor's Rendered view: a red cube, a gold ball mirroring it, a blue glass ring and a small lamp lighting the floor"><br><b>3D Editor</b>: its Rendered view, as Blender has: plastic, gold, glass and a lamp (taken in a slow emulator: a Raspberry Pi 4 traces 4 million rays a second)</td>
   </tr>
   <tr>
+    <td><img src="docs/screenshots/experiments-ink.jpg" alt="Experiments, Ink: red, orange, green and blue ink curling into pairs of whirls in water, on paper white"><br><b>Experiments, ink</b>: ink stirring itself into water, worked out from the equations of flow as you watch (the ARM build in a virtual machine on a Raspberry Pi 4: 9.8 ms a step)</td>
+    <td><img src="docs/screenshots/experiments-pond.jpg" alt="Experiments, Pond: a pebble's rings spreading over a pond seen from above, its floor of sand and pebbles bright where the rings gather the sunlight"><br><b>Experiments, pond</b>: a pebble's rings on a pond, the floor seen through the bending water and lit by it</td>
+  </tr>
+  <tr>
     <td><img src="docs/screenshots/calendar.jpg" alt="The Calendar showing November 2026, with Veterans Day and Thanksgiving marked"><br><b>Calendar</b>: holidays, birthdays and events, also shown under the desktop clock</td>
     <td><img src="docs/screenshots/dark.jpg" alt="Music in Dark colours, playing Rhapsody in Blue: light text on dark, with the album cover in its own colours"><br><b>Dark colours</b>: one switch for the whole system; photos and covers keep their own colours</td>
   </tr>
@@ -76,14 +80,14 @@ extends the desktop), with the choices in Settings for anyone who wants them.
 ## Small and fast
 
 SimpleOS doesn't sit on top of another system. There's no Linux underneath, no C library and
-no background services: the kernel, the desktop and all 36 apps are one program. Nothing is
+no background services: the kernel, the desktop and all 37 apps are one program. Nothing is
 installed, nothing runs in the background, and it stays out of the way. The figures below are
 measured, not estimated.
 
 | | |
 |---|---|
 | **Runs in 256 MB of RAM** | The whole graphical desktop — photos, video, 3D, the lot — boots to a ready desktop in 256 MB (it uses whatever more the computer has for your photos and videos). Below 256 MB it says so and stops; at 768 MB and up there's plenty of room. |
-| **One program, 22 MB** | The kernel, every driver, the desktop, 36 apps, every photo, video and sound decoder, the fonts and the spelling dictionary — a single file, nothing to install. |
+| **One program, 22 MB** | The kernel, every driver, the desktop, 37 apps, every photo, video and sound decoder, the fonts and the spelling dictionary — a single file, nothing to install. |
 | **A 71 MB download** | The whole system as a USB image, with seven songs, ten books and a natural voice already on it. |
 | **At the desktop in 2.6 seconds** | From Solon's first instruction to a working desktop on a 2012 laptop (Dell Latitude E6530), 1.7 s of it waiting for USB devices to answer. With no real devices to wait for, a Raspberry Pi 4's processor does it in 0.55 s (in a virtual machine). Every start logs its own time. |
 | **Every core** | Work that can be shared is: a job in 16 parts took 80 ms on one core and 10 ms on the eight threads of a 2012 Core i7 laptop. A playing video decodes on a core of its own, so the pointer and the sound never wait for it. |
@@ -115,6 +119,11 @@ measured, not estimated.
   and shows them ray traced; the 3D Editor makes and changes them the way Blender does
   (Object and Edit mode, G R S, extrude, subdivide, simplify, undo, a Rendered view) and saves OBJ for other programs and STL for 3D printers. What the core is, and what Vulkan, DirectX and Proton programs
   would still need, is in [docs/3d-graphics.md](docs/3d-graphics.md).
+- **Experiments (new).** Stir ink into water with the pointer and it curls into whirls as
+  water does, the inks mixing as real ink on paper (blue over yellow is green); or drop
+  pebbles in a pond and watch the rings spread, the long waves leading, with the pebbles on
+  its floor wobbling under them and the sun's bright net dancing over the sand. Both are
+  worked out from the equations as you watch, and both can be the screensaver.
 - **The everyday things.** A Calendar with reminders, a Clock with alarms, a kitchen timer and a
   stopwatch, Contacts with everyone's birthdays, and Notes that save themselves.
 - **Videos from phones, cameras and DVDs.** H.264, HEVC, VP9, MPEG-2 and more, with sound, all
