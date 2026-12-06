@@ -59,7 +59,7 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 | `tools/pdftest`, `tools/doctest`, `tools/printtest` | PDF reading and writing, Word/Excel files, printer languages |
 | `tools/g3dtest` | The 3D graphics core against Vulkan's rasterization rules, pixel by pixel (triangles, lines, points), its ray tracing, materials, path tracer (lamps aimed at and the two ways to a light weighed, against sums worked out by hand) and picture developing against what can be worked out by hand, simplifying meshes, and the 3D Editor's mesh operations and files; with a file name, a picture and how long it takes; `traced out.ppm` path traces a scene and says how many rays a second |
 | `tools/nvtest` | A laptop's second NVIDIA chip: its VBIOS scripts walked and run, and an HDMI monitor lit, against a pretend chip and display engine (needs the chip's VBIOS, which Solon saves on its stick) |
-| `tools/mathtest` | The mathematics core (`src/math`), 73 checks: neighbours found in cells, a rope, a cloth and jelly held together by their links (and a cloth torn), water let go settling unsqueezed, leopard's spots and zebra's stripes growing, Mandelbrot points told apart and four-at-once agreeing with one at a time, the Earth's year and a century of its energy, three bodies round the figure of eight; the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
+| `tools/mathtest` | The mathematics core (`src/math`), 83 checks: sound's filters as their formulas, BS.1770's loudness check, the limiter and leveller, rate change, hiss taken out, slower and faster at the same pitch, higher and lower at the same pace, clicks mended and clean music left alone; neighbours found in cells, a rope, a cloth and jelly held together by their links (and a cloth torn), water let go settling unsqueezed, leopard's spots and zebra's stripes growing, Mandelbrot points told apart and four-at-once agreeing with one at a time, the Earth's year and a century of its energy, three bodies round the figure of eight; the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
 | `tools/nettest` | The local network (`src/net`) against a pretend house: addresses, finding printers, TCP through a cable that loses frames, and that nothing can be sent or heard beyond the link. `house.py` is a real router and IPP printer-scanner in a virtual machine for Solon's emulator to plug into |
 | `tools/wifitest` | The Wi-Fi station (`src/wifi`): the standards' test vectors for its cryptography, beacons and frames (19 checks); `wifitest house 9200` joins a real WPA2 router, hostapd on Linux's simulated radio in `house.py wifi`, and prints over it (26 checks). Start the house first with `QEMU_AARCH64=... python3 tools/nettest/house.py wifi 900`, stop it with `touch ~/.cache/solon-net/stop` |
 | `tools/spell` | Builds the spelling dictionary from SCOWL's word lists |
@@ -223,6 +223,36 @@ For six more experiments (2026-12-06, later still) the core gained:
 `sim::Scene` (stepped, drawn, pointer, buttons, a hint and figures), drawn with
 `sim/paint.rs`; `mathtest scene <name> out.ppm` draws any of them on the host.
 
+For sound (2026-12-06, last of the day) the core gained:
+
+- `audio`: the cookbook's biquads (low and high pass, peak, shelves; the formula's gain and a
+  tone's measured gain agree to 0.01 dB); BS.1770-4 loudness with its K weighting at 48 kHz
+  (its own check, a full-scale 997 Hz tone in one channel, reads -3.01 LUFS; silence gated
+  out); a leveller on short-term loudness (quick down, slow up, held in silence: passages 13
+  LU apart both within 1.3 LU of its -18 aim); a limiter (instant down, 0.1 s back; a tune
+  turned up four times never over); the windowed-sinc rate change, now also the video and
+  music engine's (a 1 kHz tone from 44.1 to 48 kHz 75.7 dB clean).
+- `spectral`: short-time spectra and bands for the moving bars; noise reduction with the noise
+  learnt from the quietest tenth, Wiener's gain from Ephraim and Malah's decision-directed
+  signal-to-noise ratio, square-root Hann windows halfway overlapping, worked through
+  streaming (little memory for a long song). Hiss on a melody: 11.2 dB clean before, 19.4
+  after; 20 s of stereo in 0.36 s on the Pi. (A test of three tones held 20 s is what hum
+  looks like: it took them out too.)
+- `stretch`: WSOLA with 32 ms pieces, each moved by up to 10 ms to the best correlation
+  (coarse then fine); 440 Hz stays 439.5 Hz at 0.75 and 1.5 times; three minutes a quarter
+  faster in 1 s on the Pi (it was quadratic until input stopped being shifted along every
+  piece); with the resampler, an octave up gives 880.4 Hz.
+- `restore`: Burg's method fits each 4,096 samples, misses beyond eight (to four) times the
+  local usual miss and at least -54 dB are clicks, mended by least-squares autoregressive
+  interpolation (Cholesky). 60 clicks on a melody mended, 20 times nearer clean; a clean
+  melody left exactly as it was. (Judged against the whole block's usual miss, notes' starts
+  counted as clicks; without the floor, a very clean recording's gentlest onsets did.)
+
+`src/soundfx.rs` is the stage everything plays through (`hda::queue`): bass and treble shelves,
+clearer voices (+6 dB at 2.8 kHz, -4 dB below 200 Hz), the leveller, the limiter; untouched
+when all is normal. `selftest=sound` checks it and the mathematics with the processor's own
+vector instructions.
+
 ## The look: glass, light and motion
 
 How the desktop's surfaces are drawn (`src/gfx.rs`, `src/icons.rs`, `src/desktop.rs`):
@@ -340,6 +370,7 @@ Boot options (`--cmdline`):
 | `selftest=drivecheck` | The real size of every USB drive and card but Solon's stick checked, as Disks' "Check real size" does, in one go at start-up ("selftest: drivecheck <name>: <verdict>"). `tools/fakedrive.py <image> --keeps 160M` (or `--wraps 128M`) serves an image to QEMU the way a fake stick would: give it as `--usb rwdisk:nbd://127.0.0.1:10809`; when QEMU ends it says whether the part that's really there is as it was |
 | `network` | The local network switched on, as "Find network printers" in Printers does. With `./test.sh --net user` Solon gets an address from QEMU's own little network; with `--net socket,connect=127.0.0.1:9100` it's cabled to `tools/nettest/house.py run` (a router and a network printer-scanner in a virtual machine); `--nic e1000e` for the other Intel card |
 | `selftest=raid`, `selftest=raidwrite` | Every file on the internal disks' other partitions (RAID volumes' too) read, with its size and CRC-32 in the log ("selftest: raid file ..."), for `tools/raidtest/run.py` to compare; `raidwrite` then sets up Solon storage on a RAID volume Solon may write to, writes a 3 MB file and reads it back ("selftest: raidwrite PASSED") |
+| `selftest=sound` | Sound: a filter as its formula, BS.1770's loudness check, a tone resampled cleanly, slower at the same pitch, a click mended, everything turned up never past full (logs "selftest: sound PASSED (...)") |
 | `selftest=retouch` | The Photos editor's Fix tab and noise reduction: a spot's cover found lined up with a pattern and blended in, a cover from brighter light meeting its edge, twenty specks of dust filled, a big spot built up from patches, noise taken out (logs "selftest: retouch PASSED (...)") |
 | `selftest=experiments` | The Experiments' mathematics with this processor's vector instructions: no ink made or lost, nothing squeezed, the waves' energy kept, a pebble's rings even, a rope's links their length, water unsqueezed, a leopard's spots growing, Mandelbrot four at once as one at a time, the Earth's energy kept (logs "selftest: experiments PASSED (...)") |
 | `selftest=people` | With a library: two people, each with notes of their own in their own file, a photo kept as a person's picture and read back, the PIN asked for after sleep (logs "selftest: people PASSED"; leaves the two people, so a reboot shows "Who's using the computer?") |

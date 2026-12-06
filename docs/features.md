@@ -224,6 +224,10 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   or one song) and volume; double-click a song to play it and the ones after it. One song runs
   straight into the next, and it keeps playing with other windows in front. Space plays and
   pauses; the arrow keys choose a song or jump 10 seconds.
+- **Speed** (new): the button beside shuffle plays at 1.25, 1.5 or 0.75 times the speed,
+  without going higher or lower (to learn a tune, follow a lesson, or hear words more slowly).
+- **The sound's spectrum** (new): bars under the volume rise and fall with the bass, the
+  middle and the treble of what's playing, in step with it.
 - Plays MP3 (and MP2), AAC/M4A, Apple Lossless (ALAC: the M4As iTunes and Music rip CDs into,
   16 to 32-bit, up to 8 channels; also in Apple's .caf files and Matroska), FLAC (up to
   24-bit and 192 kHz), Ogg Vorbis, Opus, WAV, AIFF, CAF, AMR, AC-3 and DTS, all with Solon's
@@ -420,12 +424,21 @@ Solon's own files (its settings, albums, places in books) aren't listed.
 
 A song (any file Music plays) as its waveform: drag across it to choose a part, then Cut, Copy,
 Paste, Delete or "Keep only this"; Fade in, Fade out, Louder, Quieter (3 dB at a time), "Even
-out" (the loudest part brought up to just below full) or Silence. Undo and redo (Ctrl+Z,
-Ctrl+Y), play from the cursor or just the chosen part, zoom with the mouse wheel and move
-around in the overview below. "Save a copy" writes FLAC (lossless) or WAV into the Music folder
-in Solon storage; the original is never changed. Open it from the Applications menu (it lists
-your songs with their artists and lengths to choose from) or with "Open in Sound Editor" in
-Music.
+out" (new: brought to the loudness streaming services play songs at, -14 LUFS, measured as
+broadcasters measure it, the peaks kept just under full; it says how loud it was) or Silence.
+Undo and redo (Ctrl+Z, Ctrl+Y), play from the cursor or just the chosen part, zoom with the
+mouse wheel and move around in the overview below. "Save a copy" writes FLAC (lossless) or WAV
+into the Music folder in Solon storage; the original is never changed. Open it from the
+Applications menu (it lists your songs with their artists and lengths to choose from) or with
+"Open in Sound Editor" in Music.
+
+New, for the whole song or the part chosen:
+- **Less hiss**: tape hiss, a fan's hum or a room's rush taken out, learnt from the quietest
+  moments, the music kept.
+- **Remove clicks**: an old record's clicks and crackle found and filled in with what the
+  music around them says should be there (says how many).
+- **Slower** and **Faster**: a fifth slower or a quarter faster, as high as it was.
+- **Higher** and **Lower**: a semitone at a time, as fast as it was.
 
 ## Video Editor
 
@@ -857,6 +870,12 @@ the list down the left; each has its own buttons along the top:
   devices; "Show every output" for the rest) and chooses where sound plays: Automatic (a USB
   sound device, else headphones or speakers you plug in, else a monitor's speakers), one of
   them, or every jack at once, each with a Test button; and how loud.
+- **How it sounds** (new, Settings > Sound), for everything Solon plays: Bass and Treble (Less,
+  Normal, More, Most); **Clearer voices**, which lifts the part of the sound speech is made of
+  and takes away the boom that muddies it, for films and the radio; **Even out loud and
+  quiet**, which turns quiet parts up and loud parts down slowly, as a TV's night mode does
+  (no jumping for the remote between a whisper and an explosion, or between songs). A
+  limiter keeps any boost from crackling.
 
 ## Screens and graphics
 
