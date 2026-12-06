@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use g3d::math::Mat4;
 use g3d::mesh::Mesh;
-use g3d::path::{Camera, Film, Scene, Thing};
+use g3d::path::{Camera, Film, Lamps, Scene, Thing};
 use g3d::pbr::{self, Material, Rng, Sky};
 use g3d::post;
 use g3d::rt::{self, Blas, Instance, Tlas};
@@ -1208,6 +1208,50 @@ fn path_tracing() {
     let (sa, sb) = (spread(&aimed), spread(&bounced));
     println!("      a lamp's light at 16 samples strays by {:.4} aimed at, {:.4} found by bouncing ({:.0} times less; the right answer {:.4})", sa, sb, sb / sa, want);
     check("lamps: aiming at them leaves far less grain than finding them by bouncing", sa * 5.0 < sb, (sa, sb));
+    // Two lamps alike (panels 2 across, 1.5 up), one over the floor seen and one 30 away:
+    // weighed by how much light each brings here, the same answer with less grain than chosen
+    // by brightness alone (which spends half its rays on the far one).
+    let two_meshes = [floor(500.0), floor(1.0)];
+    let b2: Vec<Arc<Blas>> = two_meshes.iter().map(|m| Arc::new(Blas::build(&positions(m), &m.indices))).collect();
+    let inst2 = vec![
+        Instance { blas: b2[0].clone(), transform: Mat4::IDENTITY, custom: 0, mask: 0xFF },
+        Instance { blas: b2[1].clone(), transform: Mat4::translate([0.0, 1.5, 0.0]), custom: 1, mask: 0xFF },
+        Instance { blas: b2[1].clone(), transform: Mat4::translate([30.0, 1.5, 0.0]), custom: 1, mask: 0xFF },
+    ];
+    let tlas6 = Tlas::build(&inst2);
+    let things6 = vec![
+        Thing { mesh: &two_meshes[0], material: grey, normals: Mat4::IDENTITY, texture: None },
+        Thing { mesh: &two_meshes[1], material: lamp, normals: Mat4::IDENTITY, texture: None },
+    ];
+    let weighed = Scene::new(&tlas6, &things6, dark, 3);
+    let one = Scene { lamps: Lamps::gather(&tlas6, &things6).as_one(), ..Scene::new(&tlas6, &things6, dark, 3) };
+    check("lamps: two glowing things, weighed one by one", weighed.lamps.things() == 2 && one.lamps.things() == 1, (weighed.lamps.things(), one.lamps.things()));
+    let wide_below = Camera { ortho: Some(0.8), ..below };
+    let mean_spread = |scene: &Scene, n: u32| -> (f32, f32) {
+        let mut f = Film::new(16, 16);
+        for _ in 0..n {
+            f.render(scene, &wide_below, 16);
+        }
+        // (Against the 1,024-sample picture's own pixel, since the light varies over the floor.)
+        let m: Vec<f32> = f.sum.iter().map(|c| c[1] / n as f32).collect();
+        let mean = m.iter().sum::<f32>() / m.len() as f32;
+        (mean, 0.0)
+    };
+    let pixels = |scene: &Scene, n: u32| -> Vec<f32> {
+        let mut f = Film::new(16, 16);
+        for _ in 0..n {
+            f.render(scene, &wide_below, 16);
+        }
+        f.sum.iter().map(|c| c[1] / n as f32).collect()
+    };
+    let truth = pixels(&weighed, 1024);
+    let stray = |v: &[f32]| (v.iter().zip(&truth).map(|(a, b)| (a - b) * (a - b)).sum::<f32>() / v.len() as f32).sqrt();
+    let (sa2, sb2) = (stray(&pixels(&weighed, 16)), stray(&pixels(&one, 16)));
+    let ((ra, _), (rb, _)) = (mean_spread(&weighed, 256), mean_spread(&one, 256));
+    let (ma, mb) = (ra, rb);
+    println!("      two lamps, at 16 samples: pixels stray by {:.5} weighed, {:.5} by brightness alone ({:.2} times less); averages at 256: {:.5} and {:.5}", sa2, sb2, sb2 / sa2.max(1e-9), ra, rb);
+    check("lamps: weighed by how much each brings, the same light as by brightness alone", (ra - rb).abs() < rb * 0.01 && (ma - mb).abs() < mb * 0.05, (ra, rb, ma, mb));
+    check("lamps: and less grain", sa2 * 1.2 < sb2, (sa2, sb2));
     // A shiny metal floor (roughness 0.2) reflecting a big sun towards the eye: aiming at the
     // sun and bouncing into it, weighed, add up to the sun's light through the surface,
     // worked out over the disc.
@@ -1554,7 +1598,62 @@ fn refining() {
     let stretched = p.step(&scene, &cam, (96, 54), 3, 4, &dev, &mut big, (192, 108), &now, 60_000);
     check("refining: traced smaller than it's shown, it's stretched to fit", stretched && big.iter().all(|&c| c >> 24 == 0xFF) && big[0] == big[1] && big[0] == big[192], ());
     let fit = g3d::path::Progressive::fit;
-    check("refining: the size traced at follows the memory there is", fit(1000, 800, 1000 * 800 * 64) == (1000, 800) && fit(1000, 800, 1000 * 800 * 64 / 4) == (500, 400) && fit(1000, 800, 1) == (250, 200), fit(1000, 800, 1000 * 800 * 16));
+    check("refining: the size traced at follows the memory there is", fit(1000, 800, 1000 * 800 * 120) == (1000, 800) && fit(1000, 800, 1000 * 800 * 120 / 4) == (500, 400) && fit(1000, 800, 1) == (250, 200), fit(1000, 800, 1000 * 800 * 16));
+    // The things turned 3 degrees on a turntable after 64 samples: the first picture shown
+    // is the last one moved along with them (where the same surfaces show), much nearer the
+    // new view than the quick first look alone.
+    let (w, h) = (160, 90);
+    let sky = Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]);
+    let turned = |a: f32| -> Stage {
+        let mut s = Stage::showcase();
+        for q in s.placed.iter_mut().skip(1) {
+            q.1 = Mat4::rotate_y(a).mul(&q.1);
+        }
+        s
+    };
+    let (s0, s1, s2) = (turned(0.0), turned(0.05), turned(0.26));
+    let (t0, t1, t2) = (s0.tlas(), s1.tlas(), s2.tlas());
+    let (th0, th1, th2) = (s0.things(), s1.things(), s2.things());
+    let (sc0, sc1, sc2) = (Scene::new(&t0, &th0, sky, 4), Scene::new(&t1, &th1, sky, 4), Scene::new(&t2, &th2, sky, 4));
+    let run_to = |p: &mut g3d::path::Progressive, sc: &Scene, key: u64, n: u32, out: &mut Vec<u32>| {
+        p.step(sc, &cam, (w, h), key, n, &dev, out, (w, h), &now, 60_000);
+        while p.unfinished(n) {
+            p.step(sc, &cam, (w, h), key, n, &dev, out, (w, h), &now, 60_000);
+        }
+    };
+    let mut truth = vec![0u32; w * h];
+    run_to(&mut g3d::path::Progressive::new(), &sc1, 20, 256, &mut truth);
+    let first_after = |reuse: bool, look_after: u64| -> (Vec<u32>, f32) {
+        let mut p = g3d::path::Progressive::new();
+        p.reproject = reuse;
+        let mut out = vec![0u32; w * h];
+        run_to(&mut p, &sc0, 10, 64, &mut out);
+        p.look = look_after;
+        p.step(&sc1, &cam, (w, h), 11, 64, &dev, &mut out, (w, h), &now, 60_000);
+        (out, p.reused_share())
+    };
+    let seen = |a: &[u32]| -> f64 { a.iter().zip(&truth).map(|(x, y)| (0..3).map(|k| ((x >> (8 * k)) & 255).abs_diff((y >> (8 * k)) & 255) as f64).sum::<f64>()).sum::<f64>() / (a.len() * 3 * 255) as f64 };
+    let ((moved, share), (fresh, _), (relooked, share2)) = (first_after(true, 0), first_after(false, 0), first_after(true, 1));
+    let (em, ef) = (seen(&moved), seen(&fresh));
+    println!("      turned 3 degrees: the first look {:.4} off the 256-sample picture reusing the last ({:.0}% of it carried over), {:.4} without", em, share * 100.0, ef);
+    check("refining: turned a little, the last picture moved along is the first look, much nearer the new view", share > 0.8 && em * 2.0 < ef, (em, ef, share));
+    check("refining: nothing is reused when anything else changed (a colour, a material)", share2 == 0.0 && seen(&relooked) > em, (share2,));
+    // Turned 15 degrees: what changed with the turn (highlights, shadows) isn't kept, and the
+    // first look is no worse than starting afresh.
+    let mut truth2 = vec![0u32; w * h];
+    run_to(&mut g3d::path::Progressive::new(), &sc2, 21, 256, &mut truth2);
+    let far = |reuse: bool| -> Vec<u32> {
+        let mut p = g3d::path::Progressive::new();
+        p.reproject = reuse;
+        let mut out = vec![0u32; w * h];
+        run_to(&mut p, &sc0, 10, 64, &mut out);
+        p.step(&sc2, &cam, (w, h), 12, 64, &dev, &mut out, (w, h), &now, 60_000);
+        out
+    };
+    let seen2 = |a: &[u32]| -> f64 { a.iter().zip(&truth2).map(|(x, y)| (0..3).map(|k| ((x >> (8 * k)) & 255).abs_diff((y >> (8 * k)) & 255) as f64).sum::<f64>()).sum::<f64>() / (a.len() * 3 * 255) as f64 };
+    let (e2m, e2f) = (seen2(&far(true)), seen2(&far(false)));
+    println!("      turned 15 degrees: the first look {:.4} off reusing the last, {:.4} without", e2m, e2f);
+    check("refining: turned a long way, reusing is no worse than starting afresh", e2m <= e2f * 1.02, (e2m, e2f));
 }
 
 fn picture(path: &str) {
@@ -1606,6 +1705,68 @@ fn main() {
         for n in [4u32, 16, 64, 256] {
             let (s, w, sq, wq) = sampling_errors(96, 54, n, 2048);
             println!("{} samples: root mean square {:.4} Sobol, {:.4} plain ({:.2} times less); as seen {:.5} Sobol, {:.5} plain ({:.2} times less)", n, s, w, w / s, sq, wq, wq / sq);
+        }
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("bluenoise") {
+        // The grain at 1 to 16 samples with blue noise across pixels against each pixel its
+        // own sequence: as it is, after the grain filter, and blurred a little (what the eye
+        // does from a step back).
+        g3d::set_runner(threads, 4);
+        let (w, h) = (128, 72);
+        let stage = Stage::showcase();
+        let tlas = stage.tlas();
+        let things = stage.things();
+        let scene = Scene::new(&tlas, &things, Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]), 4);
+        let cam = Camera { lens: 0.0, focus: 7.5, ..look([0.6, 2.6, 7.2], [0.0, 0.8, 0.0], 0.7) };
+        let film_of = |per_pixel: bool, n: u32| -> Film {
+            let mut f = Film::new(w, h);
+            f.blue = !per_pixel;
+            for _ in 0..n {
+                f.render(&scene, &cam, h);
+            }
+            f
+        };
+        let truth: Vec<[f32; 3]> = { let f = film_of(true, 2048); f.sum.iter().map(|c| c.map(|v| v / 2048.0)).collect() };
+        let seen = |img: &[[f32; 3]]| -> f64 {
+            let q = |v: f32| v as f64 / (1.0 + v as f64);
+            img.iter().zip(&truth).map(|(a, b)| (0..3).map(|k| (q(a[k]) - q(b[k])).abs()).sum::<f64>()).sum::<f64>() / (img.len() * 3) as f64
+        };
+        let blur = |img: &[[f32; 3]]| -> Vec<[f32; 3]> {
+            (0..w * h).map(|i| {
+                let (x, y) = ((i % w) as i32, (i / w) as i32);
+                let mut s = [0.0f32; 3];
+                let mut n = 0.0;
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let (xx, yy) = (x + dx, y + dy);
+                        if xx >= 0 && yy >= 0 && xx < w as i32 && yy < h as i32 {
+                            let c = img[yy as usize * w + xx as usize];
+                            s = [s[0] + c[0], s[1] + c[1], s[2] + c[2]];
+                            n += 1.0;
+                        }
+                    }
+                }
+                s.map(|v| v / n)
+            }).collect()
+        };
+        let tb = blur(&truth);
+        let seen_blurred = |img: &[[f32; 3]]| -> f64 {
+            let q = |v: f32| v as f64 / (1.0 + v as f64);
+            let b = blur(img);
+            b.iter().zip(&tb).map(|(a, t)| (0..3).map(|k| (q(a[k]) - q(t[k])).abs()).sum::<f64>()).sum::<f64>() / (b.len() * 3) as f64
+        };
+        for n in [1u32, 2, 4, 8, 16] {
+            let mut row = Vec::new();
+            for per_pixel in [false, true] {
+                let f = film_of(per_pixel, n);
+                let mean: Vec<[f32; 3]> = f.sum.iter().map(|c| c.map(|v| v / n as f32)).collect();
+                let mut filtered = mean.clone();
+                post::denoise(w, h, &mut filtered, &f.albedo, &f.normal, &f.depth, 1.0 / (n as f32).sqrt());
+                row.push((seen(&mean), seen(&filtered), seen_blurred(&mean)));
+            }
+            let (b, p) = (row[0], row[1]);
+            println!("{} sample(s), as seen: {:.5} blue noise, {:.5} each pixel its own ({:.2} times less); after the grain filter {:.5} and {:.5} ({:.2}); blurred a little {:.5} and {:.5} ({:.2})", n, b.0, p.0, p.0 / b.0, b.1, p.1, p.1 / b.1, b.2, p.2, p.2 / b.2);
         }
         return;
     }
