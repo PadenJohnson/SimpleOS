@@ -1098,6 +1098,37 @@ first; then BAR1 is made to show it (an instance block, a page directory and a t
 pages, nouveau's gf100 code), checked with one pixel, and the desktop spreads onto the
 monitor. *Written from nouveau without the chip: waiting for the next log.*
 
+**The next log (2026-12-06, build 5e86a29): the monitor stayed dark, and why.** Everything up
+to the core channel went as written (video memory kept what was written, the object table,
+the channel started), then: "the display engine refused a command: channel 0, method 0x0000,
+value 0xffff8001". No command sent has that value: it's the top half of a kernel address
+(the laptop has 16 GiB, and Solon's heap is above 4 GiB), and the register snapshot saved
+with the log shows the engine 32 bytes into a buffer and refusing method 4 next. So the
+engine wasn't reading the command buffer: given a buffer at 0x1_01a4_e000 in the computer's
+memory, it read some other page, one holding addresses. (nouveau gives 40 bits of address
+there; why this chip behind an Optimus bridge reads elsewhere isn't known.)
+
+So the command buffer is in video memory now (nouveau has that as an option,
+`kms_vram_pushbuf`, and uses it on newer chips): written through the BAR0 window like the
+rest, flushed, and the chip never reads the computer's memory at all. And before any mode is
+set, one command that changes nothing is sent: the engine must take it without complaint
+and read exactly that far; if it doesn't, the computer's memory below 4 GiB is tried, then
+anywhere, and the log says which the engine reads right. A command the engine refuses no
+longer ends the try: each is said (method, value, kind) and passed over, so one log tells
+all of them and the rest may still light the monitor. Two values were put as nouveau has
+them while checking the list against its sources again: the output's pixel depth (left at
+its default for TMDS) and the colour saturation (1024, where 2047 was sent).
+
+`tools/nvtest <NVVBIOS.ROM> light` runs all of this on the host against a pretend display
+engine (a model of the core channel from nouveau's class headers: it reads the buffer from
+where it was told, refuses methods the class lacks and names not in the object table, makes
+the three supervisor requests, and shows BAR1 through the page tables), with the laptop's
+real VBIOS: its PLL table and its HDMI scripts. 11 checks: lit from video memory with
+nothing refused; the fall-back when video memory is read wrong; saying so when nowhere
+works; a refused command passed over. With the laptop's fault switched on, the pretend
+engine gives the laptop's own log line. It checks the driver against itself and nouveau's
+headers, not against the chip: *waiting for the next log.*
+
 ## Touch screens (2026-12-03)
 
 `hid.rs` tells a touch screen (digitizer application usage 0x04) from a touchpad (0x05) and

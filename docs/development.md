@@ -58,6 +58,7 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 | `tools/cdtest` | Audio CDs (a pretend disc, sample by sample, CD-Text); `cdtest udf <image> [folder]` reads a UDF disc image (from `genisoimage -udf`, `mkudffs`) and compares every file with the folder it was made from; `cdtest ntfs <image> [folder]` does the same for an NTFS volume (from `mkntfs -F`, filled through a loop mount); `cdtest drivecheck` runs Disks' "Check real size" (`src/drivecheck.rs`) on thirty pretend drives (genuine, fakes that lose or wrap round, with a write cache, worn, write-protected) and checks each verdict and that every drive is left as it was |
 | `tools/pdftest`, `tools/doctest`, `tools/printtest` | PDF reading and writing, Word/Excel files, printer languages |
 | `tools/g3dtest` | The 3D graphics core against Vulkan's rasterization rules, pixel by pixel (triangles, lines, points), its ray tracing, materials, path tracer (lamps aimed at and the two ways to a light weighed, against sums worked out by hand) and picture developing against what can be worked out by hand, simplifying meshes, and the 3D Editor's mesh operations and files; with a file name, a picture and how long it takes; `traced out.ppm` path traces a scene and says how many rays a second |
+| `tools/nvtest` | A laptop's second NVIDIA chip: its VBIOS scripts walked and run, and an HDMI monitor lit, against a pretend chip and display engine (needs the chip's VBIOS, which Solon saves on its stick) |
 | `tools/mathtest` | The mathematics core (`src/math`): the quick sines and cosines against double precision and timed against libm's, the scrambled Sobol numbers' evenness, the sky's light in spherical harmonics against adding it up direction by direction, the four-at-once numbers, spreading work over threads |
 | `tools/nettest` | The local network (`src/net`) against a pretend house: addresses, finding printers, TCP through a cable that loses frames, and that nothing can be sent or heard beyond the link. `house.py` is a real router and IPP printer-scanner in a virtual machine for Solon's emulator to plug into |
 | `tools/wifitest` | The Wi-Fi station (`src/wifi`): the standards' test vectors for its cryptography, beacons and frames (19 checks); `wifitest house 9200` joins a real WPA2 router, hostapd on Linux's simulated radio in `house.py wifi`, and prints over it (26 checks). Start the house first with `QEMU_AARCH64=... python3 tools/nettest/house.py wifi 900`, stop it with `touch ~/.cache/solon-net/stop` |
@@ -93,7 +94,8 @@ How the desktop's surfaces are drawn (`src/gfx.rs`, `src/icons.rs`, `src/desktop
   bars (178 in front, 215 behind) and dialog backdrops (black at 110 to 120, r = 0). A whole
   redraw with the Applications menu open took 43 ms on a Raspberry Pi 4's processor (QEMU's
   ARM machine under KVM, 1024 x 768, four cores); the log says it once
-  ("display: a redraw with the Applications menu open took ..."), for a real PC's figure. In
+  ("display: a redraw with the Applications menu open took ..."), for a real PC's figure: on
+  the Latitude E6530 (2012, 1920 x 1080) 31 ms, 1 ms of it sending the picture to the screen. In
   the PC emulator on the Pi (x86 emulated on ARM, far slower) the first blur at full size cost
   3.8 s a frame, at a quarter of the size 0.46 s.
 - `Canvas::elevation(x, y, w, h, r, level)`: two shadows from a light above, a wide soft one

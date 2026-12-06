@@ -303,6 +303,13 @@ vector registers doing all four lanes at once where the Pi's do two. The log giv
 and filtering apart from now on ("N rays in T ms of tracing (S) and F ms taking the grain
 out"), and the Viewer's speed is the tracing's.
 
+The same laptop's next log (2026-12-06 later, build 5e86a29) gives them apart: the cube at
+1324 x 779, 4 samples: 14.1 million rays in 948 ms of tracing, 14.9 million rays a second,
+and 526 ms taking the grain out (the three filterings together, where each took over a
+second on the Pi before); matt and metal views of it 15.6 and 19.4 million rays a second;
+the 9,216-triangle ball 9.6 million. Dragged round while ray traced, 91% of the last picture
+moved along with the model.
+
 ## Mathematics that does more with less (2026-12-05)
 
 **Numbers that spread out.** The path tracer's choices (where in the pixel, which way a
