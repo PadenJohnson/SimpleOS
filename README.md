@@ -44,6 +44,10 @@ extends the desktop), with the choices in Settings for anyone who wants them.
     <td width="50%"><img src="docs/screenshots/videos.jpg" alt="The Videos app playing Steamboat Willie (1928), at the Podunk Landing scene"><br><b>Videos</b>: Steamboat Willie (1928), played by Solon's own VP9 decoder</td>
   </tr>
   <tr>
+    <td><img src="docs/screenshots/photos-fix-before.jpg" alt="An old print in the photo editor, shown as it was: faded to brown, with white and black specks of dust and hairs over the sky and trees"><br><b>Fix, before</b>: a faded print with dust and hairs on it (made up for testing from one of the demo photos)</td>
+    <td><img src="docs/screenshots/photos-fix.jpg" alt="The same print after the Fix tab: its colours back, the dust and hairs gone, two spots painted over, and the brush's circle over the last hair"><br><b>Fix, after</b>: dust and hairs found and filled, colours brought back, spots painted over and blended in (the ARM build in a virtual machine)</td>
+  </tr>
+  <tr>
     <td><img src="docs/screenshots/writer.jpg" alt="Writer showing a Word newsletter with headings, bold and italic text, a bulleted list, a numbered list and a table"><br><b>Writer</b>: a newsletter made in Word, opened as it was written: headings, lists, tables, pictures</td>
     <td><img src="docs/screenshots/spreadsheets.jpg" alt="Spreadsheets showing a household budget from Excel, with totals, averages and an INDEX and MATCH formula in the formula bar"><br><b>Spreadsheets</b>: a budget made in Excel, its formulas worked out again by Solon</td>
   </tr>
@@ -101,7 +105,9 @@ measured, not estimated.
 
 - **Photos at the heart of it.** Every common photo type (JPEG, PNG, iPhone HEIC, WebP, camera
   RAW and more), a Lightroom-style editor, a photo frame and screensaver, and printing in 4x6,
-  5x7, Letter and A4.
+  5x7, Letter and A4. New: paint over a spot, a wire or a stranger and it's covered with a
+  matching part of the photo, blended in so no edge shows; and an old print's dust, hairs and
+  faded colours fixed.
 - **Everyday documents.** Writer opens and saves Word files, with find and replace;
   Spreadsheets opens and saves Excel files and works out over 110 functions itself (VLOOKUP,
   SUMIFS, dates, loans), sorts lists and adds rows without breaking formulas; PDFs can be
