@@ -106,8 +106,9 @@ measured, not estimated.
 - **Photos at the heart of it.** Every common photo type (JPEG, PNG, iPhone HEIC, WebP, camera
   RAW and more), a Lightroom-style editor, a photo frame and screensaver, and printing in 4x6,
   5x7, Letter and A4. New: paint over a spot, a wire or a stranger and it's covered with a
-  matching part of the photo, blended in so no edge shows; and an old print's dust, hairs and
-  faded colours fixed.
+  matching part of the photo (or, for something big, built up from small pieces that fit),
+  blended in so no edge shows; an old print's dust, hairs and faded colours fixed; noise
+  reduction for photos taken in poor light; and zooming in to the photo's own pixels.
 - **Everyday documents.** Writer opens and saves Word files, with find and replace;
   Spreadsheets opens and saves Excel files and works out over 110 functions itself (VLOOKUP,
   SUMIFS, dates, loans), sorts lists and adds rows without breaking formulas; PDFs can be
