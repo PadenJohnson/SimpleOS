@@ -61,6 +61,11 @@ demo_files() {
 host=$(cd tools/mkimg && rustc -vV | sed -n 's/^host: //p')
 mkimg=tools/mkimg/target/$host/release/mkimg
 
+# The kernel goes on the stick without its symbol table (1.6 MB that nothing on the stick
+# reads, which matters on older sticks' 64 MiB boot partition). The build's own copy keeps it,
+# so `mkimg sym` can still name the functions behind a crash screen's addresses.
+put_kernel() { quiet "$mkimg" strip "$1" "$2"; }
+
 if [ $pi = 1 ]; then
   echo "1/4 Building the kernel for 64-bit ARM (release)..."
   CARGO_TARGET_DIR=${PI_TARGET_DIR:-target} quiet cargo build --release --target aarch64-unknown-none
@@ -74,7 +79,7 @@ if [ $pi = 1 ]; then
   # At the top: the Pi's start files and its UEFI firmware (config.txt says to start it).
   cp -r "$fw"/. "$stage"/
   cp limine/BOOTAA64.EFI "$stage/EFI/BOOT/BOOTAA64.EFI"
-  cp "${PI_TARGET_DIR:-target}/aarch64-unknown-none/release/solon" "$stage/boot/kernel"
+  put_kernel "${PI_TARGET_DIR:-target}/aarch64-unknown-none/release/solon" "$stage/boot/kernel"
   cp limine.conf "$stage/boot/limine.conf"
   demo_files "$stage"
   sed 's/$/\r/' > "$stage/SOLON-README.txt" <<'README'
@@ -128,7 +133,7 @@ cp "$stage/EFI/BOOT/grubx64.efi" "$stage/SOLON-SECURE-BOOT.efi"
 # shim for them: Secure Boot must be off there.
 cp limine/BOOTIA32.EFI "$stage/EFI/BOOT/BOOTIA32.EFI"
 cp limine/limine-bios.sys "$stage/boot/limine-bios.sys"
-cp target/x86_64-solon/release/solon "$stage/boot/kernel"
+put_kernel target/x86_64-solon/release/solon "$stage/boot/kernel"
 # Same boot entry as development, without the test photos.
 cp limine.conf "$stage/boot/limine.conf"
 demo_files "$stage"

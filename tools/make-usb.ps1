@@ -36,6 +36,14 @@ Pop-Location
 if ($code -ne 0) { $out | Write-Host; throw "mkimg build failed" }
 $mkimg = "tools\mkimg\target\x86_64-pc-windows-msvc\release\mkimg.exe"
 
+# The kernel goes on the stick without its symbol table (1.6 MB that nothing on the stick
+# reads, which matters on older sticks' 64 MiB boot partition). The build's own copy keeps it,
+# so `mkimg sym` can still name the functions behind a crash screen's addresses.
+function Copy-Kernel($from, $to) {
+    & $mkimg strip $from $to | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "mkimg strip failed" }
+}
+
 if ($Pi) {
     # The Raspberry Pi 4's UEFI firmware (downloaded once by tools/get-pi-firmware.sh).
     $fw = bash -c 'cygpath -w "$(tools/get-pi-firmware.sh)"'
@@ -46,7 +54,7 @@ if ($Pi) {
     New-Item -ItemType Directory -Force "$stage\EFI\BOOT", "$stage\boot" | Out-Null
     Copy-Item -Recurse -Force "$fw\*" "$stage\"
     Copy-Item limine\BOOTAA64.EFI "$stage\EFI\BOOT\BOOTAA64.EFI"
-    Copy-Item target\aarch64-unknown-none\release\solon "$stage\boot\kernel"
+    Copy-Kernel target\aarch64-unknown-none\release\solon "$stage\boot\kernel"
     Copy-Item limine.conf "$stage\boot\limine.conf"
     if ((Get-Command bash -ErrorAction SilentlyContinue) -and (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
         bash tools/make-demo-music.sh "$stage/music"
@@ -97,7 +105,7 @@ Copy-Item "$stage\EFI\BOOT\grubx64.efi" "$stage\SOLON-SECURE-BOOT.efi"
 # shim for them: Secure Boot must be off there.
 Copy-Item limine\BOOTIA32.EFI "$stage\EFI\BOOT\BOOTIA32.EFI"
 Copy-Item limine\limine-bios.sys "$stage\boot\limine-bios.sys"
-Copy-Item target\x86_64-solon\release\solon "$stage\boot\kernel"
+Copy-Kernel target\x86_64-solon\release\solon "$stage\boot\kernel"
 # Same boot entry as development, without the test photos.
 Copy-Item limine.conf "$stage\boot\limine.conf"
 # The demo songs for the Music app (public-domain recordings): made by make-demo-music.sh,

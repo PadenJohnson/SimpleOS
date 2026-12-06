@@ -1013,17 +1013,18 @@ fn tree_from(dirpath: &Path) -> Vec<Node> {
 }
 
 /// Bootable Solon USB image: GPT with one FAT32 EFI system partition holding `espdir`
-/// (128 MiB: the kernel, room for a new one while updating, and the demo songs).
-fn usb_image(out: &Path, espdir: &Path) {
-    fs::write(out, usb_image_bytes(espdir)).unwrap();
+/// (128 MiB unless asked for more: the kernel, room for a new one while updating, and the
+/// demo songs).
+fn usb_image(out: &Path, espdir: &Path, esp_sectors: usize) {
+    fs::write(out, usb_image_bytes(espdir, esp_sectors)).unwrap();
 }
 
 const ESP_SECTORS: usize = 128 * 1024 * 1024 / SECTOR;
 
-fn usb_image_bytes(espdir: &Path) -> Vec<u8> {
+fn usb_image_bytes(espdir: &Path, esp_sectors: usize) -> Vec<u8> {
     let tree = tree_from(espdir);
-    let vol = Fat::new(FatKind::F32, ESP_SECTORS, 1, 0, 2048, "SOLONBOOT").build(&tree, "SOLONBOOT");
-    let total = 2048 + ESP_SECTORS + 2048; // 1 MiB slack at the end for the backup GPT
+    let vol = Fat::new(FatKind::F32, esp_sectors, 1, 0, 2048, "SOLONBOOT").build(&tree, "SOLONBOOT");
+    let total = 2048 + esp_sectors + 2048; // 1 MiB slack at the end for the backup GPT
     gpt_image_multi(total, &[("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", 2048, vol, "Solon boot")])
 }
 
@@ -1032,7 +1033,7 @@ fn usb_image_bytes(espdir: &Path) -> Vec<u8> {
 /// still marks the disk as GPT (from block 1), which the Pi's UEFI firmware and Solon use
 /// (Solon adds its storage partition to the GPT and leaves the MBR alone).
 fn pi_image(out: &Path, espdir: &Path) {
-    let mut img = usb_image_bytes(espdir);
+    let mut img = usb_image_bytes(espdir, ESP_SECTORS);
     let mut entry = |slot: usize, ty: u8, start: u32, len: u32| {
         let e = &mut img[446 + slot * 16..462 + slot * 16];
         e.fill(0);
@@ -1219,8 +1220,10 @@ fn main() {
             println!("wrote {}", args[2]);
             return;
         }
-        Some("usbimg") if args.len() == 4 => {
-            usb_image(Path::new(&args[2]), Path::new(&args[3]));
+        // (An optional fifth: the boot partition's size in MiB, 128 if not given.)
+        Some("usbimg") if args.len() == 4 || args.len() == 5 => {
+            let mib: usize = args.get(4).map_or(128, |s| s.parse().expect("the boot partition's size in MiB"));
+            usb_image(Path::new(&args[2]), Path::new(&args[3]), mib * 1024 * 1024 / SECTOR);
             println!("wrote {}", args[2]);
             return;
         }
@@ -1231,6 +1234,10 @@ fn main() {
         }
         Some("windows-like") if args.len() == 5 => {
             windows_like(Path::new(&args[2]), args[3].parse().unwrap(), Path::new(&args[4]));
+            return;
+        }
+        Some("strip") if args.len() == 4 => {
+            elf_strip(Path::new(&args[2]), Path::new(&args[3]));
             return;
         }
         Some("sym") if args.len() == 4 => {
@@ -1256,6 +1263,7 @@ fn main() {
         eprintln!("       mkimg check <disk image>");
         eprintln!("       mkimg fatcheck <disk image>");
         eprintln!("       mkimg sym <kernel elf> <hex address>");
+        eprintln!("       mkimg strip <kernel elf> <out>   (the kernel without its symbol table, for the stick)");
         std::process::exit(2);
     }
     let src = Path::new(&args[1]);
@@ -1529,6 +1537,79 @@ fn fat_check(path: &Path) -> bool {
 }
 
 // ---- symbol lookup (for crash screens from real PCs) ---------------------------------
+
+/// Copy an ELF64 kernel without its symbol table and their names (.symtab and .strtab:
+/// 1.6 MB nothing on the stick reads). The loaded segments stay byte for byte where they
+/// were; the build's own copy keeps the symbols for `sym_lookup`.
+fn elf_strip(input: &Path, out: &Path) {
+    let b = fs::read(input).unwrap();
+    assert!(b.len() > 64 && &b[0..4] == b"\x7fELF" && b[4] == 2 && b[5] == 1, "not a little-endian ELF64 file");
+    let u16_ = |o: usize| u16::from_le_bytes([b[o], b[o + 1]]) as usize;
+    let u32_ = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as usize;
+    let u64_ = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap()) as usize;
+    let (phoff, phentsize, phnum) = (u64_(0x20), u16_(0x36), u16_(0x38));
+    let (shoff, shentsize, shnum, shstrndx) = (u64_(0x28), u16_(0x3A), u16_(0x3C), u16_(0x3E));
+    let sh = |i: usize| shoff + i * shentsize;
+    let mut gone = vec![false; shnum];
+    for i in 0..shnum {
+        if u32_(sh(i) + 4) == 2 {
+            // SHT_SYMTAB, and its string table unless the section names share it
+            gone[i] = true;
+            let link = u32_(sh(i) + 0x28);
+            if link != shstrndx && link < shnum {
+                gone[link] = true;
+            }
+        }
+    }
+    // Everything before the first removed section stays as it is.
+    let cut = (0..shnum).filter(|&i| gone[i]).map(|i| u64_(sh(i) + 0x18)).min().unwrap_or(shoff);
+    for p in 0..phnum {
+        let ph = phoff + p * phentsize;
+        assert!(u64_(ph + 8) + u64_(ph + 0x20) <= cut, "a program segment lies past the symbol table");
+    }
+    let mut o = b[..cut].to_vec();
+    let mut index = vec![0usize; shnum];
+    let mut kept = Vec::new();
+    for i in (0..shnum).filter(|&i| !gone[i]) {
+        index[i] = kept.len();
+        let mut h = b[sh(i)..sh(i) + shentsize].to_vec();
+        let (off, size) = (u64_(sh(i) + 0x18), u64_(sh(i) + 0x20));
+        let nobits = u32_(sh(i) + 4) == 8;
+        if i != 0 && !nobits && off >= cut && size > 0 {
+            // A section after the cut (the section names): moved down, aligned as before.
+            let align = u64_(sh(i) + 0x30).max(1);
+            o.resize(o.len().div_ceil(align) * align, 0);
+            h[0x18..0x20].copy_from_slice(&(o.len() as u64).to_le_bytes());
+            o.extend_from_slice(&b[off..off + size]);
+        } else {
+            assert!(nobits || off + size <= cut, "section {i} overlaps the symbol table");
+        }
+        kept.push(h);
+    }
+    // Section links (and SHT_REL/RELA/SHF_INFO_LINK targets) renumbered; one to a removed
+    // section becomes 0.
+    let renum = |x: usize| if x < shnum && !gone[x] { index[x] } else { 0 };
+    for h in kept.iter_mut() {
+        let typ = u32::from_le_bytes(h[4..8].try_into().unwrap());
+        let flags = u64::from_le_bytes(h[8..16].try_into().unwrap());
+        let link = u32::from_le_bytes(h[0x28..0x2C].try_into().unwrap()) as usize;
+        h[0x28..0x2C].copy_from_slice(&(renum(link) as u32).to_le_bytes());
+        if typ == 4 || typ == 9 || flags & 0x40 != 0 {
+            let info = u32::from_le_bytes(h[0x2C..0x30].try_into().unwrap()) as usize;
+            h[0x2C..0x30].copy_from_slice(&(renum(info) as u32).to_le_bytes());
+        }
+    }
+    o.resize(o.len().div_ceil(8) * 8, 0);
+    let new_shoff = o.len() as u64;
+    for h in &kept {
+        o.extend_from_slice(h);
+    }
+    o[0x28..0x30].copy_from_slice(&new_shoff.to_le_bytes());
+    o[0x3C..0x3E].copy_from_slice(&(kept.len() as u16).to_le_bytes());
+    o[0x3E..0x40].copy_from_slice(&(renum(shstrndx) as u16).to_le_bytes());
+    fs::write(out, &o).unwrap();
+    println!("{}: {} -> {} bytes", out.display(), b.len(), o.len());
+}
 
 /// Print the function containing `addr` in an ELF64 kernel (from its symbol table).
 fn sym_lookup(path: &Path, addr: u64) {
