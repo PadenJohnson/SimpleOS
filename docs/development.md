@@ -59,7 +59,7 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 | `tools/pdftest`, `tools/doctest`, `tools/printtest` | PDF reading and writing, Word/Excel files, printer languages |
 | `tools/g3dtest` | The 3D graphics core against Vulkan's rasterization rules, pixel by pixel (triangles, lines, points), its ray tracing, materials, path tracer (lamps aimed at and the two ways to a light weighed, against sums worked out by hand) and picture developing against what can be worked out by hand, simplifying meshes, and the 3D Editor's mesh operations and files; with a file name, a picture and how long it takes; `traced out.ppm` path traces a scene and says how many rays a second |
 | `tools/nvtest` | A laptop's second NVIDIA chip: its VBIOS scripts walked and run, and an HDMI monitor lit, against a pretend chip and display engine (needs the chip's VBIOS, which Solon saves on its stick) |
-| `tools/mathtest` | The mathematics core (`src/math`), 59 checks: the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
+| `tools/mathtest` | The mathematics core (`src/math`), 73 checks: neighbours found in cells, a rope, a cloth and jelly held together by their links (and a cloth torn), water let go settling unsqueezed, leopard's spots and zebra's stripes growing, Mandelbrot points told apart and four-at-once agreeing with one at a time, the Earth's year and a century of its energy, three bodies round the figure of eight; the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
 | `tools/nettest` | The local network (`src/net`) against a pretend house: addresses, finding printers, TCP through a cable that loses frames, and that nothing can be sent or heard beyond the link. `house.py` is a real router and IPP printer-scanner in a virtual machine for Solon's emulator to plug into |
 | `tools/wifitest` | The Wi-Fi station (`src/wifi`): the standards' test vectors for its cryptography, beacons and frames (19 checks); `wifitest house 9200` joins a real WPA2 router, hostapd on Linux's simulated radio in `house.py wifi`, and prints over it (26 checks). Start the house first with `QEMU_AARCH64=... python3 tools/nettest/house.py wifi 900`, stop it with `touch ~/.cache/solon-net/stop` |
 | `tools/spell` | Builds the spelling dictionary from SCOWL's word lists |
@@ -191,6 +191,38 @@ Then two more (2026-12-06, later), for noise reduction and big spots:
 dust, a big spot built up from patches and noise taken out, with the processor's own vector
 instructions.
 
+For six more experiments (2026-12-06, later still) the core gained:
+
+- `grid`: a point's neighbours found by sorting the points into cells as wide as the reach
+  (a counting sort); checked against looking at every point.
+- `pbd`: particles and links (and triangles keeping their area), stepped by XPBD in many
+  small steps with one nudge each (Macklin and others, "Small Steps", 2019); links can
+  tear. Measured: a rope of 40 rigid links swung down for 3 s stays within 0.63% of its
+  length (40 steps a frame); a cloth 24 by 18 hung by two corners 1.5 ms a frame, and torn
+  when a corner is pulled hard; jelly dropped on a floor keeps its area to 0.1%.
+- `pbf`: position-based fluids (Macklin and Müller, 2013) in two dimensions: each drop's
+  density held at rest (only pushed apart, never pulled: a free surface), a small push for
+  drops very close, a little of the neighbours' speed shared (XSPH). Drops on top of each
+  other (pushed into a wall together) are given a direction to part in. Measured: 4,680
+  drops let go as a dam settle in 15 s squeezed 9% at most, every drop in the box; 18 ms a
+  frame on the Pi's cores. Two steps a frame let falling drops pass through each other and
+  pile up squeezed three times over; four don't.
+- `rd`: Gray and Scott's reaction and diffusion with Karl Sims's nine-point Laplacian, four
+  cells at a time: 8,000 steps of a 160 x 160 coat in 0.61 s; leopard's numbers make 79
+  separate spots, zebra's 13 long bands.
+- `fractal`: the Mandelbrot set's smooth count, four points at once in single precision
+  while the points are 2e-6 apart or more, double precision deeper; the main heart and the
+  left bulb known by formula. Single and double agree within 0.02 where points run off
+  soon. 640 x 400 of the whole set in 8 ms; at a billion times closer in Seahorse Valley
+  (2,323 steps a point) 0.5 s.
+- `orbit`: Newton's gravity in double precision by leapfrog. The Earth comes back within
+  5e-5 AU after a year and keeps its energy to 4e-13 over a century; three bodies on
+  Moore's figure of eight come back within 2e-5 after a period.
+
+`src/sim/{liquid,cloth,patterns,mandel,planets,sand}.rs` are the scenes, behind
+`sim::Scene` (stepped, drawn, pointer, buttons, a hint and figures), drawn with
+`sim/paint.rs`; `mathtest scene <name> out.ppm` draws any of them on the host.
+
 ## The look: glass, light and motion
 
 How the desktop's surfaces are drawn (`src/gfx.rs`, `src/icons.rs`, `src/desktop.rs`):
@@ -309,7 +341,7 @@ Boot options (`--cmdline`):
 | `network` | The local network switched on, as "Find network printers" in Printers does. With `./test.sh --net user` Solon gets an address from QEMU's own little network; with `--net socket,connect=127.0.0.1:9100` it's cabled to `tools/nettest/house.py run` (a router and a network printer-scanner in a virtual machine); `--nic e1000e` for the other Intel card |
 | `selftest=raid`, `selftest=raidwrite` | Every file on the internal disks' other partitions (RAID volumes' too) read, with its size and CRC-32 in the log ("selftest: raid file ..."), for `tools/raidtest/run.py` to compare; `raidwrite` then sets up Solon storage on a RAID volume Solon may write to, writes a 3 MB file and reads it back ("selftest: raidwrite PASSED") |
 | `selftest=retouch` | The Photos editor's Fix tab and noise reduction: a spot's cover found lined up with a pattern and blended in, a cover from brighter light meeting its edge, twenty specks of dust filled, a big spot built up from patches, noise taken out (logs "selftest: retouch PASSED (...)") |
-| `selftest=experiments` | The Experiments' fluid and waves and both pictures with this processor's vector instructions: no ink made or lost, nothing squeezed, the waves' energy kept, a pebble's rings even (logs "selftest: experiments PASSED (...)") |
+| `selftest=experiments` | The Experiments' mathematics with this processor's vector instructions: no ink made or lost, nothing squeezed, the waves' energy kept, a pebble's rings even, a rope's links their length, water unsqueezed, a leopard's spots growing, Mandelbrot four at once as one at a time, the Earth's energy kept (logs "selftest: experiments PASSED (...)") |
 | `selftest=people` | With a library: two people, each with notes of their own in their own file, a photo kept as a person's picture and read back, the PIN asked for after sleep (logs "selftest: people PASSED"; leaves the two people, so a reboot shows "Who's using the computer?") |
 | `selftest=originals`, `selftest=kids` | With a library: edited photos' hidden originals survive renaming, moving and the bin; kids mode's lock stops family files being renamed, deleted or saved over (logs "selftest: ... PASSED") |
 

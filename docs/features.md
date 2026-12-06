@@ -118,9 +118,11 @@ photo, with the time and date. Start it from the Photo Frame app, or let it star
 when the computer isn't used for a while (1 minute to 1 hour; photos or just a clock; 5
 seconds to 1 minute per photo; mixed up or in order). Move the mouse or press a key to stop.
 
-Two more screensavers (new), from the Experiments app, with the time and date over them:
-**Swirling ink** (glowing colours squirted into dark water, curling round each other) and
-**A rainy pond** (raindrops and now and then a pebble on a pond with a pebbled floor).
+Four more screensavers (new), from the Experiments app, with the time and date over them:
+**Swirling ink** (glowing colours squirted into dark water, curling round each other),
+**A rainy pond** (raindrops and now and then a pebble on a pond with a pebbled floor),
+**Planets** (the Sun and the inner planets with a comet, leaving trails) and **Mandelbrot
+set** (zooming in and in towards a spot in Seahorse Valley, and out again).
 
 ## Documents
 
@@ -563,7 +565,8 @@ click.
 
 ## Experiments (new)
 
-Things made of mathematics to watch and play with, in the Drawing & 3D folder. Two so far:
+Things made of mathematics to watch and play with, in the Drawing & 3D folder. Chosen from
+the list down the left; each has its own buttons along the top:
 
 - **Ink**: drag the pointer to stir ink into water. The water flows as water does (it
   can't be squeezed, so a push curls into a pair of whirls and jets bloom like mushrooms),
@@ -577,6 +580,28 @@ Things made of mathematics to watch and play with, in the Drawing & 3D folder. T
   through the surface, so the pebbles wobble as waves pass (the light bends), and the
   bright net that dances on a pool's floor is there (the waves' crests gather sunlight like
   lenses). Calm stills it.
+- **Pouring water** (new): a glass tank with a few thousand drops of water let go from one
+  side, so they rush across, climb the far wall and splash. Drag through it to push it
+  about; Tap pours more in; "Tip the tank" rocks it so it sloshes; Again starts over. Each
+  drop keeps the others round it no closer than water's own, so it can't be squeezed.
+- **Cloth, rope, jelly** (new): a flag on a pole flapping in a gusting wind, in 3D, to grab
+  and pull about (with "Tears" on, pull hard and it rips); ropes with weights hanging from a
+  beam, to swing; blocks of jelly that squash and spring back, to throw down a slope. All
+  particles and links, the same mathematics as the water.
+- **Spots and stripes** (new): animals' coats growing by themselves from a few drops of two
+  chemicals that spread and react, as Alan Turing guessed they do: a leopard's spots, a
+  zebra's stripes, coral, a maze and a giraffe's patches, each from two numbers alone.
+  Paint to start more.
+- **Mandelbrot set** (new): click to go in twice as close, or "Zoom by itself" for a dive
+  ten trillion times closer into Seahorse Valley and back out. Worked out four points at a
+  time while it's wide, in double precision deeper.
+- **Planets** (new): the Sun with Mercury, Venus, the Earth, Mars and a comet; three suns
+  chasing round a figure of eight; two suns with a planet going round both. Drag to throw in
+  a planet of your own. Their energy is kept to within a few parts in a hundred million, so
+  orbits stay orbits.
+- **Falling sand** (new): paint with sand, water or stone (or rub them out); sand piles up in
+  slopes and sinks through water, water spreads out flat. Sand pours in by itself until you
+  turn it off.
 - The line at the bottom says how big the sum is and how long it takes on this computer.
   What the mathematics is, for the curious: [development.md](development.md#the-mathematics-core).
 - Kids mode can show it (Settings > Kids), and it's on for a new child's desktop.
