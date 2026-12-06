@@ -108,11 +108,12 @@ measured, not estimated.
 - **3D of its own, ray traced.** A 3D graphics core that follows Vulkan's rules pixel for
   pixel and draws with every processor core, so it needs no graphics driver; and (new) the
   kind of ray tracing graphics cards are sold for, done the same way: acceleration
-  structures, a path tracer with metal, glass and lamps under a sky, soft shadows and
+  structures, a path tracer with metal, glass and lamps under a sky (rays aimed at the lamps
+  and the sun, weighed against the bounced ones, as film renderers do), soft shadows and
   light that bounces, cleaned up by the noise filter real-time ray tracing uses. The 3D
-  Viewer turns STL and OBJ models round and shows them ray traced; the 3D Editor makes and
-  changes them the way Blender does (Object and Edit mode, G R S, extrude, subdivide, undo,
-  a Rendered view) and saves OBJ for other programs and STL for 3D printers. What the core is, and what Vulkan, DirectX and Proton programs
+  Viewer turns STL and OBJ models round (a big one as a lighter copy with the shape kept)
+  and shows them ray traced; the 3D Editor makes and changes them the way Blender does
+  (Object and Edit mode, G R S, extrude, subdivide, simplify, undo, a Rendered view) and saves OBJ for other programs and STL for 3D printers. What the core is, and what Vulkan, DirectX and Proton programs
   would still need, is in [docs/3d-graphics.md](docs/3d-graphics.md).
 - **The everyday things.** A Calendar with reminders, a Clock with alarms, a kitchen timer and a
   stopwatch, Contacts with everyone's birthdays, and Notes that save themselves.
@@ -174,9 +175,11 @@ measured, not estimated.
   never learns where the router leads, refuses any address that isn't on its own link,
   listens for nothing, and is off until you turn it on. How that's built:
   [docs/network.md](docs/network.md).
-- **Everyone their own desktop** (new). Each person in the family gets a name, a picture and
-  their own background, text size, colours, voice and kids mode; "Who's using the computer?"
-  greets them at start, with a PIN if they want one.
+- **Everyone their own desktop** (new). Each person in the family gets a name, a picture (a
+  colour, or one of their photos) and their own background, text size, colours, voice and
+  kids mode, and their own notes, contacts, calendar, favourite photos, playlists and places
+  in books; "Who's using the computer?" greets them at start, with a PIN if they want one,
+  asked again after sleep.
 
 Everything, app by app: [docs/features.md](docs/features.md).
 
