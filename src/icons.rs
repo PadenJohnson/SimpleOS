@@ -26,6 +26,7 @@ pub fn tile_colors(app: App) -> (u32, u32) {
         App::Notes => (rgb(255, 230, 100), rgb(250, 188, 30)),
         App::Calculator => (rgb(255, 175, 60), rgb(240, 110, 10)),
         App::Viewer3d => (rgb(92, 104, 226), rgb(52, 58, 168)),
+        App::Lab => (rgb(64, 196, 214), rgb(22, 122, 176)),
         App::Editor3d => (rgb(255, 150, 60), rgb(222, 88, 20)),
         App::Printers => (rgb(200, 120, 230), rgb(130, 55, 170)),
         App::Backup => (rgb(70, 130, 245), rgb(25, 60, 180)),
@@ -172,6 +173,16 @@ fn paint(c: &mut Canvas, app: App, x: i32, y: i32) {
             }
             c.line_thick(x + 46, y + 25, x + 54, y + 13, 3, rgb(255, 236, 120));
             c.triangle([(x + 56, y + 9), (x + 50, y + 15), (x + 57, y + 17)], rgb(255, 236, 120));
+        }
+        App::Lab => {
+            // Rings spreading on water, and a drop about to fall in.
+            for (r, a) in [(22, 90u32), (15, 150), (8, 230)] {
+                c.circle_alpha(x + 32, y + 38, r, WHITE, a);
+                c.circle(x + 32, y + 38, r - 3, bg);
+            }
+            c.circle(x + 32, y + 38, 3, WHITE);
+            c.circle(x + 32, y + 16, 5, WHITE);
+            c.triangle([(x + 32, y + 6), (x + 28, y + 14), (x + 36, y + 14)], WHITE);
         }
         App::Viewer3d => {
             // A cube seen from a corner: its top lit, one side in half shade, one in shade.

@@ -34,6 +34,8 @@ pub struct Slideshow {
     /// Started from the Photo Frame app (not by sitting idle).
     pub manual: bool,
     clock_only: bool,
+    /// One of the Experiments left to itself instead of photos (swirling ink, a rainy pond).
+    scene: Option<crate::lab::Saver>,
     photos: Vec<(DirEntry, DirEntry)>,
     order: Vec<usize>,
     pos: usize,
@@ -66,7 +68,12 @@ fn shuffle(v: &mut [usize], seed: u64) {
 
 impl Slideshow {
     pub fn new(storage: &mut Storage, usb: &mut Usb, s: &Settings, manual: bool) -> Slideshow {
-        let clock_only = !manual && s.saver == 1;
+        let scene = match (manual, s.saver) {
+            (false, 3) => Some(crate::lab::Saver::new(crate::lab::Tab::Ink, TICKS.load(Relaxed))),
+            (false, 4) => Some(crate::lab::Saver::new(crate::lab::Tab::Pond, TICKS.load(Relaxed))),
+            _ => None,
+        };
+        let clock_only = !manual && (s.saver == 1 || scene.is_some());
         let photos = if clock_only { Vec::new() } else { storage.all_photos(usb) };
         let mut order: Vec<usize> = (0..photos.len()).collect();
         if s.shuffle {
@@ -76,6 +83,7 @@ impl Slideshow {
         Slideshow {
             manual,
             clock_only,
+            scene,
             photos,
             order,
             pos: 0,
@@ -103,6 +111,9 @@ impl Slideshow {
 
     /// Advance: get the next photo ready, and start or continue fading. True = redraw.
     pub fn tick(&mut self, now: u64, storage: &mut Storage, usb: &mut Usb) -> bool {
+        if let Some(scene) = &mut self.scene {
+            return scene.tick(now);
+        }
         if !self.showing_photos() || self.size.0 == 0 {
             return false;
         }
@@ -177,16 +188,20 @@ impl Slideshow {
             self.next = None;
             self.fade = None;
         }
-        if !self.showing_photos() {
+        let a = self.fade.map(|t| ((TICKS.load(Relaxed).saturating_sub(t)) * 256 / FADE).min(256) as u32);
+        if let Some(scene) = &mut self.scene {
+            // (The time and date go over it, as over a photo.)
+            scene.draw(c);
+        } else if !self.showing_photos() {
             self.draw_clock_screen(c, s);
             return;
-        }
-        let a = self.fade.map(|t| ((TICKS.load(Relaxed).saturating_sub(t)) * 256 / FADE).min(256) as u32);
-        match (&self.cur, &self.next, a) {
-            (Some(cur), Some(next), Some(a)) => blend(&mut c.px, &cur.px, &next.px, a),
-            (None, Some(next), Some(a)) => fade_in(&mut c.px, &next.px, a),
-            (Some(cur), _, _) => c.px.copy_from_slice(&cur.px),
-            _ => c.px.fill(0),
+        } else {
+            match (&self.cur, &self.next, a) {
+                (Some(cur), Some(next), Some(a)) => blend(&mut c.px, &cur.px, &next.px, a),
+                (None, Some(next), Some(a)) => fade_in(&mut c.px, &next.px, a),
+                (Some(cur), _, _) => c.px.copy_from_slice(&cur.px),
+                _ => c.px.fill(0),
+            }
         }
         // The time and date along the bottom, over a soft shadow.
         let (w, h) = (w as i32, h as i32);
@@ -391,8 +406,17 @@ impl FrameApp {
     fn start_btn(r: Rect) -> Rect {
         Rect::new(r.x + 24, r.y + 110, 260, 48)
     }
+    /// In a narrow window the screensavers' names don't fit side by side: they take two lines.
+    fn two_lines(r: Rect) -> bool {
+        (r.w - 224 - 24) / SAVERS.len() as i32 - 8 < 124
+    }
     fn row_y(r: Rect, i: i32) -> i32 {
-        r.y + 228 + i * 70
+        // (Closer together when the first row takes two lines, so the last still fits.)
+        if Self::two_lines(r) {
+            r.y + 228 + i * 62 + if i > 0 { 42 } else { 0 }
+        } else {
+            r.y + 228 + i * 70
+        }
     }
     /// The buttons of option row `i` (0 what, 1 wait, 2 photo time, 3 order).
     fn buttons(r: Rect, i: i32) -> Vec<(usize, Rect)> {
@@ -403,8 +427,10 @@ impl FrameApp {
             _ => (2, 130),
         };
         let x0 = r.x + 24 + 200;
-        let bw = bw.min((r.w - 224 - 24) / n as i32 - 8);
-        (0..n).map(|k| (k, Rect::new(x0 + k as i32 * (bw + 8), Self::row_y(r, i) + 22, bw, 36))).collect()
+        // How many side by side.
+        let per = if i == 0 && Self::two_lines(r) { 3 } else { n };
+        let bw = bw.min((r.w - 224 - 24) / per as i32 - 8);
+        (0..n).map(|k| (k, Rect::new(x0 + (k % per) as i32 * (bw + 8), Self::row_y(r, i) + 22 + (k / per) as i32 * 42, bw, 36))).collect()
     }
 
     pub fn draw(&self, c: &mut Canvas, r: Rect, s: &Settings) {
@@ -425,7 +451,7 @@ impl FrameApp {
         let labels = ["Show", "Start after", "Each photo for", "Order"];
         for i in 0..4 {
             c.text(r.x + 24, Self::row_y(r, i) + 30, labels[i as usize], Size::Small, true, DIM);
-            let dim = i > 0 && s.saver == 2 || (i >= 2 && s.saver == 1);
+            let dim = i > 0 && s.saver == 2 || (i >= 2 && s.saver != 0);
             for (k, b) in Self::buttons(r, i) {
                 let (label, on) = match i {
                     0 => (SAVERS[k], s.saver == k),
@@ -472,7 +498,7 @@ impl FrameApp {
 
 /// Minutes of no use before the screensaver starts (None = never).
 pub fn wait_ticks(s: &Settings) -> Option<u64> {
-    (s.saver < 2).then(|| SAVER_WAIT[s.saver_wait.min(SAVER_WAIT.len() - 1)].1 * 60 * HZ)
+    (s.saver != 2).then(|| SAVER_WAIT[s.saver_wait.min(SAVER_WAIT.len() - 1)].1 * 60 * HZ)
 }
 
 /// Like `mix_px`, but keeps transparency.

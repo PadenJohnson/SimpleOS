@@ -67,6 +67,7 @@ pub enum App {
     Camera,
     Viewer3d,
     Editor3d,
+    Lab,
 }
 
 /// The app with this name (as the Applications menu shows it), any case.
@@ -97,6 +98,7 @@ impl App {
             App::TextEdit => "Text Editor",
             App::Calculator => "Calculator",
             App::Viewer3d => "3D Viewer",
+            App::Lab => "Experiments",
             App::Editor3d => "3D Editor",
             App::Calendar => "Calendar",
             App::Paint => "Paint",
@@ -141,6 +143,7 @@ impl App {
             App::TextEdit => ("Plain text files", "notepad txt"),
             App::Calculator => ("Add up sums, and work out percentages", "sums maths math add"),
             App::Viewer3d => ("Turn 3D models round and look at them (STL and OBJ files)", "3d model stl obj print printer solid shape"),
+            App::Lab => ("Stir ink into water, and make ripples on a pond", "ink water pond ripples waves rain smoke fluid science play lab"),
             App::Editor3d => ("Make and change 3D models, the way Blender does", "3d model blender make edit modelling modeling sculpt stl obj print cube"),
             App::Calendar => ("Birthdays, appointments and holidays", "dates diary appointment"),
             App::Paint => ("Draw and paint pictures", "draw drawing colour color"),
@@ -187,6 +190,7 @@ impl App {
             App::Calculator => (360, 480),
             App::Editor3d => (1000, 600),
             App::Viewer3d => (1010, 520),
+            App::Lab => (1010, 640),
             App::Settings => (760, 460),
             App::Mines | App::Sudoku | App::Solitaire | App::FreeCell => (520, 440),
             App::Pinball | App::Shooter => (480, 400),
@@ -333,7 +337,7 @@ impl Folder {
             Folder::MusicSound => "Music, the Sound Editor and Voice Recorder",
             Folder::Documents => "Writer, Spreadsheets, PDF and Text Editor",
             Folder::Reading => "Books and the Encyclopedia",
-            Folder::Drawing3d => "Paint, the 3D Viewer and the 3D Editor",
+            Folder::Drawing3d => "Paint, the 3D Viewer and Editor, and Experiments",
             Folder::Games => "Solitaire, Mines, Sudoku, pinball and more",
             Folder::Everyday => "Clock, Contacts, Notes and Calculator",
             Folder::Computer => "Settings, Disks, Backup, Printers, Import and Show me how",
@@ -357,7 +361,7 @@ impl Folder {
             Folder::MusicSound => &[App::Music, App::SoundEditor, App::Recorder],
             Folder::Documents => &[App::Writer, App::Documents, App::Pdf, App::TextEdit],
             Folder::Reading => &[App::Books, App::Encyclopedia],
-            Folder::Drawing3d => &[App::Paint, App::Viewer3d, App::Editor3d],
+            Folder::Drawing3d => &[App::Paint, App::Viewer3d, App::Editor3d, App::Lab],
             Folder::Games => &[App::Solitaire, App::Mines, App::FreeCell, App::Sudoku, App::Pinball, App::Shooter],
             Folder::Everyday => &[App::Clock, App::Contacts, App::Notes, App::Calculator],
             Folder::Computer => &[App::Settings, App::Disks, App::Backup, App::Printers, App::Import, App::Guide],
@@ -793,6 +797,7 @@ pub struct Desktop {
     movie: MovieApp,
     calculator: crate::calculator::Calculator,
     viewer3d: crate::viewer3d::Viewer3d,
+    lab: crate::lab::Lab,
     editor3d: crate::editor3d::Editor3d,
     printers_app: crate::printers::PrintersApp,
     /// The local network: printers and scanners in the house, never the internet.
@@ -1050,6 +1055,7 @@ impl Desktop {
             movie: MovieApp::new(),
             calculator: crate::calculator::Calculator::new(),
             viewer3d: crate::viewer3d::Viewer3d::new(),
+            lab: crate::lab::Lab::new(),
             editor3d: crate::editor3d::Editor3d::new(),
             printers_app: crate::printers::PrintersApp::new(),
             net: crate::lan::Net::new(),
@@ -2472,6 +2478,9 @@ impl Desktop {
             let visible = !win.minimized;
             let a = self.sound_edit.tick(now, &mut self.storage, &mut self.usb, visible);
             redraw |= self.edit_action(a);
+        }
+        if let Some(win) = self.windows.iter().find(|w| w.app == App::Lab) {
+            redraw |= self.lab.tick(now, !win.minimized);
         }
         if let Some(win) = self.windows.iter().find(|w| w.app == App::Viewer3d) {
             redraw |= self.viewer3d.tick(now, !win.minimized);
@@ -4847,6 +4856,9 @@ impl Desktop {
         if app == App::Recorder {
             self.recorder.opened();
         }
+        if app == App::Lab {
+            self.lab.opened(Self::now());
+        }
         if app == App::Viewer3d {
             self.viewer3d.opened(&mut self.storage, &mut self.usb);
         }
@@ -4854,7 +4866,7 @@ impl Desktop {
             self.camera.opened();
         }
         // The editors want all the room they can get.
-        if matches!(app, App::Editor3d | App::Photos | App::Documents | App::Movie | App::Videos | App::Music | App::SoundEditor | App::Pinball | App::Shooter | App::Writer | App::Pdf | App::TextEdit | App::Calendar | App::Paint | App::Books | App::Encyclopedia) {
+        if matches!(app, App::Lab | App::Editor3d | App::Photos | App::Documents | App::Movie | App::Videos | App::Music | App::SoundEditor | App::Pinball | App::Shooter | App::Writer | App::Pdf | App::TextEdit | App::Calendar | App::Paint | App::Books | App::Encyclopedia) {
             self.set_maximized(app, true);
         }
         kprintln!("solon: open {}", app.name());
@@ -4948,6 +4960,9 @@ impl Desktop {
             self.recorder.closed();
         }
         // (Ray traced pictures take tens of megabytes while they're refined.)
+        if app == App::Lab {
+            self.lab.closed();
+        }
         if app == App::Viewer3d {
             self.viewer3d.closed();
         }
@@ -5835,6 +5850,7 @@ impl Desktop {
                 App::SoundEditor => self.sound_edit.draw(c, body),
                 App::Calculator => self.calculator.draw(c, body),
                 App::Viewer3d => self.viewer3d.draw(c, body),
+                App::Lab => self.lab.draw(c, body),
                 App::Editor3d => self.editor3d.draw(c, body),
                 App::Printers => {
                     let v = self.printer_views();
@@ -6248,6 +6264,10 @@ impl Desktop {
             }
             App::Calculator => {
                 redraw |= self.calculator.on_press(x, y, body);
+                self.capture = true;
+            }
+            App::Lab => {
+                redraw |= self.lab.on_press(x, y, body, Self::now());
                 self.capture = true;
             }
             App::Viewer3d => {
@@ -6707,6 +6727,7 @@ impl Desktop {
                         App::SoundEditor => self.sound_edit.on_release(),
                         App::Calculator => self.calculator.on_release(),
                         App::Viewer3d => self.viewer3d.on_release(),
+                        App::Lab => self.lab.on_release(),
                         app if app.game().is_some() => self.games.release(app.game().unwrap(), body),
                         _ => self.photos.on_release(),
                     };
@@ -6723,6 +6744,7 @@ impl Desktop {
                         App::Music => self.music.on_drag(x, y, body),
                         App::SoundEditor => self.sound_edit.on_drag(x, y, body),
                         App::Viewer3d => self.viewer3d.on_drag(x, y, body),
+                        App::Lab => self.lab.on_drag(x, y, body, Self::now()),
                         app if app.game().is_some() => self.games.drag(app.game().unwrap(), x, y),
                         _ => self.photos.on_drag(x, y, body),
                     };

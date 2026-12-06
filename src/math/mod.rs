@@ -11,6 +11,13 @@
 //!   hash (PCG), the same on every core and every run.
 //! - `sh`: spherical harmonics up to the second band: light from all round in nine numbers,
 //!   and what a matt surface facing any way gathers from it (Ramamoorthi and Hanrahan).
+//! - `poisson`: Poisson's equation between walls by multigrid: what's left is some thirty
+//!   times smaller after each cycle, whatever the grid's size.
+//! - `fluid`: a fluid that can't be squeezed (Stam's Stable Fluids on a staggered grid, the
+//!   pressure from `poisson`), carrying three inks.
+//! - `fft`: the fast Fourier transform, and on it cosine series (waves between walls).
+//! - `wave`: a pond's surface as standing waves, each swinging at water's own rate for its
+//!   length and stepped exactly.
 //!
 //! Not here: what belongs to one part (the codecs' transforms, the 3D core's matrices with
 //! Vulkan's conventions).
@@ -19,7 +26,11 @@
 #![allow(dead_code)]
 
 pub mod f4;
+pub mod fft;
+pub mod fluid;
 pub mod par;
+pub mod poisson;
 pub mod seq;
 pub mod sh;
 pub mod trig;
+pub mod wave;

@@ -26,7 +26,7 @@ pub const VOICES: [&str; 2] = ["Lower", "Higher"];
 pub const SPEECH_SPEEDS: [(&str, u32); 3] = [("Slow", 130), ("Normal", 100), ("Fast", 82)];
 /// Apps a grown-up can let kids use in kids mode (the games go together), and the ones on
 /// at first.
-pub const KIDS_CHOICES: [(&str, &[crate::desktop::App]); 15] = {
+pub const KIDS_CHOICES: [(&str, &[crate::desktop::App]); 16] = {
     use crate::desktop::App::*;
     [
         ("Photos", &[Photos]),
@@ -44,10 +44,11 @@ pub const KIDS_CHOICES: [(&str, &[crate::desktop::App]); 15] = {
         ("Show me how", &[Guide]),
         ("Clock", &[Clock]),
         ("Notes", &[Notes]),
+        ("Experiments", &[Lab]),
     ]
 };
 /// Which of KIDS_CHOICES are on at first (bits).
-pub const KIDS_DEFAULT: u32 = 0b1_0001_1111_1101;
+pub const KIDS_DEFAULT: u32 = 0b1001_0001_1111_1101;
 /// Kids mode's screen time: a break after this long (minutes; 0 = no breaks), and bedtime
 /// (minutes after midnight; 0 = none), which lasts until six in the morning.
 pub const BREAKS: [(&str, u64); 6] = [("Off", 0), ("30 min", 30), ("45 min", 45), ("1 hour", 60), ("1.5 hours", 90), ("2 hours", 120)];
@@ -62,7 +63,8 @@ pub const MAGNIFIER: [(&str, usize); 4] = [("Off", 1), ("2x", 2), ("3x", 3), ("4
 pub const POINTER_SIZES: [(&str, usize); 3] = [("Normal", 1), ("Large", 2), ("Extra large", 3)];
 
 /// What the screen shows when the computer isn't used.
-pub const SAVERS: [&str; 3] = ["Show photos", "Show the clock", "Do nothing"];
+/// (In the order they were added: Settings.txt keeps the number.)
+pub const SAVERS: [&str; 5] = ["Show photos", "Show the clock", "Do nothing", "Swirling ink", "A rainy pond"];
 /// How loud everything is (percent), in Settings > Sound.
 pub const VOLUMES: [(&str, u8); 4] = [("Quiet", 25), ("Medium", 50), ("Loud", 75), ("Full", 100)];
 /// Minutes without use before it starts.

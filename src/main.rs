@@ -18,6 +18,8 @@ mod calculator;
 mod editor3d;
 mod g3d;
 mod math;
+mod sim;
+mod lab;
 mod viewer3d;
 mod calendar;
 mod clock;
@@ -860,6 +862,14 @@ extern "C" fn kernel_main() -> ! {
     if cmdline.split_whitespace().any(|w| w == "selftest=grain") {
         let worst = g3d::post::check_fours();
         kprintln!("selftest: grain {} (largest difference {:e})", if worst < 1e-5 { "PASSED" } else { "FAILED" }, worst);
+    }
+    // Boot option "selftest=experiments": the fluid and wave solvers and the pictures made
+    // of them, with this processor's vector instructions.
+    if cmdline.split_whitespace().any(|w| w == "selftest=experiments") {
+        match lab::self_test() {
+            Ok(what) => kprintln!("selftest: experiments PASSED ({})", what),
+            Err(e) => kprintln!("selftest: experiments FAILED: {}", e),
+        }
     }
     // Boot option "selftest=people": each person's own notes, a photo as a picture, the PIN
     // after sleep.
