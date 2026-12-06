@@ -819,6 +819,269 @@ fn patch_checks() {
     println!("      a hole 120 by 80 in 600 by 400: {:.0} ms on four threads", t.elapsed().as_secs_f64() * 1000.0);
 }
 
+fn grid_checks() {
+    use math::grid::Grid;
+    let mut p = seq::Pcg(31);
+    let pts: Vec<[f32; 2]> = (0..3000).map(|_| [p.next() * 60.0, p.next() * 40.0]).collect();
+    let mut g = Grid::new();
+    g.build(&pts, 60.0, 40.0, 1.0);
+    let mut worst = 0usize;
+    for i in (0..pts.len()).step_by(7) {
+        let mut found = Vec::new();
+        g.near(pts[i][0], pts[i][1], |j| {
+            let (dx, dy) = (pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]);
+            if dx * dx + dy * dy < 1.0 {
+                found.push(j);
+            }
+        });
+        let all = (0..pts.len()).filter(|&j| { let (dx, dy) = (pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]); dx * dx + dy * dy < 1.0 }).count();
+        worst = worst.max(all.abs_diff(found.len()));
+    }
+    check("grid: every neighbour within reach found, as looking at all of them finds", worst == 0, worst);
+}
+
+fn pbd_checks() {
+    use math::pbd::{cloth, Body};
+    // A rope of 40 links hanging from a pin, swinging: stiff links stay their length.
+    let mut b = Body::new([0.0, 9.8, 0.0]);
+    let mut last = b.add([0.0, 0.0, 0.0], 0.0);
+    for k in 1..=40 {
+        let n = b.add([k as f32 * 0.05, 0.0, 0.0], 1.0);
+        b.link(last, n, 0.0, 0.0);
+        last = n;
+    }
+    for _ in 0..90 {
+        b.step(1.0 / 30.0, 40, &|_| {});
+    }
+    let stretch = b.worst_stretch();
+    let tip = b.p[last as usize];
+    println!("      a rope of 40 links swung down for 3 s: its links within {:.2}% of their length; the tip at ({:.2}, {:.2})", stretch * 100.0, tip[0], tip[1]);
+    check("pbd: a swinging rope's links keep their length (within 1%)", stretch < 0.01 && tip[1] > 0.5, (stretch, tip));
+    // A cloth hung by two corners: it hangs, holds and doesn't tear; pulled hard, it tears.
+    let mut c = Body::new([0.0, 9.8, 0.0]);
+    let first = cloth(&mut c, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 24, 18, 0.05, 1e-6, 2.0);
+    c.w[first as usize] = 0.0;
+    c.w[first as usize + 23] = 0.0;
+    let t = Instant::now();
+    for _ in 0..60 {
+        c.step(1.0 / 30.0, 15, &|_| {});
+    }
+    let ms = t.elapsed().as_secs_f64() * 1000.0 / 60.0;
+    let broken = c.links.iter().filter(|l| l.broken).count();
+    let lowest = c.p.iter().map(|q| q[1]).fold(f32::MIN, f32::max);
+    println!("      a cloth of 24 by 18 hung by two corners: {:.2} ms a frame; it hangs {:.2} down, {} links broken, stretched {:.1}% at most", ms, lowest, broken, c.worst_stretch() * 100.0);
+    check("pbd: a cloth hung by two corners hangs and holds", broken == 0 && lowest > 0.5, (broken, lowest));
+    let corner = first as usize + 17 * 24;
+    for _ in 0..30 {
+        c.w[corner] = 0.0;
+        c.p[corner][1] += 0.2;
+        c.step(1.0 / 30.0, 15, &|_| {});
+    }
+    let broken = c.links.iter().filter(|l| l.broken).count();
+    check("pbd: pulled hard by a corner, it tears", broken > 0, broken);
+    // Jelly: a lattice keeping its triangles' area, dropped on a floor.
+    let mut j = Body::new([0.0, 9.8, 0.0]);
+    let (nx, ny) = (8usize, 8usize);
+    for y in 0..ny {
+        for x in 0..nx {
+            j.add([x as f32 * 0.1, y as f32 * 0.1, 0.0], 1.0);
+        }
+    }
+    for y in 0..ny - 1 {
+        for x in 0..nx - 1 {
+            let k = (y * nx + x) as u32;
+            let (r, d, rd) = (k + 1, k + nx as u32, k + nx as u32 + 1);
+            for (a, b2) in [(k, r), (k, d), (k, rd), (r, d)] {
+                j.link(a, b2, 1e-4, 0.0);
+            }
+            j.keep_area(k, r, rd, 0.0);
+            j.keep_area(k, rd, d, 0.0);
+        }
+    }
+    for x in 0..nx - 1 {
+        let k = ((ny - 1) * nx + x) as u32;
+        j.link(k, k + 1, 1e-4, 0.0);
+    }
+    for y in 0..ny - 1 {
+        let k = (y * nx + nx - 1) as u32;
+        j.link(k, k + nx as u32, 1e-4, 0.0);
+    }
+    for _ in 0..90 {
+        j.step(1.0 / 30.0, 20, &|q| q[1] = q[1].min(2.0));
+    }
+    let kept = j.area_kept();
+    let on_floor = j.p.iter().map(|q| q[1]).fold(f32::MIN, f32::max);
+    println!("      jelly dropped on a floor: its area {:.4} of what it was; resting at {:.3}", kept, on_floor);
+    check("pbd: jelly dropped on a floor keeps its area (within 2%)", (kept - 1.0).abs() < 0.02 && (on_floor - 2.0).abs() < 0.01, (kept, on_floor));
+}
+
+fn pbf_checks() {
+    use math::pbf::Liquid;
+    // A dam breaking: a block of water let go in a box. It spreads, splashes and settles
+    // without being squeezed, and fills the box's floor to the depth its area makes.
+    let (w, h) = (80.0f32, 45.0f32);
+    let mut l = Liquid::new(w, h, (0.5, 10.0, 30.0, 44.5), 0.5);
+    let n = l.p.len();
+    let t = Instant::now();
+    let frames = 450;
+    let mut most = 0.0f32;
+    for k in 0..frames {
+        l.step(1.0 / 30.0, 4);
+        if k > frames - 30 {
+            most = most.max(l.most_squeezed());
+        }
+    }
+    let ms = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+    let inside = l.p.iter().all(|p| p[0] >= 0.0 && p[0] <= w && p[1] >= 0.0 && p[1] <= h);
+    let mut ys: Vec<f32> = l.p.iter().map(|p| p[1]).collect();
+    ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let top = ys[n / 100];
+    let depth = h - top;
+    let want = (30.0 - 0.5) * (44.5 - 10.0) / w;
+    let speed = (l.p.len() as f32).recip() * l.v.iter().map(|v| (v[0] * v[0] + v[1] * v[1]).sqrt()).sum::<f32>();
+    println!("      a dam of {} drops let go: {:.1} ms a frame (four steps) on four threads; 15 s on, squeezed {:.3} at most, {:.1} deep (its area makes {:.1}), moving {:.2} on average", n, ms, most, depth, want, speed);
+    check("pbf: water let go spreads and settles unsqueezed (densest drop within 15% of rest), every drop in the box", most < 1.15 && inside && speed < 3.0, (most, inside, speed));
+    // (A little deeper than its area makes: the drops are only kept from being squeezed,
+    // never pulled together, so the top layer stays loose.)
+    check("pbf: settled, it's about as deep as its area makes (within a third: the top layer is loose)", (depth - want).abs() < want / 3.0, (depth, want));
+}
+
+fn rd_checks() {
+    use math::rd::{GrayScott, KINDS};
+    // Spots: from a few seeds, many separate spots grow; stripes: long winding bands.
+    let blobs = |g: &GrayScott| -> (usize, f32) {
+        let (w, h) = (g.w, g.h);
+        let on: Vec<bool> = g.v.iter().map(|&v| v > 0.2).collect();
+        let mut seen = vec![false; w * h];
+        let (mut count, mut biggest) = (0usize, 0usize);
+        for s in 0..w * h {
+            if !on[s] || seen[s] {
+                continue;
+            }
+            count += 1;
+            let mut stack = vec![s];
+            seen[s] = true;
+            let mut size = 0;
+            while let Some(k) = stack.pop() {
+                size += 1;
+                let (x, y) = (k % w, k / w);
+                for (nx, ny) in [((x + 1) % w, y), ((x + w - 1) % w, y), (x, (y + 1) % h), (x, (y + h - 1) % h)] {
+                    let nk = ny * w + nx;
+                    if on[nk] && !seen[nk] {
+                        seen[nk] = true;
+                        stack.push(nk);
+                    }
+                }
+            }
+            biggest = biggest.max(size);
+        }
+        (count, biggest as f32 / (w * h) as f32)
+    };
+    let mut results = Vec::new();
+    for (name, f, k) in [KINDS[0], KINDS[1]] {
+        let mut g = GrayScott::new(160, 160, f, k);
+        let mut p = seq::Pcg(5);
+        for _ in 0..12 {
+            g.seed(p.next() * 160.0, p.next() * 160.0, 4.0);
+        }
+        let t = Instant::now();
+        g.step(8000);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        let (count, biggest) = blobs(&g);
+        let cover = g.v.iter().filter(|&&v| v > 0.2).count() as f32 / (160.0 * 160.0);
+        println!("      {} (feed {}, kill {}): 8000 steps of 160x160 in {:.0} ms; {} patches, the biggest {:.1}% of the coat, {:.0}% covered", name, f, k, ms, count, biggest * 100.0, cover * 100.0);
+        results.push((count, biggest, cover));
+    }
+    check("rd: leopard's feed and kill make many separate spots (over 30, none big)", results[0].0 > 30 && results[0].1 < 0.01, results[0]);
+    check("rd: zebra's make long bands (a few patches, each far bigger than a spot)", results[1].0 < results[0].0 && results[1].1 > 0.02, results[1]);
+}
+
+fn fractal_checks() {
+    use math::fractal::{escape, escape4, inside_known, row};
+    let pts = [(0.0, 0.0, true), (-1.0, 0.0, true), (-0.1226, 0.7449, true), (0.3, 0.0, false), (-0.75, 0.1, false), (0.4, 0.4, false), (-1.7549, 0.0, true)];
+    let mut wrong = 0;
+    for &(x, y, inside) in &pts {
+        let e = escape(x, y, 2000);
+        if (e < 0.0) != inside {
+            wrong += 1;
+        }
+    }
+    check("fractal: points inside and outside the set (0, -1, the top bulb's middle, the little copy on the needle at -1.7549; 0.3, -0.75+0.1i, 0.4+0.4i) told apart", wrong == 0, wrong);
+    check("fractal: the heart and the left bulb known at once", inside_known(-0.5, 0.2) && inside_known(-1.0, 0.1) && !inside_known(0.3, 0.0), ());
+    // Four at once in single precision agree with one at a time in double.
+    let mut p = seq::Pcg(8);
+    let mut worst = 0.0f32;
+    for _ in 0..400 {
+        let xs: [f32; 4] = std::array::from_fn(|_| -2.0 + p.next() * 2.5);
+        let ys: [f32; 4] = std::array::from_fn(|_| -1.2 + p.next() * 2.4);
+        let r = escape4(xs, ys, 300);
+        // (Points that run off soon: near the set's edge, where it takes long, single
+        // precision's rounding grows with every step, as it would for any arithmetic.)
+        for k in 0..4 {
+            let d = escape(xs[k] as f64, ys[k] as f64, 300);
+            if d >= 0.0 && d < 30.0 {
+                worst = worst.max((d - r[k]).abs());
+            }
+        }
+    }
+    check("fractal: four points at once (single) as one at a time (double), smooth counts within 0.02 where they run off soon", worst < 0.02, worst);
+    // A frame timed: 640 by 400 of the whole set, and deep in Seahorse Valley.
+    par::set_runner(pool::run, 4);
+    for (name, cx, cy, wd) in [("the whole set", -0.6f64, 0.0f64, 3.2f64), ("Seahorse Valley at 1e-9", -0.743643887037151, 0.131825904205330, 1e-9)] {
+        let (w, h) = (640usize, 400usize);
+        let most = math::fractal::depth_for(wd);
+        let mut out = vec![0.0f32; w * h];
+        let t = Instant::now();
+        let o = math::par::Shared(out.as_mut_ptr());
+        math::par::run(h, &|y| {
+            let o = &o;
+            let r = unsafe { std::slice::from_raw_parts_mut(o.0.add(y * w), w) };
+            let dx = wd / w as f64;
+            row(r, cx - wd / 2.0, dx, cy + (y as f64 - h as f64 / 2.0) * dx, most);
+        });
+        let inside = out.iter().filter(|&&v| v < 0.0).count();
+        println!("      {} ({} times at most): 640x400 in {:.0} ms on four threads, {:.0}% inside", name, most, t.elapsed().as_secs_f64() * 1000.0, inside as f32 * 100.0 / (w * h) as f32);
+    }
+}
+
+fn orbit_checks() {
+    use math::orbit::{figure_eight, orbit_start, Bodies};
+    let g = 4.0 * std::f64::consts::PI * std::f64::consts::PI;
+    // The Earth round the Sun: back where it started after a year, its energy kept.
+    let mut b = Bodies::new(g, 0.0);
+    b.add([0.0, 0.0], [0.0, 0.0], 1.0);
+    let (p, v) = orbit_start(g, 1.0, 1.0, 0.0167, 0.0);
+    b.add(p, v, 3.0e-6);
+    b.centre();
+    let start = b.p[1];
+    let e0 = b.energy();
+    for _ in 0..1000 {
+        b.step(1.0 / 1000.0);
+    }
+    let back = ((b.p[1][0] - start[0]).powi(2) + (b.p[1][1] - start[1]).powi(2)).sqrt();
+    for _ in 0..99_000 {
+        b.step(1.0 / 1000.0);
+    }
+    let drift = ((b.energy() - e0) / e0).abs();
+    println!("      the Earth: after a year {:.1e} AU from where it started; after 100 years its energy within {:.1e}", back, drift);
+    check("orbit: the Earth back where it started after a year (within a thousandth of an AU), its energy kept for a century", back < 1e-3 && drift < 1e-6, (back, drift));
+    // The figure of eight: three bodies chasing round it, back after one period.
+    let mut f = Bodies::new(1.0, 0.0);
+    for (p, v) in figure_eight() {
+        f.add(p, v, 1.0);
+    }
+    let start: Vec<[f64; 2]> = f.p.clone();
+    let (e0, l0) = (f.energy(), f.turning());
+    let period = 6.325_9;
+    let steps = 20_000;
+    for _ in 0..steps {
+        f.step(period / steps as f64);
+    }
+    let off = (0..3).map(|i| ((f.p[i][0] - start[i][0]).powi(2) + (f.p[i][1] - start[i][1]).powi(2)).sqrt()).fold(0.0f64, f64::max);
+    println!("      the figure of eight: after one period each body within {:.1e} of where it started; energy {:.1e}, turning {:.1e} off", off, ((f.energy() - e0) / e0).abs(), (f.turning() - l0).abs());
+    check("orbit: three bodies round the figure of eight come back after one period (within 1e-3), energy and turning kept", off < 1e-3 && ((f.energy() - e0) / e0).abs() < 1e-6 && (f.turning() - l0).abs() < 1e-9, off);
+}
+
 fn read_ppm(path: &str) -> (usize, usize, Vec<u32>) {
     let b = std::fs::read(path).unwrap();
     let mut fields = Vec::new();
@@ -1200,6 +1463,91 @@ fn main() {
             }
             return;
         }
+        // mathtest scene liquid|cloth|rope|jelly|patterns|zebra|mandel|planets|eight|sand out.ppm
+        // [w h seconds]: a scene after that long, timed.
+        Some("scene") if args.len() >= 4 => {
+            par::set_runner(pool::run, 4);
+            let (w, h, secs) = (n(4, 840), n(5, 580), n(6, 4));
+            let name = args[2].as_str();
+            let mut s: Box<dyn sim::Scene> = match name {
+                "liquid" => Box::new(sim::liquid::LiquidScene::new(w, h)),
+                "cloth" | "rope" | "jelly" => Box::new(sim::cloth::ClothScene::new(w, h, 3)),
+                "patterns" | "zebra" | "coral" | "maze" | "giraffe" => Box::new(sim::patterns::PatternScene::new(w, h, 3)),
+                "mandel" | "deep" => Box::new(sim::mandel::MandelScene::new()),
+                "planets" | "eight" | "two" => Box::new(sim::planets::PlanetScene::new(w, h, 3)),
+                _ => Box::new(sim::sand::SandScene::new(w, h, 3)),
+            };
+            match name {
+                "rope" => s.button(1),
+                "jelly" => s.button(2),
+                "zebra" => s.button(1),
+                "coral" => s.button(2),
+                "maze" => s.button(3),
+                "giraffe" => s.button(4),
+                "deep" => s.button(0),
+                "eight" => s.button(1),
+                "two" => s.button(2),
+                _ => {}
+            }
+            let mut px = vec![0u32; w * h];
+            s.render(&mut px, w, h, 0);
+            let (mut step, mut draw) = (0.0f64, 0.0f64);
+            let frames = secs * 30;
+            for k in 0..frames {
+                let t = Instant::now();
+                s.step(1.0 / 30.0);
+                step += t.elapsed().as_secs_f64();
+                if k % 10 == 9 || k + 1 == frames {
+                    let t = Instant::now();
+                    s.render(&mut px, w, h, 0);
+                    draw += t.elapsed().as_secs_f64();
+                }
+            }
+            println!("{}: {} ({:.1} ms a step, {:.1} ms a picture)", name, s.figures(), step * 1000.0 / frames as f64, draw * 1000.0 / (frames / 10).max(1) as f64);
+            write_ppm(&args[3], w, h, &px);
+            return;
+        }
+        // mathtest liquid relax apart rounds steps: the dam break with those settings.
+        Some("liquid") => {
+            par::set_runner(pool::run, 4);
+            let f = |k: usize, d: f32| args.get(k).and_then(|s| s.parse::<f32>().ok()).unwrap_or(d);
+            let (w, h) = (80.0f32, f(8, 45.0));
+            let gap = f(9, 0.5);
+            let mut l = math::pbf::Liquid::new(w, h, (0.5, h * 0.3, 80.0 * 0.32, h - 0.5), gap);
+            println!("  rest density {:.3} ({} drops)", l.rest, l.p.len());
+            l.relax = f(2, 1.0);
+            l.apart = f(3, 0.05);
+            l.rounds = f(4, 3.0) as usize;
+            let steps = f(5, 2.0) as usize;
+            l.gravity = [0.0, f(6, 40.0)];
+            let t = Instant::now();
+            for k in 0..150 {
+                l.step(1.0 / 30.0, steps);
+                if k % 30 == 29 {
+                    let speed = l.v.iter().map(|v| (v[0] * v[0] + v[1] * v[1]).sqrt()).sum::<f32>() / l.p.len() as f32;
+                    let mut ys: Vec<f32> = l.p.iter().map(|p| p[1]).collect();
+                    ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                    println!("  {:.0} s: squeezed {:.3}, moving {:.2}, top {:.1}", (k + 1) as f32 / 30.0, l.most_squeezed(), speed, ys[ys.len() / 100]);
+                }
+            }
+            println!("liquid: {} drops, {:.1} ms a frame", l.p.len(), t.elapsed().as_secs_f64() * 1000.0 / 150.0);
+            if let Some(path) = args.get(7) {
+                // The drops as dots, coloured by speed.
+                let (pw, ph) = (800usize, 450usize);
+                let mut px = vec![0xFF10_1418u32; pw * ph];
+                for (p, v) in l.p.iter().zip(&l.v) {
+                    let (x, y) = ((p[0] / w * pw as f32) as usize, (p[1] / h * ph as f32) as usize);
+                    let s = ((v[0] * v[0] + v[1] * v[1]).sqrt() * 8.0).min(255.0) as u32;
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        if x + dx < pw && y + dy < ph {
+                            px[(y + dy) * pw + x + dx] = 0xFF00_0000 | s << 16 | (120 + s / 2).min(255) << 8 | 255;
+                        }
+                    }
+                }
+                write_ppm(path, pw, ph, &px);
+            }
+            return;
+        }
         // mathtest fill [size cycles threads]: a round hole filled, timed.
         Some("fill") => {
             if n(4, 4) > 1 {
@@ -1238,6 +1586,12 @@ fn main() {
     dct_checks();
     patch_checks();
     retouch_checks();
+    grid_checks();
+    pbd_checks();
+    pbf_checks();
+    rd_checks();
+    fractal_checks();
+    orbit_checks();
     fluid_checks();
     wave_checks();
     par::set_runner(|n, f| (0..n).for_each(f), 1);
