@@ -101,6 +101,38 @@ pub fn sobol2(index: u32, seed: u32) -> (f32, f32) {
     (unit(lk(i, s.wrapping_mul(0xa511_e9b3) ^ 0x68e3_1da4).reverse_bits()), unit(lk(sobol1_reversed(i), s.wrapping_mul(0x63d8_3595) ^ 0xc2b2_ae35).reverse_bits()))
 }
 
+/// Pixels share a sequence in tiles of 2^6 = 64 a side.
+pub const TILE_BITS: u32 = 6;
+
+/// Where sample `sample` of pixel (`x`, `y`) is in its tile's sequence, and the tile's seed:
+/// blue noise across pixels (Ahmed and Wonka, "Screen-Space Blue-Noise Diffusion of Monte
+/// Carlo Sampling Error via Hierarchical Ordering of Pixels", 2020). The tile's pixels are
+/// taken in Z order (each level's four quarters in an order shuffled by the tile and the
+/// quarters above), so any 2 x 2, 4 x 4, ... block of pixels has consecutive places; a
+/// scrambled Sobol sequence spreads any such run of places evenly, so neighbouring pixels'
+/// samples differ as much as they can and what grain is left is fine and even. The samples
+/// come in doubling stages (sample 0; 1; 2 and 3; 4 to 7...), each pixel a block of
+/// consecutive places in each, so a pixel's own samples spread evenly too however many are
+/// taken.
+pub fn tile_sample(x: u32, y: u32, sample: u32) -> (u32, u32) {
+    let tile = hash((x >> TILE_BITS) ^ hash((y >> TILE_BITS) ^ 0x2545_f491));
+    let (mut m, mut above) = (0u32, 1u32);
+    for level in (0..TILE_BITS).rev() {
+        let d = ((y >> level) & 1) << 1 | ((x >> level) & 1);
+        m = m << 2 | (d ^ (hash(tile ^ above.wrapping_mul(0x9e37_79b9)) & 3));
+        above = above << 2 | d;
+    }
+    let pixels = 1u32 << (2 * TILE_BITS);
+    let index = if sample == 0 {
+        m
+    } else {
+        // Stage j holds samples 2^j .. 2^(j+1) - 1; the stages before it, 2^j a pixel.
+        let size = 1u32 << (31 - sample.leading_zeros());
+        pixels.wrapping_mul(size).wrapping_add(m.wrapping_mul(size)).wrapping_add(sample - size)
+    };
+    (index, tile)
+}
+
 /// Plain random numbers: PCG's hash of a running state.
 #[derive(Clone, Copy)]
 pub struct Pcg(pub u32);

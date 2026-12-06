@@ -1160,6 +1160,9 @@ impl Editor3d {
         // What the picture depends on: when any of it changes, it starts again.
         let mut key = 0xCBF2_9CE4_8422_2325u64;
         let mut mix = |x: u32| key = (key ^ x as u64).wrapping_mul(0x100_0000_01B3);
+        // And what it depends on besides the view and things' places (when only those change,
+        // the last picture is moved along with them instead of starting from nothing).
+        let mut look = 0xCBF2_9CE4_8422_2325u64;
         for p in [v.eye, v.right, v.back] {
             p.iter().for_each(|c| mix(c.to_bits()));
         }
@@ -1176,6 +1179,9 @@ impl Editor3d {
             let m = o.model();
             m.0.iter().flatten().for_each(|c| mix(c.to_bits()));
             [k as u32, o.colour, o.finish as u32, o.version, o.smooth as u32].into_iter().for_each(&mut mix);
+            for x in [k as u32, o.colour, o.finish as u32, o.version, o.smooth as u32] {
+                look = (look ^ x as u64).wrapping_mul(0x100_0000_01B3);
+            }
             low = o.poly.pts.iter().map(|&p| m.point(p)[2]).fold(low, f32::min);
             instances.push(Instance { blas: o.blas.clone().unwrap(), transform: m, custom: instances.len() as u32, mask: 0xFF });
         }
@@ -1191,6 +1197,8 @@ impl Editor3d {
         let glass = self.objects.iter().any(|o| !o.hidden && o.finish == 4);
         let scene = Scene::new(&tlas, &things, Sky::day([0.0, 0.0, 1.0], [0.45, -0.5, 0.72]), if glass { 8 } else { 5 });
         let cam = crate::g3d::path::Camera { eye: if v.ortho { math::add(v.eye, math::scale(v.back, v.behind)) } else { v.eye }, right: v.right, up: v.up, back: v.back, tan_half: libm::tanf(FOV / 2.0), ortho: v.ortho.then_some(v.half_h), lens: 0.0, focus: 1.0 };
+        self.picture.reproject = true;
+        self.picture.look = look;
         let before = self.picture.shown;
         self.picture.step(&scene, &cam, size, key, SAMPLES, &crate::g3d::post::Develop::new(0.8), &mut self.traced, (w, h), &crate::cpu::now_us, SLICE_US);
         if before < 4 && self.picture.shown == 4 {

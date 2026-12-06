@@ -1130,6 +1130,11 @@ extern "C" fn kernel_main() -> ! {
             }
             present_all(&canvas, &lay, scale, &screen, view.dst, second.as_ref(), area);
             let t2 = cpu::now_us();
+            // Once: how long a redraw takes with the Applications menu's frosted glass open.
+            static MENU_TIMED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+            if area.is_none() && desktop.menu_open() && !MENU_TIMED.swap(true, Relaxed) {
+                kprintln!("display: a redraw with the Applications menu open took {} ms ({} ms sending)", (t1 - t0) / 1000, (t2 - t1) / 1000);
+            }
             // While a video plays: how long drawing and sending take, every 10 seconds.
             draw_stats.0 += 1;
             draw_stats.1 += area.is_some() as u64;

@@ -357,6 +357,154 @@ impl Canvas {
         self.round_rect_alpha(x, y, w, h, r, c, 255);
     }
 
+    /// A thing standing `level` above what's under it (1: a button, 2: a menu or the dock,
+    /// 3: a window, 4: a dialog), as light from above shows it: a soft shadow cast down and
+    /// a tighter one where it nearly touches.
+    pub fn elevation(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, level: i32) {
+        let level = level.clamp(1, 5);
+        self.shadow(x, y + 2 * level + 2, w, h, r, 7 * level + 6, (22 + 9 * level) as u32);
+        self.shadow(x, y + 1, w, h, r, level + 2, (26 + 4 * level) as u32);
+    }
+
+    /// Frosted glass over what's already drawn in a rounded rectangle: what's behind blurred
+    /// (at a quarter of the size, three box blurs, as smooth as a Gaussian, then stretched
+    /// back smoothly: a frost needs no fine detail, and it costs a sixteenth), lifted towards
+    /// light (or taken down, for dark glass), its colours a little richer, a sheet of `tint`
+    /// over it at `alpha` (of 255), a fine darker edge and a fine light line along its top.
+    pub fn glass(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, tint: u32, alpha: u32) {
+        const S: usize = 4;
+        const R: usize = 3;
+        let pad = (3 * R * S) as i32;
+        let (ax0, ay0) = ((x - pad).max(0), (y - pad).max(0));
+        let (ax1, ay1) = ((x + w + pad).min(self.w as i32), (y + h + pad).min(self.h as i32));
+        if ax0 >= ax1 || ay0 >= ay1 || w <= 0 || h <= 0 {
+            return;
+        }
+        let (aw, ah) = ((ax1 - ax0) as usize, (ay1 - ay0) as usize);
+        let (lw, lh) = (aw.div_ceil(S), ah.div_ceil(S));
+        // What's behind, a quarter of the size (each the average of the pixels it covers), as
+        // 8.6 fixed point, a channel a plane.
+        let mut a: Vec<u16> = vec![0; lw * lh * 3];
+        for ly in 0..lh {
+            for lx in 0..lw {
+                let (mut sr, mut sg, mut sb, mut n) = (0u32, 0u32, 0u32, 0u32);
+                for yy in ly * S..((ly + 1) * S).min(ah) {
+                    let row = &self.px[(ay0 as usize + yy) * self.w + ax0 as usize..][..aw];
+                    for &p in &row[lx * S..((lx + 1) * S).min(aw)] {
+                        sr += (p >> 16) & 255;
+                        sg += (p >> 8) & 255;
+                        sb += p & 255;
+                        n += 1;
+                    }
+                }
+                let i = ly * lw + lx;
+                a[i] = ((sr << 6) / n) as u16;
+                a[lw * lh + i] = ((sg << 6) / n) as u16;
+                a[2 * lw * lh + i] = ((sb << 6) / n) as u16;
+            }
+        }
+        let mut b: Vec<u16> = vec![0; lw * lh * 3];
+        let inv = (65536 / (2 * R + 1)) as u32;
+        let box_pass = |src: &[u16], dst: &mut [u16], n: usize, stride: usize, count: usize, step: usize| {
+            // `count` lines of `n` values `stride` apart, starting `step` apart.
+            for line in 0..count {
+                let base = line * step;
+                let at = |i: isize| src[base + i.clamp(0, n as isize - 1) as usize * stride] as u32;
+                let mut sum: u32 = (-(R as isize)..=R as isize).map(at).sum();
+                for i in 0..n {
+                    dst[base + i * stride] = ((sum * inv) >> 16) as u16;
+                    sum = sum + at(i as isize + R as isize + 1) - at(i as isize - R as isize);
+                }
+            }
+        };
+        for _ in 0..3 {
+            // Across each row of each plane, then down each column.
+            box_pass(&a, &mut b, lw, 1, lh * 3, lw);
+            for plane in 0..3 {
+                let (src, dst) = (&b[plane * lw * lh..(plane + 1) * lw * lh], &mut a[plane * lw * lh..(plane + 1) * lw * lh]);
+                box_pass(src, dst, lh, lw, lw, 1);
+            }
+        }
+        // The glass's own colour at each cell of the small picture: light glass lifts what's
+        // behind towards white (dark glass takes it down), a little richer (saturation 1.25),
+        // then the tint over it. (Worked out on the small picture, a sixteenth of the pixels;
+        // the screen's pixels only blend the finished colours.)
+        let (tr, tg, tb) = (((tint >> 16) & 255) as i32, ((tint >> 8) & 255) as i32, (tint & 255) as i32);
+        let light_tint = tr * 77 + tg * 150 + tb * 29 > 128 * 256;
+        let al = alpha.min(255) as i32;
+        let plane = lw * lh;
+        for i in 0..plane {
+            let mut c3 = [a[i] as i32 >> 6, a[plane + i] as i32 >> 6, a[2 * plane + i] as i32 >> 6];
+            for c in c3.iter_mut() {
+                *c = if light_tint { *c + (255 - *c) * 52 / 100 } else { *c / 2 };
+            }
+            let l = (c3[0] * 77 + c3[1] * 150 + c3[2] * 29) >> 8;
+            for (j, t) in [tr, tg, tb].into_iter().enumerate() {
+                let rich = (l + (c3[j] - l) * 125 / 100).clamp(0, 255);
+                a[j * plane + i] = (((rich * (255 - al) + t * al) / 255) << 6) as u16;
+            }
+        }
+        // Laid in the rounded rectangle: smooth corners, a fine darker edge. (The small
+        // picture stretched smoothly: each of its columns' place and share worked out once,
+        // each screen row's blend of two of its rows once.)
+        let r = r.min(w / 2).min(h / 2).max(0);
+        let (cx0, cy0, cx1, cy1) = self.clip_box;
+        let (rx0, rx1) = (x.max(cx0), (x + w).min(cx1));
+        if rx0 >= rx1 {
+            return;
+        }
+        let cols: Vec<(u16, u16, u16)> = (rx0..rx1)
+            .map(|px| {
+                let fx = (((px - ax0) * 2 + 1) * 128 / S as i32 - 128).max(0);
+                let x0 = ((fx >> 8) as usize).min(lw - 1);
+                (x0 as u16, (x0 + 1).min(lw - 1) as u16, (fx & 255) as u16)
+            })
+            .collect();
+        let mut vrow = vec![0u32; lw * 3];
+        for py in y.max(cy0)..(y + h).min(cy1) {
+            let iy = py - y;
+            let fy = (((py - ay0) * 2 + 1) * 128 / S as i32 - 128).max(0);
+            let (y0, ty) = (((fy >> 8) as usize).min(lh - 1), (fy & 255) as u32);
+            let y1 = (y0 + 1).min(lh - 1);
+            for k in 0..3 {
+                for xx in 0..lw {
+                    let (p0, p1) = (a[k * plane + y0 * lw + xx] as u32, a[k * plane + y1 * lw + xx] as u32);
+                    // (8.6 fixed point in, 8.8 out.)
+                    vrow[k * lw + xx] = (p0 * (256 - ty) + p1 * ty) >> 6;
+                }
+            }
+            let corner_row = iy < r || iy >= h - r;
+            let edge_row = r > 0 && (iy == 0 || iy == h - 1);
+            let row = py as usize * self.w;
+            for (ci, px) in (rx0..rx1).enumerate() {
+                let ix = px - x;
+                let mut cov = 16u32;
+                let mut rim = r > 0 && (edge_row || ix == 0 || ix == w - 1);
+                if corner_row && (ix < r || ix >= w - r) {
+                    let (qx, qy) = (if ix < r { r - 1 - ix } else { ix - (w - r) }, if iy < r { r - 1 - iy } else { iy - (h - r) });
+                    let (dx, dy) = (qx * 16 + 8, qy * 16 + 8);
+                    let d = isqrt(dx * dx + dy * dy);
+                    cov = (r * 16 - d + 8).clamp(0, 16) as u32;
+                    if cov == 0 {
+                        continue;
+                    }
+                    rim |= r * 16 - d < 24;
+                }
+                let (x0, x1, tx) = cols[ci];
+                let (x0, x1, tx) = (x0 as usize, x1 as usize, tx as u32);
+                let ch = |k: usize| ((vrow[k * lw + x0] * (256 - tx) + vrow[k * lw + x1] * tx) >> 16).min(255);
+                let col = ch(0) << 16 | ch(1) << 8 | ch(2);
+                let col = if rim { mix(col, 0, 30) } else { col };
+                let o = row + px as usize;
+                self.px[o] = if cov == 16 { col } else { lay(self.px[o], col, cov * 255 / 16) };
+            }
+        }
+        // A fine light line along the top (of a panel, not a whole screen's backdrop).
+        if r > 0 {
+            self.fill_rect_alpha(x + r, y, w - 2 * r, 1, rgb(255, 255, 255), 150);
+        }
+    }
+
     pub fn outline_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
         self.fill_rect(x, y, w, 1, c);
         self.fill_rect(x, y + h - 1, w, 1, c);

@@ -18,6 +18,11 @@ pub fn threads() -> usize {
     THREADS.load(Relaxed)
 }
 
+/// A pointer several cores write through, each to its own part (the caller makes sure the
+/// parts don't overlap).
+pub struct Shared<T>(pub *mut T);
+unsafe impl<T> Sync for Shared<T> {}
+
 /// `f(0) .. f(n - 1)`, on every core.
 pub fn run(n: usize, f: &(dyn Fn(usize) + Sync)) {
     let r = RUNNER.load(Relaxed);

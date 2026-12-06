@@ -55,39 +55,75 @@ pub fn tile_color(app: App) -> u32 {
     mix(t, b, 128)
 }
 
-/// A 64 x 64 tile with rounded corners, a top-to-bottom gradient and a soft shadow.
+/// A 64 x 64 tile with rounded corners, a top-to-bottom gradient and a soft shadow, lit as a
+/// cushion: its edge bevelled and its face very gently domed, lit from above and a little to
+/// the left (the light the desktop's windows cast their shadows by), with a soft highlight on
+/// the bevel facing the light and the bevel facing away a little darker.
 pub fn tile(c: &mut Canvas, x: i32, y: i32, (top, bottom): (u32, u32)) {
     const R: i32 = 16;
     c.round_rect_alpha(x + 1, y + 3, 64, 64, R, 0, 40);
     c.round_rect_alpha(x, y + 1, 64, 64, R, 0, 30);
+    // The light (from above, a little to the left, towards the viewer) and the halfway
+    // direction to the eye, for the highlight.
+    let l = norm([-0.35, -0.8, 0.75]);
+    let hv = norm([l[0], l[1], l[2] + 1.0]);
+    const BEVEL: f32 = 5.0;
     for j in 0..64 {
-        let col = mix(top, bottom, (j * 255 / 63) as u32);
-        // How far in the rounded corners start on this row, with a smooth edge pixel.
-        let d = if j < R { R - j } else if j >= 64 - R { j - (63 - R) } else { 0 };
-        if d == 0 {
-            c.fill_rect(x, y + j, 64, 1, col);
-            continue;
-        }
-        for i in 0..R {
-            let (dx, dy) = (R * 16 - (i * 16 + 8), (d - 1) * 16 + 8);
-            let cov = (R * 16 - crate::gfx::isqrt(dx * dx + dy * dy) + 8).clamp(0, 16) as u32;
-            if cov == 16 {
-                c.fill_rect(x + i, y + j, 64 - 2 * i, 1, col);
-                break;
+        let base = mix(top, bottom, (j * 255 / 63) as u32);
+        for i in 0..64 {
+            // Distance in from the rounded edge, and which way is out.
+            let (px, py) = (i as f32 + 0.5 - 32.0, j as f32 + 0.5 - 32.0);
+            let (qx, qy) = (px.abs() - (32.0 - R as f32), py.abs() - (32.0 - R as f32));
+            let (ox, oy) = (qx.max(0.0), qy.max(0.0));
+            let outside = libm::sqrtf(ox * ox + oy * oy) + qx.max(qy).min(0.0) - R as f32;
+            let inside = -outside;
+            if inside <= -1.0 {
+                continue;
             }
-            if cov > 0 {
-                c.blend(x + i, y + j, col, cov * 255 / 16);
-                c.blend(x + 63 - i, y + j, col, cov * 255 / 16);
+            let (gx, gy) = if qx > 0.0 && qy > 0.0 {
+                let k = libm::sqrtf(ox * ox + oy * oy).max(1e-6);
+                (px.signum() * ox / k, py.signum() * oy / k)
+            } else if qx > qy {
+                (px.signum(), 0.0)
+            } else {
+                (0.0, py.signum())
+            };
+            // The slope: steep at the very edge, flat a bevel's width in; the dome besides.
+            let t = (inside / BEVEL).clamp(0.0, 1.0);
+            let slope = (1.0 - t) * (1.0 - t) * 1.1;
+            let n = norm([gx * slope + px / 32.0 * 0.08, gy * slope + py / 32.0 * 0.08, 1.0]);
+            let lit = dot(n, l) - l[2];
+            let shade = (1.0 + 0.5 * lit).clamp(0.6, 1.35);
+            let spec = libm::powf(dot(n, hv).max(0.0), 48.0) * 0.55 * (1.0 - t);
+            let ch = |s: u32| {
+                let v = ((base >> s) & 255) as f32 * shade + 255.0 * spec;
+                (v.clamp(0.0, 255.0) as u32) << s
+            };
+            let col = ch(16) | ch(8) | ch(0);
+            let cov = ((inside + 0.5).clamp(0.0, 1.0) * 255.0) as u32;
+            if cov >= 255 {
+                c.fill_rect(x + i, y + j, 1, 1, col);
+            } else if cov > 0 {
+                c.blend(x + i, y + j, col, cov);
             }
         }
     }
-    // A faint light along the top edge.
-    c.fill_rect_alpha(x + R, y + 1, 64 - 2 * R, 1, WHITE, 60);
 }
 
-/// A folder in the Applications menu: a frosted tile with its first four apps, small.
+fn norm(v: [f32; 3]) -> [f32; 3] {
+    let k = 1.0 / libm::sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    [v[0] * k, v[1] * k, v[2] * k]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+const FOLDER: (u32, u32) = (rgb(236, 239, 246), rgb(206, 213, 226));
+const BACK: (u32, u32) = (rgb(165, 174, 188), rgb(110, 120, 136));
+
 fn folder(c: &mut Canvas, x: i32, y: i32, apps: &[App]) {
-    tile(c, x, y, (rgb(236, 239, 246), rgb(206, 213, 226)));
+    tile(c, x, y, FOLDER);
     for (k, &a) in apps.iter().take(4).enumerate() {
         let img = image(Icon::App(a), 22);
         let (cx, cy) = (x + 8 + (k as i32 % 2) * 26, y + 8 + (k as i32 / 2) * 26);
@@ -97,13 +133,13 @@ fn folder(c: &mut Canvas, x: i32, y: i32, apps: &[App]) {
 
 /// "Back" in the Games folder.
 pub fn back(c: &mut Canvas, x: i32, y: i32) {
-    tile(c, x, y, (rgb(165, 174, 188), rgb(110, 120, 136)));
+    tile(c, x, y, BACK);
     c.triangle([(x + 16, y + 32), (x + 34, y + 16), (x + 34, y + 48)], WHITE);
     c.fill_rect(x + 32, y + 27, 18, 10, WHITE);
 }
 
-/// Draw a 64x64 icon with its top-left at (x, y).
-pub fn draw(c: &mut Canvas, app: App, x: i32, y: i32) {
+/// Paint a 64x64 icon's shapes with its top-left at (x, y) (unlit; `draw` shows it lit).
+fn paint(c: &mut Canvas, app: App, x: i32, y: i32) {
     if app == App::Guide {
         crate::guide::draw_icon(c, x, y);
         return;
@@ -446,34 +482,96 @@ pub enum Icon {
     Back,
 }
 
-pub fn draw_icon(c: &mut Canvas, icon: Icon, x: i32, y: i32) {
+fn paint_icon(c: &mut Canvas, icon: Icon, x: i32, y: i32) {
     match icon {
-        Icon::App(a) => draw(c, a, x, y),
+        Icon::App(a) => paint(c, a, x, y),
         Icon::Folder(apps) => folder(c, x, y, apps),
         Icon::Back => back(c, x, y),
     }
 }
 
-/// An icon at `size` px (instead of 64), with its shadow, as an image with smooth transparent
-/// edges. It's drawn once on black and once on white to recover the transparency, then shrunk.
-pub fn image(icon: Icon, size: u32) -> crate::image::Image {
-    const W: usize = 68;
-    const H: usize = 70;
-    let mut black = Canvas::new(W, H);
-    let mut white = Canvas::new(W, H);
-    white.px.fill(0xFF_FFFF);
-    draw_icon(&mut black, icon, 0, 0);
-    draw_icon(&mut white, icon, 0, 0);
-    // Premultiplied ARGB at full size.
-    let full: alloc::vec::Vec<[u32; 4]> = black
-        .px
-        .iter()
-        .zip(&white.px)
-        .map(|(&b, &w)| {
+/// Just an icon's tile, for telling its symbol apart (`lit`).
+fn paint_tile(c: &mut Canvas, icon: Icon) {
+    match icon {
+        Icon::App(App::Guide) => crate::guide::draw_icon(c, 0, 0),
+        Icon::App(a) => tile(c, 0, 0, tile_colors(a)),
+        Icon::Folder(_) => tile(c, 0, 0, FOLDER),
+        Icon::Back => tile(c, 0, 0, BACK),
+    }
+}
+
+/// Draw a 64x64 icon (lit, with its symbol's shadow) with its top-left at (x, y).
+pub fn draw(c: &mut Canvas, app: App, x: i32, y: i32) {
+    draw_icon(c, Icon::App(app), x, y);
+}
+
+pub fn draw_icon(c: &mut Canvas, icon: Icon, x: i32, y: i32) {
+    c.draw_image(&lit(icon), x, y);
+}
+
+/// The icons lit so far (each is worked out once).
+static LIT: spin::Mutex<alloc::vec::Vec<(Icon, alloc::sync::Arc<crate::image::Image>)>> = spin::Mutex::new(alloc::vec::Vec::new());
+
+const W: usize = 68;
+const H: usize = 70;
+
+/// An icon at full size (68 x 70: the 64-pixel tile and its shadow) with smooth transparent
+/// edges: painted once on black and once on white to recover the transparency; its symbol
+/// (where it differs from its bare tile) given a fine shadow below it.
+fn lit(icon: Icon) -> alloc::sync::Arc<crate::image::Image> {
+    if let Some(i) = LIT.lock().iter().find(|e| e.0 == icon) {
+        return i.1.clone();
+    }
+    let rgba = |paint: &dyn Fn(&mut Canvas)| -> alloc::vec::Vec<[u32; 4]> {
+        let mut black = Canvas::new(W, H);
+        let mut white = Canvas::new(W, H);
+        white.px.fill(0xFF_FFFF);
+        paint(&mut black);
+        paint(&mut white);
+        // Premultiplied: alpha, then the colour times it (as drawn on black).
+        black.px.iter().zip(&white.px).map(|(&b, &w)| {
             let a = 255 - (((w >> 8) & 0xFF).saturating_sub((b >> 8) & 0xFF));
             [a, (b >> 16) & 0xFF, (b >> 8) & 0xFF, b & 0xFF]
-        })
-        .collect();
+        }).collect()
+    };
+    let full = rgba(&|c| paint_icon(c, icon, 0, 0));
+    let bare = rgba(&|c| paint_tile(c, icon));
+    // The symbol: where the icon differs from its tile.
+    let mask: alloc::vec::Vec<u32> = full.iter().zip(&bare).map(|(f, b)| ((1..4).map(|k| f[k].abs_diff(b[k])).sum::<u32>() * 4).min(255)).collect();
+    let mut px = alloc::vec![0u32; W * H];
+    for y in 0..H {
+        for x in 0..W {
+            let i = y * W + x;
+            let mut p = full[i];
+            // The shadow: the symbol a pixel lower, softened, darkening the tile under it.
+            let mut sh = 0u32;
+            for (dx, dy, k) in [(0i32, -1i32, 4u32), (-1, -1, 2), (1, -1, 2), (0, -2, 2), (-1, -2, 1), (1, -2, 1)] {
+                let (xx, yy) = (x as i32 + dx, y as i32 + dy);
+                if xx >= 0 && yy >= 0 && (xx as usize) < W && (yy as usize) < H {
+                    sh += mask[yy as usize * W + xx as usize] * k;
+                }
+            }
+            let sh = (sh / 12).min(255) * (255 - mask[i]) / 255;
+            if sh > 0 && bare[i][0] > 200 {
+                let keep = 255 - sh * 70 / 255;
+                for c in &mut p[1..4] {
+                    *c = *c * keep / 255;
+                }
+            }
+            let a = p[0];
+            let un = |v: u32| if a == 0 { 0 } else { (v * 255 / a).min(255) };
+            px[i] = a << 24 | un(p[1]) << 16 | un(p[2]) << 8 | un(p[3]);
+        }
+    }
+    let img = alloc::sync::Arc::new(crate::image::Image { w: W, h: H, px, opaque: false });
+    LIT.lock().push((icon, img.clone()));
+    img
+}
+
+/// An icon at `size` px (instead of 64), lit, with its shadow, as an image with smooth
+/// transparent edges (the full-size one shrunk, each pixel the average of those it covers).
+pub fn image(icon: Icon, size: u32) -> crate::image::Image {
+    let src = lit(icon);
     let (dw, dh) = ((W as u32 * size).div_ceil(64) as usize, (H as u32 * size).div_ceil(64) as usize);
     let mut px = alloc::vec![0u32; dw * dh];
     for y in 0..dh {
@@ -484,10 +582,13 @@ pub fn image(icon: Icon, size: u32) -> crate::image::Image {
             let mut n = 0;
             for sy in sy0..sy1 {
                 for sx in sx0..sx1 {
-                    let p = full[sy * W + sx];
-                    for k in 0..4 {
-                        acc[k] += p[k];
-                    }
+                    let p = src.px[sy * W + sx];
+                    let a = p >> 24;
+                    // (Premultiplied while averaging.)
+                    acc[0] += a;
+                    acc[1] += ((p >> 16) & 255) * a / 255;
+                    acc[2] += ((p >> 8) & 255) * a / 255;
+                    acc[3] += (p & 255) * a / 255;
                     n += 1;
                 }
             }

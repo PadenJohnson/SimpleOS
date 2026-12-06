@@ -172,8 +172,17 @@ pub struct Rng {
 }
 
 impl Rng {
+    /// Pixel (`x`, `y`)'s numbers for sample `sample`: its own scrambled sequence.
     pub fn new(x: u32, y: u32, sample: u32) -> Rng {
         Rng { seed: seq::hash(x ^ seq::hash(y ^ 0x5017_0017)), sample, dim: 0, spare: None, white: false, state: 0 }
+    }
+
+    /// A place in its tile's sequence instead (blue noise across pixels, `seq::tile_sample`):
+    /// tried and measured (`g3dtest bluenoise`): after the grain filter no better, each
+    /// pixel's own grain worse; kept to compare against.
+    pub fn blue(x: u32, y: u32, sample: u32) -> Rng {
+        let (index, tile) = seq::tile_sample(x, y, sample);
+        Rng { seed: tile, sample: index, dim: 0, spare: None, white: false, state: 0 }
     }
 
     /// Plain random numbers (PCG's hash), as the path tracer had before: to measure the

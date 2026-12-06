@@ -320,7 +320,8 @@ impl WhoScreen {
     }
 
     pub fn draw(&self, c: &mut Canvas, screen: Rect, people: &People, clock: &str) {
-        c.fill_rect_alpha(screen.x, screen.y, screen.w, screen.h, rgb(22, 28, 40), 236);
+        // The desktop behind, frosted dark.
+        c.glass(screen.x, screen.y, screen.w, screen.h, 0, rgb(22, 28, 40), 215);
         c.text_centered(screen.x + screen.w / 2, screen.y + 36, clock, Size::Large, true, rgb(230, 234, 242));
         let tiles = Self::tiles(screen, people.list.len());
         let title_y = tiles.first().map_or(screen.y + 120, |t| t.y - 76);
@@ -442,9 +443,9 @@ impl PersonForm {
     }
 
     pub fn draw(&self, c: &mut Canvas, screen: Rect) {
-        c.fill_rect_alpha(screen.x, screen.y, screen.w, screen.h, 0, 120);
+        c.glass(screen.x, screen.y, screen.w, screen.h, 0, 0, 120);
         let b = Self::rect(screen);
-        c.shadow(b.x, b.y + 8, b.w, b.h, 18, 28, 110);
+        c.elevation(b.x, b.y, b.w, b.h, 18, 4);
         c.round_rect(b.x, b.y, b.w, b.h, 18, rgb(250, 251, 253));
         let ink = rgb(32, 36, 44);
         let dim = rgb(108, 114, 126);

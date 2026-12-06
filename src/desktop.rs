@@ -246,6 +246,54 @@ const GRAB_CORNER: i32 = 22;
 const INK: u32 = rgb(28, 32, 40);
 const INK_DIM: u32 = rgb(96, 104, 116);
 const WIN_BG: u32 = rgb(251, 251, 253);
+/// The frosted glass of the dock and the menus, and of the dark notices (`Canvas::glass`).
+const GLASS: u32 = rgb(250, 251, 254);
+const DARK_GLASS: u32 = rgb(26, 30, 40);
+/// How long something that appears takes to fade in.
+const FADE: u64 = HZ * 14 / 100;
+
+/// What can fade in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Fade {
+    Window(App),
+    AppsMenu,
+    DeskMenu,
+    DockMenu,
+    Power,
+}
+
+/// What was on the screen under something about to be drawn, to fade it in over.
+struct Saved {
+    r: Rect,
+    px: Vec<u32>,
+}
+
+impl Saved {
+    fn take(c: &Canvas, r: Rect) -> Saved {
+        let (x0, y0) = (r.x.max(0), r.y.max(0));
+        let (x1, y1) = ((r.x + r.w).min(c.w as i32), (r.y + r.h).min(c.h as i32));
+        let r = Rect::new(x0, y0, (x1 - x0).max(0), (y1 - y0).max(0));
+        let mut px = Vec::with_capacity((r.w * r.h) as usize);
+        for y in r.y..r.y + r.h {
+            px.extend_from_slice(&c.px[y as usize * c.w + r.x as usize..][..r.w as usize]);
+        }
+        Saved { r, px }
+    }
+
+    /// What's been drawn since, `alpha` of it (0 to 255) over what was there.
+    fn fade_in(&self, c: &mut Canvas, alpha: u32) {
+        let r = self.r;
+        for y in 0..r.h as usize {
+            let row = &mut c.px[(r.y as usize + y) * c.w + r.x as usize..][..r.w as usize];
+            for (d, &s) in row.iter_mut().zip(&self.px[y * r.w as usize..]) {
+                if *d != s {
+                    let keep = if alpha >= 128 { *d } else { s } & crate::gfx::KEEP;
+                    *d = crate::gfx::mix(s, *d, alpha) | keep;
+                }
+            }
+        }
+    }
+}
 
 /// The Applications menu, in order (folders open in place).
 // The Applications menu starts with the few apps used most, then folders that gather the
@@ -707,6 +755,11 @@ pub struct Desktop {
     here: usize,
     /// The taskbar's right-click menu: where it was opened, and the item under the pointer.
     dock_menu: Option<(i32, i32, Option<usize>)>,
+    /// What has just appeared and is fading in (since when), and what showed last time it
+    /// was drawn (to tell what's new).
+    appear: Vec<(Fade, u64)>,
+    seen_windows: Vec<App>,
+    menus_shown: [bool; 4],
     date: (u16, u8, u8),
     power_menu: bool,
     /// One-time notice: Solon runs from its USB stick and could be installed.
@@ -972,6 +1025,9 @@ impl Desktop {
             main: 0,
             here: 0,
             dock_menu: None,
+            appear: Vec::new(),
+            seen_windows: Vec::new(),
+            menus_shown: [false; 4],
             date: crate::rtc::date(),
             power_menu: false,
             install_notice: false,
@@ -1366,9 +1422,9 @@ impl Desktop {
         }
         let now = Self::now();
         let bed = self.bed_since.is_some();
-        c.fill_rect_alpha(0, 0, self.w, self.h, if bed { rgb(10, 16, 40) } else { rgb(20, 60, 90) }, 200);
+        c.glass(0, 0, self.w, self.h, 0, if bed { rgb(10, 16, 40) } else { rgb(20, 60, 90) }, 200);
         let b = self.screen_time_card();
-        c.shadow(b.x, b.y + 8, b.w, b.h, 24, 28, 110);
+        c.elevation(b.x, b.y, b.w, b.h, 24, 4);
         c.round_rect(b.x, b.y, b.w, b.h, 24, WIN_BG);
         let (cx, iy) = (b.x + b.w / 2, b.y + 72);
         if bed {
@@ -1509,9 +1565,9 @@ impl Desktop {
 
     fn draw_pin_pad(&self, c: &mut Canvas) {
         let Some(p) = &self.pin_pad else { return };
-        c.fill_rect_alpha(0, 0, self.w, self.h, 0, 120);
+        c.glass(0, 0, self.w, self.h, 0, 0, 120);
         let b = self.pin_box();
-        c.shadow(b.x, b.y + 8, b.w, b.h, 18, 28, 110);
+        c.elevation(b.x, b.y, b.w, b.h, 18, 4);
         c.round_rect(b.x, b.y, b.w, b.h, 18, WIN_BG);
         let (title, line) = p.words();
         c.text_centered(b.x + b.w / 2, b.y + 26, title, Size::Medium, true, rgb(32, 36, 44));
@@ -1714,8 +1770,8 @@ impl Desktop {
         let Some(st) = crate::speak::state() else { return };
         let m = self.main_screen();
         let b = Self::reading_bar(m);
-        c.shadow(b.x, b.y + 4, b.w, b.h, 16, 18, 90);
-        c.round_rect(b.x, b.y, b.w, b.h, 16, rgb(255, 255, 255));
+        c.elevation(b.x, b.y, b.w, b.h, 16, 2);
+        c.glass(b.x, b.y, b.w, b.h, 16, GLASS, 170);
         let ink = rgb(32, 36, 44);
         let accent = rgb(46, 134, 222);
         let btns = Self::reading_buttons(m);
@@ -1794,8 +1850,8 @@ impl Desktop {
             let top = self.power_item(0);
             let labels = self.power_labels();
             let (x, y, w, h) = (top.x - 6, top.y - 6, top.w + 12, labels.len() as i32 * 46 + 8);
-            c.shadow(x, y + 4, w, h, 14, 18, 80);
-            c.round_rect(x, y, w, h, 14, WIN_BG);
+            c.elevation(x, y, w, h, 14, 2);
+            c.glass(x, y, w, h, 14, GLASS, 170);
             for (i, label) in labels.iter().enumerate() {
                 let r = self.power_item(i as i32);
                 c.round_rect(r.x, r.y, r.w, r.h, 10, rgb(238, 241, 246));
@@ -1803,9 +1859,9 @@ impl Desktop {
             }
         }
         if let Some(req) = self.confirm {
-            c.fill_rect_alpha(0, 0, self.w, self.h, 0, 110);
+            c.glass(0, 0, self.w, self.h, 0, 0, 110);
             let b = self.confirm_box();
-            c.shadow(b.x, b.y + 8, b.w, b.h, 16, 28, 110);
+            c.elevation(b.x, b.y, b.w, b.h, 16, 4);
             c.round_rect(b.x, b.y, b.w, b.h, 16, WIN_BG);
             let (title, line, ok) = match req {
                 PowerRequest::Restart => ("Restart the computer?", "Your photos are saved. Solon will start again.", "Restart"),
@@ -2024,8 +2080,14 @@ impl Desktop {
         self.videos.playing()
     }
 
+    /// The Applications menu is open (and not fading in any more).
+    pub fn menu_open(&self) -> bool {
+        self.apps_menu.is_some() && self.appear.is_empty()
+    }
+
     pub fn busy(&self) -> bool {
-        self.photos.needs_loading() || self.job.is_some() || self.copy.is_some() || self.disks.busy() || self.movie.exporting() || self.backup.busy() || self.import.busy() || self.slideshow.as_ref().map_or(false, |s| s.busy())
+        // (Something fading in is drawn again each tick until it's all there.)
+        !self.appear.is_empty() || self.photos.needs_loading() || self.job.is_some() || self.copy.is_some() || self.disks.busy() || self.movie.exporting() || self.backup.busy() || self.import.busy() || self.slideshow.as_ref().map_or(false, |s| s.busy())
     }
 
     fn step_import(&mut self, now: u64) -> bool {
@@ -2200,6 +2262,8 @@ impl Desktop {
     /// Periodic work: USB plug/unplug and input, loading the next photo. Returns true to redraw.
     pub fn tick(&mut self, now: u64) -> bool {
         let mut redraw = self.tick_power(now);
+        // Something fading in: drawn again until it's all there.
+        redraw |= !self.appear.is_empty();
         // The local network, if it's on: what has arrived, what's due; printers that
         // appear or go show in Printers.
         if self.net.on && !self.asleep {
@@ -4483,8 +4547,8 @@ impl Desktop {
     fn draw_desk_menu(&self, c: &mut Canvas) {
         let Some(b) = self.desk_menu_box() else { return };
         let hover = self.desk_menu.and_then(|m| m.2);
-        c.shadow(b.x, b.y + 4, b.w, b.h, 12, 18, 80);
-        c.round_rect(b.x, b.y, b.w, b.h, 12, rgb(252, 252, 253));
+        c.elevation(b.x, b.y, b.w, b.h, 12, 2);
+        c.glass(b.x, b.y, b.w, b.h, 12, GLASS, 170);
         c.outline_rect(b.x + 8, b.y, b.w - 16, 1, rgb(226, 229, 234));
         for (i, (label, _, _)) in Self::DESK_MENU.iter().enumerate() {
             let r = self.desk_menu_item(i);
@@ -4549,8 +4613,8 @@ impl Desktop {
     fn draw_dock_menu(&self, c: &mut Canvas) {
         let Some(b) = self.dock_menu_box() else { return };
         let hover = self.dock_menu.and_then(|m| m.2);
-        c.shadow(b.x, b.y + 4, b.w, b.h, 12, 18, 80);
-        c.round_rect(b.x, b.y, b.w, b.h, 12, rgb(252, 252, 253));
+        c.elevation(b.x, b.y, b.w, b.h, 12, 2);
+        c.glass(b.x, b.y, b.w, b.h, 12, GLASS, 170);
         c.outline_rect(b.x + 8, b.y, b.w - 16, 1, rgb(226, 229, 234));
         let items = self.dock_menu_items();
         let mut first_link = true;
@@ -4600,8 +4664,8 @@ impl Desktop {
     fn draw_handoff(&self, c: &mut Canvas) {
         let Some(h) = &self.handoff else { return };
         let b = self.handoff_box();
-        c.shadow(b.x, b.y + 4, b.w, b.h, 14, 20, 90);
-        c.round_rect(b.x, b.y, b.w, b.h, 14, rgb(252, 252, 253));
+        c.elevation(b.x, b.y, b.w, b.h, 14, 3);
+        c.glass(b.x, b.y, b.w, b.h, 14, GLASS, 170);
         // A page with a phone corner.
         let (ix, iy) = (b.x + 20, b.y + 20);
         c.round_rect(ix, iy, 34, 42, 5, rgb(46, 134, 222));
@@ -5189,6 +5253,20 @@ impl Desktop {
         }
     }
 
+    /// The Applications menu with room round it for its shadow.
+    fn menu_box_padded(&self) -> Rect {
+        let b = self.menu_box();
+        Rect::new(b.x - 40, b.y - 30, b.w + 80, b.h + 80)
+    }
+
+    /// How far `f` has faded in (0 to 255), if it's still fading.
+    fn fade(&self, f: Fade, now: u64) -> Option<u32> {
+        let &(_, t) = self.appear.iter().find(|e| e.0 == f)?;
+        let k = ((now.saturating_sub(t)) * 255 / FADE).min(255) as u32;
+        // (Quick at first, settling gently.)
+        Some(255 - (255 - k) * (255 - k) / 255)
+    }
+
     fn menu_box(&self) -> Rect {
         let cols = self.menu_cols() as i32;
         let rows = self.menu_entries_count().div_ceil(cols as usize) as i32;
@@ -5395,8 +5473,8 @@ impl Desktop {
         let (dock, items) = self.dock_layout_on(s);
         // The Applications and power menus belong to the taskbar in use.
         let in_use = s == self.dock_screen();
-        c.shadow(dock.x, dock.y + 4, dock.w, dock.h, 20, 16, 70);
-        c.round_rect(dock.x, dock.y, dock.w, dock.h, 20, rgb(249, 250, 253));
+        c.elevation(dock.x, dock.y, dock.w, dock.h, 20, 2);
+        c.glass(dock.x, dock.y, dock.w, dock.h, 20, GLASS, 118);
         let focus = self.focused_app();
         let hover = self.dock_hover.filter(|_| s.contains(self.pointer.0, self.pointer.1));
         if items.len() > 1 && items[1].0 != DockItem::Battery && items[1].0 != DockItem::Power {
@@ -5406,7 +5484,7 @@ impl Desktop {
         }
         for &(item, r) in &items {
             if hover == Some(item) && matches!(item, DockItem::Entry(_) | DockItem::Battery | DockItem::Gather | DockItem::Lock) {
-                c.round_rect(r.x - 4, r.y - 4, r.w + 8, r.h + 8, 14, rgb(228, 233, 242));
+                c.round_rect_alpha(r.x - 4, r.y - 4, r.w + 8, r.h + 8, 14, rgb(255, 255, 255), 170);
             }
             match item {
                 DockItem::Apps => {
@@ -5484,8 +5562,8 @@ impl Desktop {
                 let tw = text_width(&label, Size::Small, true) + 24;
                 let x = (r.x + r.w / 2 - tw / 2).clamp(s.x + 4, s.x + s.w - tw - 4);
                 let y = dock.y - 40;
-                c.shadow(x, y + 2, tw, 30, 10, 10, 60);
-                c.round_rect(x, y, tw, 30, 10, rgb(36, 40, 50));
+                c.elevation(x, y, tw, 30, 10, 1);
+                c.glass(x, y, tw, 30, 10, DARK_GLASS, 190);
                 c.text_centered(x + tw / 2, y + 7, &label, Size::Small, true, rgb(255, 255, 255));
             }
         }
@@ -5507,19 +5585,19 @@ impl Desktop {
     fn draw_apps_menu(&self, c: &mut Canvas) {
         let Some(sel) = self.apps_menu else { return };
         let b = self.menu_box();
-        c.shadow(b.x, b.y + 8, b.w, b.h, 24, 28, 90);
-        c.round_rect(b.x, b.y, b.w, b.h, 24, rgb(247, 248, 251));
+        c.elevation(b.x, b.y, b.w, b.h, 24, 3);
+        c.glass(b.x, b.y, b.w, b.h, 24, GLASS, 152);
         // The heading, and the box to type in to find an app.
         let title = self.folder.map(|f| f.name()).unwrap_or("Applications");
         c.text(b.x + 26, b.y + 22, title, Size::Medium, true, INK);
         if self.folder.is_none() {
             let fw = (b.w - text_width(title, Size::Medium, true) - 90).min(300);
             let f = Rect::new(b.x + b.w - 24 - fw, b.y + 16, fw, 36);
-            c.round_rect(f.x, f.y, f.w, f.h, 18, rgb(232, 236, 243));
+            c.round_rect_alpha(f.x, f.y, f.w, f.h, 18, rgb(255, 255, 255), 190);
             // A magnifying glass.
             let (gx, gy) = (f.x + 20, f.y + 16);
             c.circle(gx, gy, 7, INK_DIM);
-            c.circle(gx, gy, 5, rgb(232, 236, 243));
+            c.circle(gx, gy, 5, rgb(250, 251, 253));
             c.line_thick(gx + 4, gy + 4, gx + 9, gy + 9, 3, INK_DIM);
             if self.menu_find.is_empty() {
                 c.text(f.x + 38, f.y + 9, "Type to find anything", Size::Small, false, INK_DIM);
@@ -5537,7 +5615,7 @@ impl Desktop {
         for (i, &e) in entries.iter().enumerate() {
             let r = self.menu_item(i);
             if i == sel {
-                c.round_rect(r.x, r.y, r.w, r.h, 16, rgb(222, 232, 250));
+                c.round_rect_alpha(r.x, r.y, r.w, r.h, 16, rgb(214, 228, 255), 200);
             }
             let compact = r.h < MENU_ROW - 4;
             let top = if compact { 3 } else { 8 };
@@ -5700,11 +5778,28 @@ impl Desktop {
 
         // Windows, bottom to top.
         let focus = self.focused();
+        // What's new since last time fades in (a window opened or brought back, a menu).
+        let now = Self::now();
+        for w in &self.windows {
+            if !w.minimized && !self.seen_windows.contains(&w.app) {
+                self.appear.push((Fade::Window(w.app), now));
+            }
+        }
+        self.seen_windows = self.windows.iter().filter(|w| !w.minimized).map(|w| w.app).collect();
+        let shown = [self.apps_menu.is_some(), self.desk_menu.is_some(), self.dock_menu.is_some(), self.power_menu];
+        for (k, f) in [Fade::AppsMenu, Fade::DeskMenu, Fade::DockMenu, Fade::Power].into_iter().enumerate() {
+            if shown[k] && !self.menus_shown[k] {
+                self.appear.push((f, now));
+            }
+        }
+        self.menus_shown = shown;
+        self.appear.retain(|&(_, t)| now < t + FADE);
         for i in 0..self.windows.len() {
             let win = &self.windows[i];
             if win.minimized {
                 continue;
             }
+            let fading = self.fade(Fade::Window(win.app), now).map(|a| (a, Saved::take(c, Rect::new(win.x - 48, win.y - 40, win.w + 96, win.h + 100))));
             let title = if win.app == App::Documents {
                 self.docs.title()
             } else if win.app == App::Music {
@@ -5765,14 +5860,17 @@ impl Desktop {
                 crate::scrollbar::draw(c, area, max, scroll);
             }
             c.reset_clip();
+            if let Some((a, saved)) = fading {
+                saved.fade_in(c, a);
+            }
         }
 
         self.draw_docks(c);
         self.draw_reading(c);
         if let Some((t, undo)) = self.toast_rects() {
             let msg = self.toast.as_ref().map(|(m, _)| m.as_str()).unwrap_or("");
-            c.shadow(t.x, t.y + 3, t.w, t.h, t.h / 2, 12, 70);
-            c.round_rect(t.x, t.y, t.w, t.h, t.h / 2, rgb(36, 40, 50));
+            c.elevation(t.x, t.y, t.w, t.h, t.h / 2, 2);
+            c.glass(t.x, t.y, t.w, t.h, t.h / 2, DARK_GLASS, 190);
             match undo {
                 Some(u) => {
                     c.text(t.x + 22, t.y + (t.h - 16) / 2, msg, Size::Small, true, rgb(255, 255, 255));
@@ -5788,16 +5886,32 @@ impl Desktop {
             let r = self.osk_rect();
             self.osk.draw(c, r);
         }
+        let menu = self.fade(Fade::AppsMenu, now).map(|a| (a, Saved::take(c, self.menu_box_padded())));
         self.draw_apps_menu(c);
+        if let Some((a, saved)) = menu {
+            saved.fade_in(c, a);
+        }
         self.draw_hint(c);
-        self.draw_desk_menu(c);
-        self.draw_dock_menu(c);
+        for (f, b) in [(Fade::DeskMenu, self.desk_menu_box()), (Fade::DockMenu, self.dock_menu_box())] {
+            let saved = b.and_then(|b| self.fade(f, now).map(|a| (a, Saved::take(c, Rect::new(b.x - 30, b.y - 20, b.w + 60, b.h + 60)))));
+            match f {
+                Fade::DeskMenu => self.draw_desk_menu(c),
+                _ => self.draw_dock_menu(c),
+            }
+            if let Some((a, s)) = saved {
+                s.fade_in(c, a);
+            }
+        }
         if self.install_notice {
             self.draw_install_notice(c);
         }
         self.draw_display_trial(c);
         self.draw_screen_time(c);
+        let power = self.fade(Fade::Power, now).map(|a| (a, Saved::take(c, self.main_screen())));
         self.draw_power(c);
+        if let Some((a, s)) = power {
+            s.fade_in(c, a);
+        }
         if let Some(w) = &self.who {
             let m = self.main_screen();
             let clock = self.settings.clock_text(self.clock.0, self.clock.1);
@@ -7480,7 +7594,7 @@ impl Desktop {
     fn draw_reminder(&self, c: &mut Canvas) {
         let Some(r) = self.reminders.first() else { return };
         let b = self.reminder_box();
-        c.shadow(b.x, b.y + 8, b.w, b.h, 16, 28, 110);
+        c.elevation(b.x, b.y, b.w, b.h, 16, 4);
         c.round_rect(b.x, b.y, b.w, b.h, 16, rgb(255, 255, 255));
         c.round_rect(b.x, b.y, 8, b.h, 4, rgb(214, 64, 52));
         // A bell.
@@ -7609,14 +7723,16 @@ fn draw_frame(c: &mut Canvas, win: &Window, title: &str, focused: bool, icon: Op
     let (x, y, w, h) = (win.x, win.y, win.w, win.h);
     let round = if win.restore.is_some() { 0 } else { 12 };
     if round > 0 {
-        c.shadow(x, y + 6, w, h, round, if focused { 26 } else { 16 }, if focused { 95 } else { 55 });
+        c.elevation(x, y, w, h, round, if focused { 4 } else { 2 });
         // A hairline edge so light windows stand apart from light wallpaper.
         c.round_rect(x - 1, y - 1, w + 2, h + 2, round + 1, rgb(206, 211, 220));
     }
-    c.round_rect(x, y, w, h, round, WIN_BG);
+    // The title bar is frosted glass over what's behind the window (the desktop takes on a
+    // hint of the wallpaper's colours, as Windows' Mica does), the window below it solid.
     let bar = if focused { rgb(240, 243, 248) } else { WIN_BG };
-    c.round_rect(x, y, w, TITLE_H + 12, round, bar);
-    c.fill_rect(x, y + TITLE_H, w, 12, WIN_BG);
+    c.glass(x, y, w, TITLE_H + round, round, bar, if focused { 178 } else { 215 });
+    c.fill_rect(x, y + TITLE_H, w, round, WIN_BG);
+    c.round_rect(x, y + TITLE_H, w, h - TITLE_H, round, WIN_BG);
     c.fill_rect(x, y + TITLE_H, w, 1, rgb(222, 226, 232));
 
     // App icon and title.

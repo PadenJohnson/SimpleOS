@@ -305,10 +305,20 @@ impl Viewer3d {
             Thing { mesh: &rt.floor, material: Material { roughness: 0.55, ..Material::matt([0.3, 0.3, 0.32]) }, normals: Mat4::IDENTITY, texture: None },
         ];
         let scene = Scene::new(&tlas, &things, Sky::day([0.0, 1.0, 0.0], SUN), if self.material == 2 { 8 } else { 5 });
+        // Turning or dragged round, the last picture moves along with the model (only a
+        // change of colour, material or model starts it from nothing).
+        rt.picture.reproject = true;
+        rt.picture.look = [self.colour as u32, self.material as u32, self.checkered as u32, self.chosen as u32].iter().fold(0xCBF2_9CE4_8422_2325u64, |k, v| (k ^ *v as u64).wrapping_mul(0x100_0000_01B3));
         let before = rt.picture.shown;
         rt.picture.step(&scene, &cam, size, key, SAMPLES, &post::Develop::new(0.8), &mut frame.px, (w, h), &crate::cpu::now_us, SLICE_US);
         self.took_us = crate::cpu::now_us() - t0;
         self.pictures += 1;
+        // For the log, the first time: how much of the last picture moved along.
+        static REUSED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        let share = rt.picture.reused_share();
+        if share > 0.0 && !REUSED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+            kprintln!("3d: ray traced and turned: {}% of the last picture moved along with it", (share * 100.0) as u32);
+        }
         // For the log, once a picture: how fast rays are traced here.
         if before < 4 && rt.picture.shown == 4 {
             let p = &rt.picture;

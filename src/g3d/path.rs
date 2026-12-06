@@ -63,6 +63,43 @@ pub struct Camera {
 }
 
 impl Camera {
+    /// Where point `p` shows in a picture `w` by `h` (pixels, the middle of pixel x at
+    /// x + 0.5), and how far in front it is; None behind the camera.
+    pub fn project(&self, w: usize, h: usize, p: V3) -> Option<(f32, f32, f32)> {
+        let rel = math::sub(p, self.eye);
+        let z = -math::dot(rel, self.back);
+        let aspect = w as f32 / h as f32;
+        let (nx, ny) = match self.ortho {
+            Some(half) => (math::dot(rel, self.right) / (half * aspect), -math::dot(rel, self.up) / half),
+            None if z > 1e-6 => (math::dot(rel, self.right) / (z * self.tan_half * aspect), -math::dot(rel, self.up) / (z * self.tan_half)),
+            None => return None,
+        };
+        Some(((nx + 1.0) * 0.5 * w as f32, (ny + 1.0) * 0.5 * h as f32, z))
+    }
+
+    /// Where the sky in direction `d` shows (perspective only: in a view without it, the
+    /// sky is the same everywhere along the view).
+    pub fn project_dir(&self, w: usize, h: usize, d: V3) -> Option<(f32, f32)> {
+        if self.ortho.is_some() {
+            return None;
+        }
+        let z = -math::dot(d, self.back);
+        if z <= 1e-6 {
+            return None;
+        }
+        let aspect = w as f32 / h as f32;
+        let (nx, ny) = (math::dot(d, self.right) / (z * self.tan_half * aspect), -math::dot(d, self.up) / (z * self.tan_half));
+        Some(((nx + 1.0) * 0.5 * w as f32, (ny + 1.0) * 0.5 * h as f32))
+    }
+
+    /// The size of a pixel at distance `z`, in a picture `h` high.
+    fn pixel_at(&self, h: usize, z: f32) -> f32 {
+        match self.ortho {
+            Some(half) => 2.0 * half / h as f32,
+            None => 2.0 * self.tan_half * z / h as f32,
+        }
+    }
+
     /// The ray through (`px`, `py`) of a picture `w` by `h` (pixels, fractions allowed),
     /// from the place (`lu`, `lv`) on the lens (each -1 to 1).
     pub fn ray(&self, w: usize, h: usize, px: f32, py: f32, lu: f32, lv: f32) -> (V3, V3) {
@@ -121,25 +158,38 @@ struct Lamp {
     n: V3,
     area: f32,
     emission: V3,
-    /// How likely it is to be aimed at.
+    /// How likely it is to be chosen among its thing's triangles.
     chance: f32,
 }
 
-/// The scene's glowing triangles, each chosen by how much light it gives (brightness times
-/// size).
-#[derive(Default)]
-pub struct Lamps {
-    list: Vec<Lamp>,
-    /// Running totals of the chances, for choosing with one number.
-    cdf: Vec<f32>,
-    /// For each instance (its place in the list given to the TLAS): where its triangles
-    /// start in `list` (u32::MAX: it doesn't glow).
-    first: Vec<u32>,
-    /// All of them together: brightness times size, and a ball round them (for guessing
-    /// how much light they bring to a place, against the sun's).
+/// A glowing thing (an instance): its triangles in `Lamps::list`, how much light it gives
+/// (brightness times size) and a ball round it.
+#[derive(Clone, Copy)]
+struct Group {
+    first: u32,
+    count: u32,
     power: f32,
     centre: V3,
     radius: f32,
+}
+
+/// At most this many glowing things are weighed one by one at each surface; a scene with
+/// more has them all taken as one (chosen by brightness alone).
+const GROUPS: usize = 64;
+
+/// The scene's glowing triangles, grouped by thing. At each surface a thing is chosen by
+/// about how much light it brings there (its light over the distance squared, none if all
+/// of it is behind the surface: a light tree one level deep), then one of its triangles by
+/// how much light each gives.
+#[derive(Default)]
+pub struct Lamps {
+    list: Vec<Lamp>,
+    /// Running totals of the chances within each group, for choosing with one number.
+    cdf: Vec<f32>,
+    groups: Vec<Group>,
+    /// For each instance (its place in the list given to the TLAS): its group (u32::MAX: it
+    /// doesn't glow), and where its triangles are in `list`.
+    group_of: Vec<(u32, u32, u32)>,
 }
 
 impl Lamps {
@@ -152,10 +202,7 @@ impl Lamps {
             if pbr::luminance(thing.material.emission) <= 0.0 {
                 continue;
             }
-            if l.first.len() <= id as usize {
-                l.first.resize(id as usize + 1, u32::MAX);
-            }
-            l.first[id as usize] = l.list.len() as u32;
+            let first = l.list.len() as u32;
             let v = &thing.mesh.vertices;
             for f in thing.mesh.indices.chunks_exact(3) {
                 let a = t.point(v[f[0] as usize].pos);
@@ -165,37 +212,70 @@ impl Lamps {
                 let n = if len > 0.0 { math::scale(c, 1.0 / len) } else { [0.0, 0.0, 1.0] };
                 l.list.push(Lamp { a, e1, e2, n, area: 0.5 * len, emission: thing.material.emission, chance: 0.0 });
             }
+            let count = l.list.len() as u32 - first;
+            let power: f32 = l.list[first as usize..].iter().map(|q| pbr::luminance(q.emission) * q.area).sum();
+            if power <= 0.0 {
+                l.list.truncate(first as usize);
+                continue;
+            }
+            if l.group_of.len() <= id as usize {
+                l.group_of.resize(id as usize + 1, (u32::MAX, 0, 0));
+            }
+            l.group_of[id as usize] = (l.groups.len() as u32, first, count);
+            l.groups.push(Group { first, count, power, centre: [0.0; 3], radius: 0.0 });
         }
-        let total: f32 = l.list.iter().map(|q| pbr::luminance(q.emission) * q.area).sum();
-        if total <= 0.0 {
-            return Lamps::default();
+        // Too many to weigh one by one: one group of all of them.
+        if l.groups.len() > GROUPS {
+            let power = l.groups.iter().map(|g| g.power).sum();
+            l.groups = vec![Group { first: 0, count: l.list.len() as u32, power, centre: [0.0; 3], radius: 0.0 }];
+            l.group_of.iter_mut().filter(|g| g.0 != u32::MAX).for_each(|g| g.0 = 0);
         }
-        let mut run = 0.0;
-        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for q in l.list.iter_mut() {
-            q.chance = pbr::luminance(q.emission) * q.area / total;
-            run += q.chance;
-            l.cdf.push(run);
-            for c in [q.a, math::add(q.a, q.e1), math::add(q.a, q.e2)] {
-                for k in 0..3 {
-                    lo[k] = lo[k].min(c[k]);
-                    hi[k] = hi[k].max(c[k]);
+        for g in l.groups.iter_mut() {
+            let mut run = 0.0;
+            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for q in &mut l.list[g.first as usize..(g.first + g.count) as usize] {
+                q.chance = pbr::luminance(q.emission) * q.area / g.power;
+                run += q.chance;
+                l.cdf.push(run);
+                for c in [q.a, math::add(q.a, q.e1), math::add(q.a, q.e2)] {
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(c[k]);
+                        hi[k] = hi[k].max(c[k]);
+                    }
                 }
             }
+            g.centre = core::array::from_fn(|k| 0.5 * (lo[k] + hi[k]));
+            g.radius = 0.5 * math::length(math::sub(hi, lo));
         }
-        l.power = total;
-        l.centre = core::array::from_fn(|k| 0.5 * (lo[k] + hi[k]));
-        l.radius = 0.5 * math::length(math::sub(hi, lo));
         l
     }
 
-    /// About how much light the lamps bring to `p` (as the light falling on a surface facing
-    /// them, to set against the sun's `sun_light`): their light times the area they show,
-    /// over the distance squared. (A solid shows a quarter of its surface on average,
-    /// Cauchy's theorem; a lamp that's a flat sheet, glowing both sides, half of one side.)
-    fn guess_at(&self, p: V3) -> f32 {
-        let to = math::sub(self.centre, p);
-        0.375 * self.power / math::dot(to, to).max(self.radius * self.radius).max(1e-6)
+    /// About how much light thing `g` brings to `p` on a surface facing `n`: its light times
+    /// the area it shows over the distance squared (a solid shows a quarter of its surface on
+    /// average, Cauchy's theorem; a flat lamp glowing both sides, half of one side), nothing
+    /// if all of it is behind the surface.
+    fn weight(g: &Group, p: V3, n: V3) -> f32 {
+        let to = math::sub(g.centre, p);
+        if math::dot(to, n) < -g.radius {
+            return 0.0;
+        }
+        0.375 * g.power / math::dot(to, to).max(g.radius * g.radius).max(1e-6)
+    }
+
+    /// Each thing's weight at `p` (facing `n`) into `w`, and their sum.
+    fn weights(&self, p: V3, n: V3, w: &mut [f32; GROUPS]) -> f32 {
+        let mut total = 0.0;
+        for (k, g) in self.groups.iter().enumerate() {
+            w[k] = Self::weight(g, p, n);
+            total += w[k];
+        }
+        total
+    }
+
+    /// About how much light the lamps bring to `p` on a surface facing `n` (to set against
+    /// the sun's `sun_light`).
+    fn guess_at(&self, p: V3, n: V3) -> f32 {
+        self.groups.iter().map(|g| Self::weight(g, p, n)).sum()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -206,30 +286,87 @@ impl Lamps {
         self.list.len()
     }
 
-    /// A point on a lamp, from three numbers: (the point, the lamp's facing, its light, how
-    /// likely that point was per unit of area).
-    fn sample(&self, u0: f32, u1: f32, u2: f32) -> (V3, V3, V3, f32) {
-        // (The first whose running total passes u0: never one of no size, as at a sphere's
+    /// The glowing things, as weighed one by one.
+    pub fn things(&self) -> usize {
+        self.groups.len()
+    }
+
+    /// The same lamps taken as one thing, chosen by brightness alone (to compare against).
+    pub fn as_one(mut self) -> Lamps {
+        if self.groups.len() <= 1 {
+            return self;
+        }
+        let power: f32 = self.groups.iter().map(|g| g.power).sum();
+        let mut run = 0.0;
+        self.cdf.clear();
+        for q in self.list.iter_mut() {
+            q.chance = pbr::luminance(q.emission) * q.area / power;
+            run += q.chance;
+            self.cdf.push(run);
+        }
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for g in &self.groups {
+            for k in 0..3 {
+                lo[k] = lo[k].min(g.centre[k] - g.radius);
+                hi[k] = hi[k].max(g.centre[k] + g.radius);
+            }
+        }
+        let centre = core::array::from_fn(|k| 0.5 * (lo[k] + hi[k]));
+        self.groups = vec![Group { first: 0, count: self.list.len() as u32, power, centre, radius: 0.5 * math::length(math::sub(hi, lo)) }];
+        self.group_of.iter_mut().filter(|g| g.0 != u32::MAX).for_each(|g| g.0 = 0);
+        self
+    }
+
+    /// A point on a lamp for the surface at `p` facing `n`, from three numbers: (the point,
+    /// the lamp's facing, its light, how likely that point was per unit of area); None when
+    /// every lamp is behind the surface.
+    fn sample(&self, p: V3, n: V3, u0: f32, u1: f32, u2: f32) -> Option<(V3, V3, V3, f32)> {
+        let mut w = [0.0f32; GROUPS];
+        let total = self.weights(p, n, &mut w);
+        if total <= 0.0 {
+            return None;
+        }
+        // The thing, then (the same number, stretched over the thing's share) its triangle.
+        let mut at = u0 * total;
+        let mut gi = self.groups.len() - 1;
+        for (k, &wk) in w[..self.groups.len()].iter().enumerate() {
+            if at < wk {
+                gi = k;
+                break;
+            }
+            at -= wk;
+        }
+        let g = &self.groups[gi];
+        if w[gi] <= 0.0 {
+            return None;
+        }
+        let v = (at / w[gi]).clamp(0.0, 1.0);
+        let cdf = &self.cdf[g.first as usize..(g.first + g.count) as usize];
+        // (The first whose running total passes v: never one of no size, as at a sphere's
         // poles, whose total doesn't move.)
-        let k = self.cdf.partition_point(|&c| c <= u0 * self.cdf[self.cdf.len() - 1]).min(self.list.len() - 1);
-        let q = &self.list[k];
+        let k = cdf.partition_point(|&c| c <= v * cdf[cdf.len() - 1]).min(cdf.len() - 1);
+        let q = &self.list[g.first as usize + k];
         // Evenly over the triangle (the square folded onto it).
         let r = libm::sqrtf(u1);
         let (b1, b2) = (1.0 - r, u2 * r);
-        let p = math::add(q.a, math::add(math::scale(q.e1, b1), math::scale(q.e2, b2)));
-        (p, q.n, q.emission, q.chance / q.area.max(1e-12))
+        let point = math::add(q.a, math::add(math::scale(q.e1, b1), math::scale(q.e2, b2)));
+        Some((point, q.n, q.emission, w[gi] / total * q.chance / q.area.max(1e-12)))
     }
 
-    /// How likely aiming at lamps is to pick a point (per unit of area), on triangle
-    /// `primitive` of instance `instance`, with its facing (0: not a lamp).
-    fn chance_at(&self, instance: u32, primitive: u32) -> (f32, V3) {
-        match self.first.get(instance as usize) {
-            Some(&f) if f != u32::MAX => match self.list.get((f + primitive) as usize) {
-                Some(q) => (q.chance / q.area.max(1e-12), q.n),
-                None => (0.0, [0.0; 3]),
-            },
-            _ => (0.0, [0.0; 3]),
+    /// How likely aiming at lamps from `p` (facing `n`) is to pick a point (per unit of
+    /// area) on triangle `primitive` of instance `instance`, with its facing (0: not a lamp).
+    fn chance_at(&self, instance: u32, primitive: u32, p: V3, n: V3) -> (f32, V3) {
+        let Some(&(gi, first, count)) = self.group_of.get(instance as usize) else { return (0.0, [0.0; 3]) };
+        if gi as usize >= self.groups.len() || primitive >= count {
+            return (0.0, [0.0; 3]);
         }
+        let mut w = [0.0f32; GROUPS];
+        let total = self.weights(p, n, &mut w);
+        if total <= 0.0 {
+            return (0.0, [0.0; 3]);
+        }
+        let q = &self.list[(first + primitive) as usize];
+        (w[gi as usize] / total * q.chance / q.area.max(1e-12), q.n)
     }
 }
 
@@ -254,13 +391,15 @@ pub struct Film {
     pub row: usize,
     /// Rays traced since it was cleared.
     pub rays: AtomicU64,
-    /// Plain random numbers instead of the scrambled Sobol sequence (to compare the two).
+    /// Plain random numbers instead of the scrambled Sobol sequence (to compare the two);
+    /// blue noise across pixels (`Rng::blue`, to compare: it didn't pay).
     pub white: bool,
+    pub blue: bool,
 }
 
 impl Film {
     pub fn new(w: usize, h: usize) -> Film {
-        Film { w, h, sum: vec![[0.0; 3]; w * h], albedo: vec![[1.0; 3]; w * h], normal: vec![[0.0; 3]; w * h], depth: vec![0.0; w * h], samples: 0, row: 0, rays: AtomicU64::new(0), white: false }
+        Film { w, h, sum: vec![[0.0; 3]; w * h], albedo: vec![[1.0; 3]; w * h], normal: vec![[0.0; 3]; w * h], depth: vec![0.0; w * h], samples: 0, row: 0, rays: AtomicU64::new(0), white: false, blue: false }
     }
 
     pub fn clear(&mut self) {
@@ -289,13 +428,19 @@ impl Film {
         let sum = Shared(self.sum.as_mut_ptr());
         let guides = (Shared(self.albedo.as_mut_ptr()), Shared(self.normal.as_mut_ptr()), Shared(self.depth.as_mut_ptr()));
         let rays = &self.rays;
-        let white = self.white;
+        let (white, blue) = (self.white, self.blue);
         super::run(bands, &|b| {
             let (sum, guides) = (&sum, &guides);
             let mut count = 0u64;
             for y in (y0 + b * BAND)..(y0 + (b + 1) * BAND).min(y1) {
                 for x in 0..w {
-                    let mut rng = if white { Rng::white(x as u32, y as u32, sample) } else { Rng::new(x as u32, y as u32, sample) };
+                    let mut rng = if white {
+                        Rng::white(x as u32, y as u32, sample)
+                    } else if blue {
+                        Rng::blue(x as u32, y as u32, sample)
+                    } else {
+                        Rng::new(x as u32, y as u32, sample)
+                    };
                     // (The first sample goes through the pixel's middle, so the guides are
                     // what's there.)
                     let jitter = rng.next2();
@@ -394,6 +539,7 @@ fn radiance(scene: &Scene, mut ray: Ray, rng: &mut Rng, rays: &mut u64, mut seen
     // straight through, as the rays aimed at lights take it).
     let mut last_pdf = f32::INFINITY;
     let mut last_p = ray.origin;
+    let mut last_n = [0.0f32; 3];
     // How often the last surface aimed at the sun rather than a lamp.
     let mut last_sun_share = 1.0f32;
     let sun_bright = pbr::luminance(scene.sky.sun_light);
@@ -459,7 +605,7 @@ fn radiance(scene: &Scene, mut ray: Ray, rng: &mut Rng, rays: &mut u64, mut seen
         if pbr::luminance(m.emission) > 0.0 {
             let mut w = 1.0;
             if !last_pdf.is_infinite() {
-                let (chance, ln) = scene.lamps.chance_at(hit.instance, hit.primitive);
+                let (chance, ln) = scene.lamps.chance_at(hit.instance, hit.primitive, last_p, last_n);
                 let to = math::sub(p, last_p);
                 let d2 = math::dot(to, to);
                 let cos_l = if d2 > 0.0 { (math::dot(ln, to) / libm::sqrtf(d2)).abs() } else { 0.0 };
@@ -497,8 +643,9 @@ fn radiance(scene: &Scene, mut ray: Ray, rng: &mut Rng, rays: &mut u64, mut seen
         } else if sun_bright <= 0.0 {
             0.0
         } else {
-            let lamps = scene.lamps.guess_at(p);
-            (sun_bright / (sun_bright + lamps)).clamp(0.1, 0.9)
+            let lamps = scene.lamps.guess_at(p, n);
+            // (All of them behind this surface: only the sun is worth aiming at.)
+            if lamps <= 0.0 { 1.0 } else { (sun_bright / (sun_bright + lamps)).clamp(0.1, 0.9) }
         };
         // (Without lamps there's nothing to choose between.)
         let (pick, u0) = if scene.lamps.is_empty() { (0.0, 0.0) } else { rng.next2() };
@@ -509,14 +656,15 @@ fn radiance(scene: &Scene, mut ray: Ray, rng: &mut Rng, rays: &mut u64, mut seen
             // (The sun's light over the chance of its direction is `sun_light`.)
             Some((l, math::scale(scene.sky.sun_light, scene.sky.sun_pdf()), sun_share * scene.sky.sun_pdf(), f32::MAX))
         } else {
-            let (q, ln, le, chance) = scene.lamps.sample(u0, u1, u2);
-            let to = math::sub(q, p);
-            let d2 = math::dot(to, to);
-            let d = libm::sqrtf(d2);
-            let l = math::scale(to, 1.0 / d.max(1e-12));
-            let cos_l = math::dot(ln, l).abs();
-            // (Stopping short of the lamp itself.)
-            (d2 > 1e-12 && cos_l > 1e-4).then(|| (l, le, (1.0 - sun_share) * chance * d2 / cos_l, d * (1.0 - 1e-3) - 1e-4))
+            scene.lamps.sample(p, n, u0, u1, u2).and_then(|(q, ln, le, chance)| {
+                let to = math::sub(q, p);
+                let d2 = math::dot(to, to);
+                let d = libm::sqrtf(d2);
+                let l = math::scale(to, 1.0 / d.max(1e-12));
+                let cos_l = math::dot(ln, l).abs();
+                // (Stopping short of the lamp itself.)
+                (d2 > 1e-12 && cos_l > 1e-4).then(|| (l, le, (1.0 - sun_share) * chance * d2 / cos_l, d * (1.0 - 1e-3) - 1e-4))
+            })
         };
         if let Some((l, le, pl, reach)) = aim {
             if pl > 0.0 && pl.is_finite() && math::dot(n, l) > 0.0 && math::dot(ng, l) > 0.0 {
@@ -546,6 +694,7 @@ fn radiance(scene: &Scene, mut ray: Ray, rng: &mut Rng, rays: &mut u64, mut seen
         }
         last_pdf = next.pdf;
         last_p = p;
+        last_n = n;
         last_sun_share = sun_share;
         found_after_rough = rough_before;
         rough_before |= !(next.shine && mirror);
@@ -575,19 +724,204 @@ pub struct Progressive {
     pub filter_us: u64,
     /// The grain being taken out of the picture of this many samples, a pass at a time.
     grain: Option<(super::post::Grain, u32)>,
+    /// Reuse the last picture when only the view and things' places change (set by the
+    /// application), and what else the picture depends on (colours, materials, shapes: when
+    /// that changes, nothing is reused).
+    pub reproject: bool,
+    pub look: u64,
+    /// The first surface each pixel sees in this picture, its view and things' places.
+    now: Option<alloc::sync::Arc<Frame>>,
+    /// The last picture shown, with its frame and how many samples' worth each pixel is.
+    history: Option<History>,
+    /// This picture's light from the last, where the same surfaces show, and its worth.
+    reused: Option<(Vec<V3>, Vec<f32>)>,
+}
+
+/// What a picture saw: the first surface of each pixel (its instance, u32::MAX for the sky,
+/// and where: for the sky, the direction), the camera, and each instance's matrix.
+struct Frame {
+    hits: Vec<(u32, V3)>,
+    cam: Camera,
+    transforms: Vec<Option<Mat4>>,
+}
+
+struct History {
+    frame: alloc::sync::Arc<Frame>,
+    light: Vec<V3>,
+    worth: Vec<f32>,
+    look: u64,
+}
+
+/// Each pixel's smallest and largest light (channel by channel) within `rad` pixels.
+fn range_round(light: &[V3], w: usize, h: usize, rad: usize) -> (Vec<V3>, Vec<V3>) {
+    let mut lo = vec![[0.0f32; 3]; w * h];
+    let mut hi = vec![[0.0f32; 3]; w * h];
+    // Across, then down.
+    for y in 0..h {
+        for x in 0..w {
+            let (mut a, mut b) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for xx in x.saturating_sub(rad)..(x + rad + 1).min(w) {
+                let c = light[y * w + xx];
+                for j in 0..3 {
+                    a[j] = a[j].min(c[j]);
+                    b[j] = b[j].max(c[j]);
+                }
+            }
+            lo[y * w + x] = a;
+            hi[y * w + x] = b;
+        }
+    }
+    let (rlo, rhi) = (lo.clone(), hi.clone());
+    for y in 0..h {
+        for x in 0..w {
+            let (mut a, mut b) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for yy in y.saturating_sub(rad)..(y + rad + 1).min(h) {
+                let (p, q) = (rlo[yy * w + x], rhi[yy * w + x]);
+                for j in 0..3 {
+                    a[j] = a[j].min(p[j]);
+                    b[j] = b[j].max(q[j]);
+                }
+            }
+            lo[y * w + x] = a;
+            hi[y * w + x] = b;
+        }
+    }
+    (lo, hi)
+}
+
+/// At most this many samples' worth is carried over from the last picture (lighting that
+/// moved with a thing, its shadow, catches up as new samples come).
+const REUSE_MAX: f32 = 16.0;
+
+/// The first thing each pixel's middle sees.
+fn first_hits(scene: &Scene, cam: &Camera, w: usize, h: usize) -> Vec<(u32, V3)> {
+    let mut out = vec![(u32::MAX, [0.0f32; 3]); w * h];
+    let o = Shared(out.as_mut_ptr());
+    super::run(h.div_ceil(8), &|b| {
+        let o = &o;
+        for y in b * 8..((b + 1) * 8).min(h) {
+            for x in 0..w {
+                let (orig, dir) = cam.ray(w, h, x as f32 + 0.5, y as f32 + 0.5, 0.0, 0.0);
+                let v = match scene.tlas.trace(&Ray { origin: orig, dir, tmin: 0.0, tmax: f32::MAX }, 0, 0xFF) {
+                    Some(hit) => (hit.instance, math::add(orig, math::scale(dir, hit.t))),
+                    None => (u32::MAX, math::normalize(dir)),
+                };
+                // SAFETY: each band writes only its own rows.
+                unsafe { *o.0.add(y * w + x) = v };
+            }
+        }
+    });
+    out
+}
+
+/// The last picture's light moved to where its surfaces are now: each pixel's first surface
+/// taken back by its thing's matrices to where it was, found in the last picture, and used
+/// if the same thing showed there at the same place (else worth 0).
+fn reproject(hist: &History, now: &Frame, w: usize, h: usize) -> (Vec<V3>, Vec<f32>) {
+    let mut light = vec![[0.0f32; 3]; w * h];
+    let mut worth = vec![0.0f32; w * h];
+    let old = &hist.frame;
+    let undo: Vec<Option<Mat4>> = now.transforms.iter().map(|t| t.as_ref().and_then(super::rt::invert_affine)).collect();
+    for p in 0..w * h {
+        let (inst, at) = now.hits[p];
+        let (u, v, place) = if inst == u32::MAX {
+            match old.cam.project_dir(w, h, at) {
+                Some((u, v)) => (u, v, None),
+                None => continue,
+            }
+        } else {
+            let (Some(Some(back)), Some(Some(then))) = (undo.get(inst as usize), old.transforms.get(inst as usize)) else { continue };
+            let was = then.point(back.point(at));
+            match old.cam.project(w, h, was) {
+                Some((u, v, z)) => (u, v, Some((was, 3.0 * old.cam.pixel_at(h, z) + 1e-4))),
+                None => continue,
+            }
+        };
+        // The four pixels round that place, each used if it saw the same thing there.
+        let (fx, fy) = (u - 0.5, v - 0.5);
+        let (x0, y0) = (libm::floorf(fx) as i32, libm::floorf(fy) as i32);
+        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+        let (mut sum, mut wsum, mut worth_sum) = ([0.0f32; 3], 0.0f32, 0.0f32);
+        for (dx, dy, wt) in [(0, 0, (1.0 - tx) * (1.0 - ty)), (1, 0, tx * (1.0 - ty)), (0, 1, (1.0 - tx) * ty), (1, 1, tx * ty)] {
+            let (x, y) = (x0 + dx, y0 + dy);
+            if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 || wt <= 0.0 {
+                continue;
+            }
+            let q = y as usize * w + x as usize;
+            let (qi, qat) = old.hits[q];
+            let same = qi == inst && match place {
+                Some((was, tol)) => math::length(math::sub(qat, was)) <= tol,
+                None => true,
+            };
+            if same && hist.worth[q] > 0.0 {
+                let c = hist.light[q];
+                sum = [sum[0] + c[0] * wt, sum[1] + c[1] * wt, sum[2] + c[2] * wt];
+                wsum += wt;
+                worth_sum += hist.worth[q] * wt;
+            }
+        }
+        if wsum > 0.25 {
+            light[p] = sum.map(|c| c / wsum);
+            // (Worth half as much each time it's carried over: a long drag hands over to new
+            // samples soon.)
+            worth[p] = (0.5 * worth_sum / wsum).min(REUSE_MAX);
+        }
+    }
+    (light, worth)
 }
 
 impl Progressive {
     pub fn new() -> Progressive {
-        Progressive { film: Film::new(1, 1), small: Film::new(1, 1), light: Vec::new(), key: 0, previewed: false, rows: 16, shown: 0, spent_us: 0, trace_us: 0, filter_us: 0, grain: None }
+        Progressive { film: Film::new(1, 1), small: Film::new(1, 1), light: Vec::new(), key: 0, previewed: false, rows: 16, shown: 0, spent_us: 0, trace_us: 0, filter_us: 0, grain: None, reproject: false, look: 0, now: None, history: None, reused: None }
     }
 
     /// The size to trace at for a view `w` by `h` with `room` bytes of memory to spare: the
-    /// view's own, or a half, a third or a quarter of it (a pixel takes about 64 bytes
-    /// while it's refined).
+    /// view's own, or a half, a third or a quarter of it (a pixel takes about 120 bytes
+    /// while it's refined, with the last picture kept for reusing).
     pub fn fit(w: usize, h: usize, room: usize) -> (usize, usize) {
-        let k = (1..=4).find(|k| (w / k) * (h / k) * 64 <= room).unwrap_or(4);
+        let k = (1..=4).find(|k| (w / k) * (h / k) * 120 <= room).unwrap_or(4);
         ((w / k).max(1), (h / k).max(1))
+    }
+
+    /// A picture of `n` samples (0: the quick first look) is ready to show (before its glow):
+    /// where the last picture's light was carried over, the two are averaged by their worth;
+    /// and it's kept, for reusing in the next.
+    fn settle(&mut self, n: u32) {
+        let k = n.max(1) as f32;
+        let mut worth = vec![k; self.light.len()];
+        if let Some((r, rw)) = &self.reused {
+            // What was carried over is kept within the range of the new picture's pixels round
+            // it (a little wider): light that has since changed (a highlight that moved with
+            // the turn, a shadow) isn't kept (as temporal anti-aliasing does). Round the quick
+            // first look, which is a third of the size, a wider neighbourhood.
+            let (w, h) = (self.film.w, self.film.h);
+            let (lo, hi) = range_round(&self.light, w, h, if n == 0 { 3 } else { 1 });
+            for (p, l) in self.light.iter_mut().enumerate() {
+                let cw = rw[p];
+                if cw <= 0.0 {
+                    continue;
+                }
+                let c: V3 = core::array::from_fn(|j| {
+                    let slack = 0.08 * (hi[p][j] - lo[p][j]) + 0.02 * hi[p][j] + 1e-3;
+                    r[p][j].clamp(lo[p][j] - slack, hi[p][j] + slack)
+                });
+                if n == 0 {
+                    *l = c;
+                    worth[p] = cw;
+                } else {
+                    *l = core::array::from_fn(|j| (c[j] * cw + l[j] * k) / (cw + k));
+                    worth[p] = cw + k;
+                }
+            }
+        }
+        if let Some(frame) = &self.now {
+            self.history = Some(History { frame: frame.clone(), light: self.light.clone(), worth, look: self.look });
+        }
+    }
+
+    /// How much of the picture shown was carried over from the last one (0 to 1).
+    pub fn reused_share(&self) -> f32 {
+        self.reused.as_ref().map_or(0.0, |(_, w)| w.iter().filter(|&&x| x > 0.0).count() as f32 / w.len().max(1) as f32)
     }
 
     /// Rays traced for this picture.
@@ -630,6 +964,7 @@ impl Progressive {
         let (w, h) = size;
         if key != self.key || self.film.w != w || self.film.h != h {
             self.key = key;
+            let resized = self.film.w != w || self.film.h != h;
             if self.film.w != w || self.film.h != h {
                 self.film = Film::new(w, h);
                 self.small = Film::new((w / 3).max(1), (h / 3).max(1));
@@ -643,6 +978,31 @@ impl Progressive {
             self.trace_us = 0;
             self.filter_us = 0;
             self.grain = None;
+            // The first surface each pixel sees (one ray each), and the last picture moved
+            // to where those surfaces are now, if only the view and things' places changed.
+            self.reused = None;
+            if self.reproject {
+                let t = now();
+                let hits = first_hits(scene, cam, w, h);
+                self.trace_us += now() - t;
+                let mut transforms: Vec<Option<Mat4>> = Vec::new();
+                for (id, _, m) in scene.tlas.placed() {
+                    if transforms.len() <= id as usize {
+                        transforms.resize(id as usize + 1, None);
+                    }
+                    transforms[id as usize] = Some(*m);
+                }
+                let frame = Frame { hits, cam: *cam, transforms };
+                if let Some(hist) = &self.history {
+                    if !resized && hist.look == self.look && hist.light.len() == w * h {
+                        self.reused = Some(reproject(hist, &frame, w, h));
+                    }
+                }
+                self.now = Some(alloc::sync::Arc::new(frame));
+            } else {
+                self.now = None;
+                self.history = None;
+            }
         }
         let mut better = false;
         if !self.previewed {
@@ -654,6 +1014,7 @@ impl Progressive {
             post::denoise(self.small.w, self.small.h, &mut light, &self.small.albedo, &self.small.normal, &self.small.depth, 1.0);
             self.filter_us += now() - t1;
             post::enlarge(&light, self.small.w, self.small.h, &mut self.light, w, h);
+            self.settle(0);
             self.previewed = true;
             better = true;
         } else if let Some((grain, _)) = &mut self.grain {
@@ -671,6 +1032,7 @@ impl Progressive {
             if done {
                 let (grain, n) = self.grain.take().unwrap();
                 grain.finish(&mut self.light);
+                self.settle(n);
                 post::bloom(w, h, &mut self.light, 2.0, 0.08, 24);
                 self.shown = n;
                 better = true;
@@ -695,6 +1057,7 @@ impl Progressive {
                 self.grain = if n <= 16 { post::Grain::new(w, h, &self.light, &self.film.albedo, &self.film.normal, &self.film.depth, 1.0 / libm::sqrtf(n as f32)).map(|g| (g, n)) } else { None };
                 self.filter_us += now() - t;
                 if self.grain.is_none() {
+                    self.settle(n);
                     post::bloom(w, h, &mut self.light, 2.0, 0.08, 24);
                     self.shown = n;
                     better = true;
