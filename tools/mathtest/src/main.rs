@@ -9,7 +9,13 @@ extern crate alloc;
 
 #[path = "../../../src/math/mod.rs"]
 mod math;
+#[path = "../../../src/sim/mod.rs"]
+mod sim;
 
+use math::fft::{synth2, Cosines, Fft};
+use math::fluid::Fluid;
+use math::poisson::Multigrid;
+use math::wave::Pond;
 use math::{f4, par, seq, sh, trig};
 use std::time::Instant;
 
@@ -23,6 +29,81 @@ fn check(name: &str, ok: bool, detail: impl std::fmt::Debug) {
     } else {
         unsafe { BAD += 1 };
         println!("FAIL  {}: {:?}", name, detail);
+    }
+}
+
+/// Four threads that stay (three waiting, and the caller): work is handed to them as the
+/// kernel hands it to its cores, without starting threads each time.
+mod pool {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::{Condvar, Mutex, Once};
+
+    struct Job {
+        f: *const (dyn Fn(usize) + Sync),
+        n: usize,
+    }
+    unsafe impl Send for Job {}
+    static JOB: Mutex<(u64, Option<Job>)> = Mutex::new((0, None));
+    static WAKE: Condvar = Condvar::new();
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    static DONE: AtomicUsize = AtomicUsize::new(0);
+    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    static START: Once = Once::new();
+
+    fn work(f: &(dyn Fn(usize) + Sync), n: usize) {
+        loop {
+            let i = NEXT.fetch_add(1, SeqCst);
+            if i >= n {
+                break;
+            }
+            f(i);
+            DONE.fetch_add(1, SeqCst);
+        }
+    }
+
+    pub fn run(n: usize, f: &(dyn Fn(usize) + Sync)) {
+        START.call_once(|| {
+            for _ in 0..3 {
+                std::thread::spawn(|| {
+                    let mut seen = 0;
+                    loop {
+                        let (f, n) = {
+                            let mut g = JOB.lock().unwrap();
+                            while g.0 == seen || g.1.is_none() {
+                                seen = g.0.max(seen);
+                                if g.1.is_none() {
+                                    seen = g.0;
+                                }
+                                g = WAKE.wait(g).unwrap();
+                            }
+                            seen = g.0;
+                            ACTIVE.fetch_add(1, SeqCst);
+                            let j = g.1.as_ref().unwrap();
+                            (j.f, j.n)
+                        };
+                        work(unsafe { &*f }, n);
+                        ACTIVE.fetch_sub(1, SeqCst);
+                    }
+                });
+            }
+        });
+        let f: &'static (dyn Fn(usize) + Sync) = unsafe { std::mem::transmute(f) };
+        NEXT.store(0, SeqCst);
+        DONE.store(0, SeqCst);
+        {
+            let mut g = JOB.lock().unwrap();
+            g.0 += 1;
+            g.1 = Some(Job { f, n });
+        }
+        WAKE.notify_all();
+        work(f, n);
+        while DONE.load(SeqCst) < n {
+            std::hint::spin_loop();
+        }
+        JOB.lock().unwrap().1 = None;
+        while ACTIVE.load(SeqCst) != 0 {
+            std::hint::spin_loop();
+        }
     }
 }
 
@@ -238,7 +319,408 @@ fn par_checks() {
     check("par: every piece of work done once, spread over the threads", sum.into_inner() == 999 * 1000 / 2 && par::threads() == 4, ());
 }
 
+fn fft_checks() {
+    let n = 64;
+    let mut p = seq::Pcg(7);
+    let x: Vec<f32> = (0..n).map(|_| p.next() - 0.5).collect();
+    let y: Vec<f32> = (0..n).map(|_| p.next() - 0.5).collect();
+    // Against the sum it stands for, worked out term by term in double precision.
+    let fft = Fft::new(n);
+    let (mut re, mut im) = (x.clone(), y.clone());
+    fft.run(&mut re, &mut im, false);
+    let mut worst = 0.0f64;
+    for k in 0..n {
+        let (mut sr, mut si) = (0.0f64, 0.0f64);
+        for j in 0..n {
+            let a = -std::f64::consts::TAU * (j * k) as f64 / n as f64;
+            sr += x[j] as f64 * a.cos() - y[j] as f64 * a.sin();
+            si += x[j] as f64 * a.sin() + y[j] as f64 * a.cos();
+        }
+        worst = worst.max((re[k] as f64 - sr).abs()).max((im[k] as f64 - si).abs());
+    }
+    check("fft: 64 points, as the sum worked out term by term", worst < 2e-5, worst);
+    fft.run(&mut re, &mut im, true);
+    let back = (0..n).map(|j| (re[j] / n as f32 - x[j]).abs().max((im[j] / n as f32 - y[j]).abs())).fold(0.0f32, f32::max);
+    check("fft: there and back gives the signal again", back < 2e-6, back);
+    // Cosine series.
+    let cs = Cosines::new(n);
+    let mut s = cs.scratch();
+    let mut out = vec![0.0f32; n];
+    cs.synth(&x, &mut out, 1, &mut s);
+    let mut worst = 0.0f64;
+    for j in 0..n {
+        let want: f64 = (0..n).map(|k| x[k] as f64 * (std::f64::consts::PI * k as f64 * (j as f64 + 0.5) / n as f64).cos()).sum();
+        worst = worst.max((out[j] as f64 - want).abs());
+    }
+    check("cosines: a signal from its amplitudes, as the sum of cosines term by term", worst < 2e-5, worst);
+    let mut amps = vec![0.0f32; n];
+    cs.analyse(&out, &mut amps, 1, &mut s);
+    let back = amps.iter().zip(&x).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    check("cosines: a signal's amplitudes are the ones it was made from", back < 2e-5, back);
+    // Both ways at once.
+    let (w, h) = (16, 8);
+    let (cx, cy) = (Cosines::new(w), Cosines::new(h));
+    let a: Vec<f32> = (0..w * h).map(|_| p.next() - 0.5).collect();
+    let mut g = a.clone();
+    synth2(&cx, &cy, &mut g);
+    let mut worst = 0.0f64;
+    for j in 0..h {
+        for i in 0..w {
+            let mut want = 0.0f64;
+            for n in 0..h {
+                for m in 0..w {
+                    want += a[n * w + m] as f64 * (std::f64::consts::PI * m as f64 * (i as f64 + 0.5) / w as f64).cos() * (std::f64::consts::PI * n as f64 * (j as f64 + 0.5) / h as f64).cos();
+                }
+            }
+            worst = worst.max((g[j * w + i] as f64 - want).abs());
+        }
+    }
+    check("cosines: a grid from its amplitudes both ways, as the double sum", worst < 2e-5, worst);
+}
+
+/// The Laplacian between walls, as `poisson` has it.
+fn laplacian(w: usize, h: usize, x: &[f32]) -> Vec<f32> {
+    let mut out = vec![0.0f32; w * h];
+    for j in 0..h {
+        for i in 0..w {
+            let c = x[j * w + i];
+            let mut l = 0.0;
+            if i > 0 {
+                l += x[j * w + i - 1] - c;
+            }
+            if i + 1 < w {
+                l += x[j * w + i + 1] - c;
+            }
+            if j > 0 {
+                l += x[(j - 1) * w + i] - c;
+            }
+            if j + 1 < h {
+                l += x[(j + 1) * w + i] - c;
+            }
+            out[j * w + i] = l;
+        }
+    }
+    out
+}
+
+fn poisson_checks() {
+    let mut factors = Vec::new();
+    for (w, h) in [(64usize, 48usize), (320, 192), (512, 256)] {
+        // An answer to find: bumps of every size, adding up to nothing.
+        let mut p = seq::Pcg(11);
+        let mut x: Vec<f32> = (0..w * h).map(|k| { let (i, j) = ((k % w) as f32, (k / w) as f32); (i * 0.07).sin() * (j * 0.05).cos() + 0.3 * (p.next() - 0.5) }).collect();
+        let mean = x.iter().sum::<f32>() / x.len() as f32;
+        x.iter_mut().for_each(|v| *v -= mean);
+        let rhs = laplacian(w, h, &x);
+        let start = rhs.iter().fold(0.0f32, |m, r| m.max(r.abs()));
+        let mut mg = Multigrid::new(w, h);
+        let mut got = vec![0.0f32; w * h];
+        let mut left = Vec::new();
+        for _ in 0..6 {
+            left.push(mg.solve(&rhs, &mut got, 1));
+        }
+        // (How much smaller each cycle makes what's left, on average over the first four.)
+        let factor = (left[3] / start).powf(0.25);
+        factors.push(factor);
+        let mean = got.iter().sum::<f32>() / got.len() as f32;
+        let err = got.iter().zip(&x).map(|(a, b)| (a - mean - b).abs()).fold(0.0f32, f32::max);
+        println!("      {}x{} ({} grids): what's left after each cycle {:.1e} {:.1e} {:.1e} {:.1e} of {:.1e}: {:.2} times smaller a cycle; the answer within {:.1e}", w, h, mg.levels(), left[0], left[1], left[2], left[3], start, 1.0 / factor, err);
+        check(&format!("poisson: {}x{} solved by multigrid (what's left a tenth or less each cycle; the answer found)", w, h), factor < 0.15 && err < 2e-3, (factor, err));
+    }
+    check("poisson: as quick on a big grid as a small one", factors.iter().all(|f| (f - factors[0]).abs() < 0.06), &factors);
+    // Timed: the grid the ink uses.
+    let (w, h) = (320, 192);
+    let mut p = seq::Pcg(3);
+    let rhs: Vec<f32> = (0..w * h).map(|_| p.next() - 0.5).collect();
+    let mut mg = Multigrid::new(w, h);
+    let mut x = vec![0.0f32; w * h];
+    let t0 = Instant::now();
+    for _ in 0..50 {
+        mg.solve(&rhs, &mut x, 1);
+    }
+    println!("      a V-cycle on 320x192: {:.2} ms", t0.elapsed().as_secs_f64() * 20.0);
+}
+
+fn fluid_checks() {
+    let (w, h) = (128usize, 96usize);
+    // A flow from nowhere in particular, then made to squeeze nothing.
+    let mut f = Fluid::new(w, h);
+    let mut p = seq::Pcg(5);
+    for j in 0..h {
+        for i in 1..w {
+            f.u[j * (w + 1) + i] = 20.0 * (p.next() - 0.5);
+        }
+    }
+    for j in 1..h {
+        for i in 0..w {
+            f.v[j * w + i] = 20.0 * (p.next() - 0.5);
+        }
+    }
+    let before = f.divergence();
+    f.cycles = 8;
+    f.project();
+    let after = f.divergence();
+    println!("      squeezing before {:.2}, after {:.1e}", before, after);
+    check("fluid: after the pressure step, as much flows into every cell as out", after < before * 1e-4, (before, after));
+    // Still water stays still, and its ink where it is.
+    let mut f = Fluid::new(w, h);
+    f.splat(40.0, 40.0, 5.0, 0.0, 0.0, [1.0, 0.5, 0.0]);
+    let had = f.total(0);
+    for _ in 0..20 {
+        f.step(1.0 / 30.0, 1.0, 1.0);
+    }
+    check("fluid: still water stays still, its ink where it was", f.u.iter().chain(&f.v).all(|&x| x == 0.0) && (f.total(0) - had).abs() < 1e-3, f.total(0) - had);
+    // Stirred: the ink moves, none is made (never more anywhere than the most there was),
+    // and nearly all of it is still there.
+    let mut f = Fluid::new(w, h);
+    f.swirl = 6.0;
+    f.splat(64.0, 48.0, 6.0, 0.0, 0.0, [1.0, 0.0, 0.0]);
+    let (had, top) = (f.total(0), f.most_least(0).0);
+    for k in 0..120 {
+        if k < 20 {
+            f.splat(64.0, 60.0, 5.0, 40.0, 0.0, [0.0; 3]);
+            f.splat(64.0, 36.0, 5.0, -40.0, 0.0, [0.0; 3]);
+        }
+        f.step(1.0 / 30.0, 1.0, 1.0);
+    }
+    let (has, (most, least)) = (f.total(0), f.most_least(0));
+    let spread = f.dye.iter().filter(|x| x[0] > 0.01).count();
+    println!("      stirred for 4 seconds: {:.1}% of the ink still there, spread over {} cells, most {:.3} (was {:.3})", has / had * 100.0, spread, most, top);
+    check("fluid: stirring makes no ink (none above what there was, none below nothing) and loses little", most <= top + 1e-5 && least >= 0.0 && (has / had - 1.0).abs() < 0.05 && spread > 300, (has / had, most, least, spread));
+    // The same from either side: a mirrored start gives a mirrored flow (with the pressure
+    // found closely, since the sweeps themselves go one way across the grid; and without
+    // putting swirls back, which by its nature makes much of the smallest difference).
+    let run = |mirror: bool| -> Fluid {
+        let mut f = Fluid::new(w, h);
+        f.cycles = 8;
+        let x = if mirror { w as f32 - 30.0 } else { 30.0 };
+        let push = if mirror { -50.0 } else { 50.0 };
+        for _ in 0..40 {
+            f.splat(x, 48.0, 4.0, push, 10.0, [0.2, 0.0, 0.0]);
+            f.step(1.0 / 30.0, 0.9, 1.0);
+        }
+        f
+    };
+    let (a, b) = (run(false), run(true));
+    let worst = (0..h).flat_map(|j| (0..w).map(move |i| (i, j))).map(|(i, j)| (a.dye[j * w + i][0] - b.dye[j * w + w - 1 - i][0]).abs()).fold(0.0f32, f32::max);
+    check("fluid: mirrored, it flows the mirror image", worst < 2e-3, worst);
+    // Looking back and forward keeps a blob far better than looking back alone: a blob
+    // carried round a steady whirl.
+    let carried = |sharp: bool| -> f32 {
+        let mut f = Fluid::new(w, h);
+        f.sharp = sharp;
+        f.splat(64.0, 30.0, 3.0, 0.0, 0.0, [1.0, 0.0, 0.0]);
+        for _ in 0..90 {
+            // (The whirl is set afresh each step, so only the carrying is compared.)
+            for j in 0..h {
+                for i in 1..w {
+                    f.u[j * (w + 1) + i] = -(j as f32 + 0.5 - 48.0) * 0.7;
+                }
+            }
+            for j in 1..h {
+                for i in 0..w {
+                    f.v[j * w + i] = (i as f32 + 0.5 - 64.0) * 0.7;
+                }
+            }
+            f.step(1.0 / 30.0, 1.0, 1.0);
+        }
+        f.most_least(0).0
+    };
+    let (sharp, plain) = (carried(true), carried(false));
+    println!("      a blob carried a third of the way round a whirl keeps {:.0}% of its height (looking back only: {:.0}%)", sharp * 100.0, plain * 100.0);
+    check("fluid: ink carried by looking back and forward again stays sharper than by looking back only", sharp > plain * 1.3 && sharp <= 1.0, (sharp, plain));
+    // Timed: the ink's grid.
+    let (w, h) = (320, 192);
+    let mut f = Fluid::new(w, h);
+    f.swirl = 6.0;
+    for k in 0..8 {
+        f.splat(40.0 + 30.0 * k as f32, 96.0, 6.0, 30.0, if k % 2 == 0 { 40.0 } else { -40.0 }, [0.5, 0.3, 0.1]);
+    }
+    let t0 = Instant::now();
+    let mut left = 0.0;
+    for _ in 0..60 {
+        left = f.step(1.0 / 30.0, 0.98, 0.995);
+    }
+    println!("      a step of 320x192 cells: {:.2} ms on four threads (squeezing left {:.1e})", t0.elapsed().as_secs_f64() * 1000.0 / 60.0, left);
+}
+
+fn wave_checks() {
+    // One standing wave swings at water's own rate for its length: against the formula.
+    let (w, h, lx, ly, d) = (64usize, 32usize, 2.0f32, 1.0f32, 0.3f32);
+    let dt = 0.01;
+    let mut p = Pond::new(w, h, lx, ly, d, dt, 0.0, 0.0);
+    let (m, n) = (5, 3);
+    p.set_wave(m, n, 0.01);
+    let k = std::f32::consts::PI * ((m as f32 / lx).powi(2) + (n as f32 / ly).powi(2)).sqrt();
+    let rate = ((math::wave::GRAVITY * k + math::wave::TENSION * k * k * k) * (k * d).tanh()).sqrt();
+    let e0 = p.energy();
+    let mut worst = 0.0f32;
+    for step in 1..=300 {
+        p.advance();
+        let t = step as f32 * dt;
+        let (i, j) = (9, 7);
+        let want = 0.01 * (rate * t).cos() * (std::f32::consts::PI * m as f32 * (i as f32 + 0.5) / w as f32).cos() * (std::f32::consts::PI * n as f32 * (j as f32 + 0.5) / h as f32).cos();
+        worst = worst.max((p.height[j * w + i] - want).abs());
+    }
+    check("waves: a standing wave swings at water's rate for its length (300 steps against the formula)", (p.rate(m, n) - rate).abs() < 1e-4 * rate && worst < 2e-5, (p.rate(m, n), rate, worst));
+    check("waves: without friction their energy stays what it was", (p.energy() / e0 - 1.0).abs() < 1e-4, p.energy() / e0);
+    // Long waves travel at the square root of g times the depth; short ones by their length.
+    let shallow = Pond::new(256, 2, 100.0, 1.0, 0.1, dt, 0.0, 0.0);
+    let k1 = std::f32::consts::PI / 100.0;
+    let deep = Pond::new(256, 2, 2.0, 1.0, 5.0, dt, 0.0, 0.0);
+    let k40 = std::f32::consts::PI * 40.0 / 2.0;
+    check("waves: longer than the depth, they travel at the root of g times the depth; in deep water at the root of g over k", (shallow.rate(1, 0) / k1 - (9.81f32 * 0.1).sqrt()).abs() < 0.002 && (deep.rate(40, 0) / k40 - ((9.81 + math::wave::TENSION * k40 * k40) / k40).sqrt()).abs() < 0.002, (shallow.rate(1, 0) / k1, deep.rate(40, 0) / k40));
+    // A dip is the bell asked for, the pond's level as a whole unchanged; rings spread from
+    // it evenly, long waves ahead, and come back off the walls.
+    let (w, h) = (256usize, 256usize);
+    let mut p = Pond::new(w, h, 2.0, 2.0, 0.3, 1e-5, 0.0, 0.0);
+    p.dip(1.0, 1.0, 0.03, 0.01);
+    p.advance();
+    let at = |p: &Pond, x: f32, y: f32| p.height[((y / 2.0 * h as f32) as usize).min(h - 1) * w + ((x / 2.0 * w as f32) as usize).min(w - 1)];
+    let (mid, off) = (at(&p, 1.0, 1.0), at(&p, 1.06, 1.0));
+    let mean = p.height.iter().sum::<f32>() / (w * h) as f32;
+    check("waves: a dip is the bell asked for (its depth, its width), the pond's level unchanged", (mid + 0.01).abs() < 1e-3 && (off / mid - (-2.0f32).exp()).abs() < 0.03 && mean.abs() < 1e-6, (mid, off / mid, mean));
+    let mut p = Pond::new(w, h, 2.0, 2.0, 0.3, 0.02, 0.0, 0.0);
+    p.dip(1.0, 1.0, 0.03, 0.01);
+    let e0 = p.energy();
+    // (After 0.3 s the longest waves, at 1.7 m/s, have gone half a metre: nothing at the
+    // wall 0.95 m away yet. After 0.8 s: rings, the same along x, y and both ways.)
+    for _ in 0..15 {
+        p.advance();
+    }
+    let far = at(&p, 1.95, 1.0).abs();
+    for _ in 0..25 {
+        p.advance();
+    }
+    let ring = (0..80).map(|k| at(&p, 1.0 + 0.01 * k as f32, 1.0).abs()).fold(0.0f32, f32::max);
+    // (The dip's middle is where cells 127 and 128 meet, each way.)
+    let cell = |i: usize, j: usize| p.height[j * w + i];
+    let even = (0..100).map(|k| (cell(128 + k, 128) - cell(128, 128 + k)).abs().max((cell(128 + k, 128) - cell(127 - k, 128)).abs()).max((cell(128 + k, 128) - cell(128, 127 - k)).abs())).fold(0.0f32, f32::max);
+    println!("      0.8 s after a pebble: rings up to {:.2} mm high, the same each way within {:.1e} mm; at the wall after 0.3 s: {:.1e} mm", ring * 1000.0, even * 1000.0, far * 1000.0);
+    check("waves: rings spread evenly from a dip, not yet at the wall", ring > 2e-4 && far < ring * 0.02 && even < ring * 0.02, (ring, far, even));
+    // The long waves lead: further out the rings are wider apart.
+    let crossings = |from: f32, to: f32| -> usize { (0..200).map(|k| from + (to - from) * k as f32 / 200.0).map(|x| at(&p, x, 1.0) > 0.0).fold((0, None), |(n, last): (usize, Option<bool>), up| (n + (last.is_some_and(|l| l != up)) as usize, Some(up))).0 };
+    let (near, outer) = (crossings(1.05, 1.25), crossings(1.3, 1.5));
+    check("waves: the long waves lead (rings wider apart further out)", near > outer && outer >= 1, (near, outer));
+    for _ in 0..400 {
+        p.advance();
+    }
+    check("waves: 8 seconds on, off the walls and back, the energy is what the pebble gave", (p.energy() / e0 - 1.0).abs() < 1e-3, p.energy() / e0);
+    // With friction they die away, short ones first.
+    let mut p = Pond::new(w, h, 2.0, 2.0, 0.3, 0.02, 4.0, 2e-5);
+    p.dip(1.0, 1.0, 0.03, 0.01);
+    let e0 = p.energy();
+    for _ in 0..200 {
+        p.advance();
+    }
+    check("waves: with friction they die away", p.energy() < e0 * 0.2, p.energy() / e0);
+    // Timed: the pond's grid.
+    let mut p = Pond::new(512, 256, 2.4, 1.2, 0.3, 1.0 / 30.0, 6.0, 1e-5);
+    p.dip(1.0, 0.5, 0.03, 0.01);
+    let t0 = Instant::now();
+    for k in 0..60 {
+        if k % 4 == 0 {
+            p.dip(0.3 + 0.03 * k as f32, 0.6, 0.02, 0.004);
+        }
+        p.advance();
+    }
+    println!("      a step of the pond's 512x256 waves: {:.2} ms on four threads", t0.elapsed().as_secs_f64() * 1000.0 / 60.0);
+}
+
+/// The ink's fluid alone, for timing: `mathtest fluid [w h steps threads]`.
+fn bench_fluid(w: usize, h: usize, steps: usize) {
+    let mut f = Fluid::new(w, h);
+    f.swirl = 6.0;
+    for k in 0..8 {
+        f.splat(w as f32 * (0.1 + 0.1 * k as f32), h as f32 * 0.5, 6.0, 30.0, if k % 2 == 0 { 40.0 } else { -40.0 }, [0.5, 0.3, 0.1]);
+    }
+    let t0 = Instant::now();
+    let mut left = 0.0;
+    for _ in 0..steps {
+        left = f.step(1.0 / 30.0, 0.98, 0.995);
+    }
+    println!("{}x{} cells: {:.2} ms a step on {} thread(s) (squeezing left {:.1e})", w, h, t0.elapsed().as_secs_f64() * 1000.0 / steps as f64, par::threads(), left);
+}
+
+fn bench_pond(w: usize, h: usize, steps: usize) {
+    let mut p = Pond::new(w, h, 2.4, 1.2, 0.3, 1.0 / 30.0, 6.0, 1e-5);
+    let t0 = Instant::now();
+    for k in 0..steps {
+        if k % 4 == 0 {
+            p.dip(0.3 + 0.01 * (k % 180) as f32, 0.6, 0.02, 0.004);
+        }
+        p.advance();
+    }
+    println!("{}x{} waves: {:.2} ms a step on {} thread(s)", w, h, t0.elapsed().as_secs_f64() * 1000.0 / steps as f64, par::threads());
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let n = |k: usize, d: usize| args.get(k).and_then(|s| s.parse().ok()).unwrap_or(d);
+    match args.get(1).map(|s| s.as_str()) {
+        // mathtest ink|inkdark|pondpic out.ppm [width height seconds]: the scene after that
+        // long by itself, as a picture, with how long a step and a picture take.
+        Some(kind @ ("ink" | "inkdark" | "pondpic")) if args.len() >= 3 => {
+            par::set_runner(pool::run, 4);
+            let (w, h, secs) = (n(3, 1280), n(4, 720), n(5, 8));
+            let mut px = vec![0u32; w * h];
+            let frames = secs * 30;
+            let (mut step, mut draw) = (0.0f64, 0.0f64);
+            if kind == "pondpic" {
+                let mut s = sim::pond::PondScene::new(w, h, 7);
+                for k in 0..frames {
+                    let t = Instant::now();
+                    if k == 0 {
+                        s.pebble(w as f32 * 0.3, h as f32 * 0.45);
+                    }
+                    if k + 24 == frames {
+                        s.pebble(w as f32 * 0.7, h as f32 * 0.6);
+                    }
+                    s.step(1.0 / 30.0, if args.get(6).is_some() { 6.0 } else { 0.0 });
+                    step += t.elapsed().as_secs_f64();
+                    let t = Instant::now();
+                    s.render(&mut px, w, h, 0);
+                    draw += t.elapsed().as_secs_f64();
+                }
+                println!("pond {}x{} waves for a {}x{} picture: {:.2} ms a step, {:.2} ms a picture, on four threads", s.pond.w, s.pond.h, w, h, step * 1000.0 / frames as f64, draw * 1000.0 / frames as f64);
+            } else {
+                let mut s = sim::ink::Ink::new(w, h, kind == "inkdark", 7);
+                for _ in 0..frames {
+                    let t = Instant::now();
+                    s.step(1.0 / 30.0, true);
+                    step += t.elapsed().as_secs_f64();
+                    let t = Instant::now();
+                    s.render(&mut px, w, h, 0);
+                    draw += t.elapsed().as_secs_f64();
+                }
+                println!("ink {}x{} cells for a {}x{} picture: {:.2} ms a step, {:.2} ms a picture, on four threads", s.fluid.w, s.fluid.h, w, h, step * 1000.0 / frames as f64, draw * 1000.0 / frames as f64);
+            }
+            let mut out = format!("P6\n{} {}\n255\n", w, h).into_bytes();
+            for p in &px {
+                out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]);
+            }
+            std::fs::write(&args[2], out).unwrap();
+            return;
+        }
+        Some("fluid") | Some("pond") => {
+            if n(5, 4) > 1 {
+                par::set_runner(pool::run, 4);
+            }
+            if args[1] == "fluid" {
+                bench_fluid(n(2, 320), n(3, 192), n(4, 300));
+            } else {
+                bench_pond(n(2, 512), n(3, 256), n(4, 300));
+            }
+            return;
+        }
+        _ => {}
+    }
+    par::set_runner(pool::run, 4);
+    fft_checks();
+    poisson_checks();
+    fluid_checks();
+    wave_checks();
+    par::set_runner(|n, f| (0..n).for_each(f), 1);
     trig_checks();
     seq_checks();
     sh_checks();
