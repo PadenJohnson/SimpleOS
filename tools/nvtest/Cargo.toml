@@ -1,0 +1,8 @@
+[package]
+name = "nvtest"
+version = "0.1.0"
+edition = "2021"
+description = "Solon's driver for a laptop's second NVIDIA chip (VBIOS scripts, lighting HDMI) against a pretend chip, on the host PC"
+
+[dependencies]
+spin = "0.9"
