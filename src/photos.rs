@@ -55,7 +55,7 @@ pub enum PhotoAction {
     Dates(String),
     /// Open the editor on this photo (the desktop checks what saving is possible).
     Edit(usize),
-    Save(usize, SaveChoice, Edits),
+    Save(usize, SaveChoice, Edits, Vec<crate::edit::Spot>),
     Revert(usize),
     /// Open the print dialog (the desktop supplies the printer list).
     Print(usize),
@@ -566,6 +566,11 @@ impl Photos {
         true
     }
 
+    /// A photo is open in the editor.
+    pub fn editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
     pub fn end_edit(&mut self) {
         if self.editor.take().is_some() {
             kprintln!("editor: closed");
@@ -613,6 +618,11 @@ impl Photos {
         self.editor.as_mut().map(|e| e.on_release()).unwrap_or(false)
     }
 
+    /// The pointer moved with no button held (the editor's brush follows it).
+    pub fn on_hover(&mut self, x: i32, y: i32, r: Rect) -> bool {
+        self.editor.as_mut().map(|e| e.on_hover(x, y, r)).unwrap_or(false)
+    }
+
     /// The viewed photo's loaded size.
     fn image_size(&self, i: usize) -> Option<(i32, i32)> {
         match &self.photos.get(i)?.state {
@@ -656,9 +666,9 @@ impl Photos {
                 self.end_edit();
                 true
             }
-            EditorAction::Save(choice, edits) => {
+            EditorAction::Save(choice, edits, spots) => {
                 if let Some(e) = &self.editor {
-                    self.pending = Some(PhotoAction::Save(e.index, choice, edits));
+                    self.pending = Some(PhotoAction::Save(e.index, choice, edits, spots));
                 }
                 true
             }

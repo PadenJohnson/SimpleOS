@@ -188,3 +188,53 @@ pub fn synth2(cx: &Cosines, cy: &Cosines, grid: &mut [f32]) {
         }
     });
 }
+
+/// A complex FFT of a grid `w` by `h` (rows of `w`; both powers of two): rows, then columns,
+/// each on every core. What finds where one picture matches another best, all places at
+/// once (a correlation is a product of transforms).
+pub struct Fft2 {
+    pub w: usize,
+    pub h: usize,
+    row: Fft,
+    col: Fft,
+}
+
+impl Fft2 {
+    pub fn new(w: usize, h: usize) -> Fft2 {
+        Fft2 { w, h, row: Fft::new(w), col: Fft::new(h) }
+    }
+
+    /// Both ways, in place (`inverse`: not divided by w times h).
+    pub fn run(&self, re: &mut [f32], im: &mut [f32], inverse: bool) {
+        let (w, h) = (self.w, self.h);
+        let (pr, pi) = (super::par::Shared(re.as_mut_ptr()), super::par::Shared(im.as_mut_ptr()));
+        const ROWS: usize = 8;
+        super::par::run(h.div_ceil(ROWS), &|part| {
+            let (pr, pi) = (&pr, &pi);
+            for y in part * ROWS..((part + 1) * ROWS).min(h) {
+                // SAFETY: each part has its own rows.
+                let (r, i) = unsafe { (core::slice::from_raw_parts_mut(pr.0.add(y * w), w), core::slice::from_raw_parts_mut(pi.0.add(y * w), w)) };
+                self.row.run(r, i, inverse);
+            }
+        });
+        const COLS: usize = 8;
+        super::par::run(w.div_ceil(COLS), &|part| {
+            let (pr, pi) = (&pr, &pi);
+            let (mut cr, mut ci) = (vec![0.0f32; h], vec![0.0f32; h]);
+            for x in part * COLS..((part + 1) * COLS).min(w) {
+                // SAFETY: each part has its own columns.
+                unsafe {
+                    for y in 0..h {
+                        cr[y] = *pr.0.add(y * w + x);
+                        ci[y] = *pi.0.add(y * w + x);
+                    }
+                    self.col.run(&mut cr, &mut ci, inverse);
+                    for y in 0..h {
+                        *pr.0.add(y * w + x) = cr[y];
+                        *pi.0.add(y * w + x) = ci[y];
+                    }
+                }
+            }
+        });
+    }
+}

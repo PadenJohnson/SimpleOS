@@ -1,16 +1,17 @@
 //! The photo editor screen (inside the Photos window), laid out like Lightroom: the photo on
 //! the left, and on the right a histogram, an Auto button and tabs for Light, Color,
-//! Effects, Presets and Crop.
+//! Effects, Presets, Crop and Fix (spots painted over and covered; an old print's dust and
+//! faded colours).
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering::Relaxed;
 
-use crate::edit::{self, Crop, Detail, Edits, FULL, PRESETS};
+use crate::edit::{self, Crop, Detail, Edits, Spot, FULL, PRESETS};
 use crate::gfx::{rgb, text_width, Canvas, Rect, Size};
 use crate::image::Image;
-use crate::interrupts::TICKS;
+use crate::interrupts::{HZ, TICKS};
 
 const HEADER_H: i32 = 48;
 const PANEL_W: i32 = 330;
@@ -35,9 +36,13 @@ enum Tab {
     Effects,
     Presets,
     Crop,
+    Fix,
 }
 
-const TABS: [(Tab, &str); 5] = [(Tab::Light, "Light"), (Tab::Color, "Color"), (Tab::Effects, "Effects"), (Tab::Presets, "Presets"), (Tab::Crop, "Crop")];
+const TABS: [(Tab, &str); 6] = [(Tab::Light, "Light"), (Tab::Color, "Color"), (Tab::Effects, "Effects"), (Tab::Presets, "Presets"), (Tab::Crop, "Crop"), (Tab::Fix, "Fix")];
+
+/// The brush's size to start with (1 to 100).
+const BRUSH: i32 = 30;
 
 /// A slider and the edit it changes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -57,6 +62,8 @@ enum Field {
     Sharpen,
     Fade,
     Straighten,
+    /// Not an edit: how wide the Fix tab's brush is.
+    Brush,
 }
 
 impl Field {
@@ -77,11 +84,13 @@ impl Field {
             Field::Sharpen => "Sharpen",
             Field::Fade => "Fade",
             Field::Straighten => "Straighten",
+            Field::Brush => "Brush size",
         }
     }
     fn range(self) -> (i32, i32) {
         match self {
             Field::Sharpen | Field::Fade => (0, 100),
+            Field::Brush => (1, 100),
             Field::Straighten => (-450, 450),
             _ => (-100, 100),
         }
@@ -103,6 +112,7 @@ impl Field {
             Field::Sharpen => e.sharpen,
             Field::Fade => e.fade,
             Field::Straighten => e.straighten,
+            Field::Brush => 0,
         }
     }
     fn set(self, e: &mut Edits, v: i32) {
@@ -124,6 +134,7 @@ impl Field {
             Field::Sharpen => e.sharpen = v,
             Field::Fade => e.fade = v,
             Field::Straighten => e.straighten = v,
+            Field::Brush => {}
         }
     }
     fn show(self, v: i32) -> String {
@@ -146,6 +157,7 @@ fn fields(t: Tab) -> &'static [Field] {
         Tab::Color => &[Field::Temperature, Field::Tint, Field::Vibrance, Field::Saturation],
         Tab::Effects => &[Field::Clarity, Field::Vignette, Field::Sharpen, Field::Fade],
         Tab::Crop => &[Field::Straighten],
+        Tab::Fix => &[Field::Brush],
         Tab::Presets => &[],
     }
 }
@@ -194,7 +206,7 @@ pub enum EditorAction {
     None,
     Redraw,
     Cancel,
-    Save(SaveChoice, Edits),
+    Save(SaveChoice, Edits, Vec<Spot>),
     Revert,
 }
 
@@ -203,10 +215,13 @@ enum Drag {
     Slider(Field),
     CropMove { mx: i32, my: i32, start: Crop },
     CropCorner(u8),
+    /// Painting over a spot (the points are in `stroke`).
+    Paint,
 }
 
-/// The framing of the preview: (turns, flip, straighten, crop, showing the crop box, area).
-type GeomKey = (u8, bool, i32, Crop, bool, i32, i32);
+/// The framing of the preview: (turns, flip, straighten, crop, showing the crop box, area,
+/// the spots' revision, dust taken out, showing the photo as it was).
+type GeomKey = (u8, bool, i32, Crop, bool, i32, i32, u32, bool, bool);
 
 struct Cache {
     geom: GeomKey,
@@ -228,7 +243,25 @@ pub struct Editor {
     src_w: usize,
     src_h: usize,
     pub edits: Edits,
-    history: Vec<Edits>,
+    /// Spots painted over, in order (kept beside the edits: they're not a few numbers).
+    spots: Vec<Spot>,
+    /// Counts every change to the spots (for the preview's cache).
+    spots_rev: u32,
+    /// The small photo with dust taken out and the first `healed_upto` spots covered
+    /// (dust: whether it was).
+    healed: Option<Image>,
+    healed_upto: usize,
+    healed_dust: bool,
+    /// Each undo step: the edits, and how many spots there were.
+    history: Vec<(Edits, usize)>,
+    /// The brush's size (1 to 100), the points painted so far (on the screen), the preview's
+    /// place when painting began, and the pointer over the photo (for the brush's circle).
+    brush: i32,
+    stroke: Vec<(i32, i32)>,
+    paint_rect: Rect,
+    pointer: Option<(i32, i32)>,
+    /// Covers tried for the last spot (offsets on the small photo).
+    tried: Vec<(i32, i32)>,
     tab: Tab,
     aspect: Aspect,
     drag: Option<Drag>,
@@ -262,7 +295,17 @@ impl Editor {
             src_w: src_w.max(1),
             src_h: src_h.max(1),
             edits: Edits::default(),
+            spots: Vec::new(),
+            spots_rev: 0,
+            healed: None,
+            healed_upto: 0,
+            healed_dust: false,
             history: Vec::new(),
+            brush: BRUSH,
+            stroke: Vec::new(),
+            paint_rect: Rect::new(0, 0, 0, 0),
+            pointer: None,
+            tried: Vec::new(),
             tab: Tab::Light,
             aspect: Aspect::Free,
             drag: None,
@@ -310,11 +353,15 @@ impl Editor {
         let h = Self::hist_box(r);
         Rect::new(h.x, h.y + h.h + 10, h.w, 36)
     }
+    /// Tab `i`: as wide as its name, and the room left shared out.
     fn tab_rect(r: Rect, i: usize) -> Rect {
         let a = Self::auto_btn(r);
         let p = Self::panel(r);
-        let w = PANEL_W / TABS.len() as i32;
-        Rect::new(p.x + i as i32 * w, a.y + a.h + 12, w, TAB_H)
+        let widths = TABS.map(|(_, name)| text_width(name, Size::Small, true));
+        let pad = (PANEL_W - widths.iter().sum::<i32>()) / TABS.len() as i32;
+        let x = p.x + widths[..i].iter().sum::<i32>() + pad * i as i32;
+        let w = if i + 1 == TABS.len() { p.x + PANEL_W - x } else { widths[i] + pad };
+        Rect::new(x, a.y + a.h + 12, w, TAB_H)
     }
     fn content_y(r: Rect) -> i32 {
         let t = Self::tab_rect(r, 0);
@@ -323,12 +370,27 @@ impl Editor {
     /// Where slider `k` of the current tab is; the Crop tab's slider sits below its buttons.
     fn slider_track(&self, r: Rect, k: usize) -> Rect {
         let p = Self::panel(r);
-        let top = Self::content_y(r) + if self.tab == Tab::Crop { 88 } else { 0 };
+        let top = Self::content_y(r)
+            + match self.tab {
+                Tab::Crop => 88,
+                Tab::Fix => 96,
+                _ => 0,
+            };
         Rect::new(p.x + 24, top + 30 + k as i32 * SLIDER_STEP, PANEL_W - 48, 6)
     }
     fn bw_btn(&self, r: Rect) -> Rect {
         let t = self.slider_track(r, fields(Tab::Color).len());
         Rect::new(t.x - 8, t.y - 18, t.w + 16, 36)
+    }
+    /// The Fix tab's switches: 0 dust and hairs, 1 faded colours.
+    fn fix_btn(r: Rect, i: i32) -> Rect {
+        let p = Self::panel(r);
+        Rect::new(p.x + 16, Self::content_y(r) + 250 + i * 46, PANEL_W - 32, 36)
+    }
+    /// "Try another cover" for the last spot.
+    fn another_btn(r: Rect) -> Rect {
+        let p = Self::panel(r);
+        Rect::new(p.x + 16, Self::content_y(r) + 172, PANEL_W - 32, 34)
     }
     fn rotate_btn(r: Rect, i: i32) -> Rect {
         let p = Self::panel(r);
@@ -373,8 +435,114 @@ impl Editor {
         let before = self.edits;
         f(&mut self.edits);
         if self.edits != before && self.drag.is_none() {
-            self.history.push(before);
+            self.history.push((before, self.spots.len()));
         }
+    }
+
+    /// A slider's value (the brush's size isn't an edit).
+    fn value(&self, f: Field) -> i32 {
+        if f == Field::Brush {
+            self.brush
+        } else {
+            f.get(&self.edits)
+        }
+    }
+
+    /// The brush's radius on the screen.
+    fn brush_px(&self) -> i32 {
+        4 + self.brush * 9 / 10
+    }
+
+    /// Bring the small photo with dust taken out and the spots covered up to date (spots
+    /// added since are covered on top; anything else starts again).
+    fn heal(&mut self) {
+        let dust = self.edits.dust;
+        if !dust && self.spots.is_empty() {
+            self.healed = None;
+            return;
+        }
+        if self.healed.is_none() || self.healed_dust != dust || self.healed_upto > self.spots.len() {
+            let mut img = Image { w: self.small.w, h: self.small.h, px: self.small.px.clone(), opaque: self.small.opaque };
+            edit::retouch(&mut img, &self.edits, &[]);
+            self.healed = Some(img);
+            self.healed_upto = 0;
+            self.healed_dust = dust;
+        }
+        let img = self.healed.as_mut().unwrap();
+        crate::retouch::heal_all(&mut img.px, img.w, img.h, &self.spots[self.healed_upto..]);
+        self.healed_upto = self.spots.len();
+    }
+
+    /// The small photo as the edits start from (dust out, spots covered).
+    fn source(&self) -> &Image {
+        self.healed.as_ref().unwrap_or(&self.small)
+    }
+
+    /// The spots changed in a way that isn't just one more.
+    fn spots_reset(&mut self, keep: usize) {
+        if keep < self.spots.len() {
+            self.spots.truncate(keep);
+            self.healed = None;
+            self.spots_rev += 1;
+        }
+    }
+
+    /// What was painted, made a spot: where on the photo as it was, how wide, and where
+    /// its cover comes from (found on the small photo).
+    fn finish_stroke(&mut self) {
+        let p = self.paint_rect;
+        if self.stroke.is_empty() || p.w < 2 || p.h < 2 {
+            return;
+        }
+        let t0 = TICKS.load(Relaxed);
+        let (w, h) = (self.src_w, self.src_h);
+        let path: Vec<[f32; 2]> = self
+            .stroke
+            .iter()
+            .map(|&(x, y)| {
+                let (u, v) = (((x - p.x) as f32 + 0.5) / p.w as f32, ((y - p.y) as f32 + 0.5) / p.h as f32);
+                let (su, sv) = edit::to_source(&self.edits, w, h, u, v);
+                [su, sv]
+            })
+            .collect();
+        let radius = self.brush_px() as f32 * edit::source_per_shown(&self.edits, w, h, p.w as usize) / w.max(h) as f32;
+        let mut spot = Spot { path, radius, from: [0.0, 0.0] };
+        self.heal();
+        let img = self.source();
+        let (pts, r, _) = spot.at(img.w, img.h);
+        let off = crate::retouch::find_source(&img.px, img.w, img.h, &pts, r).unwrap_or(((3.0 * r) as i32, 0));
+        spot.from = [off.0 as f32 / img.w as f32, off.1 as f32 / img.h as f32];
+        kprintln!("editor: spot {} painted ({} points, {:.1} px wide on {}x{}): its cover from {},{} found in {} ms", self.spots.len() + 1, self.stroke.len(), 2.0 * r, img.w, img.h, off.0, off.1, (TICKS.load(Relaxed) - t0) * 1000 / HZ);
+        self.tried = alloc::vec![off];
+        self.history.push((self.edits, self.spots.len()));
+        self.spots.push(spot);
+        self.spots_rev += 1;
+        self.stroke.clear();
+    }
+
+    /// The last spot's cover taken from somewhere else (not where it was tried already).
+    fn another_cover(&mut self) {
+        let Some(mut spot) = self.spots.last().cloned() else { return };
+        let keep = self.spots.len() - 1;
+        if self.tried.is_empty() {
+            self.tried.push(spot.at(self.small.w, self.small.h).2);
+        }
+        // Found on the photo as it was before this spot.
+        self.spots_reset(keep);
+        self.heal();
+        let img = self.source();
+        let (pts, r, _) = spot.at(img.w, img.h);
+        match crate::retouch::find_source_avoiding(&img.px, img.w, img.h, &pts, r, &self.tried) {
+            Some(off) => {
+                kprintln!("editor: spot {}: another cover, from {},{} ({} tried)", keep + 1, off.0, off.1, self.tried.len());
+                spot.from = [off.0 as f32 / img.w as f32, off.1 as f32 / img.h as f32];
+                self.tried.push(off);
+            }
+            // (None left: the first again.)
+            None => self.tried.truncate(1),
+        }
+        self.spots.push(spot);
+        self.spots_rev += 1;
     }
 
     /// Size of the photo after rotating (original pixels).
@@ -404,7 +572,7 @@ impl Editor {
         let a = Self::image_area(r);
         let crop_mode = self.tab == Tab::Crop;
         let e = &self.edits;
-        (e.turns, e.flip, e.straighten, if crop_mode { Crop::ALL } else { e.crop }, crop_mode, a.w, a.h)
+        (e.turns, e.flip, e.straighten, if crop_mode { Crop::ALL } else { e.crop }, crop_mode, a.w, a.h, self.spots_rev, e.dust, self.before)
     }
 
     /// Bring the preview up to date. In the crop tab the picture is shown uncropped so the
@@ -414,7 +582,10 @@ impl Editor {
         let key = self.geom_key(r);
         if !matches!(&self.cache, Some(c) if c.geom == key) {
             let crop_mode = self.tab == Tab::Crop;
-            let base = edit::geometry(&self.small, &self.edits, !crop_mode).shrink_to_fit(area.w.max(1) as usize, area.h.max(1) as usize);
+            // (Before: the photo as it was, dust, spots and all.)
+            self.heal();
+            let src = if self.before { &self.small } else { self.source() };
+            let base = edit::geometry(src, &self.edits, !crop_mode).shrink_to_fit(area.w.max(1) as usize, area.h.max(1) as usize);
             let empty = Image { w: 0, h: 0, px: Vec::new(), opaque: true };
             self.cache = Some(Cache { geom: key, base, detail: None, out_key: (Edits::default(), true), out: empty, hist: [[0; 256]; 4] });
         }
@@ -482,7 +653,7 @@ impl Editor {
         button(c, Self::before_btn(r), if self.before { "Showing before" } else { "Before / after" }, if self.before { BTN_ON } else { BTN }, TEXT);
         let undo_ok = !self.history.is_empty();
         button(c, Self::undo_btn(r), "Undo", if undo_ok { BTN } else { DISABLED }, if undo_ok { TEXT } else { TEXT_DIM });
-        let reset_ok = !self.edits.is_original();
+        let reset_ok = !self.edits.is_original() || !self.spots.is_empty();
         button(c, Self::reset_btn(r), "Reset", if reset_ok { BTN } else { DISABLED }, if reset_ok { TEXT } else { TEXT_DIM });
         button(c, Self::save_btn(r), "Save", BTN_ON, rgb(255, 255, 255));
 
@@ -522,6 +693,15 @@ impl Editor {
             }
         }
 
+        if self.tab == Tab::Fix && !self.before {
+            // What's being painted, and the brush.
+            let br = self.brush_px();
+            c.stroke_alpha(&self.stroke, br, rgb(255, 255, 255), 110);
+            if let Some((x, y)) = self.pointer.filter(|&(x, y)| p.contains(x, y)) {
+                c.ring(x, y, br + 1, 3, rgb(0, 0, 0), 90);
+                c.ring(x, y, br, 1, rgb(255, 255, 255), 230);
+            }
+        }
         self.draw_panel(c, r);
         if self.dialog {
             self.draw_dialog(c, r);
@@ -562,7 +742,7 @@ impl Editor {
 
     fn draw_slider(&self, c: &mut Canvas, r: Rect, k: usize, f: Field) {
         let t = self.slider_track(r, k);
-        let v = f.get(&self.edits);
+        let v = self.value(f);
         let (lo, hi) = f.range();
         c.text(t.x, t.y - 26, f.name(), Size::Small, true, TEXT);
         let vs = f.show(v);
@@ -579,7 +759,7 @@ impl Editor {
         }
         let kx = t.x + ((v - lo) as i64 * t.w as i64 / (hi - lo) as i64) as i32;
         if !matches!(f, Field::Temperature | Field::Tint) {
-            let zero = t.x + ((0 - lo) as i64 * t.w as i64 / (hi - lo) as i64) as i32;
+            let zero = t.x + ((0.max(lo) - lo) as i64 * t.w as i64 / (hi - lo) as i64) as i32;
             let (a, b) = if kx < zero { (kx, zero) } else { (zero, kx) };
             c.fill_rect(a, t.y, b - a, t.h, BTN_ON);
         }
@@ -623,6 +803,31 @@ impl Editor {
                 let hint_y = Self::aspect_btn(r, 5).y + 50;
                 c.text(p.x + 16, hint_y, "Drag the corners to crop, or", Size::Small, false, TEXT_DIM);
                 c.text(p.x + 16, hint_y + 20, "inside the box to move it.", Size::Small, false, TEXT_DIM);
+            }
+            Tab::Fix => {
+                c.text(p.x + 16, y0, "Remove spots", Size::Small, true, TEXT_DIM);
+                for (i, l) in ["Paint over a spot, a wire or a stranger:", "it's covered with a matching part of", "the photo, blended in so no edge shows."].iter().enumerate() {
+                    c.text(p.x + 16, y0 + 24 + i as i32 * 20, l, Size::Small, false, TEXT_DIM);
+                }
+                let n = self.spots.len();
+                let done = match n {
+                    0 => String::from("Nothing painted over yet"),
+                    1 => String::from("1 spot covered (Undo takes it back)"),
+                    _ => format!("{} spots covered (Undo takes back the last)", n),
+                };
+                c.text(p.x + 16, self.slider_track(r, 0).y + 22, &done, Size::Small, false, TEXT_DIM);
+                let ok = n > 0;
+                button(c, Self::another_btn(r), "Try another cover", if ok { BTN } else { DISABLED }, if ok { TEXT } else { TEXT_DIM });
+                c.text(p.x + 16, Self::fix_btn(r, 0).y - 26, "Old photos", Size::Small, true, TEXT_DIM);
+                let e = self.edits;
+                for (i, (label, on)) in [("Dust and hairs", e.dust), ("Faded colours", e.faded)].iter().enumerate() {
+                    let text = format!("{}: {}", label, if *on { "taken out" } else { "off" });
+                    let text = if i == 1 && *on { format!("{}: brought back", label) } else { text };
+                    button(c, Self::fix_btn(r, i as i32), &text, if *on { BTN_ON } else { BTN }, TEXT);
+                }
+                let note = Self::fix_btn(r, 1).y + 50;
+                c.text(p.x + 16, note, "For scanned prints. A far-off bird can", Size::Small, false, TEXT_DIM);
+                c.text(p.x + 16, note + 20, "look like dust: check Before / after.", Size::Small, false, TEXT_DIM);
             }
             Tab::Presets => {
                 let chosen = self.edits.preset as usize;
@@ -679,8 +884,12 @@ impl Editor {
 
     fn undo(&mut self) -> EditorAction {
         match self.history.pop() {
-            Some(e) => {
+            Some((e, n)) => {
                 self.edits = e;
+                if n < self.spots.len() {
+                    self.tried.clear();
+                }
+                self.spots_reset(n);
                 EditorAction::Redraw
             }
             None => EditorAction::None,
@@ -694,7 +903,8 @@ impl Editor {
     }
 
     fn auto(&mut self) {
-        let framed = edit::geometry(&self.small, &self.edits, true);
+        self.heal();
+        let framed = edit::geometry(self.source(), &self.edits, true);
         let e = edit::auto(&framed, &self.edits);
         self.change(|x| *x = e);
     }
@@ -703,11 +913,11 @@ impl Editor {
         if self.dialog {
             if self.can_save && Self::dlg_copy(r).contains(x, y) {
                 self.dialog = false;
-                return EditorAction::Save(SaveChoice::Copy, self.edits);
+                return EditorAction::Save(SaveChoice::Copy, self.edits, self.spots.clone());
             }
             if self.can_save && self.can_replace && Self::dlg_replace(r).contains(x, y) {
                 self.dialog = false;
-                return EditorAction::Save(SaveChoice::Replace, self.edits);
+                return EditorAction::Save(SaveChoice::Replace, self.edits, self.spots.clone());
             }
             if Self::dlg_cancel(r).contains(x, y) || !Self::dialog(r).contains(x, y) {
                 self.dialog = false;
@@ -731,7 +941,11 @@ impl Editor {
         }
         if Self::reset_btn(r).contains(x, y) {
             self.aspect = Aspect::Free;
-            self.change(|e| *e = Edits::default());
+            if !self.edits.is_original() || !self.spots.is_empty() {
+                self.history.push((self.edits, self.spots.len()));
+                self.edits = Edits::default();
+                self.spots_reset(0);
+            }
             return EditorAction::Redraw;
         }
         if Self::auto_btn(r).contains(x, y) {
@@ -756,7 +970,11 @@ impl Editor {
                 self.last_slider = Some((*f, now));
                 if double {
                     let f = *f;
-                    self.change(|e| f.set(e, 0));
+                    if f == Field::Brush {
+                        self.brush = BRUSH;
+                    } else {
+                        self.change(|e| f.set(e, 0));
+                    }
                     return EditorAction::Redraw;
                 }
                 self.drag_start = Some(self.edits);
@@ -766,6 +984,29 @@ impl Editor {
             }
         }
         match self.tab {
+            Tab::Fix => {
+                if Self::another_btn(r).contains(x, y) {
+                    if !self.spots.is_empty() {
+                        self.another_cover();
+                    }
+                    return EditorAction::Redraw;
+                }
+                if Self::fix_btn(r, 0).contains(x, y) {
+                    self.change(|e| e.dust = !e.dust);
+                    return EditorAction::Redraw;
+                }
+                if Self::fix_btn(r, 1).contains(x, y) {
+                    self.change(|e| e.faded = !e.faded);
+                    return EditorAction::Redraw;
+                }
+                let p = self.preview_rect(r);
+                if p.contains(x, y) && !self.before {
+                    self.paint_rect = p;
+                    self.stroke = alloc::vec![(x, y)];
+                    self.drag = Some(Drag::Paint);
+                    return EditorAction::Redraw;
+                }
+            }
             Tab::Color => {
                 if self.bw_btn(r).contains(x, y) {
                     self.change(|e| e.bw = !e.bw);
@@ -825,11 +1066,28 @@ impl Editor {
                 let t = self.slider_track(r, k);
                 let (lo, hi) = f.range();
                 let v = lo + ((x - t.x).clamp(0, t.w) as i64 * (hi - lo) as i64 / t.w.max(1) as i64) as i32;
+                if f == Field::Brush {
+                    let old = self.brush;
+                    self.brush = v.clamp(lo, hi);
+                    return old != self.brush;
+                }
                 // Snap to zero near the middle.
                 let v = if v.abs() <= (hi - lo) / 100 { 0 } else { v };
                 let old = f.get(&self.edits);
                 f.set(&mut self.edits, v);
                 old != f.get(&self.edits)
+            }
+            Drag::Paint => {
+                let p = self.paint_rect;
+                let (x, y) = (x.clamp(p.x, p.x + p.w - 1), y.clamp(p.y, p.y + p.h - 1));
+                self.pointer = Some((x, y));
+                match self.stroke.last() {
+                    Some(&(lx, ly)) if (x - lx).abs() + (y - ly).abs() < 3 => false,
+                    _ => {
+                        self.stroke.push((x, y));
+                        true
+                    }
+                }
             }
             Drag::CropMove { mx, my, start } => {
                 let p = self.preview_rect(r);
@@ -899,14 +1157,32 @@ impl Editor {
 
     pub fn on_release(&mut self) -> bool {
         let was_straighten = matches!(self.drag, Some(Drag::Slider(Field::Straighten)));
+        if matches!(self.drag, Some(Drag::Paint)) {
+            self.drag = None;
+            self.finish_stroke();
+            return true;
+        }
         self.drag = None;
         if let Some(before) = self.drag_start.take() {
             if before != self.edits {
-                self.history.push(before);
+                self.history.push((before, self.spots.len()));
                 return true;
             }
         }
         was_straighten // redraw without the fine grid
+    }
+
+    /// The pointer moved with no button held: in the Fix tab, the brush's circle follows it.
+    pub fn on_hover(&mut self, x: i32, y: i32, r: Rect) -> bool {
+        let at = if self.tab == Tab::Fix && !self.dialog && !self.before {
+            let p = self.preview_rect(r);
+            p.contains(x, y).then_some((x, y))
+        } else {
+            None
+        };
+        let changed = at != self.pointer;
+        self.pointer = at;
+        changed
     }
 
     pub fn on_key(&mut self, sc: u8) -> EditorAction {
@@ -931,7 +1207,7 @@ impl Editor {
                 0x1C | 0x2E if self.can_save => {
                     // Enter / C: save as copy
                     self.dialog = false;
-                    EditorAction::Save(SaveChoice::Copy, self.edits)
+                    EditorAction::Save(SaveChoice::Copy, self.edits, self.spots.clone())
                 }
                 _ => EditorAction::None,
             };
@@ -976,6 +1252,11 @@ impl Editor {
                 if i < PRESETS.len() {
                     self.change(|e| edit::apply_preset(e, i));
                 }
+                EditorAction::Redraw
+            }
+            // [ and ]: the brush smaller or bigger, as in other photo editors.
+            0x1A | 0x1B if self.tab == Tab::Fix => {
+                self.brush = (self.brush + if sc == 0x1A { -8 } else { 8 }).clamp(1, 100);
                 EditorAction::Redraw
             }
             0x02..=0x07 if self.tab == Tab::Crop => {

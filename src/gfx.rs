@@ -563,6 +563,57 @@ impl Canvas {
         }
     }
 
+    /// Every place within `r` of a path through `pts`, shaded once (where the brush went).
+    pub fn stroke_alpha(&mut self, pts: &[(i32, i32)], r: i32, c: u32, alpha: u32) {
+        if pts.is_empty() {
+            return;
+        }
+        let (x0, y0) = (pts.iter().map(|p| p.0).min().unwrap() - r - 1, pts.iter().map(|p| p.1).min().unwrap() - r - 1);
+        let (x1, y1) = (pts.iter().map(|p| p.0).max().unwrap() + r + 1, pts.iter().map(|p| p.1).max().unwrap() + r + 1);
+        let (w, h) = ((x1 - x0 + 1) as usize, (y1 - y0 + 1) as usize);
+        // How much of each pixel the brush covered (sixteenths), the most over all its places.
+        let mut cover = alloc::vec![0u8; w * h];
+        let segs: alloc::vec::Vec<((i32, i32), (i32, i32))> = if pts.len() == 1 { alloc::vec![(pts[0], pts[0])] } else { pts.windows(2).map(|s| (s[0], s[1])).collect() };
+        for (a, b) in segs {
+            let (ex, ey) = ((b.0 - a.0) as i64, (b.1 - a.1) as i64);
+            let len2 = ex * ex + ey * ey;
+            for y in a.1.min(b.1) - r - 1..=a.1.max(b.1) + r + 1 {
+                for x in a.0.min(b.0) - r - 1..=a.0.max(b.0) + r + 1 {
+                    let (px, py) = ((x - a.0) as i64, (y - a.1) as i64);
+                    let t = if len2 > 0 { ((px * ex + py * ey) * 256 / len2).clamp(0, 256) } else { 0 };
+                    let (dx, dy) = (px * 256 - t * ex, py * 256 - t * ey);
+                    let d = isqrt(((dx * dx + dy * dy) / 256) as i32);
+                    let cov = (r * 16 + 8 - d).clamp(0, 16) as u8;
+                    let k = (y - y0) as usize * w + (x - x0) as usize;
+                    cover[k] = cover[k].max(cov);
+                }
+            }
+        }
+        for j in 0..h {
+            for i in 0..w {
+                let cov = cover[j * w + i] as u32;
+                if cov > 0 {
+                    self.blend(x0 + i as i32, y0 + j as i32, c, alpha * cov / 16);
+                }
+            }
+        }
+    }
+
+    /// A circle's outline `thick` wide (inside `r`), with smooth edges.
+    pub fn ring(&mut self, cx: i32, cy: i32, r: i32, thick: i32, c: u32, alpha: u32) {
+        let r_in = (r - thick).max(0);
+        for dy in -r - 1..=r + 1 {
+            for dx in -r - 1..=r + 1 {
+                let d = isqrt((dx * dx + dy * dy) * 256);
+                // Inside the outer edge, outside the inner one (in sixteenths of a pixel).
+                let cov = (r * 16 + 8 - d).clamp(0, 16).min((d - r_in * 16 + 8).clamp(0, 16)) as u32;
+                if cov > 0 {
+                    self.blend(cx + dx, cy + dy, c, alpha * cov / 16);
+                }
+            }
+        }
+    }
+
     pub fn triangle(&mut self, p: [(i32, i32); 3], c: u32) {
         let minx = p.iter().map(|q| q.0).min().unwrap();
         let maxx = p.iter().map(|q| q.0).max().unwrap();

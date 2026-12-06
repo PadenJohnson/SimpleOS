@@ -836,7 +836,7 @@ pub struct Desktop {
     /// A phone import to start on the next tick (after the "looking" notice shows).
     pending_phone_import: Option<(String, u32, usize)>,
     /// An edited photo to save on the next tick (after the "saving" notice shows).
-    pending_save: Option<(usize, SaveChoice, Edits)>,
+    pending_save: Option<(usize, SaveChoice, Edits, Vec<crate::edit::Spot>)>,
     request: Option<PowerRequest>,
 }
 
@@ -2631,8 +2631,8 @@ impl Desktop {
                 }
             }
         }
-        if let Some((i, choice, edits)) = self.pending_save.take() {
-            match self.save_edit(i, choice, edits) {
+        if let Some((i, choice, edits, spots)) = self.pending_save.take() {
+            match self.save_edit(i, choice, edits, &spots) {
                 Ok(()) => {
                     if matches!(&self.toast, Some((m, _)) if m.starts_with("Saving")) {
                         self.toast = Some((String::from("Photo saved"), now + 3 * HZ));
@@ -2816,10 +2816,10 @@ impl Desktop {
                 };
                 self.photos.start_edit(i, can_save, can_save && can_replace, has_original);
             }
-            PhotoAction::Save(i, choice, edits) => {
+            PhotoAction::Save(i, choice, edits, spots) => {
                 // Show the notice first; the (slow, full-size) save runs on the next tick.
                 self.toast = Some((String::from("Saving your photo..."), Self::now() + 120 * HZ));
-                self.pending_save = Some((i, choice, edits));
+                self.pending_save = Some((i, choice, edits, spots));
             }
             PhotoAction::Wallpaper(i) => self.use_as_wallpaper(i),
             PhotoAction::Picture(i) => self.use_as_picture(i),
@@ -3295,17 +3295,16 @@ impl Desktop {
     }
 
     /// Re-decode the original at full resolution, apply the edits, save as JPEG (PNG if it has transparency).
-    fn save_edit(&mut self, i: usize, choice: SaveChoice, edits: Edits) -> Result<(), &'static str> {
+    fn save_edit(&mut self, i: usize, choice: SaveChoice, edits: Edits, spots: &[crate::edit::Spot]) -> Result<(), &'static str> {
         let src = self.photos.source(i).cloned().ok_or("Photo not found")?;
         let name = String::from(self.photos.name(i).unwrap_or("photo"));
         let t0 = Self::now();
-        kprintln!("editor: edits {:?}", edits);
+        kprintln!("editor: edits {:?}, {} spots", edits, spots.len());
         let full = {
             let bytes = self.fetch(&src)?;
             crate::image::decode(&bytes)?
         };
-        let mut out = crate::edit::apply(&full, &edits);
-        drop(full);
+        let mut out = crate::edit::apply(full, &edits, spots);
         // Photos with transparent parts (PNG, GIF, WebP...) stay PNG; the rest become JPEG.
         let (jpeg, ext) = if out.opaque { (crate::edit::encode_jpeg(&mut out, 92)?, "jpg") } else { (crate::image::encode_png(&out), "png") };
         let (w, h) = (out.w, out.h);
@@ -6785,6 +6784,13 @@ impl Desktop {
         }
 
         if !pressed {
+            // (The photo editor's brush follows the pointer.)
+            if moved && self.photos.editing() {
+                if let Some(i) = self.focused().filter(|&i| self.windows[i].app == App::Photos) {
+                    let body = self.windows[i].body();
+                    redraw |= self.photos.on_hover(x, y, body);
+                }
+            }
             return redraw;
         }
         kprintln!("solon: click at {},{}", x, y);

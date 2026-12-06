@@ -12,10 +12,12 @@
 //! - `sh`: spherical harmonics up to the second band: light from all round in nine numbers,
 //!   and what a matt surface facing any way gathers from it (Ramamoorthi and Hanrahan).
 //! - `poisson`: Poisson's equation between walls by multigrid: what's left is some thirty
-//!   times smaller after each cycle, whatever the grid's size.
+//!   times smaller after each cycle, whatever the grid's size; and inside a region of any
+//!   shape whose edge is held (`Fill`), what blends a patch into a photo or fills a hole.
 //! - `fluid`: a fluid that can't be squeezed (Stam's Stable Fluids on a staggered grid, the
 //!   pressure from `poisson`), carrying three inks.
-//! - `fft`: the fast Fourier transform, and on it cosine series (waves between walls).
+//! - `fft`: the fast Fourier transform (of a line or a grid), and on it cosine series (waves
+//!   between walls).
 //! - `wave`: a pond's surface as standing waves, each swinging at water's own rate for its
 //!   length and stepped exactly.
 //!

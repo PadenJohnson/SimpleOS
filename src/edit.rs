@@ -2,8 +2,9 @@
 //! do to a photo. The same `Edits` are applied to a screen-sized preview while editing and
 //! to the full-resolution original when saving.
 //!
-//! Order: rotate/flip -> straighten -> crop -> exposure & white balance (in linear light)
-//! -> tone curve (contrast, highlights, shadows, whites, blacks, fade) -> clarity and
+//! Order: dust and hairs, then spots painted over (`retouch.rs`, on the photo as it was) ->
+//! rotate/flip -> straighten -> crop -> faded colours -> exposure & white balance (in linear
+//! light) -> tone curve (contrast, highlights, shadows, whites, blacks, fade) -> clarity and
 //! sharpening (local contrast on brightness) -> vibrance & saturation -> black & white
 //! -> vignette.
 
@@ -12,6 +13,7 @@ use alloc::vec::Vec;
 use spin::Lazy;
 
 use crate::image::Image;
+pub use crate::retouch::Spot;
 
 /// Crop rectangle in units of 1/10000 of the (rotated, straightened) image's width/height.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,6 +61,10 @@ pub struct Edits {
     /// Lifted blacks for a matte, film look, 0..=100.
     pub fade: i32,
     pub bw: bool,
+    /// Dust and hairs on a scanned print found and filled.
+    pub dust: bool,
+    /// A faded print's colours brought back.
+    pub faded: bool,
     /// The preset last picked (0 = none), to show it as chosen.
     pub preset: u8,
 }
@@ -85,6 +91,8 @@ impl Default for Edits {
             sharpen: 0,
             fade: 0,
             bw: false,
+            dust: false,
+            faded: false,
             preset: 0,
         }
     }
@@ -95,9 +103,10 @@ impl Edits {
         Edits { preset: 0, ..*self } == Edits::default()
     }
 
-    /// The same look with no rotation, straightening or crop.
+    /// The same look with no rotation, straightening or crop (nor dust taken out, which is
+    /// done before them).
     pub fn look(&self) -> Edits {
-        Edits { turns: 0, flip: false, straighten: 0, crop: Crop::ALL, ..*self }
+        Edits { turns: 0, flip: false, straighten: 0, crop: Crop::ALL, dust: false, ..*self }
     }
 
     fn has_tone(&self) -> bool {
@@ -131,9 +140,10 @@ pub struct Preset {
     pub set: fn(&mut Edits),
 }
 
-/// Set the look (keeping the framing) to defaults, then the preset's values.
+/// Set the look (keeping the framing, and an old print's fixes) to defaults, then the
+/// preset's values.
 fn base(e: &mut Edits) {
-    *e = Edits { turns: e.turns, flip: e.flip, straighten: e.straighten, crop: e.crop, ..Edits::default() };
+    *e = Edits { turns: e.turns, flip: e.flip, straighten: e.straighten, crop: e.crop, dust: e.dust, faded: e.faded, ..Edits::default() };
 }
 
 pub const PRESETS: [Preset; 12] = [
@@ -190,18 +200,54 @@ pub fn orient(src: &Image, turns: u8, flip: bool) -> Image {
     Image { w, h, px, opaque: src.opaque }
 }
 
+/// A small turn's sine and cosine, and how far straightening zooms in (the largest
+/// same-shaped rectangle inside the turned picture, as a part of it).
+fn straighten_parts(tenths: i32, w: usize, h: usize) -> (f32, f32, f32) {
+    let a = tenths as f32 / 10.0 * core::f32::consts::PI / 180.0;
+    let (s, c) = (libm::sinf(a), libm::cosf(a));
+    let (w, h) = (w as f32, h as f32);
+    let (sa, ca) = (s.abs(), c.abs());
+    (s, c, (w / (w * ca + h * sa)).min(h / (w * sa + h * ca)))
+}
+
+/// Where a point of the edited picture (parts of its width and height, after turning,
+/// straightening and cropping) is in the photo as it was, `w` by `h` (parts of those).
+pub fn to_source(e: &Edits, w: usize, h: usize, u: f32, v: f32) -> (f32, f32) {
+    let full = FULL as f32;
+    let (u, v) = ((e.crop.x as f32 + u * e.crop.w as f32) / full, (e.crop.y as f32 + v * e.crop.h as f32) / full);
+    let (tw, th) = turned_size(w, h, e.turns);
+    let (u, v) = if e.straighten != 0 {
+        let (s, c, scale) = straighten_parts(e.straighten, tw, th);
+        let (dx, dy) = ((u - 0.5) * tw as f32 * scale, (v - 0.5) * th as f32 * scale);
+        ((c * dx + s * dy) / tw as f32 + 0.5, (-s * dx + c * dy) / th as f32 + 0.5)
+    } else {
+        (u, v)
+    };
+    let u = if e.flip { 1.0 - u } else { u };
+    match e.turns % 4 {
+        0 => (u, v),
+        1 => (v, 1.0 - u),
+        2 => (1.0 - u, 1.0 - v),
+        _ => (1.0 - v, u),
+    }
+}
+
+/// How many of the photo's own pixels one pixel of the edited picture is, across, when the
+/// edited picture is shown `shown_w` wide.
+pub fn source_per_shown(e: &Edits, w: usize, h: usize, shown_w: usize) -> f32 {
+    let (tw, th) = turned_size(w, h, e.turns);
+    let scale = if e.straighten != 0 { straighten_parts(e.straighten, tw, th).2 } else { 1.0 };
+    e.crop.w as f32 / FULL as f32 * tw as f32 * scale / shown_w.max(1) as f32
+}
+
 /// Rotate by a small angle (tenths of a degree) and zoom in just enough that no empty
 /// corners show. The size stays the same.
 pub fn straighten(src: &Image, tenths: i32) -> Image {
     if tenths == 0 || src.w < 2 || src.h < 2 {
         return Image { w: src.w, h: src.h, px: src.px.clone(), opaque: src.opaque };
     }
-    let a = tenths as f32 / 10.0 * core::f32::consts::PI / 180.0;
-    let (s, c) = (libm::sinf(a), libm::cosf(a));
+    let (s, c, scale) = straighten_parts(tenths, src.w, src.h);
     let (w, h) = (src.w as f32, src.h as f32);
-    let (sa, ca) = (s.abs(), c.abs());
-    // Largest same-shaped rectangle inside the rotated picture.
-    let scale = (w / (w * ca + h * sa)).min(h / (w * sa + h * ca));
     let (cx, cy) = ((w - 1.0) / 2.0, (h - 1.0) / 2.0);
     let mut px = vec![0u32; src.w * src.h];
     for y in 0..src.h {
@@ -420,7 +466,17 @@ pub fn render(img: &mut Image, e: &Edits, detail: Option<&Detail>) {
     if !e.has_tone() {
         return;
     }
-    let lut = tone_tables(e);
+    let mut lut = tone_tables(e);
+    if e.faded {
+        // Each colour through its own stretch first.
+        let fix = crate::retouch::faded_tables(&histogram(img)[..3]);
+        for c in 0..3 {
+            let t = lut[c];
+            for v in 0..256 {
+                lut[c][v] = t[fix[c][v] as usize];
+            }
+        }
+    }
     let clarity = e.clarity * 140 / 100; // -140..140 (/100)
     let sharp = e.sharpen * 200 / 100; // 0..200 (/100)
     let local = detail.filter(|d| d.lum.len() == img.px.len() && (clarity != 0 || sharp != 0));
@@ -496,9 +552,20 @@ pub fn color(img: &mut Image, e: &Edits) {
     render(img, e, None);
 }
 
-/// Apply every edit.
-pub fn apply(src: &Image, e: &Edits) -> Image {
-    let mut img = geometry(src, e, true);
+/// Dust taken out and spots covered, on the photo as it was (in place).
+pub fn retouch(img: &mut Image, e: &Edits, spots: &[Spot]) {
+    if e.dust {
+        let n = crate::retouch::dust_counted(&mut img.px, img.w, img.h);
+        kprintln!("editor: {} specks of dust or hairs filled in {}x{} (left alone: {} too big, {} in crowds, {} part of something)", n.filled, img.w, img.h, n.too_big, n.crowded, n.joined);
+    }
+    crate::retouch::heal_all(&mut img.px, img.w, img.h, spots);
+}
+
+/// Apply every edit (to the photo given, which is used up).
+pub fn apply(mut src: Image, e: &Edits, spots: &[Spot]) -> Image {
+    retouch(&mut src, e, spots);
+    // (Turned, mirrored or straightened onto a new picture; only cropped, the same one.)
+    let mut img = if e.turns == 0 && !e.flip && e.straighten == 0 { crop(src, e.crop) } else { geometry(&src, e, true) };
     let detail = if e.clarity != 0 || e.sharpen != 0 { Some(Detail::of(&img)) } else { None };
     render(&mut img, e, detail.as_ref());
     img

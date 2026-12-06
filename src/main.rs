@@ -77,6 +77,7 @@ mod docapps;
 mod docshell;
 mod editor;
 mod edit;
+mod retouch;
 mod ehci;
 mod files;
 mod font;
@@ -869,6 +870,14 @@ extern "C" fn kernel_main() -> ! {
         match lab::self_test() {
             Ok(what) => kprintln!("selftest: experiments PASSED ({})", what),
             Err(e) => kprintln!("selftest: experiments FAILED: {}", e),
+        }
+    }
+    // Boot option "selftest=retouch": spots covered and blended in, dust filled, with this
+    // processor's vector instructions.
+    if cmdline.split_whitespace().any(|w| w == "selftest=retouch") {
+        match retouch::self_test() {
+            Ok(what) => kprintln!("selftest: retouch PASSED ({})", what),
+            Err(e) => kprintln!("selftest: retouch FAILED: {}", e),
         }
     }
     // Boot option "selftest=people": each person's own notes, a photo as a picture, the PIN
