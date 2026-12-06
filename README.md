@@ -168,8 +168,8 @@ measured, not estimated.
   from the internet. Updates come on a USB stick.
 - **Network printers, and still no internet** (new). Switch on "Find network printers" and
   Solon finds the printers and scanners on your home network, by cable or by **Wi-Fi**
-  (WPA2 done entirely in Solon and checked against a real router; the first radio driver,
-  for Intel's Centrino 6205, 6200 and 6300, is waiting for its first try on a laptop), and
+  (WPA2 done entirely in Solon; the first radio driver, Intel's Centrino 6205, joined a home
+  network and got an address on a Dell Latitude E6530 the first time it ran), and
   prints and scans with them as it does over USB. It talks to the house and nothing else: it
   never learns where the router leads, refuses any address that isn't on its own link,
   listens for nothing, and is off until you turn it on. How that's built:
@@ -210,7 +210,7 @@ walk-through, with what to do if a PC won't start from the stick, is in
 | RAID | Intel Rapid Storage volumes (RAID 0, 1, 5, 10) and Linux's software RAID (linear, RAID 0, 1, 4, 5, 6, 10), put back together and read, also with a disk missing; Solon storage on an Intel RAID 0, 1 or 10 volume (new) |
 | USB | USB 3, USB 2 and USB 1 controllers (every kind), hubs, keyboards and mice, tablets and touch screens, gamepads, Android phones, iPhones and cameras |
 | Printers | USB printers that speak IPP (AirPrint), PCL, PCL 6 or PostScript, with their ink levels; scanning photos and documents (glass or document feeder, one or both sides, to Photos or as a PDF) with driverless (eSCL) printer-scanners; new: the same printers and scanners over the local network (driverless IPP, eSCL, or data straight to port 9100), found by themselves |
-| Network | Only the local one, for printers and scanners (never the internet): Intel wired cards (e1000 and e1000e families, and those built into Intel chipsets) and Realtek RTL8111/8168/8169/810x/8125, by cable to the router or straight to a printer; Wi-Fi with Intel's Centrino Advanced-N 6205, 6200 and Ultimate-N 6300 (firmware on the stick; written, waiting for a first try). Other Wi-Fi radios aren't driven yet: Solon names the one it finds |
+| Network | Only the local one, for printers and scanners (never the internet): Intel wired cards (e1000 and e1000e families, and those built into Intel chipsets) and Realtek RTL8111/8168/8169/810x/8125, by cable to the router or straight to a printer; Wi-Fi with Intel's Centrino Advanced-N 6205 (works on a Latitude E6530), 6200 and Ultimate-N 6300 (firmware on the stick). Other Wi-Fi radios aren't driven yet: Solon names the one it finds |
 | Sound | HD Audio: speakers, headphones and optical out, and monitor speakers on NVIDIA RTX cards; USB headsets, speakers and headphones (USB Audio Class 1 and 2) |
 | Sensors | Motherboard sensors (fans, temperatures and voltages) on Nuvoton NCT67xx and NCT668x, Winbond W83627/W83667, ITE IT86xx/IT87xx and Fintek F718xx chips |
 | Network | None, on purpose |
