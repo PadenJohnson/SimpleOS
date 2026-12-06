@@ -145,8 +145,12 @@ measured, not estimated.
   timeline and makes MP4s.
 - **Music, with seven classics to start.** A music player for MP3, M4A (AAC and Apple
   Lossless), FLAC, Ogg, Opus, WAV and AIFF with albums, covers, playlists, Play next,
-  shuffle and repeat, and a Sound Editor to trim, fade and even out songs. A new stick comes with public-domain recordings, from Joplin's The
-  Entertainer to Gershwin himself playing Rhapsody in Blue in 1924.
+  shuffle and repeat, speed (slower or faster at the same pitch) and the sound's spectrum
+  moving as it plays, and a Sound Editor to trim, fade and even out songs, take hiss out, mend
+  an old record's clicks, and make them slower, faster, higher or lower. For everything Solon
+  plays: bass, treble, clearer voices and evening out loud and quiet (new). A new stick comes
+  with public-domain recordings, from Joplin's The Entertainer to Gershwin himself playing
+  Rhapsody in Blue in 1924.
 - **CDs, too.** Audio CDs play in Music and copy into it as FLAC with their titles; photo and
   data discs open in Files.
 - **Laptops looked after.** Battery, brightness keys, deep sleep when the lid closes, touchpads with
