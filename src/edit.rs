@@ -2,7 +2,7 @@
 //! do to a photo. The same `Edits` are applied to a screen-sized preview while editing and
 //! to the full-resolution original when saving.
 //!
-//! Order: dust and hairs, then spots painted over (`retouch.rs`, on the photo as it was) ->
+//! Order: dust and hairs, spots painted over, noise (`retouch.rs`, on the photo as it was) ->
 //! rotate/flip -> straighten -> crop -> faded colours -> exposure & white balance (in linear
 //! light) -> tone curve (contrast, highlights, shadows, whites, blacks, fade) -> clarity and
 //! sharpening (local contrast on brightness) -> vibrance & saturation -> black & white
@@ -65,6 +65,8 @@ pub struct Edits {
     pub dust: bool,
     /// A faded print's colours brought back.
     pub faded: bool,
+    /// Noise taken out, 0..=100.
+    pub noise: i32,
     /// The preset last picked (0 = none), to show it as chosen.
     pub preset: u8,
 }
@@ -93,6 +95,7 @@ impl Default for Edits {
             bw: false,
             dust: false,
             faded: false,
+            noise: 0,
             preset: 0,
         }
     }
@@ -103,10 +106,10 @@ impl Edits {
         Edits { preset: 0, ..*self } == Edits::default()
     }
 
-    /// The same look with no rotation, straightening or crop (nor dust taken out, which is
-    /// done before them).
+    /// The same look with no rotation, straightening or crop (nor dust or noise taken out,
+    /// which is done before them).
     pub fn look(&self) -> Edits {
-        Edits { turns: 0, flip: false, straighten: 0, crop: Crop::ALL, dust: false, ..*self }
+        Edits { turns: 0, flip: false, straighten: 0, crop: Crop::ALL, dust: false, noise: 0, ..*self }
     }
 
     fn has_tone(&self) -> bool {
@@ -143,7 +146,7 @@ pub struct Preset {
 /// Set the look (keeping the framing, and an old print's fixes) to defaults, then the
 /// preset's values.
 fn base(e: &mut Edits) {
-    *e = Edits { turns: e.turns, flip: e.flip, straighten: e.straighten, crop: e.crop, dust: e.dust, faded: e.faded, ..Edits::default() };
+    *e = Edits { turns: e.turns, flip: e.flip, straighten: e.straighten, crop: e.crop, dust: e.dust, faded: e.faded, noise: e.noise, ..Edits::default() };
 }
 
 pub const PRESETS: [Preset; 12] = [
@@ -452,8 +455,14 @@ pub struct Detail {
 
 impl Detail {
     pub fn of(img: &Image) -> Detail {
+        Self::with_reach(img, img.w.max(img.h) / 70)
+    }
+
+    /// With clarity reaching `reach` pixels (a part of a picture zoomed in on reaches as far
+    /// as it would on the whole of it).
+    pub fn with_reach(img: &Image, reach: usize) -> Detail {
         let lum = luminance(img);
-        let r = (img.w.max(img.h) / 70).clamp(3, 120);
+        let r = reach.clamp(3, 120);
         let wide = blur(&lum, img.w, img.h, r);
         let fine = blur(&lum, img.w, img.h, 1);
         Detail { lum, wide, fine }
@@ -463,13 +472,19 @@ impl Detail {
 /// Light, color and effects, in place. `detail` (from the same image before this call) is
 /// needed for clarity and sharpening; without it they're skipped.
 pub fn render(img: &mut Image, e: &Edits, detail: Option<&Detail>) {
+    render_part(img, e, detail, None);
+}
+
+/// The same for part of a picture: faded colours are worked out from the whole picture's
+/// counts, `whole` (else zooming in would change them).
+pub fn render_part(img: &mut Image, e: &Edits, detail: Option<&Detail>, whole: Option<&[[u32; 256]; 4]>) {
     if !e.has_tone() {
         return;
     }
     let mut lut = tone_tables(e);
     if e.faded {
         // Each colour through its own stretch first.
-        let fix = crate::retouch::faded_tables(&histogram(img)[..3]);
+        let fix = crate::retouch::faded_tables(&whole.copied().unwrap_or_else(|| histogram(img))[..3]);
         for c in 0..3 {
             let t = lut[c];
             for v in 0..256 {
@@ -559,6 +574,10 @@ pub fn retouch(img: &mut Image, e: &Edits, spots: &[Spot]) {
         kprintln!("editor: {} specks of dust or hairs filled in {}x{} (left alone: {} too big, {} in crowds, {} part of something)", n.filled, img.w, img.h, n.too_big, n.crowded, n.joined);
     }
     crate::retouch::heal_all(&mut img.px, img.w, img.h, spots);
+    if e.noise > 0 {
+        let s = crate::retouch::denoise(&mut img.px, img.w, img.h, e.noise);
+        kprintln!("editor: noise taken out of {}x{} at {} (its spread {:.1} in brightness, {:.1} and {:.1} in colour)", img.w, img.h, e.noise, s[0], s[1], s[2]);
+    }
 }
 
 /// Apply every edit (to the photo given, which is used up).

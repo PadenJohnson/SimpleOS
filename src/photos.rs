@@ -686,12 +686,32 @@ impl Photos {
     }
 
     pub fn needs_loading(&self) -> bool {
-        self.photos.iter().any(|p| matches!(p.state, State::Pending)) || self.needs_full().is_some()
+        self.photos.iter().any(|p| matches!(p.state, State::Pending)) || self.needs_full().is_some() || self.editor.as_ref().is_some_and(|e| e.wants_big())
     }
 
     /// Decode the next pending photos: the one being viewed on its own (full size), or else
     /// thumbnails, several at once over all the cores. Returns true if any was processed.
     pub fn load_next(&mut self, fetch: &mut dyn FnMut(&Source) -> Result<Bytes, &'static str>) -> bool {
+        // The editor zoomed in past its small copy: the photo decoded again, kept no bigger
+        // than `editor::DETAIL` across.
+        if let Some(e) = self.editor.as_mut().filter(|e| e.wants_big()) {
+            let i = e.index;
+            let t0 = crate::interrupts::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+            let big = self.photos.get(i).map(|p| p.source.clone()).ok_or("gone").and_then(|s| fetch(&s)).and_then(|b| image::decode(&b));
+            let e = self.editor.as_mut().unwrap();
+            match big {
+                Ok(full) => {
+                    let img = shrink_owned(full, crate::editor::DETAIL, crate::editor::DETAIL);
+                    kprintln!("editor: photo decoded again for zooming in, {}x{} in {} ms", img.w, img.h, (crate::interrupts::TICKS.load(core::sync::atomic::Ordering::Relaxed) - t0) * 1000 / crate::interrupts::HZ);
+                    e.set_big(Some(img));
+                }
+                Err(err) => {
+                    kprintln!("editor: couldn't decode the photo again for zooming in: {}", err);
+                    e.set_big(None);
+                }
+            }
+            return true;
+        }
         let viewing = match self.mode {
             Mode::View(i) if matches!(self.photos[i].state, State::Pending) => Some(i),
             _ => self.needs_full(),
@@ -1620,7 +1640,10 @@ impl Photos {
     }
 
     pub fn on_wheel(&mut self, delta: i8, r: Rect) -> bool {
-        if self.editor.is_some() || self.print.is_some() {
+        if let Some(e) = &mut self.editor {
+            return e.on_wheel(delta, r);
+        }
+        if self.print.is_some() {
             return false;
         }
         match self.mode {

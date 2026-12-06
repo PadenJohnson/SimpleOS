@@ -61,6 +61,7 @@ enum Field {
     Vignette,
     Sharpen,
     Fade,
+    Noise,
     Straighten,
     /// Not an edit: how wide the Fix tab's brush is.
     Brush,
@@ -83,13 +84,14 @@ impl Field {
             Field::Vignette => "Vignette",
             Field::Sharpen => "Sharpen",
             Field::Fade => "Fade",
+            Field::Noise => "Noise reduction",
             Field::Straighten => "Straighten",
             Field::Brush => "Brush size",
         }
     }
     fn range(self) -> (i32, i32) {
         match self {
-            Field::Sharpen | Field::Fade => (0, 100),
+            Field::Sharpen | Field::Fade | Field::Noise => (0, 100),
             Field::Brush => (1, 100),
             Field::Straighten => (-450, 450),
             _ => (-100, 100),
@@ -111,6 +113,7 @@ impl Field {
             Field::Vignette => e.vignette,
             Field::Sharpen => e.sharpen,
             Field::Fade => e.fade,
+            Field::Noise => e.noise,
             Field::Straighten => e.straighten,
             Field::Brush => 0,
         }
@@ -133,6 +136,7 @@ impl Field {
             Field::Vignette => e.vignette = v,
             Field::Sharpen => e.sharpen = v,
             Field::Fade => e.fade = v,
+            Field::Noise => e.noise = v,
             Field::Straighten => e.straighten = v,
             Field::Brush => {}
         }
@@ -155,7 +159,7 @@ fn fields(t: Tab) -> &'static [Field] {
     match t {
         Tab::Light => &[Field::Exposure, Field::Contrast, Field::Highlights, Field::Shadows, Field::Whites, Field::Blacks],
         Tab::Color => &[Field::Temperature, Field::Tint, Field::Vibrance, Field::Saturation],
-        Tab::Effects => &[Field::Clarity, Field::Vignette, Field::Sharpen, Field::Fade],
+        Tab::Effects => &[Field::Clarity, Field::Vignette, Field::Sharpen, Field::Noise, Field::Fade],
         Tab::Crop => &[Field::Straighten],
         Tab::Fix => &[Field::Brush],
         Tab::Presets => &[],
@@ -217,16 +221,21 @@ enum Drag {
     CropCorner(u8),
     /// Painting over a spot (the points are in `stroke`).
     Paint,
+    /// Moving the zoomed photo round: where the drag began, and the middle then.
+    Pan { mx: i32, my: i32, start: (f32, f32) },
+    /// On the corner map.
+    Map,
 }
 
 /// The framing of the preview: (turns, flip, straighten, crop, showing the crop box, area,
-/// the spots' revision, dust taken out, showing the photo as it was).
-type GeomKey = (u8, bool, i32, Crop, bool, i32, i32, u32, bool, bool);
+/// the spots' revision, dust taken out, showing the photo as it was, noise taken out).
+type GeomKey = (u8, bool, i32, Crop, bool, i32, i32, u32, bool, bool, i32);
 
 struct Cache {
     geom: GeomKey,
-    /// The framed photo at preview size, before light and color.
+    /// The framed photo at preview size, before light and color, and its counts.
     base: Image,
+    base_hist: [[u32; 256]; 4],
     detail: Option<Detail>,
     /// What the preview shows: (edits, before) it was made for.
     out_key: (Edits, bool),
@@ -234,11 +243,129 @@ struct Cache {
     hist: [[u32; 256]; 4],
 }
 
+/// What the zoomed view was made for: the framing, the zoom, the middle (in 100,000ths),
+/// and whether it came from the big copy.
+type ZoomKey = (GeomKey, u32, (i32, i32), bool);
+
+/// The zoomed view: the part of the photo in the area, before light and colour, and with.
+struct ZoomCache {
+    key: ZoomKey,
+    base: Image,
+    detail: Option<Detail>,
+    out_key: (Edits, bool),
+    out: Image,
+    /// The whole photo, small, for the corner map.
+    map: Image,
+}
+
+/// A copy of the photo as the edits start from it: dust taken out and spots covered (kept;
+/// spots added since are covered on top), then the noise taken out (kept for the same noise,
+/// spots and dust). One for the small copy the editor works on, one for the big copy loaded
+/// when zooming in.
+struct Stage {
+    base: Image,
+    healed: Option<Image>,
+    upto: usize,
+    dust: bool,
+    denoised: Option<((i32, u32, bool), Image)>,
+}
+
+impl Stage {
+    fn new(base: Image) -> Stage {
+        Stage { base, healed: None, upto: 0, dust: false, denoised: None }
+    }
+
+    /// Spots were taken back: start again.
+    fn reset(&mut self) {
+        self.healed = None;
+        self.denoised = None;
+    }
+
+    fn heal(&mut self, dust: bool, spots: &[Spot]) {
+        if !dust && spots.is_empty() {
+            self.healed = None;
+            return;
+        }
+        if self.healed.is_none() || self.dust != dust || self.upto > spots.len() {
+            let mut img = Image { w: self.base.w, h: self.base.h, px: self.base.px.clone(), opaque: self.base.opaque };
+            if dust {
+                let n = crate::retouch::dust_counted(&mut img.px, img.w, img.h);
+                kprintln!("editor: {} specks of dust or hairs filled in {}x{} (left alone: {} too big, {} in crowds, {} part of something)", n.filled, img.w, img.h, n.too_big, n.crowded, n.joined);
+            }
+            self.healed = Some(img);
+            self.upto = 0;
+            self.dust = dust;
+        }
+        let img = self.healed.as_mut().unwrap();
+        crate::retouch::heal_all(&mut img.px, img.w, img.h, &spots[self.upto..]);
+        self.upto = spots.len();
+    }
+
+    /// Dust out and spots covered (what a spot's cover is found on).
+    fn healed(&self) -> &Image {
+        self.healed.as_ref().unwrap_or(&self.base)
+    }
+
+    /// `heal`, then the noise taken out; while `hold` (its slider being dragged) the noise
+    /// last taken out is kept, as working it out takes a while.
+    fn prepare(&mut self, e: &Edits, spots: &[Spot], rev: u32, hold: bool) {
+        self.heal(e.dust, spots);
+        let key = (e.noise, rev, e.dust);
+        if e.noise <= 0 {
+            self.denoised = None;
+        } else if (hold && self.denoised.is_some()) || matches!(&self.denoised, Some((k, _)) if *k == key) {
+        } else {
+            let t0 = TICKS.load(Relaxed);
+            let src = self.healed();
+            let mut img = Image { w: src.w, h: src.h, px: src.px.clone(), opaque: src.opaque };
+            let s = crate::retouch::denoise(&mut img.px, img.w, img.h, e.noise);
+            kprintln!("editor: noise taken out of {}x{} at {} in {} ms (its spread {:.1} in brightness, {:.1} and {:.1} in colour)", img.w, img.h, e.noise, (TICKS.load(Relaxed) - t0) * 1000 / HZ, s[0], s[1], s[2]);
+            self.denoised = Some((key, img));
+        }
+    }
+
+    /// The copy as the edits start from (dust out, spots covered, noise out).
+    fn source(&self, noise: i32) -> &Image {
+        match &self.denoised {
+            Some((_, img)) if noise > 0 => img,
+            _ => self.healed(),
+        }
+    }
+
+    /// The noise taken out of what `source` shows.
+    fn noise_shown(&self, noise: i32) -> i32 {
+        if noise > 0 {
+            self.denoised.as_ref().map_or(0, |(k, _)| k.0)
+        } else {
+            0
+        }
+    }
+}
+
+/// A picture's colour at (x, y) in its pixels, between the four nearest.
+fn sample(img: &Image, x: f32, y: f32) -> u32 {
+    let x = x.clamp(0.0, (img.w - 1) as f32);
+    let y = y.clamp(0.0, (img.h - 1) as f32);
+    let (x0, y0) = (x as usize, y as usize);
+    let (x1, y1) = ((x0 + 1).min(img.w - 1), (y0 + 1).min(img.h - 1));
+    let (fx, fy) = (((x - x0 as f32) * 256.0) as u32, ((y - y0 as f32) * 256.0) as u32);
+    let (a, b, c, d) = (img.px[y0 * img.w + x0], img.px[y0 * img.w + x1], img.px[y1 * img.w + x0], img.px[y1 * img.w + x1]);
+    let mut out = 0xFF00_0000;
+    for shift in [0u32, 8, 16] {
+        let ch = |v: u32| (v >> shift) & 0xFF;
+        let top = ch(a) * (256 - fx) + ch(b) * fx;
+        let bottom = ch(c) * (256 - fx) + ch(d) * fx;
+        out |= ((top * (256 - fy) + bottom * fy) >> 16).min(255) << shift;
+    }
+    out
+}
+
+/// The biggest copy of the photo loaded for zooming in (pixels along its longer side).
+pub const DETAIL: usize = 3072;
+
 pub struct Editor {
     pub index: usize,
     pub name: String,
-    /// The unedited photo, shrunk to fit any orientation of the preview area.
-    small: Image,
     /// Original full size, for keeping crop shapes exact.
     src_w: usize,
     src_h: usize,
@@ -247,11 +374,27 @@ pub struct Editor {
     spots: Vec<Spot>,
     /// Counts every change to the spots (for the preview's cache).
     spots_rev: u32,
-    /// The small photo with dust taken out and the first `healed_upto` spots covered
-    /// (dust: whether it was).
-    healed: Option<Image>,
-    healed_upto: usize,
-    healed_dust: bool,
+    /// The small photo as the edits start from it; and the big copy, once loaded for
+    /// zooming in (asked for while `wants_big`; `big_failed` if it couldn't be).
+    stage: Stage,
+    big: Option<Stage>,
+    big_failed: bool,
+    /// How big the photo is shown (per cent of fitting the area; 100 fits), where its middle
+    /// is (parts of the edited picture across and down), and the view then.
+    zoom: u32,
+    centre: (f32, f32),
+    zoom_cache: Option<ZoomCache>,
+    /// Where the pointer last was over the editor (the wheel zooms round it), and Space held
+    /// (dragging then moves the photo, even in the Fix tab).
+    mouse: (i32, i32),
+    space: bool,
+    /// Small photo pixels to a screen pixel, as last shown zoomed (under 1: the big copy's
+    /// wanted).
+    last_small_per_screen: f32,
+    /// The editor's place on the screen when last drawn (for keys and the wheel).
+    last_r: Rect,
+    /// While painting: screen to edited picture (u = a + x b, v = c + y d).
+    paint_map: (f32, f32, f32, f32),
     /// Each undo step: the edits, and how many spots there were.
     history: Vec<(Edits, usize)>,
     /// The brush's size (1 to 100), the points painted so far (on the screen), the preview's
@@ -291,15 +434,22 @@ impl Editor {
         Editor {
             index,
             name,
-            small,
             src_w: src_w.max(1),
             src_h: src_h.max(1),
             edits: Edits::default(),
             spots: Vec::new(),
             spots_rev: 0,
-            healed: None,
-            healed_upto: 0,
-            healed_dust: false,
+            stage: Stage::new(small),
+            big: None,
+            big_failed: false,
+            zoom: 100,
+            centre: (0.5, 0.5),
+            zoom_cache: None,
+            mouse: (0, 0),
+            space: false,
+            last_small_per_screen: 1.0,
+            last_r: Rect::new(0, 0, 0, 0),
+            paint_map: (0.0, 0.0, 1.0, 1.0),
             history: Vec::new(),
             brush: BRUSH,
             stroke: Vec::new(),
@@ -453,38 +603,259 @@ impl Editor {
         4 + self.brush * 9 / 10
     }
 
-    /// Bring the small photo with dust taken out and the spots covered up to date (spots
-    /// added since are covered on top; anything else starts again).
+    /// Dust out and spots covered on the small photo (spots added since covered on top).
     fn heal(&mut self) {
-        let dust = self.edits.dust;
-        if !dust && self.spots.is_empty() {
-            self.healed = None;
-            return;
-        }
-        if self.healed.is_none() || self.healed_dust != dust || self.healed_upto > self.spots.len() {
-            let mut img = Image { w: self.small.w, h: self.small.h, px: self.small.px.clone(), opaque: self.small.opaque };
-            edit::retouch(&mut img, &self.edits, &[]);
-            self.healed = Some(img);
-            self.healed_upto = 0;
-            self.healed_dust = dust;
-        }
-        let img = self.healed.as_mut().unwrap();
-        crate::retouch::heal_all(&mut img.px, img.w, img.h, &self.spots[self.healed_upto..]);
-        self.healed_upto = self.spots.len();
+        self.stage.heal(self.edits.dust, &self.spots);
     }
 
-    /// The small photo as the edits start from (dust out, spots covered).
+    /// The small photo with dust out and spots covered (what a spot's cover is found on).
+    fn healed_img(&self) -> &Image {
+        self.stage.healed()
+    }
+
+    /// The noise slider is being dragged (the noise last taken out is shown meanwhile).
+    fn holding_noise(&self) -> bool {
+        matches!(self.drag, Some(Drag::Slider(Field::Noise)))
+    }
+
+    /// The small photo made ready: dust out, spots covered, noise out.
+    fn prepare(&mut self) {
+        let hold = self.holding_noise();
+        self.stage.prepare(&self.edits, &self.spots, self.spots_rev, hold);
+    }
+
+    /// The small photo as the edits start from.
     fn source(&self) -> &Image {
-        self.healed.as_ref().unwrap_or(&self.small)
+        self.stage.source(self.edits.noise)
     }
 
     /// The spots changed in a way that isn't just one more.
     fn spots_reset(&mut self, keep: usize) {
         if keep < self.spots.len() {
             self.spots.truncate(keep);
-            self.healed = None;
+            self.stage.reset();
+            if let Some(b) = &mut self.big {
+                b.reset();
+            }
             self.spots_rev += 1;
         }
+    }
+
+    // ---- zoom ----------------------------------------------------------------------------
+
+    /// Zoomed in (the Crop tab always shows the whole photo).
+    fn zoomed(&self) -> bool {
+        self.zoom > 100 && self.tab != Tab::Crop
+    }
+
+    /// The edited picture's size fitted to the area (the preview's).
+    fn fit_size(&mut self, r: Rect) -> (f32, f32) {
+        self.update(r);
+        let c = self.cache.as_ref().unwrap();
+        (c.base.w.max(1) as f32, c.base.h.max(1) as f32)
+    }
+
+    /// Kept so the photo fills the area across (or down) when it's bigger than it.
+    fn clamp_centre(&mut self, r: Rect) {
+        let area = Self::image_area(r);
+        let (fw, fh) = self.fit_size(r);
+        let z = self.zoom as f32 / 100.0;
+        let (hu, hv) = (area.w as f32 / (2.0 * fw * z), area.h as f32 / (2.0 * fh * z));
+        self.centre.0 = if hu >= 0.5 { 0.5 } else { self.centre.0.clamp(hu, 1.0 - hu) };
+        self.centre.1 = if hv >= 0.5 { 0.5 } else { self.centre.1.clamp(hv, 1.0 - hv) };
+    }
+
+    /// Screen to edited picture (parts of its width and height): u = a + x b, v = c + y d.
+    fn view_map(&mut self, r: Rect) -> (f32, f32, f32, f32) {
+        if !self.zoomed() {
+            let p = self.preview_rect(r);
+            let (pw, ph) = (p.w.max(1) as f32, p.h.max(1) as f32);
+            return ((0.5 - p.x as f32) / pw, 1.0 / pw, (0.5 - p.y as f32) / ph, 1.0 / ph);
+        }
+        self.clamp_centre(r);
+        let area = Self::image_area(r);
+        let (fw, fh) = self.fit_size(r);
+        let z = self.zoom as f32 / 100.0;
+        let (zw, zh) = (fw * z, fh * z);
+        let (cx, cy) = (area.x as f32 + area.w as f32 / 2.0, area.y as f32 + area.h as f32 / 2.0);
+        (self.centre.0 + (0.5 - cx) / zw, 1.0 / zw, self.centre.1 + (0.5 - cy) / zh, 1.0 / zh)
+    }
+
+    /// Where the photo is on the screen (zoomed in: as much of the area as it covers).
+    fn shown_rect(&mut self, r: Rect) -> Rect {
+        if !self.zoomed() {
+            return self.preview_rect(r);
+        }
+        let area = Self::image_area(r);
+        let (a, b, c, d) = self.view_map(r);
+        // Where u and v are 0 and 1.
+        let (x0, x1) = (libm::ceilf(-a / b) as i32, ((1.0 - a) / b) as i32);
+        let (y0, y1) = (libm::ceilf(-c / d) as i32, ((1.0 - c) / d) as i32);
+        let (x0, x1) = (x0.max(area.x), x1.min(area.x + area.w));
+        let (y0, y1) = (y0.max(area.y), y1.min(area.y + area.h));
+        Rect::new(x0, y0, (x1 - x0).max(1), (y1 - y0).max(1))
+    }
+
+    /// How many of the small photo's pixels one screen pixel is, shown as now.
+    fn small_per_screen(&mut self, r: Rect) -> f32 {
+        let (_, b, _, _) = self.view_map(r);
+        edit::source_per_shown(&self.edits, self.stage.base.w, self.stage.base.h, (1.0 / b) as usize)
+    }
+
+    /// The photo shown as much as its own pixels (per cent): a hundred is one of its pixels
+    /// to one of the screen's.
+    fn actual(&mut self, r: Rect) -> u32 {
+        let (_, b, _, _) = self.view_map(r);
+        (100.0 / edit::source_per_shown(&self.edits, self.src_w, self.src_h, (1.0 / b) as usize).max(1e-6)) as u32
+    }
+
+    /// The most it can be zoomed: four screen pixels to one of the photo's.
+    fn max_zoom(&mut self, r: Rect) -> u32 {
+        let (zoom, centre) = (self.zoom, self.centre);
+        self.zoom = 100;
+        let fit_actual = self.actual(r).max(1);
+        self.zoom = zoom;
+        self.centre = centre;
+        (100 * 400 / fit_actual).max(100)
+    }
+
+    /// Zoomed to `z` per cent of fitting, keeping the place under (x, y) where it is.
+    fn zoom_to(&mut self, z: u32, x: i32, y: i32, r: Rect) -> bool {
+        let z = z.clamp(100, self.max_zoom(r));
+        if z == self.zoom {
+            return false;
+        }
+        let area = Self::image_area(r);
+        let (x, y) = if area.contains(x, y) { (x, y) } else { (area.x + area.w / 2, area.y + area.h / 2) };
+        let (a, b, c, d) = self.view_map(r);
+        let (u, v) = (a + x as f32 * b, c + y as f32 * d);
+        let (fw, fh) = self.fit_size(r);
+        let zf = z as f32 / 100.0;
+        let (cx, cy) = (area.x as f32 + area.w as f32 / 2.0, area.y as f32 + area.h as f32 / 2.0);
+        self.centre = (u - (x as f32 + 0.5 - cx) / (fw * zf), v - (y as f32 + 0.5 - cy) / (fh * zf));
+        self.zoom = z;
+        self.clamp_centre(r);
+        let actual = self.actual(r);
+        kprintln!("editor: zoom {}% of fitting ({}% of the photo's own pixels)", self.zoom, actual);
+        true
+    }
+
+    /// One step in (x 1.5) or out.
+    fn zoom_step(&mut self, inward: bool, x: i32, y: i32, r: Rect) -> bool {
+        let z = if inward { self.zoom * 3 / 2 } else { self.zoom * 2 / 3 };
+        let z = if !inward && z < 115 { 100 } else { z };
+        self.zoom_to(z, x, y, r)
+    }
+
+    /// Fit, or the photo's own pixels one to one.
+    fn zoom_toggle(&mut self, x: i32, y: i32, r: Rect) -> bool {
+        if self.zoom > 100 {
+            self.zoom = 100;
+            self.centre = (0.5, 0.5);
+            return true;
+        }
+        let (zoom, centre) = (self.zoom, self.centre);
+        self.zoom = 100;
+        let fit_actual = self.actual(r).max(1);
+        self.zoom = zoom;
+        self.centre = centre;
+        self.zoom_to(100 * 100 / fit_actual, x, y, r)
+    }
+
+    /// Zoomed in past the small photo's own pixels, on a photo bigger than it: the big
+    /// copy is wanted (the Photos app loads it).
+    pub fn wants_big(&self) -> bool {
+        self.big.is_none() && !self.big_failed && self.zoom > 100 && self.tab != Tab::Crop && self.src_w.max(self.src_h) > self.stage.base.w.max(self.stage.base.h) + 8 && self.last_small_per_screen < 0.95
+    }
+
+    /// The big copy (None: it couldn't be loaded; zooming carries on with the small one).
+    pub fn set_big(&mut self, img: Option<Image>) {
+        match img {
+            Some(img) => {
+                kprintln!("editor: big copy {}x{} for zooming in", img.w, img.h);
+                self.big = Some(Stage::new(img));
+            }
+            None => self.big_failed = true,
+        }
+        self.zoom_cache = None;
+    }
+
+    /// The zoomed view brought up to date: the part of the photo in the area, from the big
+    /// copy when there is one, each screen pixel looked up through the turn, straightening
+    /// and crop (which are a straight-line mapping, so worked out from three corners).
+    fn update_zoom(&mut self, r: Rect) {
+        self.update(r);
+        self.clamp_centre(r);
+        self.last_small_per_screen = self.small_per_screen(r);
+        let geom = self.geom_key(r);
+        let use_big = self.big.is_some();
+        let key = (geom, self.zoom, ((self.centre.0 * 1e5) as i32, (self.centre.1 * 1e5) as i32), use_big);
+        if !matches!(&self.zoom_cache, Some(z) if z.key == key) {
+            let shown = self.shown_rect(r);
+            let (a, b, c, d) = self.view_map(r);
+            let hold = self.holding_noise();
+            let (e, spots, rev, before) = (self.edits, &self.spots, self.spots_rev, self.before);
+            let stage = match &mut self.big {
+                Some(big) => big,
+                None => &mut self.stage,
+            };
+            if !before {
+                stage.prepare(&e, spots, rev, hold);
+            }
+            let src = if before { &stage.base } else { stage.source(e.noise) };
+            let (sw, sh) = (self.src_w, self.src_h);
+            let at = |u: f32, v: f32| edit::to_source(&e, sw, sh, u, v);
+            let (o, ux, vy) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
+            let mut px = Vec::with_capacity((shown.w * shown.h) as usize);
+            for y in shown.y..shown.y + shown.h {
+                let v = c + y as f32 * d;
+                for x in shown.x..shown.x + shown.w {
+                    let u = a + x as f32 * b;
+                    let su = o.0 + (ux.0 - o.0) * u + (vy.0 - o.0) * v;
+                    let sv = o.1 + (ux.1 - o.1) * u + (vy.1 - o.1) * v;
+                    px.push(sample(src, su * src.w as f32 - 0.5, sv * src.h as f32 - 0.5));
+                }
+            }
+            let base = Image { w: shown.w as usize, h: shown.h as usize, px, opaque: true };
+            let none = || Image { w: 0, h: 0, px: Vec::new(), opaque: true };
+            self.zoom_cache = Some(ZoomCache { key, base, detail: None, out_key: (Edits::default(), true), out: none(), map: none() });
+        }
+        let want = (self.edits.look(), self.before);
+        let (fit_long, z) = {
+            let (fw, fh) = self.fit_size(r);
+            (fw.max(fh), self.zoom as f32 / 100.0)
+        };
+        let whole = self.cache.as_ref().map(|c| c.base_hist);
+        let fit_out = self.cache.as_ref().map(|c| c.out.shrink_to_fit(180, 120));
+        let zc = self.zoom_cache.as_mut().unwrap();
+        if zc.out_key != want || zc.out.w == 0 {
+            let mut out = Image { w: zc.base.w, h: zc.base.h, px: zc.base.px.clone(), opaque: true };
+            if !self.before {
+                if (self.edits.clarity != 0 || self.edits.sharpen != 0) && zc.detail.is_none() {
+                    zc.detail = Some(Detail::with_reach(&zc.base, (fit_long / 70.0 * z) as usize));
+                }
+                edit::render_part(&mut out, &self.edits, zc.detail.as_ref(), whole.as_ref());
+            }
+            zc.out = out;
+            zc.out_key = want;
+            if let Some(m) = fit_out {
+                zc.map = m;
+            }
+        }
+    }
+
+    /// The corner map (when zoomed in): the whole photo, small, with the part shown marked.
+    fn map_rect(&self, r: Rect) -> Rect {
+        let area = Self::image_area(r);
+        let (w, h) = self.zoom_cache.as_ref().map_or((180, 120), |z| (z.map.w.max(1) as i32, z.map.h.max(1) as i32));
+        Rect::new(area.x + area.w - w - 12, area.y + area.h - h - 12, w, h)
+    }
+
+    /// The zoom buttons over the photo's bottom left: out, fit / one to one, in.
+    fn zoom_btn(r: Rect, i: i32) -> Rect {
+        let area = Self::image_area(r);
+        let x = area.x + 12 + [0, 40, 130][i as usize];
+        Rect::new(x, area.y + area.h - 46, if i == 1 { 84 } else { 34 }, 34)
     }
 
     /// What was painted, made a spot: where on the photo as it was, how wide, and where
@@ -496,24 +867,31 @@ impl Editor {
         }
         let t0 = TICKS.load(Relaxed);
         let (w, h) = (self.src_w, self.src_h);
+        let (a, b, c, d) = self.paint_map;
         let path: Vec<[f32; 2]> = self
             .stroke
             .iter()
             .map(|&(x, y)| {
-                let (u, v) = (((x - p.x) as f32 + 0.5) / p.w as f32, ((y - p.y) as f32 + 0.5) / p.h as f32);
-                let (su, sv) = edit::to_source(&self.edits, w, h, u, v);
+                let (su, sv) = edit::to_source(&self.edits, w, h, a + x as f32 * b, c + y as f32 * d);
                 [su, sv]
             })
             .collect();
-        let radius = self.brush_px() as f32 * edit::source_per_shown(&self.edits, w, h, p.w as usize) / w.max(h) as f32;
-        let mut spot = Spot { path, radius, from: [0.0, 0.0] };
+        let radius = self.brush_px() as f32 * edit::source_per_shown(&self.edits, w, h, (1.0 / b) as usize) / w.max(h) as f32;
+        let mut spot = Spot { path, radius, from: [0.0, 0.0], fill: false, seed: self.spots.len() as u32 + 1 };
         self.heal();
-        let img = self.source();
+        let img = self.healed_img();
         let (pts, r, _) = spot.at(img.w, img.h);
-        let off = crate::retouch::find_source(&img.px, img.w, img.h, &pts, r).unwrap_or(((3.0 * r) as i32, 0));
+        // One cover, from the place that matches best; or, for a big spot no one place fits
+        // well, built up from patches.
+        let (off, rating) = crate::retouch::find_source_rated(&img.px, img.w, img.h, &pts, r, &[]).unwrap_or((((3.0 * r) as i32, 0), f32::MAX));
         spot.from = [off.0 as f32 / img.w as f32, off.1 as f32 / img.h as f32];
-        kprintln!("editor: spot {} painted ({} points, {:.1} px wide on {}x{}): its cover from {},{} found in {} ms", self.spots.len() + 1, self.stroke.len(), 2.0 * r, img.w, img.h, off.0, off.1, (TICKS.load(Relaxed) - t0) * 1000 / HZ);
-        self.tried = alloc::vec![off];
+        let area = crate::retouch::area(&pts, r);
+        spot.fill = area >= crate::retouch::FILL_FROM && rating > crate::retouch::POOR;
+        let (iw, ih) = (img.w, img.h);
+        // (The covers shown so far: none yet if it's built up from patches.)
+        self.tried = if spot.fill { Vec::new() } else { alloc::vec![off] };
+        let img = (iw, ih);
+        kprintln!("editor: spot {} painted ({} points, {:.1} px wide, {:.0} px, on {}x{}): the best cover from {},{} rated {:.2} ({} ms): {}", self.spots.len() + 1, self.stroke.len(), 2.0 * r, area, img.0, img.1, off.0, off.1, rating, (TICKS.load(Relaxed) - t0) * 1000 / HZ, if spot.fill { "built up from patches" } else { "covered from there" });
         self.history.push((self.edits, self.spots.len()));
         self.spots.push(spot);
         self.spots_rev += 1;
@@ -524,13 +902,31 @@ impl Editor {
     fn another_cover(&mut self) {
         let Some(mut spot) = self.spots.last().cloned() else { return };
         let keep = self.spots.len() - 1;
-        if self.tried.is_empty() {
-            self.tried.push(spot.at(self.small.w, self.small.h).2);
+        // A big spot goes back and forth between patches (other random guesses each time)
+        // and one cover (from another place each time).
+        let big = {
+            let img = self.healed_img();
+            let (pts, r, _) = spot.at(img.w, img.h);
+            crate::retouch::area(&pts, r) >= crate::retouch::FILL_FROM
+        };
+        if big && !spot.fill {
+            spot.fill = true;
+            spot.seed = spot.seed.wrapping_mul(0x9E37_79B9).wrapping_add(1);
+            kprintln!("editor: spot {}: built up from patches instead (seed {})", keep + 1, spot.seed);
+            self.spots_reset(keep);
+            self.spots.push(spot);
+            self.spots_rev += 1;
+            return;
+        }
+        let was_fill = spot.fill;
+        spot.fill = false;
+        if self.tried.is_empty() && !was_fill {
+            self.tried.push(spot.at(self.stage.base.w, self.stage.base.h).2);
         }
         // Found on the photo as it was before this spot.
         self.spots_reset(keep);
         self.heal();
-        let img = self.source();
+        let img = self.healed_img();
         let (pts, r, _) = spot.at(img.w, img.h);
         match crate::retouch::find_source_avoiding(&img.px, img.w, img.h, &pts, r, &self.tried) {
             Some(off) => {
@@ -572,7 +968,8 @@ impl Editor {
         let a = Self::image_area(r);
         let crop_mode = self.tab == Tab::Crop;
         let e = &self.edits;
-        (e.turns, e.flip, e.straighten, if crop_mode { Crop::ALL } else { e.crop }, crop_mode, a.w, a.h, self.spots_rev, e.dust, self.before)
+        let noise = if self.holding_noise() { self.stage.noise_shown(e.noise) } else { e.noise };
+        (e.turns, e.flip, e.straighten, if crop_mode { Crop::ALL } else { e.crop }, crop_mode, a.w, a.h, self.spots_rev, e.dust, self.before, noise)
     }
 
     /// Bring the preview up to date. In the crop tab the picture is shown uncropped so the
@@ -583,11 +980,12 @@ impl Editor {
         if !matches!(&self.cache, Some(c) if c.geom == key) {
             let crop_mode = self.tab == Tab::Crop;
             // (Before: the photo as it was, dust, spots and all.)
-            self.heal();
-            let src = if self.before { &self.small } else { self.source() };
+            self.prepare();
+            let src = if self.before { &self.stage.base } else { self.source() };
             let base = edit::geometry(src, &self.edits, !crop_mode).shrink_to_fit(area.w.max(1) as usize, area.h.max(1) as usize);
             let empty = Image { w: 0, h: 0, px: Vec::new(), opaque: true };
-            self.cache = Some(Cache { geom: key, base, detail: None, out_key: (Edits::default(), true), out: empty, hist: [[0; 256]; 4] });
+            let base_hist = edit::histogram(&base);
+            self.cache = Some(Cache { geom: key, base, base_hist, detail: None, out_key: (Edits::default(), true), out: empty, hist: [[0; 256]; 4] });
         }
         let want = (self.edits.look(), self.before);
         let c = self.cache.as_mut().unwrap();
@@ -597,7 +995,7 @@ impl Editor {
                 if (self.edits.clarity != 0 || self.edits.sharpen != 0) && c.detail.is_none() {
                     c.detail = Some(Detail::of(&c.base));
                 }
-                edit::render(&mut out, &self.edits, c.detail.as_ref());
+                edit::render_part(&mut out, &self.edits, c.detail.as_ref(), Some(&c.base_hist));
             }
             c.hist = edit::histogram(&out);
             c.out = out;
@@ -628,7 +1026,7 @@ impl Editor {
     fn preset_thumbs(&mut self, r: Rect) -> &Vec<Image> {
         let key = self.geom_key(r);
         if !matches!(&self.thumbs, Some((k, _)) if *k == key) {
-            let base = edit::geometry(&self.small.shrink_to_fit(400, 400), &self.edits, true).shrink_to_fit(91, 64);
+            let base = edit::geometry(&self.stage.base.shrink_to_fit(400, 400), &self.edits, true).shrink_to_fit(91, 64);
             let mut v = Vec::new();
             for i in 0..PRESETS.len() {
                 let mut e = self.edits;
@@ -645,6 +1043,7 @@ impl Editor {
     // ---- drawing --------------------------------------------------------------------
 
     pub fn draw(&mut self, c: &mut Canvas, r: Rect) {
+        self.last_r = r;
         c.fill_rect(r.x, r.y, r.w, r.h, BG);
         c.fill_rect(r.x, r.y, r.w, HEADER_H, BAR);
         button(c, Self::cancel_btn(r), "Cancel", BTN, TEXT);
@@ -657,15 +1056,21 @@ impl Editor {
         button(c, Self::reset_btn(r), "Reset", if reset_ok { BTN } else { DISABLED }, if reset_ok { TEXT } else { TEXT_DIM });
         button(c, Self::save_btn(r), "Save", BTN_ON, rgb(255, 255, 255));
 
-        // Picture
-        let p = self.preview_rect(r);
-        {
+        // Picture (zoomed in: the part of it in the area)
+        let p = if self.zoomed() {
+            self.update_zoom(r);
+            let p = self.shown_rect(r);
+            c.draw_image(&self.zoom_cache.as_ref().unwrap().out, p.x, p.y);
+            p
+        } else {
+            let p = self.preview_rect(r);
             let cache = self.cache.as_ref().unwrap();
             if !cache.out.opaque {
                 c.fill_rect(p.x, p.y, p.w, p.h, rgb(200, 200, 204));
             }
             c.draw_image(&cache.out, p.x, p.y);
-        }
+            p
+        };
         if self.before {
             c.round_rect_alpha(p.x + 10, p.y + 10, 86, 28, 6, 0, 150);
             c.text(p.x + 22, p.y + 15, "Before", Size::Small, true, rgb(255, 255, 255));
@@ -702,9 +1107,52 @@ impl Editor {
                 c.ring(x, y, br, 1, rgb(255, 255, 255), 230);
             }
         }
+        if self.tab != Tab::Crop {
+            self.draw_zoom(c, r);
+        }
         self.draw_panel(c, r);
         if self.dialog {
             self.draw_dialog(c, r);
+        }
+    }
+
+    /// The zoom buttons, and when zoomed in the corner map (and a note while the big copy
+    /// loads).
+    fn draw_zoom(&mut self, c: &mut Canvas, r: Rect) {
+        let glass = |c: &mut Canvas, b: Rect| c.round_rect_alpha(b.x, b.y, b.w, b.h, 8, rgb(20, 22, 26), 190);
+        for i in 0..3 {
+            let b = Self::zoom_btn(r, i);
+            glass(c, b);
+            let label = match i {
+                0 => String::from("-"),
+                2 => String::from("+"),
+                _ if self.zoom <= 100 => String::from("Fit"),
+                _ => format!("{}%", self.actual(r)),
+            };
+            c.text_centered(b.x + b.w / 2, b.y + 7, &label, Size::Small, true, TEXT);
+        }
+        if !self.zoomed() {
+            return;
+        }
+        let m = self.map_rect(r);
+        let (a, b, cc, d) = self.view_map(r);
+        let area = Self::image_area(r);
+        let Some(z) = &self.zoom_cache else { return };
+        c.round_rect_alpha(m.x - 4, m.y - 4, m.w + 8, m.h + 8, 8, rgb(20, 22, 26), 190);
+        c.draw_image(&z.map, m.x, m.y);
+        // The part shown.
+        let (u0, u1) = ((a + area.x as f32 * b).max(0.0), (a + (area.x + area.w) as f32 * b).min(1.0));
+        let (v0, v1) = ((cc + area.y as f32 * d).max(0.0), (cc + (area.y + area.h) as f32 * d).min(1.0));
+        let (x0, x1) = (m.x + (u0 * m.w as f32) as i32, m.x + (u1 * m.w as f32) as i32);
+        let (y0, y1) = (m.y + (v0 * m.h as f32) as i32, m.y + (v1 * m.h as f32) as i32);
+        c.outline_rect(x0, y0, (x1 - x0).max(2), (y1 - y0).max(2), rgb(255, 255, 255));
+        c.outline_rect(x0 + 1, y0 + 1, (x1 - x0 - 2).max(1), (y1 - y0 - 2).max(1), rgb(0, 0, 0));
+        if self.wants_big() {
+            let note = "Loading the photo's detail...";
+            let w = text_width(note, Size::Small, false) + 24;
+            let b = Rect::new(area.x + (area.w - w) / 2, area.y + 12, w, 32);
+            glass(c, b);
+            c.text_centered(b.x + b.w / 2, b.y + 7, note, Size::Small, false, TEXT);
         }
     }
 
@@ -903,7 +1351,7 @@ impl Editor {
     }
 
     fn auto(&mut self) {
-        self.heal();
+        self.prepare();
         let framed = edit::geometry(self.source(), &self.edits, true);
         let e = edit::auto(&framed, &self.edits);
         self.change(|x| *x = e);
@@ -947,6 +1395,30 @@ impl Editor {
                 self.spots_reset(0);
             }
             return EditorAction::Redraw;
+        }
+        if self.tab != Tab::Crop {
+            for i in 0..3 {
+                if Self::zoom_btn(r, i).contains(x, y) {
+                    let area = Self::image_area(r);
+                    let (cx, cy) = (area.x + area.w / 2, area.y + area.h / 2);
+                    match i {
+                        0 => self.zoom_step(false, cx, cy, r),
+                        1 => self.zoom_toggle(cx, cy, r),
+                        _ => self.zoom_step(true, cx, cy, r),
+                    };
+                    return EditorAction::Redraw;
+                }
+            }
+            if self.zoomed() && self.map_rect(r).contains(x, y) {
+                self.drag = Some(Drag::Map);
+                self.on_drag(x, y, r);
+                return EditorAction::Redraw;
+            }
+            // Holding Space, or anywhere but the Fix tab: dragging the zoomed photo moves it.
+            if self.zoomed() && Self::image_area(r).contains(x, y) && (self.space || self.tab != Tab::Fix) {
+                self.drag = Some(Drag::Pan { mx: x, my: y, start: self.centre });
+                return EditorAction::None;
+            }
         }
         if Self::auto_btn(r).contains(x, y) {
             self.auto();
@@ -999,9 +1471,10 @@ impl Editor {
                     self.change(|e| e.faded = !e.faded);
                     return EditorAction::Redraw;
                 }
-                let p = self.preview_rect(r);
-                if p.contains(x, y) && !self.before {
+                let p = self.shown_rect(r);
+                if p.contains(x, y) && !self.before && !(self.space && self.zoomed()) {
                     self.paint_rect = p;
+                    self.paint_map = self.view_map(r);
                     self.stroke = alloc::vec![(x, y)];
                     self.drag = Some(Drag::Paint);
                     return EditorAction::Redraw;
@@ -1076,6 +1549,19 @@ impl Editor {
                 let old = f.get(&self.edits);
                 f.set(&mut self.edits, v);
                 old != f.get(&self.edits)
+            }
+            Drag::Pan { mx, my, start } => {
+                let (_, b, _, d) = self.view_map(r);
+                let old = self.centre;
+                self.centre = (start.0 - (x - mx) as f32 * b, start.1 - (y - my) as f32 * d);
+                self.clamp_centre(r);
+                old != self.centre
+            }
+            Drag::Map => {
+                let m = self.map_rect(r);
+                self.centre = (((x - m.x) as f32 / m.w.max(1) as f32).clamp(0.0, 1.0), ((y - m.y) as f32 / m.h.max(1) as f32).clamp(0.0, 1.0));
+                self.clamp_centre(r);
+                true
             }
             Drag::Paint => {
                 let p = self.paint_rect;
@@ -1162,6 +1648,15 @@ impl Editor {
             self.finish_stroke();
             return true;
         }
+        if matches!(self.drag, Some(Drag::Pan { .. } | Drag::Map)) {
+            self.drag = None;
+            return false;
+        }
+        if matches!(self.drag, Some(Drag::Slider(Field::Noise))) {
+            // The noise held while dragging: worked out now.
+            self.cache = None;
+            self.zoom_cache = None;
+        }
         self.drag = None;
         if let Some(before) = self.drag_start.take() {
             if before != self.edits {
@@ -1172,10 +1667,20 @@ impl Editor {
         was_straighten // redraw without the fine grid
     }
 
+    /// The wheel: zoom in (rolled away) or out, round the pointer.
+    pub fn on_wheel(&mut self, delta: i8, r: Rect) -> bool {
+        if self.dialog || self.tab == Tab::Crop || delta == 0 {
+            return false;
+        }
+        let m = self.mouse;
+        self.zoom_step(delta < 0, m.0, m.1, r)
+    }
+
     /// The pointer moved with no button held: in the Fix tab, the brush's circle follows it.
     pub fn on_hover(&mut self, x: i32, y: i32, r: Rect) -> bool {
-        let at = if self.tab == Tab::Fix && !self.dialog && !self.before {
-            let p = self.preview_rect(r);
+        self.mouse = (x, y);
+        let at = if self.tab == Tab::Fix && !self.dialog && !self.before && !(self.space && self.zoomed()) {
+            let p = self.shown_rect(r);
             p.contains(x, y).then_some((x, y))
         } else {
             None
@@ -1193,6 +1698,14 @@ impl Editor {
             }
             0x9D => {
                 self.ctrl = false;
+                return EditorAction::None;
+            }
+            0x39 => {
+                self.space = true;
+                return EditorAction::None;
+            }
+            0xB9 => {
+                self.space = false;
                 return EditorAction::None;
             }
             _ if sc & 0x80 != 0 => return EditorAction::None,
@@ -1252,6 +1765,30 @@ impl Editor {
                 if i < PRESETS.len() {
                     self.change(|e| edit::apply_preset(e, i));
                 }
+                EditorAction::Redraw
+            }
+            // Z: fit, or the photo's own pixels; - and +: zoom out and in; arrows: move round.
+            0x2C if !self.ctrl && self.tab != Tab::Crop => {
+                let (r, m) = (self.last_r, self.mouse);
+                self.zoom_toggle(m.0, m.1, r);
+                EditorAction::Redraw
+            }
+            0x0C | 0x0D if self.tab != Tab::Crop => {
+                let (r, m) = (self.last_r, self.mouse);
+                self.zoom_step(sc == 0x0D, m.0, m.1, r);
+                EditorAction::Redraw
+            }
+            0x48 | 0x50 | 0x4B | 0x4D if self.zoomed() => {
+                let r = self.last_r;
+                let (_, b, _, d) = self.view_map(r);
+                let step = Self::image_area(r).w.min(Self::image_area(r).h) as f32 / 4.0;
+                match sc {
+                    0x48 => self.centre.1 -= step * d,
+                    0x50 => self.centre.1 += step * d,
+                    0x4B => self.centre.0 -= step * b,
+                    _ => self.centre.0 += step * b,
+                }
+                self.clamp_centre(r);
                 EditorAction::Redraw
             }
             // [ and ]: the brush smaller or bigger, as in other photo editors.

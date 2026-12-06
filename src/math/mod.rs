@@ -20,6 +20,10 @@
 //!   between walls).
 //! - `wave`: a pond's surface as standing waves, each swinging at water's own rate for its
 //!   length and stepped exactly.
+//! - `dct`: the cosine transform of 8 by 8 blocks (JPEG's), and on it taking the noise out of
+//!   a picture while keeping its edges (cosines too faint to be detail dropped).
+//! - `patch`: filling a hole from the rest of a picture with patches that fit, found by
+//!   PatchMatch on smaller copies first.
 //!
 //! Not here: what belongs to one part (the codecs' transforms, the 3D core's matrices with
 //! Vulkan's conventions).
@@ -27,10 +31,12 @@
 // (All of each piece is here and `tools/mathtest` checks all of it; the kernel uses part.)
 #![allow(dead_code)]
 
+pub mod dct;
 pub mod f4;
 pub mod fft;
 pub mod fluid;
 pub mod par;
+pub mod patch;
 pub mod poisson;
 pub mod seq;
 pub mod sh;

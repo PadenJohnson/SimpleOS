@@ -1,7 +1,8 @@
 //! Fixing photos, with the mathematics core: spots and things painted over and covered with
 //! a matching part of the photo (the best match found for every place at once with the FFT,
-//! then blended in by solving Poisson's equation, so no seam shows), dust and hairs on
-//! scanned prints found and filled smoothly, and faded colours brought back.
+//! then blended in by solving Poisson's equation, so no seam shows) or, when big, built up
+//! from small patches that fit (`patch`); dust and hairs on scanned prints found and filled
+//! smoothly; faded colours brought back; and noise taken out (`dct`).
 //!
 //! Free of the kernel (pixels are 0xAARRGGBB words, `w` by `h`), so `tools/mathtest` checks it
 //! on the host.
@@ -14,13 +15,32 @@ use crate::math::poisson::{Cell, Fill};
 
 /// A spot painted over: where (the brush's path in the photo's own frame, before turning or
 /// cropping, in parts of its width and height), how wide (the brush's radius, a part of the
-/// photo's longer side), and where its cover comes from (how far from the spot, in parts of
-/// the width and height).
+/// photo's longer side), and how it's covered: from one place (how far from the spot, in
+/// parts of the width and height), or, for a big one, built up from patches (`fill`, with
+/// the random guesses `seed` picks).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spot {
     pub path: Vec<[f32; 2]>,
     pub radius: f32,
     pub from: [f32; 2],
+    pub fill: bool,
+    pub seed: u32,
+}
+
+/// Spots this big (pixels covered, on the photo the editor works on) or bigger are built up
+/// from patches when no one place matches round them well (`POOR`): in a smooth sky one
+/// cover blends best; in leaves or waves pieces from many places fit better.
+pub const FILL_FROM: f32 = 2500.0;
+
+/// One cover rated worse than this (`find_source_rated`) is a poor fit. (A tree on a sunset
+/// horizon rated 0.21, covered perfectly from one place; leaves 1.8, snow 2.2 and waves 6.0
+/// came out better from patches.)
+pub const POOR: f32 = 1.0;
+
+/// How many pixels a brush of radius `r` along `pts` covers (near enough).
+pub fn area(pts: &[(f32, f32)], r: f32) -> f32 {
+    let len: f32 = pts.windows(2).map(|s| libm::sqrtf((s[1].0 - s[0].0) * (s[1].0 - s[0].0) + (s[1].1 - s[0].1) * (s[1].1 - s[0].1))).sum();
+    core::f32::consts::PI * r * r + 2.0 * r * len
 }
 
 impl Spot {
@@ -97,6 +117,13 @@ pub fn find_source(px: &[u32], w: usize, h: usize, pts: &[(f32, f32)], r: f32) -
 
 /// The same, but not from near the offsets `avoid` (covers already tried and not liked).
 pub fn find_source_avoiding(px: &[u32], w: usize, h: usize, pts: &[(f32, f32)], r: f32, avoid: &[(i32, i32)]) -> Option<(i32, i32)> {
+    find_source_rated(px, w, h, pts, r, avoid).map(|(off, _)| off)
+}
+
+/// The same, and how well its surroundings match the spot's: the difference per cell over
+/// how much the spot's surroundings vary (small: a good match; above `POOR`, no one place
+/// fits and the spot is better built up from patches).
+pub fn find_source_rated(px: &[u32], w: usize, h: usize, pts: &[(f32, f32)], r: f32, avoid: &[(i32, i32)]) -> Option<((i32, i32), f32)> {
     if pts.is_empty() || w < 8 || h < 8 {
         return None;
     }
@@ -293,7 +320,8 @@ pub fn find_source_avoiding(px: &[u32], w: usize, h: usize, pts: &[(f32, f32)], 
             }
         }
     }
-    fine.map(|(_, x, y)| (x, y)).or(Some((cdx * k, cdy * k))).filter(|&(x, y)| !tried(x as f32, y as f32))
+    let rate = |c: f32| c / (var + 30.0);
+    fine.map(|(c, x, y)| ((x, y), rate(c))).or(Some(((cdx * k, cdy * k), 1.0))).filter(|&((x, y), _)| !tried(x as f32, y as f32))
 }
 
 // ---- covering it -----------------------------------------------------------------------------
@@ -391,12 +419,109 @@ pub fn heal(px: &mut [u32], w: usize, h: usize, pts: &[(f32, f32)], r: f32, off:
     n
 }
 
+/// Fill the spot along `pts` (radius `r`) from patches of the picture round it that fit
+/// (`patch::complete`, looking within three times the spot's size). Returns the cells
+/// filled.
+pub fn fill(px: &mut [u32], w: usize, h: usize, pts: &[(f32, f32)], r: f32, seed: u32) -> usize {
+    if pts.is_empty() || w < 16 || h < 16 {
+        return 0;
+    }
+    // (Wider than painted: a thing's soft edge, and the bits of it the brush just missed,
+    // would be spread over the hole.)
+    let r = r + 2.0 + 0.1 * r;
+    let (hx0, hy0, hx1, hy1) = bounds(pts, r, w, h);
+    let margin = (3 * (hx1 - hx0).max(hy1 - hy0) / 2).max(48);
+    let (x0, y0, x1, y1) = ((hx0 - margin).max(0), (hy0 - margin).max(0), (hx1 + margin).min(w as i32), (hy1 + margin).min(h as i32));
+    let (cw, ch) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    let d2 = distances(pts, r, x0, y0, cw, ch);
+    let hole: Vec<bool> = d2.iter().map(|&d| d <= r * r).collect();
+    let n = hole.iter().filter(|&&h| h).count();
+    if n == 0 || n == cw * ch {
+        return 0;
+    }
+    let mut cells: Vec<Cell> = (0..cw * ch).map(|k| rgb(px[(y0 as usize + k / cw) * w + x0 as usize + k % cw])).collect();
+    crate::math::patch::complete(&mut cells, cw, ch, &hole, seed);
+    for k in 0..cw * ch {
+        if hole[k] {
+            let at = (y0 as usize + k / cw) * w + x0 as usize + k % cw;
+            px[at] = pack(px[at], cells[k]);
+        }
+    }
+    n
+}
+
 /// Every spot, in order, on a `w` by `h` picture.
 pub fn heal_all(px: &mut [u32], w: usize, h: usize, spots: &[Spot]) {
     for s in spots {
         let (pts, r, off) = s.at(w, h);
-        heal(px, w, h, &pts, r, off);
+        if s.fill {
+            fill(px, w, h, &pts, r, s.seed);
+        } else {
+            heal(px, w, h, &pts, r, off);
+        }
     }
+}
+
+// ---- noise ----------------------------------------------------------------------------------------
+
+/// The noise taken out of a photo, `strength` 0 to 100: in brightness and two colour
+/// differences (Yu and Sapiro's, so each is noise of its own), each with `dct::denoise_plane`,
+/// cosines dropped below up to 3 times the noise's spread in brightness and 4 in colour
+/// (blotchy colour noise is the uglier). The spread is found from the photo itself, so the
+/// same strength does the same at any size. In bands of rows, so a big photo needs little
+/// memory. Returns the spreads found (brightness, colours).
+pub fn denoise(px: &mut [u32], w: usize, h: usize, strength: i32) -> [f32; 3] {
+    use crate::math::dct::{denoise_plane, noise_spread};
+    if strength <= 0 || w < 16 || h < 16 {
+        return [0.0; 3];
+    }
+    let s = strength.min(100) as f32 / 100.0;
+    let split = |p: u32| -> [f32; 3] {
+        let (r, g, b) = (((p >> 16) & 0xFF) as f32, ((p >> 8) & 0xFF) as f32, (p & 0xFF) as f32);
+        [(r + g + b) / 3.0, (r - b) / 2.0, (r - 2.0 * g + b) / 4.0]
+    };
+    // The noise's spread in each, from a band across the middle (enough to be sure of).
+    let (sy0, sy1) = (h / 2 - (h / 2).min(256), (h / 2 + 256).min(h));
+    // (Also on the plane halved: a JPEG keeps colour at half size, so its colour noise comes
+    // in blotches two cells wide that the finest detail doesn't see. The larger of the two.)
+    let mut sigma = [0.0f32; 3];
+    for c in 0..3 {
+        let plane: Vec<f32> = px[sy0 * w..sy1 * w].iter().map(|&p| split(p)[c]).collect();
+        let (bw, bh) = (w, sy1 - sy0);
+        let (hw, hh) = (bw / 2, bh / 2);
+        let half: Vec<f32> = (0..hw * hh).map(|k| { let (x, y) = (2 * (k % hw), 2 * (k / hw)); 0.25 * (plane[y * bw + x] + plane[y * bw + x + 1] + plane[(y + 1) * bw + x] + plane[(y + 1) * bw + x + 1]) }).collect();
+        sigma[c] = noise_spread(&plane, bw, bh).max(noise_spread(&half, hw, hh));
+    }
+    let thresh = [3.0 * s * sigma[0], 4.0 * s * sigma[1], 4.0 * s * sigma[2]];
+    // (A plane whose noise is under a level and a half is left alone: a JPEG has already
+    // smoothed its colour, and the work would change nothing.)
+    let worth: [bool; 3] = core::array::from_fn(|c| thresh[c] >= 1.5);
+    if !worth.iter().any(|&w| w) {
+        return sigma;
+    }
+    const BAND: usize = 256;
+    let mut y0 = 0;
+    while y0 < h {
+        let y1 = (y0 + BAND).min(h);
+        let (a, b) = (y0.saturating_sub(8), (y1 + 8).min(h));
+        let bh = b - a;
+        let mut planes: Vec<Vec<f32>> = (0..3).map(|c| px[a * w..b * w].iter().map(|&p| split(p)[c]).collect()).collect();
+        for c in 0..3 {
+            if worth[c] {
+                planes[c] = denoise_plane(&planes[c], w, bh, thresh[c]);
+            }
+        }
+        for y in y0..y1 {
+            let r = (y - a) * w;
+            for x in 0..w {
+                let (yy, u, v) = (planes[0][r + x], planes[1][r + x], planes[2][r + x]);
+                let at = y * w + x;
+                px[at] = pack(px[at], [yy + u + 2.0 * v / 3.0, yy - 4.0 * v / 3.0, yy - u + 2.0 * v / 3.0, 0.0]);
+            }
+        }
+        y0 = y1;
+    }
+    sigma
 }
 
 // ---- dust and hairs ---------------------------------------------------------------------------
@@ -831,5 +956,39 @@ pub fn self_test() -> Result<alloc::string::String, alloc::string::String> {
     if found < 20 || speck_err > 6 {
         return Err(format!("dust: {} specks filled, {} levels off", found, speck_err));
     }
-    Ok(format!("a spot's cover lined up with the pattern ({},{}) and blended within {} levels; brighter light {:.2} levels off at the edge; {} specks of dust filled within {} levels", off.0, off.1, worst, edge, found, speck_err))
+    // A big spot on the pattern, built up from patches: the pattern back.
+    let (w, h) = (240usize, 160usize);
+    let clean = pattern(false);
+    let mut px = clean.clone();
+    let path = [(100.0f32, 70.0f32), (140.0, 90.0)];
+    for k in 0..w * h {
+        let (x, y) = ((k % w) as f32 + 0.5, (k / w) as f32 + 0.5);
+        if (x - 120.0).abs() < 20.0 && (y - 80.0).abs() < 10.0 {
+            px[k] = 0xFF20_4060;
+        }
+    }
+    let n = fill(&mut px, w, h, &path, 16.0, 1);
+    let patched = (0..w * h).map(|k| level(px[k], clean[k])).max().unwrap_or(0);
+    if n == 0 || patched > 3 {
+        return Err(format!("a big spot built up from patches is {} levels off ({} cells)", patched, n));
+    }
+    // Noise of spread 10 on a smooth picture: most of it taken out.
+    let (w, h) = (256usize, 192usize);
+    let mut rng = crate::math::seq::Pcg(9);
+    let smooth: Vec<u32> = (0..w * h).map(|k| { let (x, y) = ((k % w) as u32, (k / w) as u32); 0xFF00_0000 | (70 + x / 3) << 16 | (90 + y / 3) << 8 | (150 - x / 4) }).collect();
+    let mut px: Vec<u32> = smooth
+        .iter()
+        .map(|&p| {
+            let g = |v: u32, rng: &mut crate::math::seq::Pcg| { let (u1, u2) = (rng.next().max(1e-7), rng.next()); let n = libm::sqrtf(-2.0 * libm::logf(u1)) * libm::cosf(core::f32::consts::TAU * u2); ((v as f32) + 10.0 * n).clamp(0.0, 255.0) as u32 };
+            0xFF00_0000 | g((p >> 16) & 0xFF, &mut rng) << 16 | g((p >> 8) & 0xFF, &mut rng) << 8 | g(p & 0xFF, &mut rng)
+        })
+        .collect();
+    let off_by = |px: &[u32]| (0..w * h).map(|k| level(px[k], smooth[k]) as f32).sum::<f32>() / (w * h) as f32;
+    let before = off_by(&px);
+    let sigma = denoise(&mut px, w, h, 100);
+    let after = off_by(&px);
+    if after > before * 0.4 {
+        return Err(format!("noise: {:.1} levels off, {:.1} after taking it out", before, after));
+    }
+    Ok(format!("a spot's cover lined up with the pattern ({},{}) and blended within {} levels; brighter light {:.2} levels off at the edge; {} specks of dust filled within {} levels; a big spot built up from patches within {} levels; noise (spread found {:.1}) {:.1} levels off, {:.1} after", off.0, off.1, worst, edge, found, speck_err, patched, sigma[0], before, after))
 }
