@@ -72,6 +72,10 @@ extends the desktop), with the choices in Settings for anyone who wants them.
     <td><img src="docs/screenshots/experiments-pond.jpg" alt="Experiments, Pond: a pebble's rings spreading over a pond seen from above, its floor of sand and pebbles bright where the rings gather the sunlight"><br><b>Experiments, pond</b>: a pebble's rings on a pond, the floor seen through the bending water and lit by it</td>
   </tr>
   <tr>
+    <td><img src="docs/screenshots/experiments-flag.jpg" alt="Experiments, Cloth: a red, white and blue flag on a pole flapping in the wind over grass, its fabric folding as it turns"><br><b>Experiments, cloth</b>: a flag of 600 particles and 3,352 links flapping in a gusting wind, to grab and tear (2 ms a step in the ARM build's virtual machine)</td>
+    <td><img src="docs/screenshots/experiments-mandelbrot.jpg" alt="Experiments, Mandelbrot set: golden and blue spirals along the set's edge, zooming in by itself"><br><b>Experiments, Mandelbrot set</b>: zooming in by itself towards Seahorse Valley, four points at a time</td>
+  </tr>
+  <tr>
     <td><img src="docs/screenshots/calendar.jpg" alt="The Calendar showing November 2026, with Veterans Day and Thanksgiving marked"><br><b>Calendar</b>: holidays, birthdays and events, also shown under the desktop clock</td>
     <td><img src="docs/screenshots/dark.jpg" alt="Music in Dark colours, playing Rhapsody in Blue: light text on dark, with the album cover in its own colours"><br><b>Dark colours</b>: one switch for the whole system; photos and covers keep their own colours</td>
   </tr>
@@ -127,10 +131,12 @@ measured, not estimated.
   (Object and Edit mode, G R S, extrude, subdivide, simplify, undo, a Rendered view) and saves OBJ for other programs and STL for 3D printers. What the core is, and what Vulkan, DirectX and Proton programs
   would still need, is in [docs/3d-graphics.md](docs/3d-graphics.md).
 - **Experiments (new).** Stir ink into water with the pointer and it curls into whirls as
-  water does, the inks mixing as real ink on paper (blue over yellow is green); or drop
-  pebbles in a pond and watch the rings spread, the long waves leading, with the pebbles on
-  its floor wobbling under them and the sun's bright net dancing over the sand. Both are
-  worked out from the equations as you watch, and both can be the screensaver.
+  water does, the inks mixing as real ink on paper (blue over yellow is green); drop pebbles
+  in a pond and watch the rings spread, the long waves leading; let a few thousand drops of
+  water go in a tank and watch them splash; pull a flag about in the wind (and tear it),
+  swing ropes, throw jelly; grow a leopard's spots and a zebra's stripes; dive into the
+  Mandelbrot set; throw planets into orbit; pour sand and water. All worked out from the
+  equations as you watch; four can be the screensaver.
 - **The everyday things.** A Calendar with reminders, a Clock with alarms, a kitchen timer and a
   stopwatch, Contacts with everyone's birthdays, and Notes that save themselves.
 - **Videos from phones, cameras and DVDs.** H.264, HEVC, VP9, MPEG-2 and more, with sound, all
