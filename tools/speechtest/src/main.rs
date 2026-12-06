@@ -13,6 +13,8 @@ extern crate alloc;
 #[path = "../../../src/speech/mod.rs"]
 #[allow(dead_code)]
 mod speech;
+#[path = "../../../src/math/mod.rs"]
+mod math;
 #[path = "../../../src/xz.rs"]
 #[allow(dead_code)]
 mod xz;

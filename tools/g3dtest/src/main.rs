@@ -12,6 +12,8 @@ extern crate alloc;
 #[path = "../../../src/g3d/mod.rs"]
 #[allow(dead_code)]
 mod g3d;
+#[path = "../../../src/math/mod.rs"]
+mod math;
 
 use std::sync::Arc;
 
@@ -563,7 +565,7 @@ fn traced(path: &str, w: usize, h: usize, samples: u32, white: bool) {
     let tlas = stage.tlas();
     let built = t0.elapsed();
     let things = stage.things();
-    let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]), bounces: 6 };
+    let scene = Scene::new(&tlas, &things, Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]), 6);
     let cam = Camera { lens: 0.0, focus: 7.5, ..look([0.6, 2.6, 7.2], [0.0, 0.8, 0.0], 0.7) };
     let mut film = Film::new(w, h);
     film.white = white;
@@ -636,7 +638,7 @@ fn viewer(w: usize, h: usize, n_threads: usize) {
         Thing { mesh: &mesh, material: Material { base, metallic: 0.0, roughness: 0.35, emission: [0.0; 3], transmission: 0.0, ior: 1.5 }, normals: rt::normal_matrix(&model), texture: None },
         Thing { mesh: &floor, material: Material { roughness: 0.55, ..Material::matt([0.3, 0.3, 0.32]) }, normals: Mat4::IDENTITY, texture: None },
     ];
-    let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 1.0, 0.0], [0.45, 0.7, 0.55]), bounces: 5 };
+    let scene = Scene::new(&tlas, &things, Sky::day([0.0, 1.0, 0.0], [0.45, 0.7, 0.55]), 5);
     // As the Viewer runs it, to its fourth sample.
     let start = std::time::Instant::now();
     let now = || start.elapsed().as_micros() as u64;
@@ -699,7 +701,7 @@ fn sampling_errors(w: usize, h: usize, samples: u32, reference: u32) -> (f64, f6
     let stage = Stage::showcase();
     let tlas = stage.tlas();
     let things = stage.things();
-    let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]), bounces: 4 };
+    let scene = Scene::new(&tlas, &things, Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]), 4);
     let cam = Camera { lens: 0.0, focus: 7.5, ..look([0.6, 2.6, 7.2], [0.0, 0.8, 0.0], 0.7) };
     let average = |white: bool, n: u32| -> Vec<[f32; 3]> {
         let mut f = Film::new(w, h);
@@ -1017,6 +1019,88 @@ fn simple_scene<'a>(meshes: &'a [Mesh], floor_mat: Material, ball: Option<(Mat4,
     (Tlas::build(&inst), things)
 }
 
+/// Every edge of a closed mesh is had by exactly two triangles.
+fn closed_tris(indices: &[u32]) -> bool {
+    let mut e: Vec<(u32, u32)> = indices.chunks_exact(3).flat_map(|f| (0..3).map(move |k| (f[k].min(f[(k + 1) % 3]), f[k].max(f[(k + 1) % 3])))).collect();
+    e.sort_unstable();
+    let mut k = 0;
+    while k < e.len() {
+        let mut j = k;
+        while j < e.len() && e[j] == e[k] {
+            j += 1;
+        }
+        if j - k != 2 {
+            return false;
+        }
+        k = j;
+    }
+    true
+}
+
+fn simplifying() {
+    use g3d::simplify::simplify;
+    // A ball of 16,256 triangles in 2,000: still round, closed, every triangle facing out.
+    let ball = Mesh::sphere(64, 128);
+    // (Snapped to a fine grid, so the copies of the points along its seam, where sin 2π
+    // isn't quite sin 0, are the same point: closed to begin with.)
+    let pos: Vec<[f32; 3]> = ball.vertices.iter().map(|v| v.pos.map(|c| (c * 65536.0).round() / 65536.0)).collect();
+    check("simplifying: the ball is closed to begin with", closed_tris(&simplify(&pos, &ball.indices, usize::MAX).indices), ());
+    let t0 = std::time::Instant::now();
+    let s = simplify(&pos, &ball.indices, 2000);
+    let took = t0.elapsed();
+    let tris = s.indices.len() / 3;
+    let round = s.positions.iter().map(|p| (g3d::math::length(*p) - 1.0).abs()).fold(0.0f32, f32::max);
+    let outward = s.indices.chunks_exact(3).all(|f| {
+        let (a, b, c) = (s.positions[f[0] as usize], s.positions[f[1] as usize], s.positions[f[2] as usize]);
+        let n = g3d::math::cross(g3d::math::sub(b, a), g3d::math::sub(c, a));
+        g3d::math::dot(n, g3d::math::add(a, g3d::math::add(b, c))) > 0.0
+    });
+    println!("      a ball of {} triangles in {}: {:.1} ms, furthest from round {:.4}", ball.triangles(), tris, took.as_secs_f64() * 1000.0, round);
+    check("simplifying: a ball in an eighth of its triangles, at most as many as asked", tris <= 2000 && tris >= 1800, tris);
+    check("simplifying: still round (every point within 1% of the ball)", round < 0.01, round);
+    check("simplifying: still closed, and every triangle still facing out", closed_tris(&s.indices) && outward, (closed_tris(&s.indices), outward));
+    // A flat sheet of 20,000 triangles: still flat, its border where it was, in very few.
+    let n = 100;
+    let mut sheet = Mesh::default();
+    for y in 0..=n {
+        for x in 0..=n {
+            sheet.vertices.push(g3d::mesh::Vertex { pos: [x as f32 / n as f32, y as f32 / n as f32, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0; 2] });
+        }
+    }
+    for y in 0..n {
+        for x in 0..n {
+            let i = (y * (n + 1) + x) as u32;
+            let w = n as u32 + 1;
+            sheet.indices.extend_from_slice(&[i, i + 1, i + w + 1, i, i + w + 1, i + w]);
+        }
+    }
+    let pos: Vec<[f32; 3]> = sheet.vertices.iter().map(|v| v.pos).collect();
+    let s = simplify(&pos, &sheet.indices, 50);
+    let flat = s.positions.iter().all(|p| p[2].abs() < 1e-6);
+    let (lo, hi) = s.positions.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
+    // (The sheet's area is still 1: no part folded over or lost.)
+    let area: f32 = s.indices.chunks_exact(3).map(|f| {
+        let (a, b, c) = (s.positions[f[0] as usize], s.positions[f[1] as usize], s.positions[f[2] as usize]);
+        0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]))
+    }).sum();
+    check("simplifying: a flat sheet stays flat, its border where it was, its area the same", flat && lo == [0.0, 0.0] && hi == [1.0, 1.0] && (area - 1.0).abs() < 1e-4 && s.indices.len() / 3 <= 50, (flat, lo, hi, area, s.indices.len() / 3));
+    // As a mesh to draw: normals worked out again, as many corners as triangles need.
+    // The Editor's Simplify: a ring of quads in half its triangles, still a closed solid
+    // facing out, its volume nearly the same.
+    let ring = g3d::poly::Poly::torus(1.0, 0.4, 48, 24);
+    let half = ring.simplified(ring.triangles() / 2);
+    let (v0, v1) = (volume(&ring), volume(&half));
+    check("simplifying: the Editor's ring in half its triangles, still closed and facing out, its volume within 1%", half.triangles() <= ring.triangles() / 2 && closed(&half) && (v1 - v0).abs() < v0 * 0.01, (half.triangles(), ring.triangles(), v0, v1));
+    let light = ball.simplified(500);
+    check("simplifying: a mesh's simplified copy, ready to draw", light.triangles() <= 500 && light.triangles() > 400 && light.vertices.iter().all(|v| (g3d::math::length(v.normal) - 1.0).abs() < 1e-3), light.triangles());
+    // A big one, timed: a million triangles in 100,000.
+    let big = Mesh::sphere(512, 1024);
+    let pos: Vec<[f32; 3]> = big.vertices.iter().map(|v| v.pos).collect();
+    let t0 = std::time::Instant::now();
+    let s = simplify(&pos, &big.indices, 100_000);
+    println!("      a ball of {} triangles in {}: {:.2} s on one core", big.triangles(), s.indices.len() / 3, t0.elapsed().as_secs_f64());
+}
+
 fn path_tracing() {
     let meshes = [floor(500.0), Mesh::sphere(32, 64)];
     let grey = Material { base: [0.5, 0.5, 0.5], metallic: 0.0, roughness: 1.0, emission: [0.0; 3], transmission: 0.0, ior: 1.0 };
@@ -1036,7 +1120,7 @@ fn path_tracing() {
     let (tlas, things) = simple_scene(&meshes, grey, None);
     let cam = look([0.0, 3.0, 4.0], [0.0, 0.0, 0.0], 0.5);
     let mut film = Film::new(48, 32);
-    let scene = Scene { tlas: &tlas, things: &things, sky: even, bounces: 4 };
+    let scene = Scene::new(&tlas, &things, even, 4);
     for _ in 0..64 {
         film.render(&scene, &cam, 32);
     }
@@ -1046,7 +1130,7 @@ fn path_tracing() {
     // The sun alone: colour over pi, times the sun's light, times the cosine of its height.
     let sun_dir = g3d::math::normalize([0.3, 0.8, 0.2]);
     let only_sun = Sky { up, sun: sun_dir, sun_light: [2.0; 3], sun_size: 0.01, zenith: [0.0; 3], horizon: [0.0; 3], ground: [0.0; 3] };
-    let scene = Scene { tlas: &tlas, things: &things, sky: only_sun, bounces: 4 };
+    let scene = Scene::new(&tlas, &things, only_sun, 4);
     film.clear();
     for _ in 0..16 {
         film.render(&scene, &cam, 32);
@@ -1058,7 +1142,7 @@ fn path_tracing() {
     let down = Camera { eye: [0.0, 20.0, 0.0], right: [1.0, 0.0, 0.0], up: [0.0, 0.0, -1.0], back: [0.0, 1.0, 0.0], tan_half: 0.0, ortho: Some(4.0), lens: 0.0, focus: 1.0 };
     // (Seen from straight above, through the ball's own place: look from below the ball instead.)
     let under = Camera { eye: [0.0, 0.5, 0.0], back: [0.0, 1.0, 0.0], ..down };
-    let scene = Scene { tlas: &tlas2, things: &things2, sky: only_sun, bounces: 1 };
+    let scene = Scene::new(&tlas2, &things2, only_sun, 1);
     let mut f2 = Film::new(64, 64);
     for _ in 0..16 {
         f2.render(&scene, &under, 64);
@@ -1074,7 +1158,7 @@ fn path_tracing() {
     let mirror = Material { base: [1.0; 3], metallic: 1.0, roughness: 0.0, emission: [0.0; 3], transmission: 0.0, ior: 1.5 };
     let (tlas3, things3) = simple_scene(&meshes, mirror, None);
     let day = Sky { sun_light: [0.0; 3], ..Sky::day(up, [0.2, 0.9, 0.1]) };
-    let scene = Scene { tlas: &tlas3, things: &things3, sky: day, bounces: 2 };
+    let scene = Scene::new(&tlas3, &things3, day, 2);
     let mut f3 = Film::new(16, 16);
     let narrow = look([0.0, 3.0, 4.0], [0.0, 0.0, 0.0], 0.02);
     for _ in 0..8 {
@@ -1083,11 +1167,77 @@ fn path_tracing() {
     let want = day.dome(g3d::math::normalize([0.0, 3.0, -4.0]))[1];
     let got = average(&f3, 4, 4, 12, 12);
     check("paths: a mirror floor shows the sky where the light bounces to", (got - want).abs() < want * 0.01, (got, want));
+    // A small lamp (0.2 across, 2 up) over a matt floor, nothing else lit: aimed at, its
+    // light is what adding it up point by point over the lamp gives; found only by bouncing,
+    // the same on average but far grainier.
+    let lamp_meshes = [floor(500.0), floor(0.1)];
+    let lamp = Material { emission: [40.0; 3], ..Material::matt([0.0; 3]) };
+    let (tlas4, things4) = simple_scene(&lamp_meshes, grey, Some((Mat4::translate([0.0, 2.0, 0.0]), lamp)));
+    let dark = Sky { sun_light: [0.0; 3], ..only_sun };
+    let aimed = Scene::new(&tlas4, &things4, dark, 3);
+    check("lamps: the glowing triangles are found", aimed.lamps.len() == 2, aimed.lamps.len());
+    let mut e = 0.0f64;
+    let k = 400;
+    for i in 0..k {
+        for j in 0..k {
+            let (x, z) = ((i as f64 + 0.5) / k as f64 * 0.2 - 0.1, (j as f64 + 0.5) / k as f64 * 0.2 - 0.1);
+            let d2 = x * x + z * z + 4.0;
+            // (cos at the floor = cos at the lamp = 2 / d.)
+            e += 40.0 * 4.0 / (d2 * d2) * (0.04 / (k * k) as f64);
+        }
+    }
+    let want = (0.5 / std::f64::consts::PI * e) as f32;
+    let below = Camera { eye: [0.0, 0.5, 0.0], right: [1.0, 0.0, 0.0], up: [0.0, 0.0, -1.0], back: [0.0, 1.0, 0.0], tan_half: 0.0, ortho: Some(0.02), lens: 0.0, focus: 1.0 };
+    let mut f4 = Film::new(8, 8);
+    for _ in 0..256 {
+        f4.render(&aimed, &below, 8);
+    }
+    let got = average(&f4, 0, 0, 8, 8);
+    println!("      a lamp over a floor: {:.5} traced, {:.5} added up over the lamp", got, want);
+    check("lamps: aimed at, a lamp lights a floor as the sum over its area says", (got - want).abs() < want * 0.005, (got, want));
+    // Grain at 16 samples: how far pixels stray from the right answer, aimed and not.
+    let spread = |scene: &Scene| -> f32 {
+        let mut f = Film::new(16, 16);
+        for _ in 0..16 {
+            f.render(scene, &below, 16);
+        }
+        let s: f32 = f.sum.iter().map(|c| (c[1] / 16.0 - want) * (c[1] / 16.0 - want)).sum();
+        (s / 256.0).sqrt()
+    };
+    let bounced = Scene { lamps: Default::default(), ..Scene::new(&tlas4, &things4, dark, 3) };
+    let (sa, sb) = (spread(&aimed), spread(&bounced));
+    println!("      a lamp's light at 16 samples strays by {:.4} aimed at, {:.4} found by bouncing ({:.0} times less; the right answer {:.4})", sa, sb, sb / sa, want);
+    check("lamps: aiming at them leaves far less grain than finding them by bouncing", sa * 5.0 < sb, (sa, sb));
+    // A shiny metal floor (roughness 0.2) reflecting a big sun towards the eye: aiming at the
+    // sun and bouncing into it, weighed, add up to the sun's light through the surface,
+    // worked out over the disc.
+    let sun_dir = g3d::math::normalize([0.0, 0.8, -0.6]);
+    let big_sun = Sky { up, sun: sun_dir, sun_light: [2.0; 3], sun_size: 0.05, zenith: [0.0; 3], horizon: [0.0; 3], ground: [0.0; 3] };
+    let metal = Material { base: [0.9; 3], metallic: 1.0, roughness: 0.2, emission: [0.0; 3], transmission: 0.0, ior: 1.5 };
+    let (tlas5, things5) = simple_scene(&meshes, metal, None);
+    let scene = Scene::new(&tlas5, &things5, big_sun, 2);
+    let v = g3d::math::normalize([0.0, 0.8, 0.6]);
+    let (n, mut sum) = ([0.0, 1.0, 0.0], 0.0f64);
+    let k = 256;
+    for i in 0..k {
+        for j in 0..k {
+            let l = big_sun.to_sun((i as f32 + 0.5) / k as f32, (j as f32 + 0.5) / k as f32);
+            sum += (pbr::brdf(&metal, n, v, l, true)[1] * g3d::math::dot(n, l).max(0.0)) as f64;
+        }
+    }
+    let want = 2.0 * (sum / (k * k) as f64) as f32;
+    let glint = look(g3d::math::scale(v, 5.0), [0.0, 0.0, 0.0], 0.004);
+    let mut f5 = Film::new(8, 8);
+    for _ in 0..512 {
+        f5.render(&scene, &glint, 8);
+    }
+    let got = average(&f5, 0, 0, 8, 8);
+    check("lamps: the sun's glint on shiny metal, aimed at and bounced into, weighed, adds up", (got - want).abs() < want * 0.02, (got, want));
     // The same picture whatever the cores and however the rows are handed out.
     let stage = Stage::showcase();
     let tlas = stage.tlas();
     let things = stage.things();
-    let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day(up, [0.5, 0.75, 0.45]), bounces: 5 };
+    let scene = Scene::new(&tlas, &things, Sky::day(up, [0.5, 0.75, 0.45]), 5);
     let cam = Camera { lens: 0.05, focus: 7.0, ..look([0.6, 2.6, 7.2], [0.0, 0.8, 0.0], 0.7) };
     let mut four = Film::new(96, 54);
     for _ in 0..3 {
@@ -1150,7 +1300,7 @@ fn developing() {
         let stage = Stage::showcase();
         let tlas = stage.tlas();
         let things = stage.things();
-        let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]), bounces: 4 };
+        let scene = Scene::new(&tlas, &things, Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]), 4);
         let cam = Camera { lens: 0.0, focus: 7.5, ..look([0.6, 2.6, 7.2], [0.0, 0.8, 0.0], 0.7) };
         let (fw, fh) = (173, 97);
         let mut film = Film::new(fw, fh);
@@ -1377,7 +1527,7 @@ fn refining() {
     let stage = Stage::showcase();
     let tlas = stage.tlas();
     let things = stage.things();
-    let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]), bounces: 4 };
+    let scene = Scene::new(&tlas, &things, Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]), 4);
     let cam = look([0.6, 2.6, 7.2], [0.0, 0.8, 0.0], 0.7);
     // (A clock that moves a millisecond every time it's asked.)
     let clock = std::cell::Cell::new(0u64);
@@ -1443,6 +1593,7 @@ fn main() {
     editing();
     ray_tracing();
     materials();
+    simplifying();
     path_tracing();
     developing();
     light_and_textures();
@@ -1466,7 +1617,7 @@ fn main() {
         let stage = Stage::showcase();
         let tlas = stage.tlas();
         let things = stage.things();
-        let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]), bounces: 2 };
+        let scene = Scene::new(&tlas, &things, Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]), 2);
         let cam = Camera { lens: 0.0, focus: 7.5, ..look([0.6, 2.6, 7.2], [0.0, 0.8, 0.0], 0.7) };
         let mut film = Film::new(w, h);
         film.render(&scene, &cam, h);

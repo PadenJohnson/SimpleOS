@@ -1,0 +1,8 @@
+[package]
+name = "mathtest"
+version = "0.1.0"
+edition = "2021"
+description = "Checks Solon's mathematics core (src/math) on the host PC: accuracy, evenness and speed"
+
+[dependencies]
+libm = "0.2"
