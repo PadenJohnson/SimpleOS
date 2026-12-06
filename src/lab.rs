@@ -1,17 +1,24 @@
-//! Experiments: things made of mathematics to watch and play with. Two so far: ink stirred
-//! in water, and a pond's surface (`sim/`, on the mathematics core's fluid and wave
-//! solvers). Each is also a screensaver (`Saver`).
+//! Experiments: things made of mathematics to watch and play with (`sim/`, on the
+//! mathematics core's solvers): ink stirred in water, a pond's surface, water poured and
+//! sloshed, cloth, rope and jelly, animals' coats, the Mandelbrot set, planets, and falling
+//! sand. Chosen from a list down the left; each has its own buttons along the top. Ink and
+//! the pond are also screensavers (`Saver`).
 
 use alloc::format;
 use alloc::string::String;
+
+use alloc::boxed::Box;
 
 use crate::gfx::{rgb, text_width, Canvas, Rect, Size, KEEP};
 use crate::interrupts::HZ;
 use crate::sim::ink::{Ink, INKS};
 use crate::sim::pond::PondScene;
+use crate::sim::Scene;
 
-/// The strip of buttons along the top.
+/// The strip of buttons along the top, and the list down the left.
 const BAR_H: i32 = 58;
+const SIDE_W: i32 = 196;
+const ROW_H: i32 = 46;
 /// A step of a thirtieth of a second, every three hundredths (the timer's ticks).
 const DT: f32 = 1.0 / 30.0;
 const STEP_TICKS: u64 = HZ * 3 / 100;
@@ -20,6 +27,43 @@ const STEP_TICKS: u64 = HZ * 3 / 100;
 pub enum Tab {
     Ink,
     Pond,
+    Liquid,
+    Cloth,
+    Patterns,
+    Mandel,
+    Planets,
+    Sand,
+}
+
+/// The list down the left: each experiment and its name there.
+const TABS: [(Tab, &str); 8] = [
+    (Tab::Ink, "Ink in water"),
+    (Tab::Pond, "A pond"),
+    (Tab::Liquid, "Pouring water"),
+    (Tab::Cloth, "Cloth, rope, jelly"),
+    (Tab::Patterns, "Spots and stripes"),
+    (Tab::Mandel, "Mandelbrot set"),
+    (Tab::Planets, "Planets"),
+    (Tab::Sand, "Falling sand"),
+];
+
+impl Tab {
+    /// The newer ones, made through `sim::Scene`.
+    fn scene(self, w: usize, h: usize, seed: u32) -> Option<Box<dyn Scene>> {
+        Some(match self {
+            Tab::Liquid => Box::new(crate::sim::liquid::LiquidScene::new(w, h)),
+            Tab::Cloth => Box::new(crate::sim::cloth::ClothScene::new(w, h, seed)),
+            Tab::Patterns => Box::new(crate::sim::patterns::PatternScene::new(w, h, seed)),
+            Tab::Mandel => Box::new(crate::sim::mandel::MandelScene::new()),
+            Tab::Planets => Box::new(crate::sim::planets::PlanetScene::new(w, h, seed)),
+            Tab::Sand => Box::new(crate::sim::sand::SandScene::new(w, h, seed)),
+            Tab::Ink | Tab::Pond => return None,
+        })
+    }
+
+    fn index(self) -> usize {
+        TABS.iter().position(|t| t.0 == self).unwrap_or(0)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -31,12 +75,16 @@ enum Btn {
     Clear,
     Rain,
     Calm,
+    /// One of a newer experiment's own buttons.
+    Scene(usize),
 }
 
 pub struct Lab {
     tab: Tab,
     ink: Option<Ink>,
     pond: Option<PondScene>,
+    /// The newer experiment showing, if one is.
+    scene: Option<Box<dyn Scene>>,
     frame: Canvas,
     colour: usize,
     dark: bool,
@@ -48,13 +96,16 @@ pub struct Lab {
     /// How long the last step and the last picture took (µs), and whether the log has them.
     step_us: u64,
     draw_us: u64,
-    logged: [bool; 2],
+    logged: [bool; 8],
+    /// Steps of the experiment showing since it was chosen (its speed is logged once it's
+    /// settled).
+    steps: u32,
     seed: u32,
 }
 
 impl Lab {
     pub fn new() -> Lab {
-        Lab { tab: Tab::Ink, ink: None, pond: None, frame: Canvas::new(1, 1), colour: 0, dark: false, stir: true, rain: false, drag: None, next: 0, step_us: 0, draw_us: 0, logged: [false; 2], seed: 1 }
+        Lab { tab: Tab::Ink, ink: None, pond: None, scene: None, frame: Canvas::new(1, 1), colour: 0, dark: false, stir: true, rain: false, drag: None, next: 0, step_us: 0, draw_us: 0, logged: [false; 8], steps: 0, seed: 1 }
     }
 
     /// Opened: something different each time.
@@ -67,25 +118,28 @@ impl Lab {
     pub fn closed(&mut self) {
         self.ink = None;
         self.pond = None;
+        self.scene = None;
         self.frame = Canvas::new(1, 1);
         self.drag = None;
     }
 
     fn view(r: Rect) -> Rect {
-        Rect::new(r.x, r.y + BAR_H, r.w.max(1), (r.h - BAR_H).max(1))
+        Rect::new(r.x + SIDE_W, r.y + BAR_H, (r.w - SIDE_W).max(1), (r.h - BAR_H).max(1))
+    }
+
+    /// The list's row for experiment `i`.
+    fn side_row(r: Rect, i: usize) -> Rect {
+        Rect::new(r.x + 10, r.y + 14 + i as i32 * (ROW_H + 4), SIDE_W - 20, ROW_H)
     }
 
     /// The bar's buttons for the tab showing.
     fn buttons(&self, r: Rect) -> alloc::vec::Vec<(Rect, Btn, &'static str, bool)> {
         let mut v = alloc::vec::Vec::new();
-        let y = r.y + 11;
-        let mut x = r.x + 16;
-        for (tab, label) in [(Tab::Ink, "Ink"), (Tab::Pond, "Pond")] {
-            let w = text_width(label, Size::Small, true) + 44;
-            v.push((Rect::new(x, y, w, 36), Btn::Tab(tab), label, self.tab == tab));
-            x += w + 8;
+        for (i, &(tab, label)) in TABS.iter().enumerate() {
+            v.push((Self::side_row(r, i), Btn::Tab(tab), label, self.tab == tab));
         }
-        x += 20;
+        let y = r.y + 11;
+        let mut x = r.x + SIDE_W + 16;
         match self.tab {
             Tab::Ink => {
                 for k in 0..INKS.len() {
@@ -106,6 +160,15 @@ impl Lab {
                     x += w + 8;
                 }
             }
+            _ => {
+                if let Some(s) = &self.scene {
+                    for (i, (label, on)) in s.buttons().into_iter().enumerate() {
+                        let w = text_width(label, Size::Small, on) + 30;
+                        v.push((Rect::new(x, y, w, 36), Btn::Scene(i), label, on));
+                        x += w + 8;
+                    }
+                }
+            }
         }
         // (A narrow window keeps what fits.)
         v.retain(|b| b.0.x + b.0.w <= r.x + r.w - 8);
@@ -118,6 +181,7 @@ impl Lab {
             return false;
         }
         self.next = now + STEP_TICKS;
+        self.steps += 1;
         let t0 = crate::cpu::now_us();
         match self.tab {
             Tab::Ink => {
@@ -130,6 +194,11 @@ impl Lab {
                     s.step(DT, if self.rain { 5.0 } else { 0.0 });
                 }
             }
+            _ => {
+                if let Some(s) = &mut self.scene {
+                    s.step(DT);
+                }
+            }
         }
         self.step_us = crate::cpu::now_us() - t0;
         true
@@ -140,8 +209,16 @@ impl Lab {
         const INK: u32 = rgb(28, 32, 42);
         c.fill_rect(r.x, r.y, r.w, BAR_H, PANEL);
         c.fill_rect(r.x, r.y + BAR_H - 1, r.w, 1, rgb(222, 225, 232));
+        c.fill_rect(r.x, r.y, SIDE_W, r.h, rgb(238, 240, 245));
+        c.fill_rect(r.x + SIDE_W - 1, r.y, 1, r.h, rgb(222, 225, 232));
         for (b, what, label, on) in self.buttons(r) {
             match what {
+                Btn::Tab(_) => {
+                    if on {
+                        c.round_rect(b.x, b.y, b.w, b.h, 10, rgb(52, 120, 246));
+                    }
+                    c.text(b.x + 14, b.y + 13, label, Size::Small, on, if on { rgb(255, 255, 255) } else { INK });
+                }
                 Btn::Colour(k) => {
                     if on {
                         c.circle(b.x + 16, b.y + 16, 19, rgb(52, 120, 246));
@@ -163,6 +240,7 @@ impl Lab {
             self.frame = Canvas::new(w, h);
             self.ink = None;
             self.pond = None;
+            self.scene = None;
         }
         let t0 = crate::cpu::now_us();
         match self.tab {
@@ -181,6 +259,15 @@ impl Lab {
                 });
                 s.render(&mut self.frame.px, w, h, KEEP);
             }
+            tab => {
+                let seed = self.seed;
+                if self.scene.is_none() {
+                    self.scene = tab.scene(w, h, seed);
+                }
+                if let Some(s) = &mut self.scene {
+                    s.render(&mut self.frame.px, w, h, KEEP);
+                }
+            }
         }
         self.draw_us = crate::cpu::now_us() - t0;
         c.blit(&self.frame, v.x, v.y);
@@ -188,6 +275,7 @@ impl Lab {
         let hint = match self.tab {
             Tab::Ink => "Drag to stir ink in",
             Tab::Pond => "Click to drop a pebble in, or draw a finger through the water",
+            _ => self.scene.as_ref().map(|s| s.hint()).unwrap_or(""),
         };
         let label = |c: &mut Canvas, x: i32, y: i32, t: &str| {
             let tw = text_width(t, Size::Small, false);
@@ -202,6 +290,7 @@ impl Lab {
         let figures: Option<String> = match self.tab {
             Tab::Ink => self.ink.as_ref().map(|s| format!("{} x {} cells of water  \u{b7}  {} a step, {} a picture on {} core{}", s.fluid.w, s.fluid.h, ms(self.step_us), ms(self.draw_us), cores, if cores == 1 { "" } else { "s" })),
             Tab::Pond => self.pond.as_ref().map(|s| format!("{} x {} waves  \u{b7}  {} a step, {} a picture on {} core{}", s.pond.w, s.pond.h, ms(self.step_us), ms(self.draw_us), cores, if cores == 1 { "" } else { "s" })),
+            _ => self.scene.as_ref().map(|s| format!("{}  \u{b7}  {} a step, {} a picture on {} core{}", s.figures(), ms(self.step_us), ms(self.draw_us), cores, if cores == 1 { "" } else { "s" })),
         };
         if let Some(f) = figures {
             let tw = text_width(&f, Size::Small, false) + 24;
@@ -210,10 +299,10 @@ impl Lab {
             }
             // For the log, once each: how fast it runs here (a few steps in, when it's
             // settled).
-            let k = (self.tab == Tab::Pond) as usize;
-            if !self.logged[k] && self.step_us > 0 && self.next > 40 * STEP_TICKS {
+            let k = self.tab.index();
+            if !self.logged[k] && self.step_us > 0 && self.steps > 40 {
                 self.logged[k] = true;
-                kprintln!("experiments: {} at {}x{}: {}", if k == 0 { "ink" } else { "pond" }, w, h, f);
+                kprintln!("experiments: {} at {}x{}: {}", TABS[k].1, w, h, f);
             }
         }
     }
@@ -224,7 +313,20 @@ impl Lab {
                 continue;
             }
             match what {
-                Btn::Tab(t) => self.tab = t,
+                Btn::Tab(t) => {
+                    if t != self.tab {
+                        self.tab = t;
+                        self.steps = 0;
+                        self.scene = None;
+                        self.ink = None;
+                        self.pond = None;
+                    }
+                }
+                Btn::Scene(i) => {
+                    if let Some(s) = &mut self.scene {
+                        s.button(i);
+                    }
+                }
                 Btn::Colour(k) => self.colour = k,
                 Btn::Dark => {
                     // (The other look starts clean: ink on paper and light in the dark add
@@ -263,6 +365,11 @@ impl Lab {
                     s.pebble(px, py);
                 }
             }
+            _ => {
+                if let Some(s) = &mut self.scene {
+                    s.press(px, py);
+                }
+            }
         }
         self.drag = Some((x, y, now));
         true
@@ -287,6 +394,11 @@ impl Lab {
                     s.finger(ax, ay, bx, by);
                 }
             }
+            _ => {
+                if let Some(s) = &mut self.scene {
+                    s.drag((ax, ay), (bx, by), dt);
+                }
+            }
         }
         self.drag = Some((x, y, now));
         // (The next step draws it.)
@@ -294,6 +406,9 @@ impl Lab {
     }
 
     pub fn on_release(&mut self) -> bool {
+        if let Some(s) = &mut self.scene {
+            s.release();
+        }
         self.drag.take().is_some()
     }
 }
@@ -353,7 +468,50 @@ pub fn self_test() -> Result<String, String> {
     px.fill(0);
     pond.render(&mut px, w, h, KEEP);
     check(px.iter().all(|p| p & KEEP != 0) && shades(&px) > 30, "the pond's picture is blank")?;
-    Ok(format!("{:.1}% of the ink kept, squeezing left {:.1e}; waves' energy {:.5} of what it was, rings even within {:.1e} of their height", kept * 100.0, left, energy, even / high))
+    // A rope swinging keeps its links' length; water let go isn't squeezed; a leopard's
+    // spots grow; four Mandelbrot points at once agree with one at a time; the Earth's
+    // orbit keeps its energy.
+    let mut rope = crate::math::pbd::Body::new([0.0, 9.8, 0.0]);
+    let mut last = rope.add([0.0, 0.0, 0.0], 0.0);
+    for k in 1..=20 {
+        let n = rope.add([k as f32 * 0.05, 0.0, 0.0], 1.0);
+        rope.link(last, n, 0.0, 0.0);
+        last = n;
+    }
+    for _ in 0..30 {
+        rope.step(1.0 / 30.0, 30, &|_| {});
+    }
+    let stretch = rope.worst_stretch();
+    check(stretch < 0.01, "a rope's links stretched")?;
+    let mut water = crate::math::pbf::Liquid::new(30.0, 20.0, (0.5, 8.0, 12.0, 19.5), 0.5);
+    for _ in 0..45 {
+        water.step(1.0 / 30.0, 4);
+    }
+    let squeezed = water.most_squeezed();
+    check(squeezed < 1.25 && water.p.iter().all(|p| p[0] >= 0.0 && p[0] <= 30.0 && p[1] >= 0.0 && p[1] <= 20.0), "water squeezed or out of its box")?;
+    let (_, f, k) = crate::math::rd::KINDS[0];
+    let mut coat = crate::math::rd::GrayScott::new(64, 64, f, k);
+    coat.seed(32.0, 32.0, 4.0);
+    let before = coat.total_v();
+    coat.step(1500);
+    check(coat.total_v() > before * 3.0, "a leopard's spots didn't grow")?;
+    let xs = [-0.8f32, 0.2, -1.3, 0.35];
+    let ys = [0.2f32, 0.6, 0.05, -0.4];
+    let four = crate::math::fractal::escape4(xs, ys, 200);
+    let worst = (0..4).map(|i| { let one = crate::math::fractal::escape(xs[i] as f64, ys[i] as f64, 200); if one < 0.0 || one > 30.0 { 0.0 } else { (one - four[i]).abs() } }).fold(0.0f32, f32::max);
+    check(worst < 0.02, "Mandelbrot points four at once differ")?;
+    let g = 4.0 * core::f64::consts::PI * core::f64::consts::PI;
+    let mut sky = crate::math::orbit::Bodies::new(g, 0.0);
+    sky.add([0.0, 0.0], [0.0, 0.0], 1.0);
+    let (p, v) = crate::math::orbit::orbit_start(g, 1.0, 1.0, 0.0167, 0.0);
+    sky.add(p, v, 3e-6);
+    let e0 = sky.energy();
+    for _ in 0..5000 {
+        sky.step(1.0 / 1000.0);
+    }
+    let drift = ((sky.energy() - e0) / e0).abs();
+    check(drift < 1e-6, "the Earth's orbit lost energy")?;
+    Ok(format!("{:.1}% of the ink kept, squeezing left {:.1e}; waves' energy {:.5} of what it was, rings even within {:.1e} of their height; a rope within {:.2}% of its length, water squeezed {:.3} at most, a leopard's spots grown, Mandelbrot four at once within {:.4}, the Earth's energy within {:.1e} over 5 years", kept * 100.0, left, energy, even / high, stretch * 100.0, squeezed, worst, drift))
 }
 
 // ---- as screensavers -------------------------------------------------------------------------
@@ -363,6 +521,7 @@ pub struct Saver {
     tab: Tab,
     ink: Option<Ink>,
     pond: Option<PondScene>,
+    scene: Option<Box<dyn Scene>>,
     frame: Canvas,
     next: u64,
     /// Seconds until a pebble falls among the rain.
@@ -373,7 +532,7 @@ pub struct Saver {
 
 impl Saver {
     pub fn new(tab: Tab, now: u64) -> Saver {
-        Saver { tab, ink: None, pond: None, frame: Canvas::new(1, 1), next: now, pebble: 2.0, seed: (now as u32).wrapping_mul(0x9e37_79b9) | 1, logged: false }
+        Saver { tab, ink: None, pond: None, scene: None, frame: Canvas::new(1, 1), next: now, pebble: 2.0, seed: (now as u32).wrapping_mul(0x9e37_79b9) | 1, logged: false }
     }
 
     pub fn tick(&mut self, now: u64) -> bool {
@@ -395,6 +554,9 @@ impl Saver {
             }
             s.step(DT, 2.5);
         }
+        if let Some(s) = &mut self.scene {
+            s.step(DT);
+        }
         true
     }
 
@@ -404,11 +566,26 @@ impl Saver {
             self.frame = Canvas::new(w, h);
             self.ink = None;
             self.pond = None;
+            self.scene = None;
         }
         let t0 = crate::cpu::now_us();
         match self.tab {
             Tab::Ink => self.ink.get_or_insert_with(|| Ink::new(w, h, true, self.seed)).render(&mut self.frame.px, w, h, KEEP),
             Tab::Pond => self.pond.get_or_insert_with(|| PondScene::new(w, h, self.seed)).render(&mut self.frame.px, w, h, KEEP),
+            tab => {
+                if self.scene.is_none() {
+                    self.scene = tab.scene(w, h, self.seed);
+                    // (The Mandelbrot set zooms in by itself: its first button.)
+                    if tab == Tab::Mandel {
+                        if let Some(s) = &mut self.scene {
+                            s.button(0);
+                        }
+                    }
+                }
+                if let Some(s) = &mut self.scene {
+                    s.render(&mut self.frame.px, w, h, KEEP);
+                }
+            }
         }
         c.blit(&self.frame, 0, 0);
         if !self.logged {

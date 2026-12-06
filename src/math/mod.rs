@@ -24,6 +24,15 @@
 //!   a picture while keeping its edges (cosines too faint to be detail dropped).
 //! - `patch`: filling a hole from the rest of a picture with patches that fit, found by
 //!   PatchMatch on smaller copies first.
+//! - `grid`: a point's neighbours found quickly (points sorted into cells).
+//! - `pbd`: things made of particles and constraints (cloth, rope, jelly), stepped by
+//!   position-based dynamics in many small steps; `pbf`: a liquid of thousands of drops the
+//!   same way, each drop's density held at water's.
+//! - `rd`: reaction and diffusion (Gray and Scott), the spots and stripes of animals' coats.
+//! - `fractal`: the Mandelbrot set, four points at once while it's wide, double precision
+//!   deeper.
+//! - `orbit`: bodies pulling on each other by gravity, stepped by leapfrog so orbits keep
+//!   their energy.
 //!
 //! Not here: what belongs to one part (the codecs' transforms, the 3D core's matrices with
 //! Vulkan's conventions).
@@ -35,9 +44,15 @@ pub mod dct;
 pub mod f4;
 pub mod fft;
 pub mod fluid;
+pub mod fractal;
+pub mod grid;
+pub mod orbit;
 pub mod par;
 pub mod patch;
+pub mod pbd;
+pub mod pbf;
 pub mod poisson;
+pub mod rd;
 pub mod seq;
 pub mod sh;
 pub mod trig;

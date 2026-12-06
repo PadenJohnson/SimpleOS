@@ -64,7 +64,7 @@ pub const POINTER_SIZES: [(&str, usize); 3] = [("Normal", 1), ("Large", 2), ("Ex
 
 /// What the screen shows when the computer isn't used.
 /// (In the order they were added: Settings.txt keeps the number.)
-pub const SAVERS: [&str; 5] = ["Show photos", "Show the clock", "Do nothing", "Swirling ink", "A rainy pond"];
+pub const SAVERS: [&str; 7] = ["Show photos", "Show the clock", "Do nothing", "Swirling ink", "A rainy pond", "Planets", "Mandelbrot set"];
 /// How loud everything is (percent), in Settings > Sound.
 pub const VOLUMES: [(&str, u8); 4] = [("Quiet", 25), ("Medium", 50), ("Loud", 75), ("Full", 100)];
 /// Minutes without use before it starts.

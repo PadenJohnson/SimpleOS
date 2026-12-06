@@ -71,6 +71,8 @@ impl Slideshow {
         let scene = match (manual, s.saver) {
             (false, 3) => Some(crate::lab::Saver::new(crate::lab::Tab::Ink, TICKS.load(Relaxed))),
             (false, 4) => Some(crate::lab::Saver::new(crate::lab::Tab::Pond, TICKS.load(Relaxed))),
+            (false, 5) => Some(crate::lab::Saver::new(crate::lab::Tab::Planets, TICKS.load(Relaxed))),
+            (false, 6) => Some(crate::lab::Saver::new(crate::lab::Tab::Mandel, TICKS.load(Relaxed))),
             _ => None,
         };
         let clock_only = !manual && (s.saver == 1 || scene.is_some());
@@ -407,13 +409,17 @@ impl FrameApp {
         Rect::new(r.x + 24, r.y + 110, 260, 48)
     }
     /// In a narrow window the screensavers' names don't fit side by side: they take two lines.
-    fn two_lines(r: Rect) -> bool {
-        (r.w - 224 - 24) / SAVERS.len() as i32 - 8 < 124
+    /// In a narrow window the screensavers' names don't fit side by side: as many to a line
+    /// as fit (each at least 124 wide), and how many lines that makes.
+    fn saver_lines(r: Rect) -> (usize, usize) {
+        let per = (((r.w - 248) / 132).max(1) as usize).min(SAVERS.len());
+        (per, SAVERS.len().div_ceil(per))
     }
     fn row_y(r: Rect, i: i32) -> i32 {
-        // (Closer together when the first row takes two lines, so the last still fits.)
-        if Self::two_lines(r) {
-            r.y + 228 + i * 62 + if i > 0 { 42 } else { 0 }
+        // (Closer together when the first row takes more lines, so the last still fits.)
+        let lines = Self::saver_lines(r).1 as i32;
+        if lines > 1 {
+            r.y + 228 + i * 62 + if i > 0 { (lines - 1) * 42 } else { 0 }
         } else {
             r.y + 228 + i * 70
         }
@@ -428,7 +434,7 @@ impl FrameApp {
         };
         let x0 = r.x + 24 + 200;
         // How many side by side.
-        let per = if i == 0 && Self::two_lines(r) { 3 } else { n };
+        let per = if i == 0 { Self::saver_lines(r).0 } else { n };
         let bw = bw.min((r.w - 224 - 24) / per as i32 - 8);
         (0..n).map(|k| (k, Rect::new(x0 + (k % per) as i32 * (bw + 8), Self::row_y(r, i) + 22 + (k / per) as i32 * 42, bw, 36))).collect()
     }

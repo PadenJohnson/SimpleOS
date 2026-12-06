@@ -1,11 +1,44 @@
 //! Things to watch and play with, made of the mathematics core's solvers: ink stirred in
-//! water (`ink.rs`, on `math::fluid`) and a pond's surface (`pond.rs`, on `math::wave`).
-//! Each is stepped a thirtieth of a second at a time and drawn into a picture of any size.
-//! Free of the kernel (the Experiments app and the screensavers show them; `tools/mathtest`
-//! draws them on the host).
+//! water (`ink.rs`, on `math::fluid`), a pond's surface (`pond.rs`, on `math::wave`), water
+//! poured and sloshed (`liquid.rs`, on `math::pbf`), cloth, rope and jelly (`cloth.rs`, on
+//! `math::pbd`), animals' coats (`patterns.rs`, on `math::rd`), the Mandelbrot set
+//! (`mandel.rs`, on `math::fractal`), planets (`planets.rs`, on `math::orbit`) and falling
+//! sand (`sand.rs`). Each is stepped a thirtieth of a second at a time and drawn into a
+//! picture of any size. Free of the kernel (the Experiments app and the screensavers show
+//! them; `tools/mathtest` draws them on the host).
 
+pub mod cloth;
 pub mod ink;
+pub mod liquid;
+pub mod mandel;
+pub mod paint;
+pub mod patterns;
+pub mod planets;
 pub mod pond;
+pub mod sand;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// One of the experiments, as the Experiments app drives it: stepped, drawn, poked, and
+/// with buttons of its own along the top.
+pub trait Scene {
+    /// Time moves on `dt` seconds.
+    fn step(&mut self, dt: f32);
+    /// The picture, `w` by `h` (its pixels' top byte set to `mark`).
+    fn render(&mut self, out: &mut [u32], w: usize, h: usize, mark: u32);
+    /// The pointer pressed at (x, y) in the picture; moved from `a` to `b` while held
+    /// (`dt` seconds); let go.
+    fn press(&mut self, x: f32, y: f32);
+    fn drag(&mut self, a: (f32, f32), b: (f32, f32), dt: f32);
+    fn release(&mut self) {}
+    /// The buttons: each one's name and whether it shows as on.
+    fn buttons(&self) -> Vec<(&'static str, bool)>;
+    fn button(&mut self, i: usize);
+    /// What to do, in a few words; and what's being worked out, for the figures shown.
+    fn hint(&self) -> &'static str;
+    fn figures(&self) -> String;
+}
 
 /// A small picture enlarged smoothly: `src` (`sw` by `sh`, 0x00RRGGBB) to `out` (`w` by `h`),
 /// each pixel between its four nearest, a row at a time on every core. `mark` is set in
