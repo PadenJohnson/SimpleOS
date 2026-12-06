@@ -57,10 +57,27 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 | `tools/videotest` | The H.264 encoder and decoder, AAC, FLAC, MP4 and AVI code against Windows' own codecs |
 | `tools/cdtest` | Audio CDs (a pretend disc, sample by sample, CD-Text); `cdtest udf <image> [folder]` reads a UDF disc image (from `genisoimage -udf`, `mkudffs`) and compares every file with the folder it was made from; `cdtest ntfs <image> [folder]` does the same for an NTFS volume (from `mkntfs -F`, filled through a loop mount); `cdtest drivecheck` runs Disks' "Check real size" (`src/drivecheck.rs`) on thirty pretend drives (genuine, fakes that lose or wrap round, with a write cache, worn, write-protected) and checks each verdict and that every drive is left as it was |
 | `tools/pdftest`, `tools/doctest`, `tools/printtest` | PDF reading and writing, Word/Excel files, printer languages |
-| `tools/g3dtest` | The 3D graphics core against Vulkan's rasterization rules, pixel by pixel (triangles, lines, points), its ray tracing, materials, path tracer and picture developing against what can be worked out by hand, and the 3D Editor's mesh operations and files; with a file name, a picture and how long it takes; `traced out.ppm` path traces a scene and says how many rays a second |
+| `tools/g3dtest` | The 3D graphics core against Vulkan's rasterization rules, pixel by pixel (triangles, lines, points), its ray tracing, materials, path tracer (lamps aimed at and the two ways to a light weighed, against sums worked out by hand) and picture developing against what can be worked out by hand, simplifying meshes, and the 3D Editor's mesh operations and files; with a file name, a picture and how long it takes; `traced out.ppm` path traces a scene and says how many rays a second |
+| `tools/mathtest` | The mathematics core (`src/math`): the quick sines and cosines against double precision and timed against libm's, the scrambled Sobol numbers' evenness, the sky's light in spherical harmonics against adding it up direction by direction, the four-at-once numbers, spreading work over threads |
 | `tools/nettest` | The local network (`src/net`) against a pretend house: addresses, finding printers, TCP through a cable that loses frames, and that nothing can be sent or heard beyond the link. `house.py` is a real router and IPP printer-scanner in a virtual machine for Solon's emulator to plug into |
 | `tools/wifitest` | The Wi-Fi station (`src/wifi`): the standards' test vectors for its cryptography, beacons and frames (19 checks); `wifitest house 9200` joins a real WPA2 router, hostapd on Linux's simulated radio in `house.py wifi`, and prints over it (26 checks). Start the house first with `QEMU_AARCH64=... python3 tools/nettest/house.py wifi 900`, stop it with `touch ~/.cache/solon-net/stop` |
 | `tools/spell` | Builds the spelling dictionary from SCOWL's word lists |
+
+## The mathematics core
+
+`src/math` holds the numerical pieces more than one part of Solon uses, written and checked
+once (`tools/mathtest`) and kept free of the kernel, so every host tool that checks a part
+builds them too (a tool that includes `src/g3d` or `src/speech` also includes `src/math`
+as `mod math` at its top): four numbers at once in the vector registers (`f4`: NEON on ARM,
+SSE2 on a PC; the 3D core's grain filter and tree of boxes and the natural voice's
+convolutions share it), the one function that spreads work over the cores (`par`: the
+kernel gives it `smp::run` once), sines and cosines of a fraction of a turn (`trig`, 6.4
+times quicker than libm's, within 2e-7), the scrambled Sobol numbers and a plain random
+hash (`seq`), and spherical harmonics (`sh`). Before it, the 3D core and the voice each had
+their own copy of the vector code and of the runner. What belongs to one part stays there:
+the codecs' transforms (their numbers are checked against FFmpeg's to the last bit), the 3D
+core's matrices with Vulkan's conventions. Moving the voice onto it changed nothing it
+says: the same sentence comes out bit for bit the same.
 
 ## Testing in QEMU
 
@@ -147,6 +164,7 @@ Boot options (`--cmdline`):
 | `selftest=drivecheck` | The real size of every USB drive and card but Solon's stick checked, as Disks' "Check real size" does, in one go at start-up ("selftest: drivecheck <name>: <verdict>"). `tools/fakedrive.py <image> --keeps 160M` (or `--wraps 128M`) serves an image to QEMU the way a fake stick would: give it as `--usb rwdisk:nbd://127.0.0.1:10809`; when QEMU ends it says whether the part that's really there is as it was |
 | `network` | The local network switched on, as "Find network printers" in Printers does. With `./test.sh --net user` Solon gets an address from QEMU's own little network; with `--net socket,connect=127.0.0.1:9100` it's cabled to `tools/nettest/house.py run` (a router and a network printer-scanner in a virtual machine); `--nic e1000e` for the other Intel card |
 | `selftest=raid`, `selftest=raidwrite` | Every file on the internal disks' other partitions (RAID volumes' too) read, with its size and CRC-32 in the log ("selftest: raid file ..."), for `tools/raidtest/run.py` to compare; `raidwrite` then sets up Solon storage on a RAID volume Solon may write to, writes a 3 MB file and reads it back ("selftest: raidwrite PASSED") |
+| `selftest=people` | With a library: two people, each with notes of their own in their own file, a photo kept as a person's picture and read back, the PIN asked for after sleep (logs "selftest: people PASSED"; leaves the two people, so a reboot shows "Who's using the computer?") |
 | `selftest=originals`, `selftest=kids` | With a library: edited photos' hidden originals survive renaming, moving and the bin; kids mode's lock stops family files being renamed, deleted or saved over (logs "selftest: ... PASSED") |
 
 ## The pre-push hook

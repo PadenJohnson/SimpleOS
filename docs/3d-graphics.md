@@ -330,22 +330,83 @@ triangles, 640 x 360, the Pi's four cores): 3.88 million rays a second before, 4
 wider tree (23% faster), 4.32 with the Sobol numbers as well. A scene of a few triangles
 (the Viewer's cube) gains nothing from the tree; there the rays are mostly shading.
 
-**Noted for later**, in the order they'd likely pay:
-- *Simplifying big models*: quadric error metrics (Garland and Heckbert) merge triangles
-  where the shape barely changes, a 2-million-triangle scan drawn as 100,000 that look the
-  same, for the rasterizer and the ray tracer alike.
-- *Reusing the last picture*: when a model turns, the camera's matrices say where each pixel
-  was in the picture before (reprojection), so it needn't start again from grain.
-- *Multiple importance sampling*: the ray to the sun and the bounced ray weighed by how
-  likely each was to find the light (Veach's balance heuristic), which takes the speckles
-  out of shiny and glass things.
-- *Sky light in nine numbers*: spherical harmonics of the sky for the rasterizer's ambient
-  light, instead of the blend it uses.
-- *Cheaper sines and cosines*: polynomial ones where full precision isn't needed (a few
-  percent of the ray tracer's time goes on libm's).
-- *Blue noise across pixels*: the Sobol samples of neighbouring pixels arranged to differ
-  as much as possible (Ahmed and Wonka's z-ordering), so what grain is left is fine and
-  even, which the grain filter takes out best.
+**Noted for later** then: simplifying big models, reusing the last picture, multiple
+importance sampling, the sky light in nine numbers, cheaper sines and cosines, blue noise
+across pixels. Four of those were done next (below).
+
+## Lamps aimed at, light weighed two ways, big models made light (2026-12-06)
+
+**Lamps aimed at.** Anything made of Lamp (in the Editor) or glowing (`emission`) used to
+light the rest only when a bounced ray happened on it, so a small lamp lit the room with
+grain that took thousands of samples to settle. The scene now keeps its glowing triangles
+(`path::Lamps`, gathered from the acceleration structure's instances), each chosen by how
+much light it gives (brightness times size), and at every surface one ray goes towards a
+light: the sun or a point on a lamp, picked by about how much light each brings to that
+place (the lamps' light times the area they show, over the distance squared: Cauchy's
+theorem gives a solid's average shown area as a quarter of its surface), never less than a
+tenth for either. Checked against adding a lamp's light up point by point over it
+(`g3dtest`: 0.06344 traced, 0.06345 added up); a floor under a small lamp at 16 samples is
+right to within 0.0001 aimed at, and off by 0.37 (the answer is 0.064) when found only by
+bouncing.
+
+**Two ways to the same light, weighed** (multiple importance sampling, Veach's power
+heuristic). A lamp or the sun can be found by aiming at it or by a bounced ray landing on
+it; each way now counts by how likely it was to make that path, against the other, layer by
+layer of the surface (the shine and the matt layer are chosen apart, so each is weighed
+apart: `pbr::lobes` gives both and how likely `bounce` is to choose a direction through
+each). Aiming wins on matt surfaces and for small lights, bouncing on shiny ones and for
+big lights, and the hard switch the tracer had (surfaces smoother than 0.1 left the sun to
+the bounce alone) is gone. Checked: the sun's glint on shiny metal, aimed at and bounced
+into, adds up to the sun's light through the surface worked out over its disc (`g3dtest`).
+Glass in between is taken as straight through by both (the light aimed through a pane is
+tinted, as before), which ends the double counting that the speckles off glass in the sun
+came from. The speck cut (light over 12 after a bounce) now applies only after a rough
+bounce: the sun in a mirror or through a window is no longer cut down to 12.
+
+Measured on the showcase scene (sun, a small glowing ball, glass, metal; 96 x 54 against
+2,048 samples), grain as seen: 0.00903, 0.00435, 0.00226 at 16, 64 and 256 samples where it
+was 0.00963, 0.00496, 0.00239: 5 to 12% less, for 9% more time a sample (640 x 360 on the
+Raspberry Pi's four cores: 180 ms a sample, was 165); at 4 samples it's grainier (0.0220
+against 0.0175: choosing between the sun and the lamp costs at first). Without lamps (the
+Viewer's model in daylight) a sample costs what it did (1,888 ms for 4 samples, was 1,869).
+The plain root mean square got larger: the sun's glints that were cut to 12 are now as
+bright as they are, and a few such pixels decide that measure.
+
+**The sky's light in nine numbers.** The rasterizer lit matt surfaces with a blend of the
+sky's and the ground's colours, off by up to 105% (facing straight down it gave 0.213 where
+adding the sky up direction by direction gives 0.123). The sky depends only on the height
+above the horizon, so its spherical harmonics are three numbers a colour, worked out
+exactly from its formula (`Sky::ambient`, `math::sh::zonal_ambient`), and what a matt surface
+gathers from them is within 5% everywhere (`tools/mathtest`, against the sky added up
+over 160,000 directions); the nine-number form for any light from all round is
+`math::sh::Sh9`.
+
+**Cheaper sines and cosines.** Sampling turns random numbers into angles all the time. A
+quarter turn is exact (the sine and cosine swapped, signs changed, without a branch), so the
+turn is cut to the nearest quarter and the eighth either side is a short polynomial
+(Cephes's): within 2e-7, 6.7 ns against libm's 43 for a sine and a cosine, 6.4 times
+quicker (`math::trig::sincos_turns`). And Sobol's second dimension, worked out a bit at a
+time through all 32 bits of the scrambled index, is now four look-ups in tables made when
+Solon is built: the numbers went from 12% of the tracer's time to 4%.
+
+**Big models made light** (quadric error metrics, Garland and Heckbert, `g3d/simplify.rs`).
+Each corner keeps the planes of its triangles as one 4 x 4 matrix; joining an edge's ends
+costs the squared distance of the new point from both ends' planes, and the cheapest point
+is a 3 x 3 system. Joins go cheapest first, in passes as meshoptimizer does (every edge's
+join worked out on every core and sorted, then joined in order, each point once a pass,
+the costs capped at four times the pass's cheapest quarter); a join that would turn a
+triangle over or glue two sheets that only touch is refused, and an open surface's border
+stays put. Checked (`g3dtest`): a ball in an eighth of its triangles stays within 0.3% of
+round, closed, every triangle facing out; a flat sheet stays flat with its border and area;
+the Editor's ring in half its triangles keeps its volume within 1%. A ball of a million
+triangles goes to 100,000 in 4.5 seconds on the Raspberry Pi. The 3D Viewer makes a copy in
+50,000 for a model of over 100,000 and draws it while the model turns or is dragged round,
+the whole of it when it stands still (tried in QEMU's ARM machine with a copy of 100,000
+of a 399,000-triangle model: made in 3.5 s, then 146 ms a picture on four cores); the 3D Editor's Simplify halves the chosen things' triangles (Undo goes back).
+
+**Still noted for later**: reusing the last picture while a model turns (reprojection);
+blue noise across pixels (Ahmed and Wonka's z-ordering of the Sobol samples); several
+light samples a surface where lamps are many (a tree of lights).
 
 ## What comes next
 
@@ -353,8 +414,7 @@ wider tree (23% faster), 4.32 with the Sobol numbers as well. A scene of a few t
    for SPIR-V modules, so shaders written in GLSL or HLSL for other systems run unchanged.
 2. The rest of a first Vulkan profile: multisampling as Vulkan has it (the averaged
    pictures do its job for a still view), stencil, several colour attachments, the scissor.
-3. Ray tracing further: lamps aimed at directly (small ones are found only by chance now,
-   so they clean up slowly), textures and bumps on ray traced things, the noise filter
+3. Ray tracing further: textures and bumps on ray traced things, the noise filter
    keeping what it learnt from the picture before while things move, a sun and sky that can
    be set, a lens to focus in the Editor; and the mathematics noted above.
 4. For the editor: a 3D cursor, snapping, loop cuts, bevels, modifiers (mirror,

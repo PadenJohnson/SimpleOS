@@ -217,15 +217,23 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   pictures to click (or arrow keys and Enter, or the number of the place); a person with a
   PIN types it on the keypad. "Switch person" in the power menu asks again (the open windows
   close; Cancel goes back).
-- Each person has their own background, text size, pointer, clicks, colours, magnifier,
-  voice and reading aloud, and kids mode with its apps and screen time. Shared by everyone:
-  the photos, music, videos and documents in Solon storage, and the computer's own settings
+- Each person has their own background (their own desktop photo too), text size, pointer,
+  clicks, colours, magnifier, voice and reading aloud, and kids mode with its apps and screen
+  time; and (new) their own notes, contacts, calendar and reminders, favourite photos, what
+  they had open lately (the desktop's Carry on cards), their places in books and videos, and
+  their playlists. Shared by everyone: the photos, albums, music, videos and documents in
+  Solon storage, the alarms, game scores and spelling words, and the computer's own settings
   (screens, sound output, sleep, the local network).
+- **A photo as your picture** (new): open it in Photos and press My picture; a square from
+  its middle (a little above, in a tall photo, where faces are) is your picture from then on,
+  at start and in Settings. "No photo" in Your name and picture goes back to the colour.
+- **The PIN after sleep** (new): someone with a PIN is asked for it when the computer wakes
+  (or someone else can be picked); one person alone with a PIN is asked at start too.
 - A PIN keeps the family out of each other's desktops; it isn't a lock on the files (anyone
   holding the stick can read those). Forgot it? On another computer, change the person's
   line in People.txt in Solon storage (the third number to 10000).
-- *A first stage*: next, each person's own notes, contacts, calendar, favourite photos and
-  recent documents, and a picture from their photos.
+- Kept in Solon storage beside the first person's files, under the same names with the
+  person's number ("Notes-2.txt", "People-2.png"), hidden in Files like Solon's own.
 
 ## Show me how
 
@@ -482,7 +490,10 @@ click.
   paths (what graphics cards call ray tracing, done here by the processor's cores). A clean
   small picture comes at once; left alone it's refined for as long as it takes (the line
   on it counts the samples), and turning the model starts it again. A still model's edges
-  are smoothed in the ordinary view too.
+  are smoothed in the ordinary view too. Lamps (glowing things) light the rest cleanly now:
+  rays are aimed at them (new). **Big models** (new): one of over 100,000 triangles turns
+  as a copy in 50,000 with the shape kept (quadric error metrics), and the whole of it shows
+  when it stops; the line under the picture says both.
 - **3D Editor** (new): make and change 3D models the way Blender does, so the same habits
   work in both. Add a plane, cube, ball, cylinder, cone or ring; click to choose (Shift
   adds), drag the Move, Rotate and Scale handles, or press G, R or S, then X, Y or Z for one
@@ -494,7 +505,9 @@ click.
   balls or the number pad (5: flat, orthographic). The side panel lists the scene (the eye
   hides a thing) and the chosen thing's name, place, turning and size (drag a number or
   click to type one), its colour, smooth or flat faces, and what it's made of (new: matt,
-  plastic, metal, mirror, glass, or a lamp that lights the others). Solid and wireframe
+  plastic, metal, mirror, glass, or a lamp that lights the others), and **Simplify** (new):
+  half the triangles with the shape kept, for big imported models (it says how many there
+  are; Undo goes back). Solid and wireframe
   views, and **Rendered** (new, as Blender's is): the scene ray traced under a sky, on a
   floor, refined while nothing is touched, with all the editing still working; Save
   picture puts what it shows into Photos. A view left alone has its edges and lines
