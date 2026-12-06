@@ -59,7 +59,7 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 | `tools/pdftest`, `tools/doctest`, `tools/printtest` | PDF reading and writing, Word/Excel files, printer languages |
 | `tools/g3dtest` | The 3D graphics core against Vulkan's rasterization rules, pixel by pixel (triangles, lines, points), its ray tracing, materials, path tracer (lamps aimed at and the two ways to a light weighed, against sums worked out by hand) and picture developing against what can be worked out by hand, simplifying meshes, and the 3D Editor's mesh operations and files; with a file name, a picture and how long it takes; `traced out.ppm` path traces a scene and says how many rays a second |
 | `tools/nvtest` | A laptop's second NVIDIA chip: its VBIOS scripts walked and run, and an HDMI monitor lit, against a pretend chip and display engine (needs the chip's VBIOS, which Solon saves on its stick) |
-| `tools/mathtest` | The mathematics core (`src/math`): the quick sines and cosines against double precision and timed against libm's, the scrambled Sobol numbers' evenness, the sky's light in spherical harmonics against adding it up direction by direction, the four-at-once numbers, spreading work over threads |
+| `tools/mathtest` | The mathematics core (`src/math`), 40 checks: the FFT and cosine series against sums term by term, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
 | `tools/nettest` | The local network (`src/net`) against a pretend house: addresses, finding printers, TCP through a cable that loses frames, and that nothing can be sent or heard beyond the link. `house.py` is a real router and IPP printer-scanner in a virtual machine for Solon's emulator to plug into |
 | `tools/wifitest` | The Wi-Fi station (`src/wifi`): the standards' test vectors for its cryptography, beacons and frames (19 checks); `wifitest house 9200` joins a real WPA2 router, hostapd on Linux's simulated radio in `house.py wifi`, and prints over it (26 checks). Start the house first with `QEMU_AARCH64=... python3 tools/nettest/house.py wifi 900`, stop it with `touch ~/.cache/solon-net/stop` |
 | `tools/spell` | Builds the spelling dictionary from SCOWL's word lists |
@@ -79,6 +79,37 @@ their own copy of the vector code and of the runner. What belongs to one part st
 the codecs' transforms (their numbers are checked against FFmpeg's to the last bit), the 3D
 core's matrices with Vulkan's conventions. Moving the voice onto it changed nothing it
 says: the same sentence comes out bit for bit the same.
+
+For the Experiments app (2026-12-06) it gained four solvers:
+
+- `poisson`: Poisson's equation between walls by multigrid (V-cycles of red-black
+  Gauss-Seidel sweeps, what's left summed onto a grid of half the size, the answer added
+  back smoothly). Measured: what's left is 30 times smaller after each cycle on 64 x 48,
+  320 x 192 and 512 x 256 alike (34, 29 and 29).
+- `fluid`: Stam's Stable Fluids on a staggered grid (flows kept on the cells' sides, so
+  "as much in as out" is exact once the pressure is found: a random flow's squeezing goes
+  from 37 to 0.000008 in eight cycles), the ink carried by looking back and then forward
+  again (MacCormack: a blob carried a third of the way round a whirl keeps 78% of its
+  height, 33% looking back only), kept within its neighbours' values (stirring for four
+  seconds makes no ink and loses 2.3%). The three inks go together through `f4`. Putting
+  small swirls back (vorticity confinement) is there but off: left running it feeds on its
+  own grain and speckles the ink.
+- `fft`: a complex FFT, and on it cosine series (waves between walls) by Makhoul's
+  one-FFT method, one way and both.
+- `wave`: a pond as a sum of standing waves, each swinging at water's own rate for its
+  length, ω² = (g k + s k³) tanh(k d) (gravity, surface tension, depth), and stepped
+  exactly whatever the step: one multiplication a wave and one transform back to heights.
+  Against the formula a standing wave is right to 0.00002 of its height after 300 steps;
+  without friction the energy after 8 seconds, off the walls and back, is what the pebble
+  gave to a part in a thousand; rings are the same each way to 2 parts in ten million.
+
+`src/sim` makes the two scenes of them, free of the kernel too (`ink.rs`: Beer and Lambert's
+law for ink on paper; `pond.rs`: Snell's law to the floor, the caustics from the surface's
+curvature, the sun's sparkle), so `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws
+them on the host. On a Raspberry Pi 4's four cores: the ink's 288 x 160 cells 5.9 ms a step
+and 3.1 ms a picture at 1280 x 720; the pond's 512 x 256 waves 4.9 ms a step and 10 ms a
+picture. `src/lab.rs` is the app and the two screensavers; `selftest=experiments` runs the
+solvers and both pictures with the PC's own vector instructions.
 
 ## The look: glass, light and motion
 
@@ -197,6 +228,7 @@ Boot options (`--cmdline`):
 | `selftest=drivecheck` | The real size of every USB drive and card but Solon's stick checked, as Disks' "Check real size" does, in one go at start-up ("selftest: drivecheck <name>: <verdict>"). `tools/fakedrive.py <image> --keeps 160M` (or `--wraps 128M`) serves an image to QEMU the way a fake stick would: give it as `--usb rwdisk:nbd://127.0.0.1:10809`; when QEMU ends it says whether the part that's really there is as it was |
 | `network` | The local network switched on, as "Find network printers" in Printers does. With `./test.sh --net user` Solon gets an address from QEMU's own little network; with `--net socket,connect=127.0.0.1:9100` it's cabled to `tools/nettest/house.py run` (a router and a network printer-scanner in a virtual machine); `--nic e1000e` for the other Intel card |
 | `selftest=raid`, `selftest=raidwrite` | Every file on the internal disks' other partitions (RAID volumes' too) read, with its size and CRC-32 in the log ("selftest: raid file ..."), for `tools/raidtest/run.py` to compare; `raidwrite` then sets up Solon storage on a RAID volume Solon may write to, writes a 3 MB file and reads it back ("selftest: raidwrite PASSED") |
+| `selftest=experiments` | The Experiments' fluid and waves and both pictures with this processor's vector instructions: no ink made or lost, nothing squeezed, the waves' energy kept, a pebble's rings even (logs "selftest: experiments PASSED (...)") |
 | `selftest=people` | With a library: two people, each with notes of their own in their own file, a photo kept as a person's picture and read back, the PIN asked for after sleep (logs "selftest: people PASSED"; leaves the two people, so a reboot shows "Who's using the computer?") |
 | `selftest=originals`, `selftest=kids` | With a library: edited photos' hidden originals survive renaming, moving and the bin; kids mode's lock stops family files being renamed, deleted or saved over (logs "selftest: ... PASSED") |
 

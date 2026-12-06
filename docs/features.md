@@ -86,6 +86,10 @@ photo, with the time and date. Start it from the Photo Frame app, or let it star
 when the computer isn't used for a while (1 minute to 1 hour; photos or just a clock; 5
 seconds to 1 minute per photo; mixed up or in order). Move the mouse or press a key to stop.
 
+Two more screensavers (new), from the Experiments app, with the time and date over them:
+**Swirling ink** (glowing colours squirted into dark water, curling round each other) and
+**A rainy pond** (raindrops and now and then a pebble on a pond with a pebbled floor).
+
 ## Documents
 
 A folder in the Applications menu. Each app starts with a list of the files it opens, in Solon
@@ -199,8 +203,8 @@ Solon's own files (its settings, albums, places in books) aren't listed.
 
 - Settings > Kids: a grown-up chooses a four-digit PIN (typed twice, on a big keypad) and
   which apps kids may use: Photos, Videos, Music, Paint, Books, the Encyclopedia, the games,
-  Calculator and Show me how at first, Photo Frame, Calendar, Writer and Text Editor if
-  wanted.
+  Calculator, Show me how and Experiments at first, Photo Frame, Calendar, Writer, Text
+  Editor, Clock and Notes if wanted.
 - With kids mode on, the Applications menu shows only those; Settings, Files, Disks, Import,
   Backup and Printers can't be opened, the desktop's and the taskbar's right-click menus
   don't open, and the power menu offers only Sleep.
@@ -524,6 +528,26 @@ click.
   smoothed. Undo and redo (48 steps). Open brings in OBJ and STL files from Solon storage; Save writes
   the scene to Models/ as OBJ (Blender and nearly every 3D program open it, with names,
   colours and what each thing is made of), 3D print as STL. *Waiting for a try on a real PC* (QEMU shows it working).
+
+## Experiments (new)
+
+Things made of mathematics to watch and play with, in the Drawing & 3D folder. Two so far:
+
+- **Ink**: drag the pointer to stir ink into water. The water flows as water does (it
+  can't be squeezed, so a push curls into a pair of whirls and jets bloom like mushrooms),
+  and seven inks mix as real ink does on paper: each takes its share of red, green and blue
+  light away, so blue over yellow comes out green. "In the dark" makes it glowing smoke
+  instead; "Stirs by itself" squirts ink in now and then when you're not; Clear starts over.
+- **Pond**: a pond 2.4 metres across seen from above, pebbles on its sandy floor. Click to
+  drop a pebble in, draw a finger through the water, or turn on Rain. The rings travel as
+  real ones do: long waves outrun short ones, so a splash spreads into a train of rings with
+  the wide ones leading, and they come back off the pond's edges. You see the floor
+  through the surface, so the pebbles wobble as waves pass (the light bends), and the
+  bright net that dances on a pool's floor is there (the waves' crests gather sunlight like
+  lenses). Calm stills it.
+- The line at the bottom says how big the sum is and how long it takes on this computer.
+  What the mathematics is, for the curious: [development.md](development.md#the-mathematics-core).
+- Kids mode can show it (Settings > Kids), and it's on for a new child's desktop.
 
 ## Storage, files and backup
 
