@@ -115,6 +115,7 @@ Boot options (`--cmdline`):
 |---|---|
 | `open=<app>` | Open an app straight away, by its name with underscores for spaces (`open=Sound_Editor`, `open=Neon_Grill`): a screenshot of any app in one boot |
 | `testmenu` | Open the Applications menu at startup, for a screenshot or to check its layout without a pointer |
+| `selftest=rays` | The 3D core's four-wide tree of boxes (with SSE2 on a PC) against trying every triangle, 2,000 rays from all around a ring ("selftest: rays PASSED") |
 | `selftest=grain` | The 3D core's grain filter, four pixels at a time with the processor's vector instructions (SSE2 on a PC, NEON on ARM), against one at a time on a made-up picture ("selftest: grain PASSED") |
 | `testwifi` | The Printers app's Wi-Fi button and panel with four made-up networks (QEMU has no Wi-Fi chip): to look at the panel, pick a network and type a password; nothing is joined |
 | `testprinter=ipp` (or `urf`, `pcl`, `pclmono`, `pclxl`, `ps`) | A pretend printer whose jobs are captured for checking (the driverless kinds show pretend ink levels) |

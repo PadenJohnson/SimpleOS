@@ -303,6 +303,50 @@ vector registers doing all four lanes at once where the Pi's do two. The log giv
 and filtering apart from now on ("N rays in T ms of tracing (S) and F ms taking the grain
 out"), and the Viewer's speed is the tracing's.
 
+## Mathematics that does more with less (2026-12-05)
+
+**Numbers that spread out.** The path tracer's choices (where in the pixel, which way a
+bounce goes, where on the sun) used to come from a hash, merely random. They now come from
+an Owen-scrambled Sobol sequence (Burley 2020, `pbr::Rng`): a pixel's first 4 samples put
+one pair in each quarter of the square, its first 16 one in each sixteenth, and so on, for
+every pair of dimensions, each pair with its own scramble and its own shuffle of the
+samples; each bounce starts at the same dimensions however the bounces before it went.
+Measured with `g3dtest sampling` (the showcase scene at 96 x 54, against 2,048 samples), as
+the eye sees it (light squeezed as a screen shows it): 1.25 times less error at 4 samples,
+1.34 at 16, 1.47 at 64, 1.55 at 256. Sobol at 64 samples matches plain random numbers at
+about 140, at 256 about 630: the same picture with 2 to 2.5 times fewer samples. Making the
+numbers costs: about a fifth more time a sample (the scramble is a chain of multiplications).
+Measured as a plain root mean square the 64-sample figure is worse, because a rare path
+off glass straight into the sun's disc dominates it; multiple importance sampling (below) is
+what tames those.
+
+**Four boxes at once.** The tree of boxes is built as before (binary, the cheapest of 15
+cuts by surface area) and then made four-wide, as Embree does: under each node its four
+biggest descendants, their boxes kept axis by axis so one test in the processor's vector
+registers (`f4`: NEON or SSE2) asks a ray about all four; children are visited nearest
+first and those entered beyond the nearest hit found are passed over. Checked against trying
+every triangle (`g3dtest`, and `selftest=rays` with a PC's SSE). The showcase scene (18,400
+triangles, 640 x 360, the Pi's four cores): 3.88 million rays a second before, 4.77 with the
+wider tree (23% faster), 4.32 with the Sobol numbers as well. A scene of a few triangles
+(the Viewer's cube) gains nothing from the tree; there the rays are mostly shading.
+
+**Noted for later**, in the order they'd likely pay:
+- *Simplifying big models*: quadric error metrics (Garland and Heckbert) merge triangles
+  where the shape barely changes, a 2-million-triangle scan drawn as 100,000 that look the
+  same, for the rasterizer and the ray tracer alike.
+- *Reusing the last picture*: when a model turns, the camera's matrices say where each pixel
+  was in the picture before (reprojection), so it needn't start again from grain.
+- *Multiple importance sampling*: the ray to the sun and the bounced ray weighed by how
+  likely each was to find the light (Veach's balance heuristic), which takes the speckles
+  out of shiny and glass things.
+- *Sky light in nine numbers*: spherical harmonics of the sky for the rasterizer's ambient
+  light, instead of the blend it uses.
+- *Cheaper sines and cosines*: polynomial ones where full precision isn't needed (a few
+  percent of the ray tracer's time goes on libm's).
+- *Blue noise across pixels*: the Sobol samples of neighbouring pixels arranged to differ
+  as much as possible (Ahmed and Wonka's z-ordering), so what grain is left is fine and
+  even, which the grain filter takes out best.
+
 ## What comes next
 
 1. **SPIR-V shaders**: the same `Shader` slots filled by an interpreter (later a compiler)
@@ -310,9 +354,9 @@ out"), and the Viewer's speed is the tracing's.
 2. The rest of a first Vulkan profile: multisampling as Vulkan has it (the averaged
    pictures do its job for a still view), stencil, several colour attachments, the scissor.
 3. Ray tracing further: lamps aimed at directly (small ones are found only by chance now,
-   so they clean up slowly), textures and bumps on ray traced things, a wider tree walked
-   four boxes at a time with SSE, the noise filter keeping what it learnt from the picture
-   before while things move, a sun and sky that can be set, a lens to focus in the Editor.
+   so they clean up slowly), textures and bumps on ray traced things, the noise filter
+   keeping what it learnt from the picture before while things move, a sun and sky that can
+   be set, a lens to focus in the Editor; and the mathematics noted above.
 4. For the editor: a 3D cursor, snapping, loop cuts, bevels, modifiers (mirror,
    subdivision surface), materials with textures.
 5. Speed: four pixels at a time with SSE2/AVX2, whole tiles accepted or rejected at once.
