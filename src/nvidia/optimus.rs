@@ -421,7 +421,7 @@ fn look(rom: &[u8], from: &str) -> bool {
 
 /// Register ranges saved to the stick (start, number of 32-bit registers): the older display
 /// engine's, as nouveau's nv50 and gf100 code names them.
-const SNAPSHOT: [(u32, u32); 18] = [
+const SNAPSHOT: [(u32, u32); 20] = [
     (0x000000, 0xa0),   // PMC: identification, interrupts, engine enables (0x200)
     (0x001700, 0x10),   // PRAMIN window, BAR1 and BAR3 instance blocks
     (0x00e000, 0x200),  // GPIO lines, I2C ports, AUX channels (0xe4c0 and up)
@@ -439,7 +439,9 @@ const SNAPSHOT: [(u32, u32); 18] = [
     (0x614100, 0x40),   // head 0 pixel clock (PLL)
     (0x614900, 0x40),   // head 1 pixel clock (PLL)
     (0x61a000, 0x40),   // DAC 0 (VGA)
-    (0x61c000, 0x200),  // SORs (HDMI, DVI, DisplayPort, LVDS outputs)
+    (0x61c000, 0x800),  // SORs 0 to 3 (HDMI, DVI, DisplayPort, LVDS outputs)
+    (0x614200, 0x40),   // head 0's clock divider
+    (0x615b00, 0x40),   // SOR 3's clock divider
 ];
 
 // ---- I2C, a bit at a time (nouveau i2c/bit.c over i2c/busnv50.c) -------------------------

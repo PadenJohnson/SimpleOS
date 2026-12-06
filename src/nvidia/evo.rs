@@ -10,8 +10,13 @@
 //!    window): a table of objects by name (RAMHT) and one object, a context DMA covering all
 //!    of video memory, which the engine reads the picture through.
 //! 2. The engine told what the chip has (its capabilities copied where it reads them) and
-//!    where that memory is, then its core channel started, with its command buffer in the
-//!    computer's own memory.
+//!    where that memory is, then its core channel started, with its command buffer in video
+//!    memory too (nouveau's `kms_vram_pushbuf`), written through the BAR0 window: the chip
+//!    then never reads the computer's own memory. (On the Latitude E6530, 16 GiB, the engine
+//!    given a buffer above 4 GiB in the computer's memory read some other page: it refused
+//!    "method 0, value 0xffff8001", the top half of a kernel address.) A command that changes
+//!    nothing is sent first, to see that the engine reads the buffer where it is; if it
+//!    doesn't, the computer's memory below 4 GiB is tried, then anywhere.
 //! 3. Commands: the output (SOR) to the head with the TMDS protocol, the head's timings and
 //!    pixel clock, the picture's place, size and format; then UPDATE.
 //! 4. The engine then stops three times for the driver ("supervisor" requests): at the second
@@ -54,6 +59,8 @@ const RAMHT_BITS: u32 = 9;
 const BAR1_INST: u64 = 0x0101_0000;
 const BAR1_PD: u64 = 0x0102_0000;
 const BAR1_PT: u64 = 0x0104_0000;
+/// The core channel's command buffer (4 KiB), when it's kept in video memory.
+const PUSH: u64 = 0x0108_0000;
 
 /// The monitor lit, as the desktop draws to it: its name, then the picture as the processor
 /// sees it through BAR1 (address, width, height, bytes a row).
@@ -180,30 +187,81 @@ fn ramht_hash(handle: u32) -> u32 {
     hash
 }
 
+/// Where the core channel's command buffer is kept.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Place {
+    /// In video memory (`PUSH`), written through the BAR0 window.
+    Vram,
+    /// In the computer's memory below 4 GiB.
+    HostLow,
+    /// Anywhere in the computer's memory.
+    Host,
+}
+
+impl Place {
+    fn words(self) -> &'static str {
+        match self {
+            Place::Vram => "in video memory",
+            Place::HostLow => "in the computer's memory below 4 GiB",
+            Place::Host => "in the computer's memory",
+        }
+    }
+}
+
 /// The core channel and its command buffer (nouveau nv50_disp_core / nv50_dmac).
 struct Core {
-    push: Dma,
-    put: usize,
+    place: Place,
+    /// The buffer, when it's in the computer's memory.
+    host: Option<Dma>,
+    /// Everything queued since the channel started (the buffer's contents from its start).
+    words: Vec<u32>,
+    /// How many of those have been written to the buffer.
+    sent: usize,
 }
 
 impl Core {
+    /// Where the engine is told the commands end (bytes from the buffer's start).
+    fn put(&self) -> u32 {
+        (self.words.len() * 4) as u32
+    }
+
     /// Queue a method and its values (one header, incrementing methods).
     fn mthd(&mut self, m: u32, data: &[u32]) -> Result<(), String> {
-        let bytes = 4 * (1 + data.len());
         // (EVO can't use the last 12 words of a buffer: nouveau nv50_dmac_create.)
-        if self.put + bytes > self.push.len() - 48 {
+        if self.words.len() + 1 + data.len() > 0x1000 / 4 - 13 {
             return Err(String::from("too many commands for the core channel's buffer"));
         }
-        let p = self.push.ptr::<u32>();
-        unsafe {
-            core::ptr::write_volatile(p.add(self.put / 4), (data.len() as u32) << 18 | m);
-            for (k, &d) in data.iter().enumerate() {
-                core::ptr::write_volatile(p.add(self.put / 4 + 1 + k), d);
-            }
-        }
-        self.put += bytes;
+        self.words.push((data.len() as u32) << 18 | m);
+        self.words.extend_from_slice(data);
         Ok(())
     }
+
+    /// What's queued written to the buffer, and the engine told (nouveau nv50_dmac_kick:
+    /// with the buffer in video memory, the writes flushed right through first).
+    fn kick(&mut self, r: &Bar0) {
+        let new = &self.words[self.sent..];
+        match &self.host {
+            Some(d) => {
+                let p = d.ptr::<u32>();
+                for (k, &w) in new.iter().enumerate() {
+                    unsafe { core::ptr::write_volatile(p.add(self.sent + k), w) };
+                }
+                fence(SeqCst);
+            }
+            None => {
+                vram_write(r, PUSH + self.sent as u64 * 4, new);
+                flush(r);
+            }
+        }
+        self.sent = self.words.len();
+        r.wr(0x640000, self.put());
+    }
+}
+
+/// Writes to video memory flushed right through (nouveau g84_bar_flush).
+fn flush(r: &Bar0) {
+    r.wr(0x070000, 1);
+    super::poll_ms(r, 100_000_000, 2000, |r| r.rd(0x070000) & 2 == 0);
 }
 
 /// The output being lit, and how.
@@ -293,11 +351,26 @@ impl Light<'_, '_> {
         let check = vram_read(r, INST + slot as u64 * 8, 8);
         kprintln!("nvidia:   display memory at {:#x}: object table slot {:#x} = {:02x?}", INST, slot, &check[..]);
         self.init()?;
-        let mut core = self.core_start()?;
+        // The core channel, with its command buffer where the engine reads it right.
+        let mut core = None;
+        for place in [Place::Vram, Place::HostLow, Place::Host] {
+            match self.core_start(place).and_then(|mut c| self.probe(&mut c).map(|_| c)) {
+                Ok(c) => {
+                    kprintln!("nvidia:   the engine reads its commands {}", place.words());
+                    core = Some(c);
+                    break;
+                }
+                Err(e) => kprintln!("nvidia:   command buffer {}: {}", place.words(), e),
+            }
+        }
+        let Some(mut core) = core else {
+            self.core_stop();
+            return Err(String::from("the display engine reads its commands from nowhere Solon can put them"));
+        };
+        let from = core.put();
         self.commands(&mut core, pitch)?;
-        fence(SeqCst);
-        r.wr(0x640000, core.put as u32);
-        kprintln!("nvidia:   {} bytes of commands sent to the core channel", core.put);
+        core.kick(r);
+        kprintln!("nvidia:   {} bytes of commands sent to the core channel", core.put() - from);
         self.supervise(&core)?;
         let soff = self.sor * 0x800;
         kprintln!(
@@ -410,11 +483,41 @@ impl Light<'_, '_> {
         Ok(())
     }
 
-    /// nouveau nv50_disp_core_init, with the command buffer in system memory (target 3).
-    fn core_start(&self) -> Result<Core, String> {
+    /// The core channel stopped (nouveau nv50_disp_core_fini).
+    fn core_stop(&self) {
         let r = self.r;
-        let push = Dma::new(0x1000, 0x1000);
-        let phys = push.phys();
+        r.mask(0x610200, 0x10, 0);
+        r.mask(0x610200, 0x3, 0);
+        if !super::poll_ms(r, 100_000_000, 2000, |r| r.rd(0x610200) & 0x001e_0000 == 0) {
+            kprintln!("nvidia:   the core channel didn't stop ({:#x})", r.rd(0x610200));
+        }
+    }
+
+    /// nouveau nv50_disp_core_init, with the command buffer at `place` (nv50_disp_dmac_push:
+    /// its address in 256-byte units, and 1 for video memory or 3 for the computer's).
+    fn core_start(&self, place: Place) -> Result<Core, String> {
+        let r = self.r;
+        // (A channel running from an earlier try: stopped first.)
+        if r.rd(0x610200) & 0x13 != 0 {
+            self.core_stop();
+        }
+        let (host, phys, target) = match place {
+            Place::Vram => {
+                vram_write(r, PUSH, &[0u32; 0x1000 / 4]);
+                flush(r);
+                (None, PUSH, 1)
+            }
+            Place::HostLow => {
+                let d = Dma::below_4g(0x1000, 0x1000).ok_or_else(|| String::from("no room below 4 GiB"))?;
+                let p = d.phys();
+                (Some(d), p, 3)
+            }
+            Place::Host => {
+                let d = Dma::new(0x1000, 0x1000);
+                let p = d.phys();
+                (Some(d), p, 3)
+            }
+        };
         if phys >= 1 << 40 {
             return Err(format!("the command buffer is out of the chip's reach ({:#x})", phys));
         }
@@ -425,7 +528,7 @@ impl Light<'_, '_> {
         if r.rd(0x610200) & 0x003f_0000 == 0x0003_0000 {
             r.mask(0x610200, 0x0060_0000, 0x0060_0000);
         }
-        r.wr(0x610204, (phys >> 8) as u32 | 3);
+        r.wr(0x610204, (phys >> 8) as u32 | target);
         r.wr(0x610208, 0x0001_0000);
         r.wr(0x61020c, 0);
         r.mask(0x610200, 0x10, 0x10);
@@ -436,15 +539,52 @@ impl Light<'_, '_> {
         if !ok {
             return Err(format!("the core channel didn't start ({:#x})", r.rd(0x610200)));
         }
-        Ok(Core { push, put: 0 })
+        Ok(Core { place, host, words: Vec::new(), sent: 0 })
+    }
+
+    /// A command that changes nothing (no notifier), to see that the engine reads the
+    /// buffer where it is: it must take it without complaint.
+    fn probe(&self, c: &mut Core) -> Result<(), String> {
+        let r = self.r;
+        // (A complaint left from an earlier try.)
+        if r.rd(0x610020) & 0x0001_0000 != 0 {
+            r.wr(0x610020, 0x0001_0000);
+            r.wr(0x610080, 0x9000_0000);
+        }
+        c.mthd(0x0084, &[0])?;
+        c.kick(r);
+        let t0 = crate::cpu::now_us();
+        loop {
+            if r.rd(0x610020) & 0x0001_0000 != 0 {
+                let (addr, data) = (r.rd(0x610080), r.rd(0x610084));
+                r.wr(0x610020, 0x0001_0000);
+                r.wr(0x610080, 0x9000_0000);
+                return Err(format!(
+                    "the engine read something else there (it refused method {:#06x} with value {:#x}, error type {}; it had read {} of {} bytes)",
+                    addr & 0xffc,
+                    data,
+                    (addr >> 12) & 7,
+                    r.rd(0x640004),
+                    c.put()
+                ));
+            }
+            if r.rd(0x640004) == c.put() {
+                return Ok(());
+            }
+            if crate::cpu::now_us() - t0 > 300_000 {
+                return Err(format!("the engine didn't read it (it had read {} of {} bytes; channel {:#x})", r.rd(0x640004), c.put(), r.rd(0x610200)));
+            }
+            core::hint::spin_loop();
+        }
     }
 
     /// The mode set, as nouveau's core507d/head507d/head827d/sor507d send it.
     fn commands(&self, c: &mut Core, pitch: u32) -> Result<(), String> {
         let m = &self.mode;
         let h = self.head * 0x400;
-        // The output: owned by the head, one TMDS link, the sync polarities, 24 bits a pixel.
-        let ctrl = (1 << self.head) | (self.proto as u32) << 8 | (m.nhsync as u32) << 12 | (m.nvsync as u32) << 13 | 5 << 16;
+        // The output: owned by the head, one TMDS link, the sync polarities; the pixel depth
+        // left at its default, as nouveau leaves it for TMDS (nv50_sor_atomic_enable).
+        let ctrl = (1 << self.head) | (self.proto as u32) << 8 | (m.nhsync as u32) << 12 | (m.nvsync as u32) << 13;
         c.mthd(0x0600 + self.sor * 0x40, &[ctrl])?;
         // Timings, as nouveau nv50_head_atomic_check_mode works them out: from one pixel into
         // the sync pulse.
@@ -463,7 +603,9 @@ impl Light<'_, '_> {
         c.mthd(0x085c + h, &[0])?;
         c.mthd(0x0880 + h, &[1 << 24 | 1 << 26])?;
         c.mthd(0x089c + h, &[0])?;
-        c.mthd(0x08a0 + h, &[0, 0, 0x7ff << 8])?; // dither off, scaler 1 tap, procamp RGB
+        // Dither off, scaler 1 tap; colours RGB at nouveau's ordinary saturation (cosine 1024
+        // of 2047: its "colour vibrance" 150, nv50_head_atomic_check_procamp).
+        c.mthd(0x08a0 + h, &[0, 0, 0x400 << 8])?;
         c.mthd(0x08c8 + h, &[m.hdisplay | m.vdisplay << 16])?;
         c.mthd(0x08d8 + h, &[m.hdisplay | m.vdisplay << 16, m.hdisplay | m.vdisplay << 16])?;
         // No base channel or overlay: the core channel's own surface is the picture.
@@ -482,6 +624,9 @@ impl Light<'_, '_> {
         let r = self.r;
         let t0 = crate::cpu::now_us();
         let mut seen = 0u32;
+        // Commands the engine refused: each is said and passed over (the engine goes on with
+        // the next), so one try tells every one of them, and the rest may still light it.
+        let mut refused = 0u32;
         loop {
             let intr0 = r.rd(0x610020);
             if intr0 & 0x001f_0000 != 0 {
@@ -489,13 +634,20 @@ impl Light<'_, '_> {
                 let (addr, data) = (r.rd(0x610080 + chid * 8), r.rd(0x610084 + chid * 8));
                 r.wr(0x610020, 0x0001_0000 << chid);
                 r.wr(0x610080 + chid * 8, 0x9000_0000);
-                return Err(format!(
-                    "the display engine refused a command: channel {}, method {:#06x}, value {:#x}, error type {} (1 command buffer, 3 reserved method, 4 invalid argument, 5 invalid state, 7 unknown object)",
+                refused += 1;
+                kprintln!(
+                    "nvidia:   the display engine refused a command: channel {}, method {:#06x}, value {:#x}, error type {} (1 command buffer, 3 reserved method, 4 invalid argument, 5 invalid state, 7 unknown object); it had read {} of {} bytes",
                     chid,
                     addr & 0xffc,
                     data,
-                    (addr >> 12) & 7
-                ));
+                    (addr >> 12) & 7,
+                    r.rd(0x640004),
+                    c.put()
+                );
+                if refused >= 12 {
+                    return Err(format!("the display engine refused {} commands", refused));
+                }
+                continue;
             }
             let intr1 = r.rd(0x610024);
             let pending = intr1 & 0x70;
@@ -508,18 +660,23 @@ impl Light<'_, '_> {
                 seen |= pending;
             }
             let get = r.rd(0x640004);
-            if seen & 0x40 != 0 && get == c.put as u32 {
+            if seen & 0x40 != 0 && get == c.put() {
+                if refused > 0 {
+                    kprintln!("nvidia:   the mode change finished, with {} command(s) refused", refused);
+                }
                 return Ok(());
             }
             if crate::cpu::now_us() - t0 > 3_000_000 {
                 return Err(format!(
-                    "the display engine didn't finish the mode change (supervisor steps seen {:#x}; interrupts {:#x} {:#x}, core channel {:#x}, read {:#x} of {:#x})",
+                    "the display engine didn't finish the mode change (supervisor steps seen {:#x}, {} command(s) refused; interrupts {:#x} {:#x}, core channel {:#x}, read {:#x} of {:#x}, commands {})",
                     seen,
+                    refused,
                     intr0,
                     intr1,
                     r.rd(0x610200),
                     get,
-                    c.put
+                    c.put(),
+                    c.place.words()
                 ));
             }
             core::hint::spin_loop();
