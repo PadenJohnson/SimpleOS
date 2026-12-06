@@ -592,6 +592,160 @@ fn traced(path: &str, w: usize, h: usize, samples: u32) {
     show(&film, 0.0, path);
 }
 
+/// `g3dtest viewer [width height threads]`: what the 3D Viewer's "Ray traced" does with a
+/// cube on its floor (the scene a real PC's log reported), timed part by part: the
+/// samples, and each time the picture is shown, the grain filter, the glow and the colours.
+fn viewer(w: usize, h: usize, n_threads: usize) {
+    use g3d::path::Progressive;
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(4);
+    N.store(n_threads, std::sync::atomic::Ordering::Relaxed);
+    fn pool(n: usize, f: &(dyn Fn(usize) + Sync)) {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..N.load(std::sync::atomic::Ordering::Relaxed) {
+                s.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if i >= n {
+                        break;
+                    }
+                    f(i);
+                });
+            }
+        });
+    }
+    g3d::set_runner(pool, n_threads);
+    let mesh = Mesh::cube();
+    let positions: Vec<[f32; 3]> = mesh.vertices.iter().map(|v| v.pos).collect();
+    let blas = Arc::new(Blas::build(&positions, &mesh.indices));
+    let fv = |x: f32, z: f32| g3d::mesh::Vertex { pos: [x, 0.0, z], normal: [0.0, 1.0, 0.0], uv: [x * 0.25, z * 0.25] };
+    let floor = Mesh { vertices: vec![fv(-60.0, -60.0), fv(-60.0, 60.0), fv(60.0, 60.0), fv(60.0, -60.0)], indices: vec![0, 1, 2, 0, 2, 3] };
+    let floor_blas = Arc::new(Blas::build(&floor.vertices.iter().map(|v| v.pos).collect::<Vec<_>>(), &floor.indices));
+    // (As the Viewer: the model one unit in radius about its middle, turned 0.6, looked
+    // down on at 0.5.)
+    let radius = 3f32.sqrt();
+    let (yaw, pitch, fovy) = (0.6f32, 0.5f32, 0.7f32);
+    let dist = 1.12 / (fovy / 2.0).sin();
+    let (sp, cp) = (pitch.sin(), pitch.cos());
+    let cam = Camera { eye: [0.0, dist * sp, dist * cp], right: [1.0, 0.0, 0.0], up: [0.0, cp, -sp], back: [0.0, sp, cp], tan_half: (fovy / 2.0).tan(), ortho: None, lens: 0.0, focus: dist };
+    let model = Mat4::rotate_y(yaw).mul(&Mat4::scale([1.0 / radius; 3]));
+    let floor_y = -1.0 / radius - 0.002;
+    let tlas = Tlas::build(&[Instance { blas, transform: model, custom: 0, mask: 0xFF }, Instance { blas: floor_blas, transform: Mat4::translate([0.0, floor_y, 0.0]), custom: 1, mask: 0xFF }]);
+    let base = pbr::from_srgb(0xE88C32);
+    let things = [
+        Thing { mesh: &mesh, material: Material { base, metallic: 0.0, roughness: 0.35, emission: [0.0; 3], transmission: 0.0, ior: 1.5 }, normals: rt::normal_matrix(&model), texture: None },
+        Thing { mesh: &floor, material: Material { roughness: 0.55, ..Material::matt([0.3, 0.3, 0.32]) }, normals: Mat4::IDENTITY, texture: None },
+    ];
+    let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 1.0, 0.0], [0.45, 0.7, 0.55]), bounces: 5 };
+    // As the Viewer runs it, to its fourth sample.
+    let start = std::time::Instant::now();
+    let now = || start.elapsed().as_micros() as u64;
+    let mut pic = Progressive::new();
+    let mut out = vec![0u32; w * h];
+    let dev = post::Develop::new(0.8);
+    let t0 = now();
+    while pic.film.samples < 4 || pic.shown < 4 {
+        pic.step(&scene, &cam, (w, h), 1, 256, &dev, &mut out, (w, h), &now, 60_000);
+    }
+    let whole = now() - t0;
+    println!("{}x{} on {} thread(s), as the Viewer does it: 4 samples, {} rays in {} ms ({} ms tracing: {}; {} ms taking the grain out; {:.2} rays a pixel a sample)", w, h, n_threads, pic.rays(), whole / 1000, pic.trace_us / 1000, pic.speed(), pic.filter_us / 1000, pic.rays() as f64 / (4.0 * (w * h) as f64));
+    // The parts alone.
+    let mut film = Film::new(w, h);
+    let t = now();
+    for _ in 0..4 {
+        film.render(&scene, &cam, h);
+    }
+    let render = now() - t;
+    let rays = film.rays.load(std::sync::atomic::Ordering::Relaxed);
+    let mut light: Vec<[f32; 3]> = film.sum.iter().map(|c| [c[0] / 4.0, c[1] / 4.0, c[2] / 4.0]).collect();
+    let t = now();
+    post::denoise(w, h, &mut light, &film.albedo, &film.normal, &film.depth, 0.5);
+    let denoise = now() - t;
+    let t = now();
+    post::bloom(w, h, &mut light, 2.0, 0.08, 24);
+    let bloom = now() - t;
+    let t = now();
+    for (o, c) in out.iter_mut().zip(&light) {
+        *o = dev.pixel(*c);
+    }
+    let develop = now() - t;
+    println!("  4 samples alone: {} ms ({:.2} million rays a second); once each: grain filter {} ms, glow {} ms, colours {} ms", render / 1000, rays as f64 / render as f64, denoise / 1000, bloom / 1000, develop / 1000);
+}
+
+/// The grain filter as it was first written (`post::denoise` before it worked out what it
+/// could once a pixel), on one core: what the faster one must still give.
+fn denoise_reference(w: usize, h: usize, colour: &mut [[f32; 3]], albedo: &[[f32; 3]], normal: &[[f32; 3]], depth: &[f32], strength: f32) {
+    for (c, a) in colour.iter_mut().zip(albedo) {
+        *c = [c[0] / a[0].max(0.02), c[1] / a[1].max(0.02), c[2] / a[2].max(0.02)];
+    }
+    let mut other = vec![[0.0f32; 3]; w * h];
+    other.copy_from_slice(&colour[..w * h]);
+    for y in 0..h {
+        for x in 0..w {
+            let l = pbr::luminance(other[y * w + x]);
+            let mut top = 0.0f32;
+            for (dx, dy) in [(-1i32, -1i32), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                let (xx, yy) = (x as i32 + dx, y as i32 + dy);
+                if xx >= 0 && yy >= 0 && xx < w as i32 && yy < h as i32 {
+                    top = top.max(pbr::luminance(other[yy as usize * w + xx as usize]));
+                }
+            }
+            if l > top * 3.0 + 1.0 {
+                let k = (top * 3.0 + 1.0) / l;
+                let c = &mut colour[y * w + x];
+                *c = [c[0] * k, c[1] * k, c[2] * k];
+            }
+        }
+    }
+    const KERNEL: [f32; 3] = [3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0];
+    for pass in 0..5 {
+        let step = 1i32 << pass;
+        let sigma_l = if pass < 2 { f32::MAX } else { 0.35 * strength + 0.02 };
+        let src = colour.to_vec();
+        for y in 0..h {
+            for x in 0..w {
+                let at = y * w + x;
+                let (c0, n0, d0) = (src[at], normal[at], depth[at]);
+                let l0 = pbr::luminance(c0);
+                let mut sum = [0.0f32; 3];
+                let mut weight = 0.0f32;
+                for dy in -2i32..=2 {
+                    let yy = y as i32 + dy * step;
+                    if yy < 0 || yy >= h as i32 {
+                        continue;
+                    }
+                    for dx in -2i32..=2 {
+                        let xx = x as i32 + dx * step;
+                        if xx < 0 || xx >= w as i32 {
+                            continue;
+                        }
+                        let q = yy as usize * w + xx as usize;
+                        let mut k = KERNEL[dx.unsigned_abs() as usize] * KERNEL[dy.unsigned_abs() as usize];
+                        if q != at {
+                            let (n1, d1) = (normal[q], depth[q]);
+                            let nn = (n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2]).max(0.0);
+                            let same_n = if n0 == [0.0; 3] && n1 == [0.0; 3] { 1.0 } else { let n2 = nn * nn; let n4 = n2 * n2; let n8 = n4 * n4; n8 * n8 * n8 * n8 };
+                            let dd = (d0 - d1).abs() / (d0.abs().min(d1.abs()) * 0.05 + 1e-6);
+                            let l1 = pbr::luminance(src[q]);
+                            let dl = (l0 - l1).abs() / ((l0.max(l1) + 0.05) * sigma_l);
+                            let f = (1.0 - (dd + dl) * 0.25).max(0.0);
+                            let f2 = f * f;
+                            k *= same_n * f2 * f2;
+                        }
+                        let c = src[q];
+                        sum = [sum[0] + c[0] * k, sum[1] + c[1] * k, sum[2] + c[2] * k];
+                        weight += k;
+                    }
+                }
+                other[at] = if weight > 0.0 { [sum[0] / weight, sum[1] / weight, sum[2] / weight] } else { c0 };
+            }
+        }
+        colour[..w * h].copy_from_slice(&other);
+    }
+    for (c, a) in colour.iter_mut().zip(albedo) {
+        *c = [c[0] * a[0].max(0.02), c[1] * a[1].max(0.02), c[2] * a[2].max(0.02)];
+    }
+}
+
 /// Numbers that look random, the same every run.
 struct Dice(u64);
 impl Dice {
@@ -936,6 +1090,33 @@ fn developing() {
     let (l, r) = (spread(&light, 4, w / 2 - 1), spread(&light, w / 2 + 1, w - 4));
     check("grain: a speckled flat area comes out even, at the same brightness", l.1 < before.1 / 12.0 && (l.0 - before.0).abs() < before.0 * 0.12, (before, l));
     check("grain: the blur stops where the surface turns", (l.0 - 0.2).abs() < 0.04 && (r.0 - 0.8).abs() < 0.16 && light[20 * w + w / 2 - 1][0] < 0.3 && light[20 * w + w / 2][0] > 0.5, (l, r, light[20 * w + w / 2 - 1][0], light[20 * w + w / 2][0]));
+    // The filter as it was first written, a division a tap, against the one that works out
+    // what it can once a pixel: the same picture, of a real path-traced scene.
+    {
+        let stage = Stage::showcase();
+        let tlas = stage.tlas();
+        let things = stage.things();
+        let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]), bounces: 4 };
+        let cam = Camera { lens: 0.0, focus: 7.5, ..look([0.6, 2.6, 7.2], [0.0, 0.8, 0.0], 0.7) };
+        let (fw, fh) = (173, 97);
+        let mut film = Film::new(fw, fh);
+        film.render(&scene, &cam, fh);
+        let mut worst = 0.0f32;
+        for strength in [1.0f32, 0.5, 0.25] {
+            let mut a = film.sum.clone();
+            let mut b = film.sum.clone();
+            post::denoise(fw, fh, &mut a, &film.albedo, &film.normal, &film.depth, strength);
+            denoise_reference(fw, fh, &mut b, &film.albedo, &film.normal, &film.depth, strength);
+            for (p, q) in a.iter().zip(&b) {
+                for k in 0..3 {
+                    worst = worst.max((p[k] - q[k]).abs() / (q[k].abs() + 0.01));
+                }
+            }
+        }
+        check("grain: worked out once a pixel, the same picture as a division a tap (to within rounding)", worst < 1e-3, worst);
+        let fours = post::check_fours();
+        check("grain: four pixels at a time (the processor's vector instructions) as one at a time", fours < 1e-5, fours);
+    }
     // A lamp glows onto its surroundings; a picture with nothing bright is left alone.
     let mut dark = vec![[0.1f32; 3]; 64 * 64];
     let plain = dark.clone();
@@ -1187,7 +1368,31 @@ fn main() {
     refining();
     g3d::set_runner(|n, f| (0..n).for_each(f), 1);
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(|s| s.as_str()) == Some("traced") {
+    if args.get(1).map(|s| s.as_str()) == Some("denoisebench") {
+        // The grain filter alone on a picture of `w` by `h` (a showcase sample), one thread.
+        let n = |k: usize, d: usize| args.get(k).and_then(|s| s.parse().ok()).unwrap_or(d);
+        let (w, h, reps) = (n(2, 1324), n(3, 779), n(4, 3));
+        g3d::set_runner(|n, f| (0..n).for_each(f), 1);
+        let stage = Stage::showcase();
+        let tlas = stage.tlas();
+        let things = stage.things();
+        let scene = Scene { tlas: &tlas, things: &things, sky: Sky::day([0.0, 1.0, 0.0], [0.5, 0.75, 0.45]), bounces: 2 };
+        let cam = Camera { lens: 0.0, focus: 7.5, ..look([0.6, 2.6, 7.2], [0.0, 0.8, 0.0], 0.7) };
+        let mut film = Film::new(w, h);
+        film.render(&scene, &cam, h);
+        let t = std::time::Instant::now();
+        for _ in 0..reps {
+            let mut a = film.sum.clone();
+            post::denoise(w, h, &mut a, &film.albedo, &film.normal, &film.depth, 1.0);
+        }
+        let s = t.elapsed().as_secs_f64() / reps as f64;
+        println!("{}x{}: {:.1} ms a filter, {:.1} ns a tap", w, h, s * 1000.0, s * 1e9 / (w * h * 125) as f64);
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("viewer") {
+        let n = |k: usize, d: usize| args.get(k).and_then(|s| s.parse().ok()).unwrap_or(d);
+        viewer(n(2, 1324), n(3, 779), n(4, 4));
+    } else if args.get(1).map(|s| s.as_str()) == Some("traced") {
         let n = |k: usize, d: usize| args.get(k).and_then(|s| s.parse().ok()).unwrap_or(d);
         traced(&args[2], n(3, 960), n(4, 540), n(5, 64) as u32);
     } else if let Some(path) = args.get(1) {
