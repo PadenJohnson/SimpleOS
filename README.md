@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/desktop.jpg" width="900" alt="The SimpleOS desktop: a big clock over an autumn photo, and the Applications menu open above the slim dock">
+  <img src="docs/screenshots/desktop.jpg" width="900" alt="The SimpleOS desktop: a big clock over an autumn photo, and the Applications menu open above the slim dock, both frosted glass with the trees' colours glowing through, the app icons lit">
 </p>
 
 SimpleOS began as an operating system for a family computer: somewhere for Grandma to keep
@@ -130,6 +130,10 @@ measured, not estimated.
 - **Laptops looked after.** Battery, brightness keys, deep sleep when the lid closes, touchpads with
   tap and two-finger scrolling, Bluetooth keyboards, mice, headphones and speakers, and a safe shutdown before the
   battery runs out.
+- **A modern look that stays familiar** (new). The same windows, dock and menus, drawn
+  with light: frosted glass that lets the desktop's colours glow through, soft shadows from
+  a light above, icons lit like cushions, and windows and menus that fade in rather than
+  pop up.
 - **Easy at any age.** A bigger pointer that grows when you shake the mouse, one click to open
   things and slower double-clicks, bold text, stronger or dark colours (with photos left in
   their own) and a magnifier, a Bring all windows back button, Undo after deleting, and Show
