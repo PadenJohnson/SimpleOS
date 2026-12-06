@@ -52,7 +52,7 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 
 | Tool | What it checks or makes |
 |---|---|
-| `tools/mkimg` | Builds FAT/exFAT/GPT test disks and the USB image, checks partition tables, decodes print jobs, copies files out of disk images (`exfat-get`), looks up crash addresses (`sym`) |
+| `tools/mkimg` | Builds FAT/exFAT/GPT test disks and the USB image, checks partition tables, decodes print jobs, copies files out of disk images (`exfat-get`), looks up crash addresses (`sym`), makes the stick's kernel without its symbol table (`strip`) |
 | `tools/mediatest` | The players' decoders, frame by frame and sample by sample against FFmpeg (`audio`, `video`, `native`; `alac` compares Apple Lossless at full precision), song tags (`tags`), decoding speed |
 | `tools/videotest` | The H.264 encoder and decoder, AAC, FLAC, MP4 and AVI code against Windows' own codecs |
 | `tools/cdtest` | Audio CDs (a pretend disc, sample by sample, CD-Text); `cdtest udf <image> [folder]` reads a UDF disc image (from `genisoimage -udf`, `mkudffs`) and compares every file with the folder it was made from; `cdtest ntfs <image> [folder]` does the same for an NTFS volume (from `mkntfs -F`, filled through a loop mount); `cdtest drivecheck` runs Disks' "Check real size" (`src/drivecheck.rs`) on thirty pretend drives (genuine, fakes that lose or wrap round, with a write cache, worn, write-protected) and checks each verdict and that every drive is left as it was |
@@ -160,7 +160,8 @@ and the Pi's in QEMU's ARM machine (when `qemu-system-aarch64` is on PATH or in
 matches the code. Then, if a Solon USB stick is plugged in, `tools/update-stick.sh` puts the same
 Solon on it (the PC's or the Pi's, whichever the stick has): only `boot/kernel` on its SOLONBOOT partition is replaced (copied in, checked, then
 renamed over the old one; on an older stick whose 64 MiB SOLONBOOT has no room for two kernels,
-written over the old one and checked), the user's SOLON partition isn't touched, the log the stick carries
+written over the old one and checked; the stick's kernel has no symbol table, `mkimg strip`,
+so it's 1.6 MB smaller, while the build's own copy keeps it for `mkimg sym`), the user's SOLON partition isn't touched, the log the stick carries
 (SOLONLOG.TXT and the diagnostics saved with F12 then S) is copied to
 `~/.cache/solon-stick-logs` first, and both partitions are unmounted at the end so the stick can
 be pulled straight out. No stick: nothing happens. The script also works on its own.
