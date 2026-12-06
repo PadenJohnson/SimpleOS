@@ -59,6 +59,23 @@ hardware, but haven't been confirmed on a real PC yet.
   vibrance, saturation, black & white), Effects (clarity, vignette, sharpen, fade), 12 presets
   with live previews, before/after, crop with print shapes, rotate and straighten, undo; save
   as a copy, or replace with the original kept for Revert.
+- **Fix** (new), the editor's sixth tab:
+  - **Remove spots**: paint over a spot, a wire, a sign or a stranger (the brush's circle
+    follows the pointer; [ and ] make it smaller and bigger). Solon looks at every place
+    nearby at once for the one whose surroundings match what's round the spot, covers the
+    spot with it and blends it in, so the light and colour meet with no edge (it grows a
+    little over the thing's edge if the painting stopped short of it). "Try another cover"
+    takes it from the next best place; Undo takes a spot back. Spots stay where they were
+    painted when the photo is turned or cropped, and are made again at full size when
+    saving.
+  - **Dust and hairs**, for scanned old prints and slides: small light or dark specks and
+    thin hairs that stand out far more than the photo's grain are found and filled smoothly
+    from their edges. Left alone: things too big to be dust (a lamp post, a wire across the
+    picture), small things that come in crowds (leaves, gravel) and things joined to
+    something bigger (a bird's wing, a mast). A far-off bird alone in the sky looks just like
+    dust, so check with Before / after; a hair lying over leaves is left for the brush.
+  - **Faded colours**, for old prints gone pale and red or yellow: each colour stretched to
+    its own full range, and grey made grey again.
 - **By date**: your library shows the newest photos first under a heading for each month
   ("November 2026"), by the day each photo was taken (read from the photo itself, as cameras
   and phones write it; else the file's date). "By date" / "By name" switches to the order by
