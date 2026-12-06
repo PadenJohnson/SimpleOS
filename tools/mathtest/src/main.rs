@@ -706,6 +706,119 @@ fn retouch_checks() {
     check("retouch: Solon's own self-test (selftest=retouch) passes here too", s.is_ok(), &s);
 }
 
+/// Gaussian noise of spread 1 (Box and Muller).
+fn gauss(p: &mut seq::Pcg) -> f32 {
+    let (u, v) = (p.next().max(1e-7), p.next());
+    (-2.0 * u.ln()).sqrt() * (std::f32::consts::TAU * v).cos()
+}
+
+fn psnr(a: &[f32], b: &[f32]) -> f64 {
+    let mse = a.iter().zip(b).map(|(x, y)| ((x - y) as f64).powi(2)).sum::<f64>() / a.len() as f64;
+    10.0 * (255.0f64 * 255.0 / mse.max(1e-12)).log10()
+}
+
+fn dct_checks() {
+    use math::dct::{denoise_plane, noise_spread, Dct8};
+    let d = Dct8::new();
+    let mut p = seq::Pcg(17);
+    let x: [f32; 64] = std::array::from_fn(|_| p.next() * 255.0);
+    let mut b = x;
+    d.forward(&mut b);
+    let c = |k: usize, j: usize| (if k == 0 { (1.0f64 / 8.0).sqrt() } else { (2.0f64 / 8.0).sqrt() }) * (std::f64::consts::PI * (2 * j + 1) as f64 * k as f64 / 16.0).cos();
+    let mut worst = 0.0f64;
+    for u in 0..8 {
+        for v in 0..8 {
+            let s: f64 = (0..8).flat_map(|r| (0..8).map(move |q| (r, q))).map(|(r, q)| c(u, r) * c(v, q) * x[r * 8 + q] as f64).sum();
+            worst = worst.max((s - b[u * 8 + v] as f64).abs());
+        }
+    }
+    let energy = (x.iter().map(|v| v * v).sum::<f32>() / b.iter().map(|v| v * v).sum::<f32>() - 1.0).abs();
+    d.inverse(&mut b);
+    let back = b.iter().zip(&x).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    check("dct: an 8x8 block's cosines as the double sum, its energy kept, and back", worst < 2e-3 && energy < 1e-5 && back < 1e-3, (worst, energy, back));
+    // A picture with smooth light, hard edges and fine stripes, under noise of spread 12.
+    let (w, h) = (256usize, 256usize);
+    let clean: Vec<f32> = (0..w * h)
+        .map(|k| {
+            let (x, y) = ((k % w) as f32, (k / w) as f32);
+            let mut v = 60.0 + 0.4 * x + 0.2 * y;
+            if (x - 80.0).abs() < 30.0 && (y - 90.0).abs() < 40.0 {
+                v += 70.0;
+            }
+            if x > 150.0 && y > 140.0 {
+                v += 25.0 * (x * 1.1).sin();
+            }
+            v
+        })
+        .collect();
+    let noisy: Vec<f32> = clean.iter().map(|&v| v + 12.0 * gauss(&mut p)).collect();
+    let sigma = noise_spread(&noisy, w, h);
+    let t = Instant::now();
+    let out = denoise_plane(&noisy, w, h, 3.0 * sigma);
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    let (before, after) = (psnr(&noisy, &clean), psnr(&out, &clean));
+    println!("      noise of spread 12 on a 256x256 picture: found {:.2}; {:.1} dB, {:.1} dB after taking it out ({:.1} ms)", sigma, before, after, ms);
+    check("dct: the noise's spread found from the picture (within a tenth)", (sigma - 12.0).abs() < 1.2, sigma);
+    check("dct: noise taken out, the picture 5 dB nearer what it was or more", after > before + 5.0, (before, after));
+    // The edge kept sharp: the square's side is still a step, not a ramp.
+    let rise = out[90 * w + 52] - out[90 * w + 48];
+    check("dct: an edge kept sharp (a step of 70 still 60 or more across four cells)", rise > 60.0, rise);
+    // Without noise, little changes.
+    let calm = denoise_plane(&clean, w, h, 3.0 * noise_spread(&clean, w, h));
+    let kept = psnr(&calm, &clean);
+    check("dct: a picture without noise is left as it was (40 dB or more)", kept > 40.0, kept);
+    let big: Vec<f32> = (0..1024 * 1024).map(|k| (k % 251) as f32).collect();
+    let t = Instant::now();
+    let _ = denoise_plane(&big, 1024, 1024, 20.0);
+    println!("      a 1024x1024 plane: {:.1} ms on four threads", t.elapsed().as_secs_f64() * 1000.0);
+}
+
+fn patch_checks() {
+    use math::patch::complete;
+    // A repeating pattern with a hole in it: filled from patches, the pattern comes back
+    // (a smooth fill only blurs it).
+    let (w, h) = (240usize, 160usize);
+    let tex = |x: usize, y: usize| -> [f32; 4] {
+        let t = (((x + 2 * y) % 16) as f32 / 16.0 * std::f32::consts::TAU).sin() * 50.0 + if (x / 8 + y / 8) % 2 == 0 { 30.0 } else { -30.0 };
+        [120.0 + t, 110.0 + 0.6 * t, 90.0 - 0.4 * t, 0.0]
+    };
+    let truth: Vec<[f32; 4]> = (0..w * h).map(|k| tex(k % w, k / w)).collect();
+    let hole: Vec<bool> = (0..w * h).map(|k| { let (x, y) = ((k % w) as f32, (k / w) as f32); (x - 120.0).powi(2) + (y - 80.0).powi(2) < 26.0f32.powi(2) }).collect();
+    let err = |img: &[[f32; 4]]| -> f32 { let n = hole.iter().filter(|&&h| h).count() as f32; (0..w * h).filter(|&k| hole[k]).map(|k| (0..3).map(|c| (img[k][c] - truth[k][c]).abs()).sum::<f32>() / 3.0).sum::<f32>() / n };
+    let mut img: Vec<[f32; 4]> = (0..w * h).map(|k| if hole[k] { [0.0; 4] } else { truth[k] }).collect();
+    let mut smooth = img.clone();
+    Fill::new(w, h, &hole).solve(&mut smooth, None, 0.05, 30);
+    let t = Instant::now();
+    let ok = complete(&mut img, w, h, &hole, 1);
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    let (e_patch, e_smooth) = (err(&img), err(&smooth));
+    println!("      a hole 52 wide in a repeating pattern: {:.1} levels off on average from patches ({:.0} ms), {:.1} filled smoothly", e_patch, ms, e_smooth);
+    check("patch: a hole in a repeating pattern filled from patches, the pattern back (a fifth of a smooth fill's error)", ok && e_patch < e_smooth * 0.2, (e_patch, e_smooth));
+    // A straight edge across the hole: dark one side, light the other, with grain. Filled
+    // from patches, each side stays its own.
+    let mut p = seq::Pcg(4);
+    let truth: Vec<[f32; 4]> = (0..w * h).map(|k| { let x = k % w; let base = if x < 120 { 50.0 } else { 190.0 }; let g = 8.0 * gauss(&mut p); [base + g, base + g, base + g, 0.0] }).collect();
+    let mut img: Vec<[f32; 4]> = (0..w * h).map(|k| if hole[k] { [0.0; 4] } else { truth[k] }).collect();
+    complete(&mut img, w, h, &hole, 3);
+    let n = hole.iter().filter(|&&h| h).count();
+    let wrong = (0..w * h).filter(|&k| hole[k] && (k % w < 117 || k % w > 123) && ((img[k][0] > 120.0) != (k % w >= 120))).count();
+    println!("      a straight edge across the hole: {} of {} cells on the wrong side", wrong, n);
+    check("patch: an edge through the hole carried straight across (under 2% of cells on the wrong side)", wrong * 50 < n, (wrong, n));
+    // Another seed: the grain filled in another way, the edge as straight.
+    let mut img2: Vec<[f32; 4]> = (0..w * h).map(|k| if hole[k] { [0.0; 4] } else { truth[k] }).collect();
+    complete(&mut img2, w, h, &hole, 4);
+    let differ = (0..w * h).filter(|&k| hole[k] && (img2[k][0] - img[k][0]).abs() > 1.0).count();
+    let wrong2 = (0..w * h).filter(|&k| hole[k] && (k % w < 117 || k % w > 123) && ((img2[k][0] > 120.0) != (k % w >= 120))).count();
+    check("patch: another seed fills the grain another way, the edge as straight", differ * 2 > n && wrong2 * 50 < n, (differ, wrong2));
+    // Timed: a hole 120 by 80 in a 600 by 400 picture.
+    let (w, h) = (600usize, 400usize);
+    let mut img: Vec<[f32; 4]> = (0..w * h).map(|k| tex(k % w, k / w)).collect();
+    let hole: Vec<bool> = (0..w * h).map(|k| { let (x, y) = (k % w, k / w); x >= 240 && x < 360 && y >= 160 && y < 240 }).collect();
+    let t = Instant::now();
+    complete(&mut img, w, h, &hole, 5);
+    println!("      a hole 120 by 80 in 600 by 400: {:.0} ms on four threads", t.elapsed().as_secs_f64() * 1000.0);
+}
+
 fn read_ppm(path: &str) -> (usize, usize, Vec<u32>) {
     let b = std::fs::read(path).unwrap();
     let mut fields = Vec::new();
@@ -997,6 +1110,51 @@ fn main() {
         }
         // mathtest heal in.ppm out.ppm x y radius [x y ...]: the spot along those points
         // covered, its cover found; mathtest dust in.ppm out.ppm: dust and hairs filled.
+        // mathtest denoise in.ppm out.ppm [strength]: the noise taken out;
+        // mathtest patchfill in.ppm out.ppm x y radius [x y ...]: a spot built up from patches.
+        Some(kind @ ("denoise" | "patchfill")) if args.len() >= 4 => {
+            par::set_runner(pool::run, 4);
+            let (w, h, mut px) = read_ppm(&args[2]);
+            let t = Instant::now();
+            if kind == "denoise" {
+                let s = retouch::denoise(&mut px, w, h, n(4, 70) as i32);
+                println!("denoise: {}x{} in {:.0} ms (the noise's spread {:.1} in brightness, {:.1} and {:.1} in colour)", w, h, t.elapsed().as_secs_f64() * 1000.0, s[0], s[1], s[2]);
+            } else {
+                let f = |k: usize| args.get(k).and_then(|s| s.parse::<f32>().ok());
+                let r = f(6).unwrap_or(20.0);
+                let mut pts = vec![(f(4).unwrap(), f(5).unwrap())];
+                let mut k = 7;
+                while let (Some(x), Some(y)) = (f(k), f(k + 1)) {
+                    pts.push((x, y));
+                    k += 2;
+                }
+                let cells = retouch::fill(&mut px, w, h, &pts, r, 1);
+                println!("patchfill: {} pixels built up from patches in {:.0} ms", cells, t.elapsed().as_secs_f64() * 1000.0);
+                for (k, l) in math::patch::LAST.iter().enumerate() {
+                    let v: Vec<u32> = l.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).collect();
+                    if v[0] > 0 {
+                        println!("  size {}: {}x{}, {} patches filled from {} places, the last vote made {} cells", k, v[0], v[1], v[2], v[3], v[4]);
+                    }
+                }
+            }
+            write_ppm(&args[3], w, h, &px);
+            return;
+        }
+        // mathtest rate in.ppm x y radius [x y ...]: how well the best one cover fits.
+        Some("rate") if args.len() >= 6 => {
+            par::set_runner(pool::run, 4);
+            let (w, h, px) = read_ppm(&args[2]);
+            let f = |k: usize| args.get(k).and_then(|s| s.parse::<f32>().ok());
+            let r = f(5).unwrap_or(20.0);
+            let mut pts = vec![(f(3).unwrap(), f(4).unwrap())];
+            let mut k = 6;
+            while let (Some(x), Some(y)) = (f(k), f(k + 1)) {
+                pts.push((x, y));
+                k += 2;
+            }
+            println!("rate: {:?}, area {:.0}", retouch::find_source_rated(&px, w, h, &pts, r, &[]), retouch::area(&pts, r));
+            return;
+        }
         Some(kind @ ("heal" | "dust")) if args.len() >= 4 => {
             par::set_runner(pool::run, 4);
             let (w, h, mut px) = read_ppm(&args[2]);
@@ -1077,6 +1235,8 @@ fn main() {
     fft2_checks();
     poisson_checks();
     fill_checks();
+    dct_checks();
+    patch_checks();
     retouch_checks();
     fluid_checks();
     wave_checks();
