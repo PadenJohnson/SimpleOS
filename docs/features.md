@@ -59,15 +59,30 @@ hardware, but haven't been confirmed on a real PC yet.
   vibrance, saturation, black & white), Effects (clarity, vignette, sharpen, fade), 12 presets
   with live previews, before/after, crop with print shapes, rotate and straighten, undo; save
   as a copy, or replace with the original kept for Revert.
+- **Zoom** (new): the mouse wheel over the photo zooms in and out round the pointer, as do
+  the - and + buttons in its corner (and the - and + keys); the middle button (or Z) goes
+  between fitting the window and the photo's own pixels one to one. Zoomed in, the photo
+  is decoded again at up to 3072 pixels across, so the detail is the photo's own; a small
+  map in the corner shows where you are (click or drag in it to go elsewhere), and
+  dragging the photo moves it round (in the Fix tab, where dragging paints, hold Space, or
+  use the arrow keys). Every edit shows zoomed in as it will be saved.
+- **Noise reduction** (new, in Effects): the grain of a photo taken in poor light taken
+  out, keeping edges sharp (each 8 by 8 block of the photo turned into its cosines, those
+  too faint to be anything but noise dropped). How much noise there is is measured from the
+  photo itself, so the slider does the same on a small copy and the full photo; zoom in to
+  see it.
 - **Fix** (new), the editor's sixth tab:
   - **Remove spots**: paint over a spot, a wire, a sign or a stranger (the brush's circle
     follows the pointer; [ and ] make it smaller and bigger). Solon looks at every place
     nearby at once for the one whose surroundings match what's round the spot, covers the
     spot with it and blends it in, so the light and colour meet with no edge (it grows a
-    little over the thing's edge if the painting stopped short of it). "Try another cover"
-    takes it from the next best place; Undo takes a spot back. Spots stay where they were
-    painted when the photo is turned or cropped, and are made again at full size when
-    saving.
+    little over the thing's edge if the painting stopped short of it). For a big thing
+    where no one place fits all round it (in leaves, waves, gravel), the cover is built up
+    instead from many small pieces that each fit their neighbours, as Content-Aware Fill
+    does. "Try another cover" takes it from the next best place (for a big thing it goes
+    back and forth between the two ways, so you can see both); Undo takes a spot back.
+    Zoom in to paint small spots exactly. Spots stay where they were painted when the photo
+    is turned or cropped, and are made again at full size when saving.
   - **Dust and hairs**, for scanned old prints and slides: small light or dark specks and
     thin hairs that stand out far more than the photo's grain are found and filled smoothly
     from their edges. Left alone: things too big to be dust (a lamp post, a wire across the

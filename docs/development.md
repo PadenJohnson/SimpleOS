@@ -59,7 +59,7 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 | `tools/pdftest`, `tools/doctest`, `tools/printtest` | PDF reading and writing, Word/Excel files, printer languages |
 | `tools/g3dtest` | The 3D graphics core against Vulkan's rasterization rules, pixel by pixel (triangles, lines, points), its ray tracing, materials, path tracer (lamps aimed at and the two ways to a light weighed, against sums worked out by hand) and picture developing against what can be worked out by hand, simplifying meshes, and the 3D Editor's mesh operations and files; with a file name, a picture and how long it takes; `traced out.ppm` path traces a scene and says how many rays a second |
 | `tools/nvtest` | A laptop's second NVIDIA chip: its VBIOS scripts walked and run, and an HDMI monitor lit, against a pretend chip and display engine (needs the chip's VBIOS, which Solon saves on its stick) |
-| `tools/mathtest` | The mathematics core (`src/math`), 51 checks: the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
+| `tools/mathtest` | The mathematics core (`src/math`), 59 checks: the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
 | `tools/nettest` | The local network (`src/net`) against a pretend house: addresses, finding printers, TCP through a cable that loses frames, and that nothing can be sent or heard beyond the link. `house.py` is a real router and IPP printer-scanner in a virtual machine for Solon's emulator to plug into |
 | `tools/wifitest` | The Wi-Fi station (`src/wifi`): the standards' test vectors for its cryptography, beacons and frames (19 checks); `wifitest house 9200` joins a real WPA2 router, hostapd on Linux's simulated radio in `house.py wifi`, and prints over it (26 checks). Start the house first with `QEMU_AARCH64=... python3 tools/nettest/house.py wifi 900`, stop it with `touch ~/.cache/solon-net/stop` |
 | `tools/spell` | Builds the spelling dictionary from SCOWL's word lists |
@@ -152,8 +152,44 @@ photo):
   and evenly: a fifth was about as good as none or a quarter, three quarters worst every
   time, turning a warm photo cold.)
 
-`selftest=retouch` runs a spot on a pattern, a cover from brighter light and twenty specks
-of dust with the processor's own vector instructions.
+Then two more (2026-12-06, later), for noise reduction and big spots:
+
+- `dct`: the 8 by 8 cosine transform (JPEG's) four numbers at a time, and on it Yu and
+  Sapiro's denoising: every block two cells apart into cosines, those under a few times the
+  noise's spread dropped, back, each cell the average of its sixteen blocks (sparser blocks
+  counting for more). The spread is found from the finest diagonal detail's middle size
+  (Donoho and Johnstone), on the plane and the plane halved. Measured: noise of spread 12 on
+  a test picture found as 11.8, the picture 26.6 dB from clean before and 42.3 dB after, an
+  edge of 70 levels still 60 or more across four cells; a 1024 x 1024 plane 73 ms on the
+  Pi's four cores. `retouch::denoise` does brightness and two colour differences in bands
+  of rows (little memory for a big photo), skipping a plane with nothing to take out (a
+  JPEG's colour); a 1920 x 1280 photo 1.0 s on the Pi, the editor's 1024 x 682 copy 0.3 s.
+- `patch`: filling a hole from patches (Wexler, Shechtman and Irani 2007; the matches by
+  PatchMatch, Barnes and others 2009), on halved copies first, in sixteen bands of rows
+  that read only their own matches (the same answer every time, on any number of cores);
+  votes weighed by how much closer than the closest patch over the cell; the edge blended
+  as `heal` does, with the patches as the cover. Measured: a hole 52 wide in a repeating
+  pattern filled exactly (0.0 levels off, 25.2 filled smoothly); a straight edge through a
+  hole carried across with none of 2109 cells on the wrong side; a hole 120 by 80 in 600
+  by 400 in 99 ms. Tried and dropped, on real photos: starting the smallest copy from a
+  smooth fill and comparing all of each patch (smooth patches matched smooth places: blurs);
+  even votes (blurs); votes weighed against the usual match (a cell with no close patch was
+  never made anything); searching three times the hole's size round it (a sea matched the
+  sky above it); rebuilding the hole from its matches' Laplacians, screened or not (the
+  thing's leftovers round the hole spread into coloured glows, or blocks stayed).
+- Which covers a spot: one place, unless the spot is big (2,500 pixels on the editor's
+  copy) and the best one place fits poorly (rated over 1.0: the difference round the spot
+  per cell over how much its surroundings vary). A tree on a sunset horizon rated 0.21 and
+  came out better from one place; leaves (1.8), snow (2.2) and waves (6.0) better from
+  patches.
+- Zoom: the editor's view samples the photo (the small copy, or a copy decoded again at up
+  to 3072 pixels when zoomed past it) through the turn, straightening and crop, a
+  straight-line mapping worked out from three corners; faded colours use the whole photo's
+  counts and clarity reaches as far as on the whole, so a part looks as the whole will.
+
+`selftest=retouch` runs a spot on a pattern, a cover from brighter light, twenty specks of
+dust, a big spot built up from patches and noise taken out, with the processor's own vector
+instructions.
 
 ## The look: glass, light and motion
 
@@ -272,7 +308,7 @@ Boot options (`--cmdline`):
 | `selftest=drivecheck` | The real size of every USB drive and card but Solon's stick checked, as Disks' "Check real size" does, in one go at start-up ("selftest: drivecheck <name>: <verdict>"). `tools/fakedrive.py <image> --keeps 160M` (or `--wraps 128M`) serves an image to QEMU the way a fake stick would: give it as `--usb rwdisk:nbd://127.0.0.1:10809`; when QEMU ends it says whether the part that's really there is as it was |
 | `network` | The local network switched on, as "Find network printers" in Printers does. With `./test.sh --net user` Solon gets an address from QEMU's own little network; with `--net socket,connect=127.0.0.1:9100` it's cabled to `tools/nettest/house.py run` (a router and a network printer-scanner in a virtual machine); `--nic e1000e` for the other Intel card |
 | `selftest=raid`, `selftest=raidwrite` | Every file on the internal disks' other partitions (RAID volumes' too) read, with its size and CRC-32 in the log ("selftest: raid file ..."), for `tools/raidtest/run.py` to compare; `raidwrite` then sets up Solon storage on a RAID volume Solon may write to, writes a 3 MB file and reads it back ("selftest: raidwrite PASSED") |
-| `selftest=retouch` | The Photos editor's Fix tab: a spot's cover found lined up with a pattern and blended in, a cover from brighter light meeting its edge, twenty specks of dust filled (logs "selftest: retouch PASSED (...)") |
+| `selftest=retouch` | The Photos editor's Fix tab and noise reduction: a spot's cover found lined up with a pattern and blended in, a cover from brighter light meeting its edge, twenty specks of dust filled, a big spot built up from patches, noise taken out (logs "selftest: retouch PASSED (...)") |
 | `selftest=experiments` | The Experiments' fluid and waves and both pictures with this processor's vector instructions: no ink made or lost, nothing squeezed, the waves' energy kept, a pebble's rings even (logs "selftest: experiments PASSED (...)") |
 | `selftest=people` | With a library: two people, each with notes of their own in their own file, a photo kept as a person's picture and read back, the PIN asked for after sleep (logs "selftest: people PASSED"; leaves the two people, so a reboot shows "Who's using the computer?") |
 | `selftest=originals`, `selftest=kids` | With a library: edited photos' hidden originals survive renaming, moving and the bin; kids mode's lock stops family files being renamed, deleted or saved over (logs "selftest: ... PASSED") |
