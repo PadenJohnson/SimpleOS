@@ -278,13 +278,17 @@ fn residual_block(bw: &mut Bits, coef: &[i32], nc: i32) -> u8 {
     let total = coef.iter().filter(|&&c| c != 0).count();
     // Trailing ones: up to three +-1 at the high-frequency end.
     let mut t1 = 0;
-    let mut nz: Vec<i32> = Vec::with_capacity(16); // non-zeros from high to low frequency
+    // Non-zeros from high to low frequency.
+    let mut nzs = [0i32; 16];
+    let mut nn = 0;
     for &c in coef.iter().rev() {
         if c != 0 {
-            nz.push(c);
+            nzs[nn] = c;
+            nn += 1;
         }
     }
-    for &c in &nz {
+    let nz = &nzs[..nn];
+    for &c in nz {
         if c.abs() == 1 && t1 < 3 {
             t1 += 1;
         } else {
@@ -419,6 +423,64 @@ impl Yuv {
         }
         Yuv { w: pw, h: ph, y, u, v }
     }
+
+    /// Convert one macroblock of `px` (w x h, edge copies past its ends) into this picture,
+    /// the same way `from_rgb` does.
+    pub fn convert_mb(&mut self, px: &[u32], w: usize, h: usize, mx: usize, my: usize) {
+        let (pw, cw) = (self.w, self.w / 2);
+        if (mx + 1) * 16 <= w && (my + 1) * 16 <= h {
+            // Wholly inside: row by row.
+            let lum = |p: u32| -> u8 {
+                let (r, g, b) = (((p >> 16) & 0xFF) as i32, ((p >> 8) & 0xFF) as i32, (p & 0xFF) as i32);
+                (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8
+            };
+            for yy in my * 16..my * 16 + 16 {
+                let src = &px[yy * w + mx * 16..yy * w + mx * 16 + 16];
+                for (d, &p) in self.y[yy * pw + mx * 16..yy * pw + mx * 16 + 16].iter_mut().zip(src) {
+                    *d = lum(p);
+                }
+            }
+            for cy in my * 8..my * 8 + 8 {
+                let r0 = &px[cy * 2 * w + mx * 16..cy * 2 * w + mx * 16 + 16];
+                let r1 = &px[(cy * 2 + 1) * w + mx * 16..(cy * 2 + 1) * w + mx * 16 + 16];
+                for k in 0..8 {
+                    let (mut r, mut g, mut b) = (0, 0, 0);
+                    for p in [r0[2 * k], r0[2 * k + 1], r1[2 * k], r1[2 * k + 1]] {
+                        r += ((p >> 16) & 0xFF) as i32;
+                        g += ((p >> 8) & 0xFF) as i32;
+                        b += (p & 0xFF) as i32;
+                    }
+                    let (r, g, b) = ((r + 2) / 4, (g + 2) / 4, (b + 2) / 4);
+                    let cx = mx * 8 + k;
+                    self.u[cy * cw + cx] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+                    self.v[cy * cw + cx] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+                }
+            }
+            return;
+        }
+        let get = |x: usize, yy: usize| px[yy.min(h - 1) * w + x.min(w - 1)];
+        for yy in my * 16..my * 16 + 16 {
+            for x in mx * 16..mx * 16 + 16 {
+                let p = get(x, yy);
+                let (r, g, b) = (((p >> 16) & 0xFF) as i32, ((p >> 8) & 0xFF) as i32, (p & 0xFF) as i32);
+                self.y[yy * pw + x] = (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8;
+            }
+        }
+        for cy in my * 8..my * 8 + 8 {
+            for cx in mx * 8..mx * 8 + 8 {
+                let (mut r, mut g, mut b) = (0, 0, 0);
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let p = get(cx * 2 + dx, cy * 2 + dy);
+                    r += ((p >> 16) & 0xFF) as i32;
+                    g += ((p >> 8) & 0xFF) as i32;
+                    b += (p & 0xFF) as i32;
+                }
+                let (r, g, b) = ((r + 2) / 4, (g + 2) / 4, (b + 2) / 4);
+                self.u[cy * cw + cx] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+                self.v[cy * cw + cx] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+            }
+        }
+    }
 }
 
 pub struct Encoder {
@@ -435,6 +497,11 @@ pub struct Encoder {
     /// Frames since the last key frame.
     since_key: u32,
     pub key_interval: u32,
+    /// Where this picture starts in a bigger one, in macroblocks (a band of it, for `Live`).
+    first_mb: u32,
+    /// For `encode_changes`: the last source picture, and it in YUV.
+    prev: Vec<u32>,
+    cur: Option<Yuv>,
 }
 
 /// Total-coefficient counts of every 4x4 block in the picture (for CAVLC's nC).
@@ -477,6 +544,9 @@ impl Encoder {
             reference: None,
             since_key: 0,
             key_interval: 60,
+            first_mb: 0,
+            prev: Vec::new(),
+            cur: None,
         }
     }
 
@@ -569,8 +639,86 @@ impl Encoder {
         (nal, key)
     }
 
+    /// Like `encode`, quicker for a screen being recorded: a macroblock whose pixels are as
+    /// they were in the last picture is skipped without being converted or compared in YUV
+    /// (most of a desktop, most of the time), and only the ones that changed are converted.
+    pub fn encode_changes(&mut self, px: &[u32], force_key: bool) -> (Vec<u8>, bool) {
+        let (w, h) = (self.width, self.height);
+        let key = force_key || self.reference.is_none() || self.cur.is_none() || self.since_key >= self.key_interval;
+        let (nal, recon) = if key {
+            let cur = Yuv::from_rgb(px, w, h);
+            let r = self.encode_idr(&cur);
+            self.cur = Some(cur);
+            r
+        } else {
+            let mut cur = self.cur.take().unwrap();
+            let mut changed = alloc::vec![false; self.mbw * self.mbh];
+            for my in 0..self.mbh {
+                for mx in 0..self.mbw {
+                    let x0 = mx * 16;
+                    let x1 = (x0 + 16).min(w);
+                    let rows = my * 16..(my * 16 + 16).min(h);
+                    // (Every word looked at: quicker than stopping at the first difference.)
+                    let same = rows.clone().all(|y| px[y * w + x0..y * w + x1].iter().zip(&self.prev[y * w + x0..y * w + x1]).fold(0, |a, (p, q)| a | (p ^ q)) == 0);
+                    if !same {
+                        cur.convert_mb(px, w, h, mx, my);
+                        changed[my * self.mbw + mx] = true;
+                        for y in rows {
+                            self.prev[y * w + x0..y * w + x1].copy_from_slice(&px[y * w + x0..y * w + x1]);
+                        }
+                    }
+                }
+            }
+            let r = self.encode_p_only(&cur, &changed);
+            self.cur = Some(cur);
+            r
+        };
+        if key {
+            self.prev.clear();
+            self.prev.extend_from_slice(&px[..w * h]);
+        }
+        self.reference = Some(recon);
+        self.frame_num = (self.frame_num + 1) % 256;
+        self.since_key = if key { 1 } else { self.since_key + 1 };
+        (nal, key)
+    }
+
+    /// The last picture again: a P frame with every macroblock skipped (for a picture the
+    /// coder of a live recording had no time for).
+    pub fn encode_repeat(&mut self) -> Vec<u8> {
+        let mut b = Bits::new();
+        b.put(0x41, 8);
+        self.slice_header(&mut b, false);
+        b.ue((self.mbw * self.mbh) as u32);
+        self.frame_num = (self.frame_num + 1) % 256;
+        self.since_key += 1;
+        b.finish()
+    }
+
+    /// A P frame coding only the macroblocks marked changed (the rest skipped).
+    fn encode_p_only(&mut self, cur: &Yuv, changed: &[bool]) -> (Vec<u8>, Yuv) {
+        let refp = self.reference.take().unwrap();
+        let mut b = Bits::new();
+        b.put(0x41, 8);
+        self.slice_header(&mut b, false);
+        let mut rec = refp;
+        let mut counts = self.new_counts();
+        let mut skip_run = 0u32;
+        for my in 0..self.mbh {
+            for mx in 0..self.mbw {
+                if !(changed[my * self.mbw + mx] && self.inter_mb(&mut b, &mut skip_run, cur, &mut rec, &mut counts, mx, my)) {
+                    skip_run += 1;
+                }
+            }
+        }
+        if skip_run > 0 {
+            b.ue(skip_run);
+        }
+        (b.finish(), rec)
+    }
+
     fn slice_header(&self, b: &mut Bits, key: bool) {
-        b.ue(0); // first_mb_in_slice
+        b.ue(self.first_mb); // first_mb_in_slice
         b.ue(if key { 7 } else { 5 }); // all I / all P
         b.ue(0); // pps id
         b.put(self.frame_num, 8);
@@ -615,23 +763,14 @@ impl Encoder {
         let mut b = Bits::new();
         b.put(0x41, 8); // ref_idc 2, non-IDR slice
         self.slice_header(&mut b, false);
-        let mut rec = refp.clone();
+        let mut rec = refp;
         let mut counts = self.new_counts();
         let mut skip_run = 0u32;
         for my in 0..self.mbh {
             for mx in 0..self.mbw {
                 // Code the difference from the same place in the previous frame.
-                let coded = self.inter_mb(cur, &refp, &mut rec, &mut counts, mx, my);
-                match coded {
-                    None => skip_run += 1,
-                    Some(mb) => {
-                        b.ue(skip_run);
-                        skip_run = 0;
-                        b.put(0, 0);
-                        for (v, l) in mb.bits {
-                            b.put(v, l);
-                        }
-                    }
+                if !self.inter_mb(&mut b, &mut skip_run, cur, &mut rec, &mut counts, mx, my) {
+                    skip_run += 1;
                 }
             }
         }
@@ -844,7 +983,10 @@ impl Encoder {
                 let arr = if ci == 0 { &mut counts.cb } else { &mut counts.cr };
                 let n = if cbp_chroma == 2 {
                     let nc = Counts::nc(arr, counts.cw, cx, cy);
-                    let coef: Vec<i32> = (1..16).map(|k| comp[blk][ZIGZAG[k]]).collect();
+                    let mut coef = [0i32; 15];
+                    for k in 1..16 {
+                        coef[k - 1] = comp[blk][ZIGZAG[k]];
+                    }
                     residual_block(b, &coef, nc)
                 } else {
                     0
@@ -882,24 +1024,31 @@ impl Encoder {
         }
     }
 
-    /// A P macroblock against the co-located reference: None = skip (nothing to code).
-    fn inter_mb(&self, cur: &Yuv, refp: &Yuv, rec: &mut Yuv, counts: &mut Counts, mx: usize, my: usize) -> Option<MbBits> {
+    /// A P macroblock against the co-located reference, which `rec` holds on the way in (and
+    /// the reconstruction on the way out). Coded: written to `b` after the skip run before it,
+    /// and true; nothing to code: false (a skip).
+    #[allow(clippy::too_many_arguments)]
+    fn inter_mb(&self, b: &mut Bits, skip_run: &mut u32, cur: &Yuv, rec: &mut Yuv, counts: &mut Counts, mx: usize, my: usize) -> bool {
         let qp = self.qp;
         let w = cur.w;
         let (x0, y0) = (mx * 16, my * 16);
         let qbits = 15 + qp / 6;
         let f = (1 << qbits) / 6;
+        let mf = &MF[(qp % 6) as usize];
         let mut q = [[0i32; 16]; 16];
         for blk in 0..16 {
             let (bx, by) = blk_xy(blk);
             let mut d = [0i32; 16];
-            for i in 0..16 {
-                let (x, y) = (x0 + bx + i % 4, y0 + by + i / 4);
-                d[i] = cur.y[y * w + x] as i32 - refp.y[y * w + x] as i32;
+            for r in 0..4 {
+                let o = (y0 + by + r) * w + x0 + bx;
+                let (c, p) = (&cur.y[o..o + 4], &rec.y[o..o + 4]);
+                for k in 0..4 {
+                    d[r * 4 + k] = c[k] as i32 - p[k] as i32;
+                }
             }
             let t = fdct4(&d);
             for i in 0..16 {
-                q[blk][i] = quant(t[i], MF[(qp % 6) as usize][class(i)], qbits, f);
+                q[blk][i] = quant(t[i], mf[class(i)], qbits, f);
             }
         }
         let mut cbp_luma = 0u32;
@@ -911,10 +1060,11 @@ impl Encoder {
         let qpc = chroma_qp(qp);
         let cw = cur.w / 2;
         let mut preds = [[0i32; 64]; 2];
-        for (ci, plane) in [&refp.u, &refp.v].iter().enumerate() {
+        for (ci, plane) in [&rec.u, &rec.v].iter().enumerate() {
             for y in 0..8 {
-                for x in 0..8 {
-                    preds[ci][y * 8 + x] = plane[(my * 8 + y) * cw + mx * 8 + x] as i32;
+                let o = (my * 8 + y) * cw + mx * 8;
+                for (x, &p) in plane[o..o + 8].iter().enumerate() {
+                    preds[ci][y * 8 + x] = p as i32;
                 }
             }
         }
@@ -925,9 +1075,10 @@ impl Encoder {
         let (lbx, lby) = (mx * 4, my * 4);
         if cbp_luma == 0 && cbp_chroma == 0 {
             // Skipped: the reconstruction already holds the reference here; counts stay 0.
-            return None;
+            return false;
         }
-        let mut b = MbBits { bits: Vec::new() };
+        b.ue(*skip_run);
+        *skip_run = 0;
         b.ue(0); // P_L0_16x16
         b.se(0); // mvd x
         b.se(0); // mvd y
@@ -935,63 +1086,117 @@ impl Encoder {
         let code = GOLOMB_TO_INTER_CBP.iter().position(|&c| c as u32 == cbp).unwrap() as u32;
         b.ue(code);
         b.se(0); // mb_qp_delta
-        let mut bw = Bits::new();
         for blk in 0..16 {
             let (bx, by) = blk_xy(blk);
             let (cx, cy) = (lbx + bx / 4, lby + by / 4);
             let n = if cbp_luma & (1 << (blk / 4)) != 0 {
                 let nc = Counts::nc(&counts.luma, counts.lw, cx, cy);
-                let coef: Vec<i32> = (0..16).map(|k| q[blk][ZIGZAG[k]]).collect();
-                residual_block(&mut bw, &coef, nc)
+                let mut coef = [0i32; 16];
+                for k in 0..16 {
+                    coef[k] = q[blk][ZIGZAG[k]];
+                }
+                residual_block(b, &coef, nc)
             } else {
                 0
             };
             counts.luma[cy * counts.lw + cx] = n;
         }
-        self.chroma_syntax(&mut bw, counts, mx, my, &cdc, &cac, cbp_chroma);
-        b.append(bw);
-        // Reconstruct.
+        self.chroma_syntax(b, counts, mx, my, &cdc, &cac, cbp_chroma);
+        // Reconstruct, over the reference.
+        let v = &V[(qp % 6) as usize];
         for blk in 0..16 {
+            if cbp_luma & (1 << (blk / 4)) == 0 {
+                continue; // (nothing added: the reference stays)
+            }
             let (bx, by) = blk_xy(blk);
             let mut d = [0i32; 16];
-            if cbp_luma & (1 << (blk / 4)) != 0 {
-                for i in 0..16 {
-                    d[i] = (q[blk][i] * V[(qp % 6) as usize][class(i)]) << (qp / 6);
-                }
+            for i in 0..16 {
+                d[i] = (q[blk][i] * v[class(i)]) << (qp / 6);
             }
             let r = idct4(&d);
-            for i in 0..16 {
-                let (x, y) = (x0 + bx + i % 4, y0 + by + i / 4);
-                rec.y[y * w + x] = (refp.y[y * w + x] as i32 + r[i]).clamp(0, 255) as u8;
+            for row in 0..4 {
+                let o = (y0 + by + row) * w + x0 + bx;
+                for (k, px) in rec.y[o..o + 4].iter_mut().enumerate() {
+                    *px = (*px as i32 + r[row * 4 + k]).clamp(0, 255) as u8;
+                }
             }
         }
         self.chroma_recon(rec, mx, my, qpc, &cdc, &cac, &preds, cbp_chroma);
-        Some(b)
+        true
     }
 }
 
-/// Bits of one macroblock, kept aside until we know it isn't skipped.
-struct MbBits {
-    bits: Vec<(u32, u32)>,
+/// A slice of the work shared between cores: each core only touches its own.
+struct Shared<T>(core::cell::UnsafeCell<T>);
+unsafe impl<T: Send> Sync for Shared<T> {}
+
+/// An encoder for live pictures (a screen being recorded): the picture cut into bands of
+/// macroblock rows, each coded as its own slice by its own `Encoder` (`encode_changes`), all
+/// at once on as many cores as `run` gives. The bands keep in step (the same key frames and
+/// frame numbers), so together they make one H.264 picture.
+pub struct Live {
+    pub width: usize,
+    pub height: usize,
+    head: Encoder,
+    parts: Vec<Shared<Encoder>>,
+    /// Each band's first row of pixels and its height.
+    rows: Vec<(usize, usize)>,
 }
 
-impl MbBits {
-    fn ue(&mut self, v: u32) {
-        let x = v as u64 + 1;
-        let len = 64 - x.leading_zeros();
-        self.bits.push((0, len - 1));
-        self.bits.push((x as u32, len));
-    }
-    fn se(&mut self, v: i32) {
-        self.ue(if v > 0 { (2 * v - 1) as u32 } else { (-2 * v) as u32 });
-    }
-    /// Add whole bytes and the partial bits of another writer.
-    fn append(&mut self, bw: Bits) {
-        for &byte in &bw.out {
-            self.bits.push((byte as u32, 8));
+impl Live {
+    /// `bands`: how many slices (about one per core).
+    pub fn new(width: usize, height: usize, qp: i32, bands: usize, key_interval: u32) -> Live {
+        let mbh = height.div_ceil(16);
+        let bands = bands.clamp(1, mbh);
+        let mut parts = Vec::new();
+        let mut rows = Vec::new();
+        for k in 0..bands {
+            let (r0, r1) = (mbh * k / bands, mbh * (k + 1) / bands);
+            let (y0, y1) = (r0 * 16, (r1 * 16).min(height));
+            let mut e = Encoder::new(width, y1 - y0, qp);
+            e.first_mb = (r0 * width.div_ceil(16)) as u32;
+            e.key_interval = key_interval;
+            parts.push(Shared(core::cell::UnsafeCell::new(e)));
+            rows.push((y0, y1 - y0));
         }
-        if bw.n > 0 {
-            self.bits.push(((bw.cur & ((1 << bw.n) - 1)) as u32, bw.n));
-        }
+        Live { width, height, head: Encoder::new(width, height, qp), parts, rows }
+    }
+
+    pub fn sps(&self) -> Vec<u8> {
+        self.head.sps()
+    }
+
+    pub fn pps(&self) -> Vec<u8> {
+        self.head.pps()
+    }
+
+    /// The last picture again (every block skipped), one slice a band. Only after `encode`.
+    pub fn repeat(&mut self) -> Vec<Vec<u8>> {
+        self.parts.iter_mut().map(|p| p.0.get_mut().encode_repeat()).collect()
+    }
+
+    /// Encode a picture (0xAARRGGBB, width x height): its slices (one NAL each, in order) and
+    /// whether it's a key frame. `run(n, f)` calls f(0)..f(n-1), on several cores if it can.
+    pub fn encode(&mut self, px: &[u32], force_key: bool, run: &dyn Fn(usize, &(dyn Fn(usize) + Sync))) -> (Vec<Vec<u8>>, bool) {
+        let w = self.width;
+        let out: Vec<Shared<(Vec<u8>, bool)>> = (0..self.parts.len()).map(|_| Shared(core::cell::UnsafeCell::new((Vec::new(), false)))).collect();
+        let (parts, rows, outr) = (&self.parts, &self.rows, &out);
+        run(parts.len(), &|k| {
+            let (y0, hh) = rows[k];
+            // Safety: band k is only touched here, by one core.
+            let e = unsafe { &mut *parts[k].0.get() };
+            let r = e.encode_changes(&px[y0 * w..(y0 + hh) * w], force_key);
+            unsafe { *outr[k].0.get() = r };
+        });
+        let mut key = false;
+        let nals = out
+            .into_iter()
+            .map(|o| {
+                let (n, k) = o.0.into_inner();
+                key |= k;
+                n
+            })
+            .collect();
+        (nals, key)
     }
 }

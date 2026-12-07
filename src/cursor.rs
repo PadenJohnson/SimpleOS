@@ -217,6 +217,15 @@ pub struct Cursor {
     hw_as: Option<(Shape, usize, bool, [u8; 3])>,
 }
 
+/// The pointer (the arrow, white with a black edge) for a recording of the screen: its
+/// picture as `Cursor::picture` makes it (256 wide, premultiplied), its hot spot, and how
+/// big it is. `z`: 1 as the screen shows it, 2 or more smooth and bigger.
+pub fn recording_arrow(z: usize) -> (Vec<u32>, usize, usize, usize) {
+    let mut c = Cursor::new();
+    let (img, hx, hy) = c.picture(z);
+    (img, hx, hy, if z < 2 { 16 } else { 17 * z })
+}
+
 /// How the pointer looks: how much bigger than normal (1 to 3, more while being found) and
 /// whether it's black with a white edge instead of white with a black one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

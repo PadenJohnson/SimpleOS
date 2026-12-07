@@ -47,6 +47,7 @@ pub fn tile_colors(app: App) -> (u32, u32) {
         App::Shooter => (rgb(195, 85, 55), rgb(120, 40, 20)),
         App::Recorder => (rgb(255, 110, 100), rgb(205, 40, 70)),
         App::Camera => (rgb(86, 92, 108), rgb(32, 34, 42)),
+        App::Studio => (rgb(64, 70, 92), rgb(22, 24, 34)),
     }
 }
 
@@ -473,6 +474,14 @@ fn paint(c: &mut Canvas, app: App, x: i32, y: i32) {
             c.circle(x + 32, y + 35, 8, rgb(120, 180, 240));
             c.circle(x + 29, y + 32, 2, WHITE);
             c.fill_rect(x + 45, y + 24, 5, 3, bg);
+        }
+        App::Studio => {
+            // A screen with a red recording dot, on its stand.
+            c.round_rect(x + 8, y + 14, 48, 32, 5, WHITE);
+            c.round_rect(x + 11, y + 17, 42, 26, 3, rgb(40, 44, 60));
+            c.circle(x + 32, y + 30, 8, rgb(240, 70, 70));
+            c.fill_rect(x + 29, y + 46, 6, 6, WHITE);
+            c.round_rect(x + 22, y + 51, 20, 4, 2, WHITE);
         }
         App::Mail => {
             // An envelope: the body, and its flap as two lines meeting in the middle.

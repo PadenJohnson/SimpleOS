@@ -63,6 +63,7 @@ summary of what it does.
 | `wifi/`, `iwl.rs` | Wi-Fi as another link for the local network. `wifi/sta.rs` the station (looking round, joining, the WPA2 handshakes, CCMP), `wifi/crypto.rs` SHA-1, HMAC, PBKDF2, the key expansion, AES, key wrap and CCMP, `wifi/frame.rs` 802.11 frames and beacons; `iwl.rs` the radio driver for Intel's Centrino Advanced-N 6205, 6200 and Ultimate-N 6300 (firmware loading, calibration, tuning, frames in and out) |
 | `files.rs`, `diskmgr.rs` | Files and Disks |
 | `videos.rs`, `movie.rs`, `movieui.rs` | Videos and the Video Editor |
+| `studio.rs`, `studiorec.rs` | The Recording Studio: scenes (the screen, a window, the camera, titles, colours), the preview, the microphone and the computer's sound mixed (`hda::tap_take`), saving into Videos > Recordings; `studiorec.rs` makes and codes the pictures on a core of its own (H.264 in bands, `video::h264::Live`) |
 | `soundfx.rs` | How everything sounds: bass, treble, clearer voices and evening out (Settings > Sound), on the way to the speakers |
 | `tlsf.rs` | The heap's big blocks: a two-level segregated fit allocator (constant time, little waste), kernel-free so `tools/heaptest` checks it |
 | `graphicstest.rs` | Boot option `selftest=graphics`: the graphics mathematics with this processor's vector instructions, and where Solon uses it (a PDF's joins, the photo editor's page, glow, blur and white balance, a highlight colour) |

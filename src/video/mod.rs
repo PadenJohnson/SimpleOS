@@ -1,5 +1,6 @@
 //! Video: reading camera and phone videos (Motion-JPEG AVI, MP4 with H.264 and AAC), WAV
-//! sound, and H.264 + FLAC encoding into MP4 for exports from the video editor.
+//! sound, and H.264 + FLAC encoding into MP4 for exports from the video editor and the
+//! Recording Studio's recordings (`h264::Live`).
 
 #[allow(dead_code)] // some helpers are only used by the host tests (tools/videotest)
 pub mod aac;

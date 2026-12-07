@@ -215,6 +215,10 @@ pub fn sleep_on(word: &AtomicU64, seen: u64) {
     }
 }
 
+/// Wake the cores waiting in `sleep_on` (as on the PC): here the write to the word they
+/// watch has already woken them.
+pub fn ring() {}
+
 /// A core is free for a background task (`spawn` would take it).
 pub fn can_spawn() -> bool {
     let workers = WORKERS.load(SeqCst);

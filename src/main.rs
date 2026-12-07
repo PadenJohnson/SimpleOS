@@ -25,6 +25,8 @@ mod calendar;
 mod clock;
 mod camera;
 mod recorder;
+mod studio;
+mod studiorec;
 mod contacts;
 mod notes;
 mod textarea;
@@ -1235,6 +1237,11 @@ extern "C" fn kernel_main() -> ! {
                 );
                 draw_stats = (0, 0, 0, 0, t2);
             }
+        }
+        // The Recording Studio takes the screen as it now is, when it wants a picture.
+        {
+            let (x, y, w, h) = lay.parts[lay.main].unwrap_or((0, 0, lay.w, lay.h));
+            desktop.after_frame(&canvas, gfx::Rect::new(x as i32, y as i32, w as i32, h as i32), (mx, my), redraw, cpu::now_us());
         }
         let st = desktop.settings();
         // The magnifier: a lens around the pointer, redrawn when anything under it changes or

@@ -1412,11 +1412,38 @@ pub fn queue(owner: u32, pcm: &[i16]) {
     let changed = crate::soundfx::process(pcm);
     let pcm = changed.as_deref().unwrap_or(pcm);
     if let Some(s) = SOUND.lock().as_mut() {
-        if s.test_end.is_some() || !s.clock().0 {
+        let (running, played, written) = s.clock();
+        if s.test_end.is_some() || !running {
             return;
         }
         s.put_out(pcm);
+        // The recording studio hears it too, with when the speakers will play it.
+        if let Some(q) = TAP.lock().as_mut() {
+            let ahead = written.max(played) - played;
+            q.push_back((crate::cpu::now_us() + ahead * 1_000_000 / RATE as u64, pcm.to_vec()));
+            // (Nobody taking it: only the last few seconds are kept.)
+            while q.len() > 400 {
+                q.pop_front();
+            }
+        }
     }
+}
+
+/// The computer's own sound as the recording studio takes it: each piece queued (interleaved
+/// stereo, after Settings > Sound's changes) and when it's heard (`cpu::now_us`).
+static TAP: Mutex<Option<alloc::collections::VecDeque<(u64, Vec<i16>)>>> = Mutex::new(None);
+
+/// Start (or stop) keeping what's played for `tap_take`.
+pub fn tap_on(on: bool) {
+    let mut t = TAP.lock();
+    if on != t.is_some() {
+        *t = on.then(alloc::collections::VecDeque::new);
+    }
+}
+
+/// What's been played since the last call (or `tap_on`), with when each piece is heard.
+pub fn tap_take() -> Vec<(u64, Vec<i16>)> {
+    TAP.lock().as_mut().map(|q| q.drain(..).collect()).unwrap_or_default()
 }
 
 /// Boot option "soundtest": half a second of a 440 Hz tone, then 0.3 s of 880 Hz. `pump`

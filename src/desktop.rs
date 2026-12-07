@@ -65,6 +65,7 @@ pub enum App {
     Mail,
     Recorder,
     Camera,
+    Studio,
     Viewer3d,
     Editor3d,
     Lab,
@@ -123,6 +124,7 @@ impl App {
             App::Mail => "Mail",
             App::Recorder => "Voice Recorder",
             App::Camera => "Camera",
+            App::Studio => "Recording Studio",
         }
     }
 
@@ -168,6 +170,7 @@ impl App {
             App::Mail => ("Read email you bring on a USB stick, with its attachments", "email e-mail message inbox letter eml mbox"),
             App::Recorder => ("Record your voice, a message or a song, from the microphone", "voice record microphone mic memo"),
             App::Camera => ("Take photos with a webcam or the laptop's camera", "webcam photo selfie picture"),
+            App::Studio => ("Record your screen, camera and voice into a video, kept on this computer", "obs screen record recorder capture video tutorial webcam"),
         }
     }
 
@@ -211,6 +214,7 @@ impl App {
             App::Mail => (680, 480),
             App::Recorder => (600, 440),
             App::Camera => (640, 520),
+            App::Studio => (1100, 680),
             App::PhotoFrame | App::Backup | App::Import | App::Disks | App::Files => (640, 440),
             _ => (600, 400),
         }
@@ -357,7 +361,7 @@ impl Folder {
     }
     fn apps(self) -> &'static [App] {
         match self {
-            Folder::PhotosVideo => &[App::PhotoFrame, App::Camera, App::Videos, App::Movie],
+            Folder::PhotosVideo => &[App::PhotoFrame, App::Camera, App::Videos, App::Movie, App::Studio],
             Folder::MusicSound => &[App::Music, App::SoundEditor, App::Recorder],
             Folder::Documents => &[App::Writer, App::Documents, App::Pdf, App::TextEdit],
             Folder::Reading => &[App::Books, App::Encyclopedia],
@@ -833,6 +837,7 @@ pub struct Desktop {
     clock_app: crate::clock::ClockApp,
     recorder: crate::recorder::Recorder,
     camera: crate::camera::Camera,
+    studio: crate::studio::Studio,
     osk: crate::osk::Osk,
     notes: crate::notes::NotesApp,
     contacts: crate::contacts::ContactsApp,
@@ -1096,6 +1101,7 @@ impl Desktop {
             clock_app: crate::clock::ClockApp::new(),
             recorder: crate::recorder::Recorder::new(),
             camera: crate::camera::Camera::new(),
+            studio: crate::studio::Studio::new(),
             osk: crate::osk::Osk::new(),
             notes: crate::notes::NotesApp::new(),
             contacts: crate::contacts::ContactsApp::new(),
@@ -2118,6 +2124,7 @@ impl Desktop {
             App::Contacts => self.contacts.draw(c, body),
             App::Recorder => self.recorder.draw(c, body),
             App::Camera => self.camera.draw(c, body),
+            App::Studio => self.studio.draw(c, body),
             App::Backup => self.backup.draw(c, body, &self.settings, self.date),
             App::PhotoFrame => self.frame_app.draw(c, body, &self.settings),
             app if app.game().is_some() => self.games.draw(app.game().unwrap(), c, body),
@@ -2269,6 +2276,19 @@ impl Desktop {
     }
 
     /// The Applications menu is open (and not fading in any more).
+    /// After each turn of the main loop: the Recording Studio takes the screen as drawn
+    /// (`main`: the main screen's part of the canvas), when it wants a picture.
+    pub fn after_frame(&mut self, canvas: &Canvas, main: Rect, pointer: (i32, i32), redrawn: bool, now_us: u64) {
+        let open = self.is_open(App::Studio);
+        if !open && !self.studio.busy() {
+            return;
+        }
+        let visible = self.windows.iter().any(|w| w.app == App::Studio && !w.minimized);
+        let windows: Vec<(App, Rect)> = self.windows.iter().filter(|w| !w.minimized).map(|w| (w.app, w.rect())).collect();
+        let pointer = (!self.hide_pointer()).then_some(pointer);
+        self.studio.capture(canvas, main, pointer, redrawn, &windows, visible, now_us);
+    }
+
     pub fn menu_open(&self) -> bool {
         self.apps_menu.is_some() && self.appear.is_empty()
     }
@@ -4201,6 +4221,15 @@ impl Desktop {
                 redraw |= self.camera_action(a);
             }
         }
+        // The recording studio: its sound and preview while open, a recording (and saving
+        // it) with its window closed too.
+        if self.is_open(App::Studio) || self.studio.busy() {
+            let was = self.studio.recording();
+            let shown = self.windows.iter().any(|w| w.app == App::Studio && !w.minimized);
+            redraw |= self.studio.tick(now, &mut self.storage, &mut self.usb) && shown;
+            // (The dock's red dot comes and goes with recording.)
+            redraw |= was != self.studio.recording();
+        }
         if let Some(t) = done {
             self.ring(t);
             redraw = true;
@@ -5065,8 +5094,11 @@ impl Desktop {
         if app == App::Camera {
             self.camera.opened();
         }
+        if app == App::Studio {
+            self.studio.opened();
+        }
         // The editors want all the room they can get.
-        if matches!(app, App::Lab | App::Editor3d | App::Photos | App::Documents | App::Movie | App::Videos | App::Music | App::SoundEditor | App::Pinball | App::Shooter | App::Writer | App::Pdf | App::TextEdit | App::Calendar | App::Paint | App::Books | App::Encyclopedia) {
+        if matches!(app, App::Lab | App::Editor3d | App::Photos | App::Documents | App::Movie | App::Studio | App::Videos | App::Music | App::SoundEditor | App::Pinball | App::Shooter | App::Writer | App::Pdf | App::TextEdit | App::Calendar | App::Paint | App::Books | App::Encyclopedia) {
             self.set_maximized(app, true);
         }
         kprintln!("solon: open {}", app.name());
@@ -5171,6 +5203,17 @@ impl Desktop {
         }
         if app == App::Camera {
             self.camera.closed();
+        }
+        if app == App::Studio {
+            self.studio.closed();
+        }
+        if app == App::Studio && self.studio.busy() {
+            // (A recording goes on: the window only goes out of the way.)
+            if let Some(i) = self.index_of(App::Studio) {
+                self.windows[i].minimized = true;
+            }
+            self.toast = Some((String::from("Still recording - stop it in the Recording Studio, or with Ctrl+Alt+R"), Self::now() + 5 * HZ));
+            return;
         }
         if app == App::Movie {
             if self.movie.exporting() {
@@ -5713,6 +5756,11 @@ impl Desktop {
                 DockItem::Entry(e) => {
                     if let Some(img) = Self::icon_img(&self.dock_icons, e.icon()) {
                         c.draw_image(img, r.x, r.y);
+                    }
+                    if e == MenuEntry::App(App::Studio) && self.studio.recording() {
+                        // Recording: a red dot on the studio's icon.
+                        c.circle(r.x + r.w - 6, r.y + 6, 7, rgb(255, 255, 255));
+                        c.circle(r.x + r.w - 6, r.y + 6, 5, rgb(224, 58, 58));
                     }
                     if let MenuEntry::App(app) = e {
                         if self.is_open(app) {
@@ -6468,6 +6516,11 @@ impl Desktop {
                 let a = self.camera.on_press(x, y, body, now);
                 redraw |= self.camera_action(a);
             }
+            App::Studio => {
+                let a = self.studio.on_press(x, y, body);
+                self.capture = true;
+                redraw |= matches!(a, crate::studio::StudioAction::Redraw);
+            }
             App::Contacts => {
                 let a = self.contacts.on_press(x, y, body);
                 redraw |= self.contacts_action(a);
@@ -6625,6 +6678,7 @@ impl Desktop {
             App::Contacts => self.contacts.on_key(sc, body).map(|a| self.contacts_action(a)),
             App::Recorder => self.recorder.on_key(sc, Self::now()).map(|a| self.recorder_action(a)),
             App::Camera => self.camera.on_key(sc, Self::now()).map(|a| self.camera_action(a)),
+            App::Studio => self.studio.on_key(sc).map(|a| matches!(a, crate::studio::StudioAction::Redraw)),
             App::Settings if self.settings_app.on_key(sc) => Some(true),
             App::Backup => self.backup.on_key(sc, &mut self.storage, &mut self.usb).map(|a| self.backup_action(a, Self::now())),
             app if app.game().is_some() => self.games.key(app.game().unwrap(), sc, Self::now()),
@@ -6905,6 +6959,7 @@ impl Desktop {
                             self.doc_apps[k].1.on_release()
                         }
                         App::Movie => self.movie.on_release(),
+                        App::Studio => self.studio.on_release(),
                         App::Videos => self.videos.on_release(),
                         App::Music => self.music.on_release(&mut self.storage, &mut self.usb),
                         App::SoundEditor => self.sound_edit.on_release(),
@@ -6923,6 +6978,7 @@ impl Desktop {
                             self.doc_apps[k].1.on_drag(x, y, body)
                         }
                         App::Movie => self.movie.on_drag(x, y, body),
+                        App::Studio => self.studio.on_drag(x, y, body),
                         App::Videos => self.videos.on_drag(x, y, body),
                         App::Music => self.music.on_drag(x, y, body),
                         App::SoundEditor => self.sound_edit.on_drag(x, y, body),
@@ -6978,6 +7034,7 @@ impl Desktop {
             return redraw;
         }
         kprintln!("solon: click at {},{}", x, y);
+        self.studio.clicked(x, y);
         if let Some(k) = self.screens.iter().position(|r| r.contains(x, y)) {
             self.here = k;
         }
@@ -7213,6 +7270,24 @@ impl Desktop {
             0xB8 => self.alt_held = false,
             0x1D => self.ctrl_held = true,
             0x9D => self.ctrl_held = false,
+            // Ctrl+Alt+R (or Windows+Alt+R): start or stop recording, from anywhere; Ctrl+Alt+P
+            // pauses (the Recording Studio).
+            0x13 if self.alt_held && (self.ctrl_held || self.win_down) && !self.asleep => {
+                if self.studio.recording() || self.is_open(App::Studio) {
+                    self.studio.toggle_record();
+                } else {
+                    self.studio.start_soon();
+                    self.open(App::Studio);
+                    if let Some(i) = self.index_of(App::Studio) {
+                        self.windows[i].minimized = true;
+                    }
+                }
+                return true;
+            }
+            0x19 if self.alt_held && (self.ctrl_held || self.win_down) && self.studio.recording() => {
+                self.studio.toggle_pause();
+                return true;
+            }
             // Print Screen: a picture of the whole desktop; with Alt, of the window in front.
             0x54 if !self.asleep && !self.screen_off => {
                 let front = self.focused().map(|i| self.windows[i].rect()).filter(|_| self.alt_held);
