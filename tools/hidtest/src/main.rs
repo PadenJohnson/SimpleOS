@@ -160,22 +160,23 @@ fn main() {
         r
     };
     check("touchpad: a finger lands", d.report(&rep(Some((0, 100, 100)), None, 0, false)), &[], &mut bad);
-    check("touchpad: it moves right and down", d.report(&rep(Some((0, 200, 150)), None, 80, false)), &[Out::Move { dx: 165, dy: 82, buttons: 0, wheel: 0 }], &mut bad);
+    check("touchpad: it moves right and down", d.report(&rep(Some((0, 200, 150)), None, 80, false)), &[Out::Pad { dx: 165, dy: 82, buttons: 0, wheel: 0 }], &mut bad);
     check("touchpad: lifted after moving (no tap)", d.report(&rep(None, None, 160, false)), &[], &mut bad);
     d.report(&rep(Some((1, 500, 500)), None, 2000, false));
-    check("touchpad: a quick tap is a click", d.report(&rep(None, None, 3000, false)), &[Out::Move { dx: 0, dy: 0, buttons: 1, wheel: 0 }, Out::Move { dx: 0, dy: 0, buttons: 0, wheel: 0 }], &mut bad);
+    check("touchpad: a quick tap is a click", d.report(&rep(None, None, 3000, false)), &[Out::Pad { dx: 0, dy: 0, buttons: 1, wheel: 0 }, Out::Pad { dx: 0, dy: 0, buttons: 0, wheel: 0 }], &mut bad);
     d.report(&rep(Some((2, 400, 600)), Some((3, 600, 600)), 5000, false));
-    check("touchpad: two fingers up scroll down", d.report(&rep(Some((2, 400, 400)), Some((3, 600, 400)), 5080, false)), &[Out::Move { dx: 0, dy: 0, buttons: 0, wheel: 3 }], &mut bad);
+    check("touchpad: two fingers up scroll down", d.report(&rep(Some((2, 400, 400)), Some((3, 600, 400)), 5080, false)), &[Out::Pad { dx: 0, dy: 0, buttons: 0, wheel: 3 }], &mut bad);
     check("touchpad: no click after scrolling", d.report(&rep(None, None, 5160, false)), &[], &mut bad);
     d.report(&rep(Some((4, 400, 600)), Some((5, 600, 600)), 7000, false));
-    check("touchpad: a two-finger tap is a right click", d.report(&rep(None, None, 8000, false)), &[Out::Move { dx: 0, dy: 0, buttons: 2, wheel: 0 }, Out::Move { dx: 0, dy: 0, buttons: 0, wheel: 0 }], &mut bad);
-    check("touchpad: pressing the pad clicks", d.report(&rep(Some((6, 300, 300)), None, 9000, true)), &[Out::Move { dx: 0, dy: 0, buttons: 1, wheel: 0 }], &mut bad);
-    check("touchpad: and letting go", d.report(&rep(Some((6, 300, 300)), None, 9080, false)), &[Out::Move { dx: 0, dy: 0, buttons: 0, wheel: 0 }], &mut bad);
+    check("touchpad: a two-finger tap is a right click", d.report(&rep(None, None, 8000, false)), &[Out::Pad { dx: 0, dy: 0, buttons: 2, wheel: 0 }, Out::Pad { dx: 0, dy: 0, buttons: 0, wheel: 0 }], &mut bad);
+    check("touchpad: pressing the pad clicks", d.report(&rep(Some((6, 300, 300)), None, 9000, true)), &[Out::Pad { dx: 0, dy: 0, buttons: 1, wheel: 0 }], &mut bad);
+    check("touchpad: and letting go", d.report(&rep(Some((6, 300, 300)), None, 9080, false)), &[Out::Pad { dx: 0, dy: 0, buttons: 0, wheel: 0 }], &mut bad);
     check("touchpad: no tap after a press", d.report(&rep(None, None, 9500, false)), &[], &mut bad);
 
     // Laptops' PS/2 touchpads in their own mode (src/pstouch.rs).
     use pstouch::{alps_count, alps_position, alps_stick, Decoder, Kind};
     let mv = |dx, dy, buttons, wheel| Out::Move { dx, dy, buttons, wheel };
+    let pd = |dx, dy, buttons, wheel| Out::Pad { dx, dy, buttons, wheel };
     assert_eq!(Decoder::starts(Kind::Alps, 0x8f), Some(6));
     assert_eq!(Decoder::starts(Kind::Alps, 0x09), Some(3));
     assert_eq!(Decoder::starts(Kind::Alps, 0x00), None);
@@ -183,23 +184,23 @@ fn main() {
     assert!(!Decoder::fits(Kind::Synaptics, 0x80, 3, 0x80));
     let mut a = Decoder::new(Kind::Alps);
     check("ALPS: a finger lands", a.packet(&alps_position(1000, 700, 40, 0, false), 0), &[], &mut bad);
-    check("ALPS: and moves right", a.packet(&alps_position(1100, 700, 40, 0, false), 10), &[mv(82, 0, 0, 0)], &mut bad);
+    check("ALPS: and moves right", a.packet(&alps_position(1100, 700, 40, 0, false), 10), &[pd(82, 0, 0, 0)], &mut bad);
     check("ALPS: no tap after moving", a.packet(&alps_position(0, 0, 0, 0, false), 20), &[], &mut bad);
     a.packet(&alps_position(800, 500, 30, 0, false), 1000);
-    check("ALPS: a tap is a click", a.packet(&alps_position(0, 0, 0, 0, false), 1100), &[mv(0, 0, 1, 0), mv(0, 0, 0, 0)], &mut bad);
+    check("ALPS: a tap is a click", a.packet(&alps_position(0, 0, 0, 0, false), 1100), &[pd(0, 0, 1, 0), pd(0, 0, 0, 0)], &mut bad);
     check("ALPS: two fingers land (position, then count)", a.packet(&alps_position(1000, 700, 50, 0, true), 2000), &[], &mut bad);
     check("ALPS: ...the count packet", a.packet(&alps_count(2), 2000), &[], &mut bad);
     a.packet(&alps_position(1000, 560, 50, 0, true), 2010);
-    check("ALPS: two fingers up scroll down", a.packet(&alps_count(2), 2010), &[mv(0, 0, 0, 1)], &mut bad);
+    check("ALPS: two fingers up scroll down", a.packet(&alps_count(2), 2010), &[pd(0, 0, 0, 1)], &mut bad);
     a.packet(&alps_position(1000, 700, 50, 0, true), 2020);
-    check("ALPS: and down scroll up", a.packet(&alps_count(2), 2020), &[mv(0, 0, 0, -1)], &mut bad);
+    check("ALPS: and down scroll up", a.packet(&alps_count(2), 2020), &[pd(0, 0, 0, -1)], &mut bad);
     check("ALPS: no tap after scrolling", a.packet(&alps_position(0, 0, 0, 0, false), 2030), &[], &mut bad);
     a.packet(&alps_position(700, 700, 50, 0, true), 3000);
     a.packet(&alps_count(2), 3000);
-    check("ALPS: a two-finger tap is a right click", a.packet(&alps_position(0, 0, 0, 0, false), 3100), &[mv(0, 0, 2, 0), mv(0, 0, 0, 0)], &mut bad);
+    check("ALPS: a two-finger tap is a right click", a.packet(&alps_position(0, 0, 0, 0, false), 3100), &[pd(0, 0, 2, 0), pd(0, 0, 0, 0)], &mut bad);
     check("ALPS: a stray packet with no pressure is ignored", a.packet(&alps_position(900, 600, 0, 0, false), 4000), &[], &mut bad);
-    check("ALPS: the left button", a.packet(&alps_position(0, 0, 0, 1, false), 4010), &[mv(0, 0, 1, 0)], &mut bad);
-    check("ALPS: let go", a.packet(&alps_position(0, 0, 0, 0, false), 4020), &[mv(0, 0, 0, 0)], &mut bad);
+    check("ALPS: the left button", a.packet(&alps_position(0, 0, 0, 1, false), 4010), &[pd(0, 0, 1, 0)], &mut bad);
+    check("ALPS: let go", a.packet(&alps_position(0, 0, 0, 0, false), 4020), &[pd(0, 0, 0, 0)], &mut bad);
     check("ALPS: the pointing stick (right and up, an eighth)", a.packet(&alps_stick(40, 16, 0), 4030), &[mv(5, -2, 0, 0)], &mut bad);
     check("ALPS: the stick's right button", a.packet(&alps_stick(0, 0, 2), 4040), &[mv(0, 0, 2, 0)], &mut bad);
     check("ALPS: a plain mouse packet passed through", a.packet(&[0x28, 10, 0xfb], 4050), &[mv(10, 5, 0, 0)], &mut bad);
@@ -211,7 +212,7 @@ fn main() {
     a.packet(&alps_position(1000, 700, 50, 0, true), 0);
     a.packet(&count2, 0);
     a.packet(&alps_position(1000, 560, 50, 0, true), 10);
-    check("ALPS Rushmore: two fingers up scroll down", a.packet(&count2, 10), &[mv(0, 0, 0, 1)], &mut bad);
+    check("ALPS Rushmore: two fingers up scroll down", a.packet(&count2, 10), &[pd(0, 0, 0, 1)], &mut bad);
 
     // Synaptics absolute packets: x, y (up), z, w (0 two fingers, 4+ one), buttons.
     let syn = |x: i32, y: i32, z: u8, w: u8, b: u8| -> [u8; 6] {
@@ -226,11 +227,11 @@ fn main() {
     };
     let mut s = Decoder::new(Kind::Synaptics);
     check("Synaptics: a finger lands", s.packet(&syn(3000, 3000, 60, 4, 0), 0), &[], &mut bad);
-    check("Synaptics: and moves left and up", s.packet(&syn(2900, 3100, 60, 4, 0), 12), &[mv(-41, -41, 0, 0)], &mut bad);
+    check("Synaptics: and moves left and up", s.packet(&syn(2900, 3100, 60, 4, 0), 12), &[pd(-41, -41, 0, 0)], &mut bad);
     s.packet(&syn(1, 1, 0, 4, 0), 24);
     s.packet(&syn(3000, 3000, 60, 0, 0), 1000);
-    check("Synaptics: two fingers up scroll down", s.packet(&syn(3000, 3300, 60, 0, 0), 1012), &[mv(0, 0, 0, 1)], &mut bad);
-    check("Synaptics: the left button", s.packet(&syn(1, 1, 0, 4, 1), 2000), &[mv(0, 0, 1, 0)], &mut bad);
+    check("Synaptics: two fingers up scroll down", s.packet(&syn(3000, 3300, 60, 0, 0), 1012), &[pd(0, 0, 0, 1)], &mut bad);
+    check("Synaptics: the left button", s.packet(&syn(1, 1, 0, 4, 1), 2000), &[pd(0, 0, 1, 0)], &mut bad);
 
     // A touch screen (Windows' multi-touch kind): two finger collections (tip, contact ID, X and
     // Y 0..4095), then the contact count; report ID 1.

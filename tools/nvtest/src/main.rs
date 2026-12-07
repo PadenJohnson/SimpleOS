@@ -128,6 +128,8 @@ const PICTURE: u32 = 0x0012_3456;
 
 #[allow(dead_code)]
 mod nvidia;
+#[path = "../../../src/edid.rs"]
+mod edid;
 
 use nvidia::bios::{pll_calc, Bios, Init};
 use nvidia::{Bar0, Chip, Faults, Need};
@@ -166,6 +168,77 @@ fn edid() -> Vec<u8> {
     e
 }
 
+/// A monitor like a 1440p gaming one (an LG UltraGear's kinds of timings): 2560 x 1440 at
+/// 99.95 Hz preferred, the extension's 59.95 and 144 Hz, CTA 1080p60, 1080p50 and 1080p120,
+/// and standard timings 1920 x 1080 at 60 and 75 and 1280 x 1024 at 60.
+fn edid_1440() -> Vec<u8> {
+    let mut e = vec![0u8; 256];
+    e[..8].copy_from_slice(&[0, 255, 255, 255, 255, 255, 255, 0]);
+    e[18] = 1;
+    e[19] = 4;
+    e[126] = 1;
+    // A detailed timing: clock (10 kHz), active and blanking, sync offsets and widths.
+    let dtd = |khz: u32, ha: u32, hb: u32, va: u32, vb: u32, hso: u32, hsw: u32, vso: u32, vsw: u32| -> [u8; 18] {
+        let c = khz / 10;
+        [c as u8, (c >> 8) as u8, ha as u8, hb as u8, ((ha >> 8) << 4 | hb >> 8) as u8, va as u8, vb as u8, ((va >> 8) << 4 | vb >> 8) as u8, hso as u8, hsw as u8, ((vso & 15) << 4 | vsw & 15) as u8, ((hso >> 8) << 6 | (hsw >> 8) << 4 | (vso >> 4) << 2 | vsw >> 4) as u8, 0, 0, 0, 0, 0, 0x1a]
+    };
+    e[54..72].copy_from_slice(&dtd(410_500, 2560, 160, 1440, 70, 48, 32, 3, 5));
+    // Standard timings: 1920x1080@60, 1920x1080@75, 1280x1024@60; the rest unused.
+    let std = [((1920 / 8 - 31) as u8, 3 << 6), ((1920 / 8 - 31) as u8, 3 << 6 | 15), ((1280 / 8 - 31) as u8, 2 << 6)];
+    for k in 0..8 {
+        let (a, b) = std.get(k).copied().unwrap_or((1, 1));
+        e[38 + 2 * k] = a;
+        e[39 + 2 * k] = b;
+    }
+    e[128] = 2;
+    e[129] = 3;
+    // Video data block: VICs 16, 31, 63, and 97 (4K at 60 Hz, as such monitors list for
+    // TVs and consoles, which they scale down).
+    e[132] = 2 << 5 | 4;
+    e[133] = 16;
+    e[134] = 31;
+    e[135] = 63;
+    e[136] = 97;
+    e[130] = 4 + 5;
+    let x = 128 + 9;
+    e[x..x + 18].copy_from_slice(&dtd(241_500, 2560, 160, 1440, 41, 48, 32, 3, 5));
+    e[x + 18..x + 36].copy_from_slice(&dtd(592_360, 2560, 160, 1440, 72, 48, 32, 3, 5));
+    for half in 0..2 {
+        let s: u32 = e[half * 128..half * 128 + 127].iter().map(|&b| b as u32).sum();
+        e[half * 128 + 127] = (256 - s % 256) as u8;
+    }
+    e
+}
+
+fn edid_checks() {
+    let e = edid_1440();
+    let ts = edid::timings(&e);
+    let rates = edid::rates_at(&e, 2560, 1440);
+    let near = |v: &[u32], want: &[u32]| v.len() == want.len() && v.iter().zip(want).all(|(a, b)| a.abs_diff(*b) <= 3);
+    check("edid: 2560 x 1440 at 144, 99.95 and 59.95 Hz (the base block's and the extension's detailed timings)", near(&rates, &[14400, 9995, 5995]), &rates);
+    let r1080 = edid::rates_at(&e, 1920, 1080);
+    check("edid: 1920 x 1080 at 120 (CTA 63), 75 (standard, by CVT), 60 (CTA 16 and the standard one once) and 50 Hz (CTA 31)", r1080.len() == 4 && r1080[0] == 12000 && (7480..=7520).contains(&r1080[1]) && r1080[2] == 6000 && r1080[3] == 5000, &r1080);
+    check("edid: the preferred timing first", ts.first().is_some_and(|t| (t.hact, t.vact) == (2560, 1440) && t.hz100().abs_diff(9995) <= 3), ts.first());
+    // CVT's reduced blanking against VESA's own figures: 2560 x 1440 at 60 Hz is 241.5 MHz,
+    // 2720 by 1481.
+    let cvt = edid::standard(2560, 1440, 60);
+    check("edid: CVT reduced blanking as VESA's tables (2560 x 1440 at 60: 241.5 MHz, 2720 x 1481)", cvt.is_some_and(|t| (t.clock_khz, t.htot, t.vtot) == (241_500, 2720, 1481)), cvt);
+    // Picking: the biggest picture a link carries, at the rate nearest the one asked.
+    let p = edid::pick(&e, 14400, None, |t| t.clock_khz <= 600_000).map(|t| (t.hact, t.hz100()));
+    check("edid: asked for 144 Hz, a link carrying 600 MHz gets 2560 x 1440 at 144", p.is_some_and(|(w, hz)| w == 2560 && hz.abs_diff(14400) <= 3), p);
+    let p = edid::pick(&e, 6000, None, |t| t.clock_khz <= 600_000).map(|t| (t.hact, t.hz100()));
+    check("edid: asked for 60 Hz on a 600 MHz link: its own 2560 x 1440 at 59.95, not the 4K at 60 it also lists", p.is_some_and(|(w, hz)| w == 2560 && hz.abs_diff(5995) <= 3), p);
+    let p = edid::pick(&e, 14400, None, |t| t.clock_khz <= 165_000).map(|t| (t.hact, t.hz100()));
+    check("edid: asked for 144 Hz, a 165 MHz HDMI link gets 1920 x 1080 at its fastest it carries (60)", p == Some((1920, 6000)), p);
+    // The HDMI driver: by itself 1080p60; asked for 50 Hz, 1080p50.
+    let m = nvidia::evo::pick_mode(&e).map(|m| (m.hdisplay, m.khz));
+    check("edid: the HDMI driver by itself: 1080p60 (148.5 MHz)", m == Some((1920, 148_500)), m);
+    nvidia::evo::REFRESH.store(5000, std::sync::atomic::Ordering::SeqCst);
+    let m = nvidia::evo::pick_mode(&e).map(|m| (m.hdisplay, m.vtotal, m.htotal));
+    nvidia::evo::REFRESH.store(0, std::sync::atomic::Ordering::SeqCst);
+    check("edid: asked for 50 Hz, the HDMI driver lights 1080p50 (CTA 31)", m == Some((1920, 1125, 2640)), m);
+}
+
 /// An HDMI monitor lit on the pretend chip, with this going wrong. The driver's answer, and
 /// the chip as it's left.
 fn light_with(rom: &[u8], faults: Faults) -> (Result<String, String>, Chip) {
@@ -179,6 +252,7 @@ fn light_with(rom: &[u8], faults: Faults) -> (Result<String, String>, Chip) {
 }
 
 fn light(rom: &[u8]) {
+    edid_checks();
     // All well: the commands in video memory, nothing refused, 1080p on the output.
     let (res, chip) = light_with(rom, Faults::default());
     println!("-> {:?}", res);
@@ -263,8 +337,17 @@ fn hdmi(rom: &[u8]) {
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
+    // nvtest edid <file>: every timing a monitor's EDID offers (Solon saves them as
+    // NVEDID<n>.BIN and FWEDID.BIN on its stick: F12, then S).
+    if a.get(1).map(|s| s.as_str()) == Some("edid") {
+        let e = std::fs::read(a.get(2).expect("nvtest edid <file>")).unwrap();
+        for t in edid::timings(&e) {
+            println!("{}x{} at {} ({} kHz, total {}x{})", t.hact, t.vact, edid::hz_text(t.hz100()), t.clock_khz, t.htot, t.vtot);
+        }
+        return;
+    }
     let Some(path) = a.get(1) else {
-        eprintln!("usage: nvtest <vbios.rom> [run | hdmi | light]   (Solon saves a laptop's VBIOS as NVVBIOS.ROM on its stick: F12, then S)");
+        eprintln!("usage: nvtest <vbios.rom> [run | hdmi | light], or nvtest edid <file>   (Solon saves a laptop's VBIOS as NVVBIOS.ROM on its stick: F12, then S)");
         std::process::exit(2);
     };
     let rom = std::fs::read(path).unwrap();
