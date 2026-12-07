@@ -34,6 +34,13 @@ mod mp4read;
 #[path = "../../../src/video/h264.rs"]
 #[allow(dead_code)]
 mod h264;
+#[path = "../../../src/math/diff.rs"]
+#[allow(dead_code)]
+pub mod math_diff;
+/// (What h264.rs reaches as `crate::math::diff`.)
+mod math {
+    pub use super::math_diff as diff;
+}
 #[path = "../../../src/video/flac.rs"]
 #[allow(dead_code)]
 mod flac;
@@ -519,14 +526,29 @@ fn decode_live(w: usize, h: usize) -> bool {
     let mut dec = h264d::Decoder::new();
     let (mut ok, mut frames, mut worst) = (true, 0, f64::MAX);
     let mut src = Vec::new();
+    let mut prev_src: Vec<u32> = Vec::new();
     let mut prev_y: Vec<u8> = Vec::new();
+    // What changed between pictures (the map the Recording Studio gives the coder), and
+    // blocks it missed, found by a look at every block each tenth picture.
+    let mut map = math::diff::TileMap::new(w, h);
+    let mut missed = 0;
     for t in 0..90 {
         let repeat = t % 4 == 3;
         let (nals, _) = if repeat {
             (enc.repeat(), false)
         } else {
             src = frame(w, h, t);
-            enc.encode(&src, false, &seq)
+            let hint = if prev_src.is_empty() {
+                None
+            } else {
+                map.clear();
+                math::diff::changed_tiles(&prev_src, w, &src, w, w, h, &mut map);
+                Some(&map)
+            };
+            let (n, k, m) = enc.encode(&src, false, hint, t % 10 == 0, &seq);
+            missed += m;
+            prev_src = src.clone();
+            (n, k)
         };
         let mut sample = Vec::new();
         if t == 0 {
@@ -560,8 +582,8 @@ fn decode_live(w: usize, h: usize) -> bool {
             frames += 1;
         }
     }
-    ok &= frames == 90 && worst > 32.0;
-    println!("live stream {}x{} (3 bands, every 4th picture sent again): {} frames decoded, worst luma PSNR {:.1} dB, {}", w, h, frames, worst, if ok { "good" } else { "BAD" });
+    ok &= frames == 90 && worst > 32.0 && missed == 0;
+    println!("live stream {}x{} (3 bands, every 4th picture sent again, coded from a change map): {} frames decoded, worst luma PSNR {:.1} dB, {} blocks the map missed, {}", w, h, frames, worst, missed, if ok { "good" } else { "BAD" });
     ok
 }
 

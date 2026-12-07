@@ -1617,6 +1617,143 @@ fn curve_checks() {
 }
 
 
+fn diff_checks() {
+    use math::diff::{changed_tiles, same, signature, tile_signatures, TileMap, TILE};
+    // A pretend desktop (1366 x 770: neither a whole number of tiles), and changes to it.
+    let (w, h) = (1366usize, 770usize);
+    let mut rng = 0x1234_5678u64;
+    let mut next = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng
+    };
+    let a: Vec<u32> = (0..w * h).map(|i| 0xFF00_0000 | ((i % w) as u32 * 7) ^ ((i / w) as u32 * 13) << 8).collect();
+    let naive = |a: &[u32], b: &[u32]| {
+        let mut set = std::collections::BTreeSet::new();
+        for y in 0..h {
+            for x in 0..w {
+                if a[y * w + x] != b[y * w + x] {
+                    set.insert((x / TILE, y / TILE));
+                }
+            }
+        }
+        set
+    };
+    let mut good = true;
+    let mut rects_good = true;
+    for round in 0..40 {
+        let mut b = a.clone();
+        // A few single pixels (corners and edges of tiles, the picture's edges), a few spans.
+        for _ in 0..(1 + round % 7) {
+            let (x, y) = ((next() as usize) % w, (next() as usize) % h);
+            b[y * w + x] ^= 1 << (next() % 24);
+        }
+        for &(x, y) in &[(w - 1, h - 1), (0, 0), (15, 16), (16, 15), (w - 1, 0)] {
+            if round % 5 == 0 {
+                b[y * w + x] ^= 0x10;
+            }
+        }
+        let mut map = TileMap::new(w, h);
+        changed_tiles(&a, w, &b, w, w, h, &mut map);
+        let want = naive(&a, &b);
+        let got: std::collections::BTreeSet<(usize, usize)> = (0..map.rows).flat_map(|r| (0..map.cols).map(move |c| (c, r))).filter(|&(c, r)| map.get(c, r)).collect();
+        good &= got == want;
+        // The rectangles cover exactly the marked tiles.
+        let mut again = TileMap::new(w, h);
+        for (x, y, rw, rh) in map.rects() {
+            again.mark(x as i64, y as i64, rw as i64, rh as i64);
+        }
+        rects_good &= again == map;
+    }
+    check("diff: the tile map finds exactly the tiles where two pictures differ (single pixels at tile and picture edges, 1366 x 770)", good, ());
+    check("diff: its rectangles cover exactly the changed tiles", rects_good, ());
+    // Marking spans and rectangles, merging, bounds.
+    let mut m = TileMap::new(100, 50);
+    m.mark_span(17, 31, 33);
+    m.mark(-5, 40, 10, 100);
+    let mut n = TileMap::new(100, 50);
+    n.set(6, 0);
+    m.merge(&n);
+    check("diff: spans, rectangles sticking out, merged maps and bounds", m.get(1, 1) && m.get(2, 1) && !m.get(3, 1) && m.get(0, 2) && m.get(0, 3) && m.get(6, 0) && m.count() == 5 && m.bounds() == Some((0, 0, 100, 50)), (m.count(), m.bounds()));
+    let x: Vec<u32> = (0..1000).collect();
+    let mut y = x.clone();
+    let mut same_ok = same(&x, &y);
+    for k in [0, 7, 8, 999, 500] {
+        y[k] ^= 1;
+        same_ok &= !same(&x, &y);
+        y[k] ^= 1;
+    }
+    check("diff: same() finds a difference anywhere in a run (and none when there's none)", same_ok, ());
+    // Fingerprints: any one bit of any pixel of a tile changes it; pixels swapped too.
+    let tile: Vec<u32> = (0..256u32).map(|i| i.wrapping_mul(2654435761)).collect();
+    let base = signature(&tile, 16, 0, 0, 16, 16);
+    let mut all_differ = true;
+    let mut t2 = tile.clone();
+    for p in 0..256 {
+        for bit in [0, 7, 15, 23, 31] {
+            t2[p] ^= 1 << bit;
+            all_differ &= signature(&t2, 16, 0, 0, 16, 16) != base;
+            t2[p] ^= 1 << bit;
+        }
+    }
+    t2.swap(3, 200);
+    all_differ &= signature(&t2, 16, 0, 0, 16, 16) != base;
+    check("diff: a tile's fingerprint changes with any one bit of any pixel, and with two pixels swapped", all_differ, ());
+    let mut seen = std::collections::HashSet::new();
+    let mut unique = true;
+    let mut t3 = vec![0u32; 256];
+    for _ in 0..200_000 {
+        for p in t3.iter_mut() {
+            *p = next() as u32 & 0xFF0F_0F0F;
+        }
+        unique &= seen.insert(signature(&t3, 16, 0, 0, 16, 16));
+    }
+    check("diff: 200,000 random tiles, 200,000 different fingerprints", unique, seen.len());
+    // How quick: a 1920 x 1080 screen compared whole, unchanged (the most work) and with one
+    // tile changed; fingerprints of all its tiles.
+    let (w, h) = (1920usize, 1080usize);
+    let a: Vec<u32> = (0..w * h).map(|i| i as u32 * 2654435761).collect();
+    let mut b = a.clone();
+    let t = Instant::now();
+    let mut map = TileMap::new(w, h);
+    for _ in 0..20 {
+        map.clear();
+        changed_tiles(&a, w, &b, w, w, h, &mut map);
+    }
+    let cmp = t.elapsed().as_secs_f64() * 1000.0 / 20.0;
+    b[540 * w + 960] ^= 1;
+    map.clear();
+    changed_tiles(&a, w, &b, w, w, h, &mut map);
+    let one = map.count() == 1 && map.get(60, 33);
+    let t = Instant::now();
+    let mut acc = 0u64;
+    for _ in 0..20 {
+        for r in 0..h.div_ceil(TILE) {
+            for c in 0..w / TILE {
+                acc = acc.wrapping_add(signature(&a, w, c * TILE, r * TILE, TILE, TILE.min(h - r * TILE)));
+            }
+        }
+    }
+    let sig = t.elapsed().as_secs_f64() * 1000.0 / 20.0;
+    let mut all = Vec::new();
+    let t = Instant::now();
+    let mut acc2 = 0u64;
+    for _ in 0..20 {
+        tile_signatures(&a, w, w, h, &mut all);
+        acc2 = acc2.wrapping_add(all.iter().fold(0u64, |s, &x| s.wrapping_add(x)));
+    }
+    let pass = t.elapsed().as_secs_f64() * 1000.0 / 20.0;
+    check(&format!("diff: a 1920 x 1080 screen compared tile by tile in {:.2} ms; every tile's fingerprint in {:.2} ms one by one, {:.2} ms in one pass ({:.2} ns a pixel); one changed pixel found in its tile", cmp, sig, pass, pass * 1e6 / (w * h) as f64), one && acc != 0 && acc == acc2, map.count());
+    // The one pass gives each tile's own fingerprint, on a picture with cut-short tiles.
+    let (w, h) = (1366usize, 770usize);
+    let p: Vec<u32> = (0..w * h).map(|i| (i as u32).wrapping_mul(0x9E37_79B9)).collect();
+    tile_signatures(&p, w, w, h, &mut all);
+    let cols = w.div_ceil(TILE);
+    let alike = (0..h.div_ceil(TILE)).all(|r| (0..cols).all(|c| all[r * cols + c] == signature(&p, w, c * TILE, r * TILE, TILE.min(w - c * TILE), TILE.min(h - r * TILE))));
+    check("diff: fingerprints in one pass are each tile's own (tiles cut short at the edges too)", alike && all.len() == cols * h.div_ceil(TILE), all.len());
+}
+
 fn px_checks() {
     use math::px::{mix, mix_row, mix_row_even, mix_rows, Keep};
     let old = |a: u32, b: u32, t: u32| -> u32 {
@@ -2254,6 +2391,7 @@ fn main() {
     curve_checks();
     motion_checks();
     px_checks();
+    diff_checks();
     fluid_checks();
     wave_checks();
     par::set_runner(|n, f| (0..n).for_each(f), 1);
