@@ -141,6 +141,9 @@ measured, not estimated.
   equations as you watch; four can be the screensaver.
 - **The everyday things.** A Calendar with reminders, a Clock with alarms, a kitchen timer and a
   stopwatch, Contacts with everyone's birthdays, and Notes that save themselves.
+- **Record your screen** (new). The Recording Studio, laid out like OBS: scenes with the
+  screen, a window, the camera in a corner, titles; the microphone and the computer's own
+  sound with level meters; Ctrl+Alt+R from anywhere. Saved as MP4 in Videos, never streamed.
 - **Videos from phones, cameras and DVDs.** H.264, HEVC, VP9, MPEG-2 and more, with sound, all
   decoded by Solon itself and checked against FFmpeg; home-made DVDs play straight from the
   drive; and a video editor that puts photos, clips, titles and any of your songs on a
