@@ -2160,6 +2160,200 @@ fn holiday_checks() {
     check(&format!("holidays: 2026 has {} to {} days marked in each country", per_year.iter().min().unwrap(), per_year.iter().max().unwrap()), per_year.iter().all(|&n| (8..=30).contains(&n)), per_year);
 }
 
+fn rigid_checks() {
+    use math::rigid::{Body, Joint, Link, World};
+    let g = 9.81f64;
+    let ground = || Body::rect(40.0, 1.0, 1.0).fixed().at(0.0, -0.5);
+    // Falling: 1 s from 10 m high.
+    let mut w = World::new([0.0, -g]);
+    let ball = w.add(Body::circle(0.25, 1.0).at(0.0, 10.0));
+    for _ in 0..60 {
+        w.step(1.0 / 60.0);
+    }
+    let fell = 10.0 - w.bodies[ball].pos[1];
+    // Bouncing: dropped from 2 m with a bounce of 0.8, it should come back up to 0.64 x 2.
+    let mut w = World::new([0.0, -g]);
+    w.add(ground().surface(0.5, 0.8));
+    let ball = w.add(Body::circle(0.25, 1.0).at(0.0, 2.25).surface(0.5, 0.8));
+    let (mut peak, mut hit) = (0.0f64, false);
+    for _ in 0..240 {
+        w.step(1.0 / 60.0);
+        let y = w.bodies[ball].pos[1] - 0.25;
+        if w.bodies[ball].vel[1] > 0.5 {
+            hit = true;
+        }
+        if hit {
+            peak = peak.max(y);
+        }
+        if hit && w.bodies[ball].vel[1] < -0.5 {
+            break;
+        }
+    }
+    check(&format!("rigid: a fall of 1 s is {:.3} m (g/2: 4.905); a ball bouncing back by 0.8 rises to {:.2} m of 2 (0.64 x 2 = 1.28)", fell, peak), (fell - 4.905).abs() < 0.05 && (peak - 1.28).abs() < 0.08, (fell, peak));
+    // A pendulum: a 2 m rod, swung 5 degrees: its period 2 pi sqrt(L/g) = 2.837 s.
+    let mut w = World::new([0.0, -g]);
+    let a0 = 5f64.to_radians();
+    let bob = w.add(Body::circle(0.1, 1.0).at(2.0 * a0.sin(), 5.0 - 2.0 * a0.cos()));
+    w.join(Joint::new(Link::Rod(2.0), bob, [0.0, 0.0], None, [0.0, 5.0]));
+    let dt = 1.0 / 240.0;
+    let (mut crossings, mut first, mut last, mut prev_x, mut t) = (0, 0.0f64, 0.0f64, w.bodies[bob].pos[0], 0.0f64);
+    let mut amp_end = 0.0f64;
+    while t < 30.0 {
+        w.step(dt);
+        t += dt;
+        let x = w.bodies[bob].pos[0];
+        if prev_x > 0.0 && x <= 0.0 {
+            crossings += 1;
+            if crossings == 1 {
+                first = t;
+            }
+            last = t;
+        }
+        if t > 27.0 {
+            amp_end = amp_end.max(x.abs());
+        }
+        prev_x = x;
+    }
+    let period = (last - first) / (crossings - 1).max(1) as f64;
+    let kept = amp_end / (2.0 * a0.sin());
+    check(&format!("rigid: a pendulum's period {:.3} s (2.837 by the formula), {:.0}% of its swing kept after 30 s", period, kept * 100.0), (period - 2.837).abs() < 0.03 && kept > 0.9, (period, kept));
+    // A box on a 20-degree slope: friction 0.5 holds it (tan 20 = 0.36); with 0.2 it slides
+    // with g (sin 20 - 0.2 cos 20) = 1.51 m/s2, 0.755 m in its first second.
+    let slope = |mu: f64| -> f64 {
+        let th = 20f64.to_radians();
+        let mut w = World::new([0.0, -g]);
+        w.add(Body::rect(20.0, 1.0, 1.0).fixed().turned(th).surface(mu, 0.0));
+        // On the slope's top face, half a box above it.
+        let (n, t) = ([-th.sin(), th.cos()], [th.cos(), th.sin()]);
+        let at = [n[0] * 1.001 + t[0] * 2.0, n[1] * 1.001 + t[1] * 2.0];
+        let b = w.add(Body::rect(1.0, 1.0, 1.0).at(at[0], at[1]).turned(th).surface(mu, 0.0));
+        for _ in 0..30 {
+            w.step(1.0 / 60.0);
+        }
+        let start = w.bodies[b].pos;
+        for _ in 0..60 {
+            w.step(1.0 / 60.0);
+        }
+        let d = [w.bodies[b].pos[0] - start[0], w.bodies[b].pos[1] - start[1]];
+        let v0 = [0.0f64; 2];
+        let _ = v0;
+        (d[0] * d[0] + d[1] * d[1]).sqrt()
+    };
+    let held = slope(0.5);
+    // (Measured from half a second in: 0.5 s at 1.51 m/s2 already, then a second more.)
+    let slid = slope(0.2);
+    let want = 1.51 * (1.5f64 * 1.5 - 0.5 * 0.5) / 2.0;
+    check(&format!("rigid: on a 20-degree slope, friction 0.5 holds a box ({:.3} m in a second), 0.2 lets it slide {:.2} m (by the formula {:.2})", held, slid, want), held < 0.01 && (slid - want).abs() < 0.08 * want, (held, slid));
+    // A tower of 10 boxes and a pyramid of 10 rows: still standing after 10 s, and asleep.
+    let stack = |pyramid: bool| -> (f64, usize, usize) {
+        let mut w = World::new([0.0, -g]);
+        w.add(ground());
+        let mut start = Vec::new();
+        if pyramid {
+            for r in 0..10 {
+                for k in 0..10 - r {
+                    let x = (k as f64 - (9 - r) as f64 / 2.0) * 1.02;
+                    start.push(w.add(Body::rect(1.0, 1.0, 1.0).at(x, 0.5 + r as f64)));
+                }
+            }
+        } else {
+            for i in 0..10 {
+                start.push(w.add(Body::rect(1.2, 0.6, 1.0).at(0.0, 0.3 + 0.6 * i as f64)));
+            }
+        }
+        let first: Vec<[f64; 2]> = start.iter().map(|&i| w.bodies[i].pos).collect();
+        for _ in 0..600 {
+            w.step(1.0 / 60.0);
+        }
+        let drift = start.iter().zip(&first).map(|(&i, p)| {
+            let q = w.bodies[i].pos;
+            ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt()
+        }).fold(0.0f64, f64::max);
+        let asleep = start.iter().filter(|&&i| w.bodies[i].asleep).count();
+        (drift, asleep, start.len())
+    };
+    let (td, ta, tn) = stack(false);
+    let (pd, pa, pn) = stack(true);
+    check(&format!("rigid: after 10 s a tower of 10 boxes has moved {:.1} mm at most ({} of {} asleep), a pyramid of 55 {:.1} mm ({} of {} asleep)", td * 1000.0, ta, tn, pd * 1000.0, pa, pn), td < 0.02 && pd < 0.05 && ta == tn && pa == pn, (td, pd));
+    // Two balls meeting head on in empty space, bouncing fully: momentum kept, and the
+    // velocities after as for an elastic collision (masses 1 and 2).
+    let mut w = World::new([0.0, 0.0]);
+    let r2 = (2.0f64).sqrt() * 0.5;
+    let a = w.add(Body::circle(0.5, 1.0 / (core::f64::consts::PI * 0.25)).at(-2.0, 0.0).moving([3.0, 0.0], 0.0).surface(0.0, 1.0));
+    let b = w.add(Body::circle(r2, 2.0 / (core::f64::consts::PI * r2 * r2)).at(2.0, 0.0).moving([-1.0, 0.0], 0.0).surface(0.0, 1.0));
+    let p0 = w.momentum();
+    for _ in 0..120 {
+        w.step(1.0 / 60.0);
+    }
+    let p1 = w.momentum();
+    let (va, vb) = (w.bodies[a].vel[0], w.bodies[b].vel[0]);
+    // 1D elastic: va' = ((m1 - m2) u1 + 2 m2 u2) / (m1 + m2) = (-3 - 4)/3, vb' = (2 m1 u1 + (m2 - m1) u2)/3 = (6 - 1)/3.
+    let (wa, wb) = (-7.0 / 3.0, 5.0 / 3.0);
+    check(&format!("rigid: balls of 1 and 2 kg meeting at 3 and -1 m/s leave at {:.2} and {:.2} (-2.33 and 1.67), momentum kept to {:.2}%", va, vb, ((p1[0] - p0[0]) / p0[0]).abs() * 100.0), (va - wa).abs() < 0.1 && (vb - wb).abs() < 0.1 && ((p1[0] - p0[0]) / p0[0]).abs() < 0.01, (va, vb));
+    // Newton's cradle: the first ball let go, the last swings out and the middle ones stay.
+    let mut w = World::new([0.0, -g]);
+    let (top, l, r) = (5.0f64, 3.0f64, 0.4f64);
+    let mut balls = Vec::new();
+    // (2 mm apart, as a real cradle's balls are just apart: each knock goes from one to the
+    // next in turn.)
+    for i in 0..5 {
+        let x = (i as f64 - 2.0) * (2.0 * r + 0.002);
+        let (bx, by) = if i == 0 { (x - l * 0.6, top - l * 0.8) } else { (x, top - l) };
+        let bb = w.add(Body::circle(r, 1.0).at(bx, by).surface(0.0, 1.0));
+        w.join(Joint::new(Link::Rod(l), bb, [0.0, 0.0], None, [x, top]));
+        balls.push(bb);
+    }
+    let mut last_high = 0.0f64;
+    let mut middle_moved = 0.0f64;
+    let rest: Vec<f64> = balls[1..4].iter().map(|&m| w.bodies[m].pos[0]).collect();
+    for k in 0..240 {
+        w.step(1.0 / 120.0);
+        if k > 60 {
+            last_high = last_high.max(w.bodies[balls[4]].pos[1] - (top - l));
+            for (j, &m) in balls[1..4].iter().enumerate() {
+                middle_moved = middle_moved.max((w.bodies[m].pos[0] - rest[j]).abs());
+            }
+        }
+    }
+    let drop = l - l * 0.8;
+    check(&format!("rigid: Newton's cradle: the last ball rises {:.2} m of the first's {:.2}, the middle ones move {:.0} mm at most", last_high, drop, middle_moved * 1000.0), last_high > 0.9 * drop && middle_moved < 0.05, (last_high, middle_moved));
+    // Dominoes: 20 in a row, the first tipped: all down in 6 s.
+    let mut w = World::new([0.0, -g]);
+    w.add(ground());
+    let mut dom = Vec::new();
+    for i in 0..20 {
+        let mut d = Body::rect(0.16, 1.2, 1.0).at(i as f64 * 0.6, 0.6);
+        if i == 0 {
+            d = d.turned(-0.25);
+        }
+        dom.push(w.add(d));
+    }
+    for _ in 0..360 {
+        w.step(1.0 / 60.0);
+    }
+    let down = dom.iter().filter(|&&i| w.bodies[i].angle.abs() > 0.6).count();
+    check(&format!("rigid: dominoes: {} of 20 down after 6 s", down), down == 20, down);
+    // Speed: 200 shapes poured into a box, 16 small steps a step.
+    let mut w = World::new([0.0, -g]);
+    w.add(Body::rect(12.0, 1.0, 1.0).fixed().at(0.0, -0.5));
+    w.add(Body::rect(1.0, 20.0, 1.0).fixed().at(-6.5, 10.0));
+    w.add(Body::rect(1.0, 20.0, 1.0).fixed().at(6.5, 10.0));
+    let mut rr = math::rand::Rng::new(4);
+    for i in 0..200 {
+        let x = -4.5 + (i % 10) as f64 + (rr.unit() as f64 - 0.5) * 0.2;
+        let y = 1.0 + (i / 10) as f64;
+        let b = if i % 2 == 0 { Body::circle(0.3, 1.0) } else { Body::rect(0.6, 0.5, 1.0) };
+        w.add(b.at(x, y).turned(rr.unit() as f64));
+    }
+    let t0 = Instant::now();
+    for _ in 0..300 {
+        w.step(1.0 / 60.0);
+    }
+    let ms = t0.elapsed().as_secs_f64() * 1000.0 / 300.0;
+    let inside = w.bodies.iter().filter(|b| b.moves() && b.pos[0].abs() < 6.0 && b.pos[1] > -0.1 && b.pos[1] < 20.0).count();
+    check(&format!("rigid: 200 shapes poured into a box: {:.1} ms a step of 1/60 s (24 small steps, 2 passes), {} of 200 inside it after 5 s", ms, inside), inside == 200 && ms < 16.0, (ms, inside));
+}
+
 fn check_checks() {
     use math::check::*;
     let nine = b"123456789";
@@ -3136,6 +3330,7 @@ fn main() {
     hough_checks();
     typeset_checks();
     holiday_checks();
+    rigid_checks();
     fluid_checks();
     wave_checks();
     par::set_runner(|n, f| (0..n).for_each(f), 1);
