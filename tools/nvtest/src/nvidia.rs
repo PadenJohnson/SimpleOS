@@ -159,6 +159,25 @@ pub struct Faults {
     pub vram: bool,
     /// A method the engine refuses though the class has it.
     pub refuse: Option<u32>,
+    /// What the engine wants done before it takes an update; until then it refuses each as
+    /// "invalid state", code 0x0e (as the Latitude E6530's did on 6 and 7 December, for a
+    /// reason still unknown).
+    pub needs: Option<Need>,
+}
+
+/// Something the engine may want before its first update.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Need {
+    /// GET_CAPABILITIES, with a notifier to write to.
+    Caps,
+    /// Both heads' cursor channels running.
+    Cursors,
+    /// Head 0's base channel allowed (usage bounds "usable").
+    Bounds,
+    /// ...and the base channel running.
+    Base,
+    /// Something Solon never does.
+    Never,
 }
 
 /// What the engine ended up showing.
@@ -197,6 +216,8 @@ pub struct Chip {
     /// BAR1 as it was at the last flush.
     bar1_was: Vec<u32>,
     pub pll_set: bool,
+    /// GET_CAPABILITIES answered through the notifier.
+    pub caps_read: bool,
 }
 
 impl Chip {
@@ -241,6 +262,10 @@ impl Chip {
                     self.stopped = false;
                 }
                 regs.insert(off, v & 0x7fff_ffff);
+            }
+            0x610270 | 0x610280 => {
+                // A cursor channel (nouveau nv50_disp_pioc_init): reset, then running.
+                regs.insert(off, if v & 1 != 0 { 0x0001_0001 } else { 0 });
             }
             0x610020 | 0x610024 => {
                 let old = *regs.get(&off).unwrap_or(&0);
@@ -372,19 +397,33 @@ impl Chip {
                 0x0804 | 0x0c04 => {
                     regs.insert(0x610ad0 + (m - 0x804) / 0x400 * 0x540, w & 0x003f_ffff);
                 }
-                0x0874 | 0x0c74 if w != 0 && self.object(regs, w).is_none() => self.refuse(regs, m, w, 7),
+                0x0874 | 0x0c74 | 0x0088 if w != 0 && self.object(regs, w).is_none() => self.refuse(regs, m, w, 7),
+                0x008c => {
+                    // The capabilities, written into the notifier if asked to notify.
+                    let ctl = self.asked.get(&0x0084).copied().unwrap_or(0);
+                    if let Some(o) = self.asked.get(&0x0088).and_then(|&hd| self.object(regs, hd)) {
+                        if ctl & 0x8000_0000 != 0 {
+                            let at = o[2] as u64 | ((o[3] & 0xff) as u64) << 32;
+                            let at = at + (ctl & 0xffc) as u64;
+                            self.vram_wr(at + 4, 0x0000_0007);
+                            self.vram_wr(at + 8, 0x0000_0003);
+                            self.caps_read = true;
+                        }
+                    }
+                }
                 0x0080 => {
-                    // A head showing a picture needs a context DMA it can show from: made as
-                    // nouveau makes the display's (gf100 arguments: privilege 0, the last
-                    // word 0). With "user" privilege and 0x20000 last (an object made without
-                    // arguments) the Latitude E6530's engine refused the update as "invalid
-                    // state": so does this one.
-                    let bad_ctxdma = (0..2u32).any(|h| {
-                        let iso = self.asked.get(&(0x874 + h * 0x400)).copied().unwrap_or(0);
-                        iso != 0 && self.asked.get(&(0x804 + h * 0x400)).is_some_and(|&c| c & 0x003f_ffff != 0) && self.object(regs, iso).is_some_and(|o| o[0] & 0x0030_0000 != 0 || o[5] != 0)
-                    });
-                    if bad_ctxdma {
+                    // What the engine may want first (unknown for the E6530; see Faults).
+                    let met = match self.faults.needs {
+                        None => true,
+                        Some(Need::Caps) => self.caps_read,
+                        Some(Need::Cursors) => [0x610270u32, 0x610280].iter().all(|a| regs.get(a).unwrap_or(&0) & 0x0003_0000 == 0x0001_0000),
+                        Some(Need::Bounds) => self.asked.get(&0x0900).is_some_and(|&b| b & 1 != 0),
+                        Some(Need::Base) => self.asked.get(&0x0900).is_some_and(|&b| b & 1 != 0) && regs.get(&0x610210).unwrap_or(&0) & 3 == 3,
+                        Some(Need::Never) => false,
+                    };
+                    if !met {
                         self.refuse(regs, m, w, 5);
+                        *regs.entry(0x610080).or_insert(0) |= 0x0e << 16;
                         continue;
                     }
                     // The first supervisor request: every head with a clock asked for

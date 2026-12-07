@@ -130,7 +130,7 @@ const PICTURE: u32 = 0x0012_3456;
 mod nvidia;
 
 use nvidia::bios::{pll_calc, Bios, Init};
-use nvidia::{Bar0, Chip, Faults};
+use nvidia::{Bar0, Chip, Faults, Need};
 
 static mut BAD: u32 = 0;
 static mut CHECKS: u32 = 0;
@@ -184,7 +184,7 @@ fn light(rom: &[u8]) {
     println!("-> {:?}", res);
     let lit = chip.lit;
     check("lit: the engine read its commands from video memory", chip.read_from == 1, chip.read_from);
-    check("lit: nothing refused (the update too: the context DMA shown from is made as nouveau makes the display's)", chip.refused.is_empty(), &chip.refused);
+    check("lit: nothing refused, and the engine said what it can do (GET_CAPABILITIES through the notifier, as nouveau asks first)", chip.refused.is_empty() && chip.caps_read, (&chip.refused, chip.caps_read));
     check("lit: 1920x1080 at 148.5 MHz on a single TMDS link", lit.is_some_and(|l| (l.w, l.h, l.khz, l.protocol) == (1920, 1080, 148_500, 1)), lit);
     check("lit: the pixel clock was set before the last supervisor request", chip.pll_set, ());
     check("lit: the test picture is where the engine shows from", lit.is_some_and(|l| chip.vram(l.picture_at) == PICTURE && chip.vram(l.picture_at + l.pitch as u64 * 1079 + 1919 * 4) == PICTURE), lit);
@@ -203,6 +203,15 @@ fn light(rom: &[u8]) {
     // above 4 GiB): the probe catches it before any mode is set.
     let (res, chip) = light_with(rom, Faults { host_high: true, ..Default::default() });
     check("the E6530's trouble doesn't arise with the buffer in video memory", res.is_ok() && chip.read_from == 1, &res);
+    // The engine refusing the update as "invalid state" (the E6530, 6 and 7 December) until
+    // it has had one more of the things nouveau does first: each is tried in turn, in one go.
+    for (need, refusals) in [(Need::Cursors, 1), (Need::Bounds, 2), (Need::Base, 3)] {
+        let (res, chip) = light_with(rom, Faults { needs: Some(need), ..Default::default() });
+        let updates = chip.refused.iter().filter(|r| r.0 == 0x0080 && r.2 == 5).count();
+        check(&format!("refused as invalid state until {:?}: tried in turn, and it lights after {} refusal(s)", need, refusals), res.is_ok() && chip.lit.is_some() && updates == refusals, (&res, &chip.refused));
+    }
+    let (res, chip) = light_with(rom, Faults { needs: Some(Need::Never), ..Default::default() });
+    check("refused every time: the driver says so, with each refusal's code, and lights nothing", res.as_ref().is_err_and(|e| e.contains("refused every update") && e.contains("0x0e")) && chip.lit.is_none(), &res);
     // One command refused (the colour setting): said, passed over, and it still lights.
     let (res, chip) = light_with(rom, Faults { refuse: Some(0x08a8), ..Default::default() });
     println!("-> {:?}", res);
