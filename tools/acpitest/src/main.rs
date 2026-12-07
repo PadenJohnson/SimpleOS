@@ -17,6 +17,13 @@
 
 extern crate alloc;
 
+#[path = "../../../src/math/smooth.rs"]
+#[allow(dead_code)]
+pub mod math_smooth;
+/// (What battery.rs reaches as `crate::math::smooth`.)
+mod math {
+    pub use super::math_smooth as smooth;
+}
 #[path = "../../../src/battery.rs"]
 #[allow(dead_code)]
 mod battery;

@@ -122,6 +122,13 @@ mod hfs_tables;
 #[path = "../../../src/fs/bitlocker.rs"]
 #[allow(dead_code)]
 mod bitlocker;
+#[path = "../../../src/math/check.rs"]
+#[allow(dead_code)]
+pub mod math_check;
+/// (What the shared files reach as `crate::math::check`.)
+mod math {
+    pub use super::math_check as check;
+}
 /// What recover.rs uses of Solon's fs module.
 mod fs {
     pub use crate::{BlockDev, FsError};

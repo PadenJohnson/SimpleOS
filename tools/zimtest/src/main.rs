@@ -13,6 +13,12 @@ macro_rules! kprintln {
     ($($t:tt)*) => { println!($($t)*) };
 }
 
+#[path = "../../../src/math/rand.rs"]
+pub mod math_rand;
+/// (What the shared files reach as `crate::math::rand`.)
+mod math {
+    pub use super::math_rand as rand;
+}
 #[path = "../../../src/xz.rs"]
 mod xz;
 #[path = "../../../src/zim.rs"]

@@ -41,6 +41,9 @@ pub mod mp4read;
 #[path = "../../../src/video/avi.rs"]
 #[allow(dead_code)]
 pub mod avi;
+#[path = "../../../src/math/mod.rs"]
+#[allow(dead_code)]
+mod math;
 #[path = "../../../src/image.rs"]
 #[allow(dead_code)]
 pub mod image;

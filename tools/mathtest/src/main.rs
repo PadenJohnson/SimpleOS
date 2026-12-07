@@ -1617,6 +1617,446 @@ fn curve_checks() {
 }
 
 
+fn similar_checks() {
+    use math::similar::{distance, groups, phash, ALIKE};
+    let mut r = math::rand::Rng::new(2026);
+    // A made-up photo: soft light and dark patches of a few colours, a horizon, some grain.
+    let photo = |r: &mut math::rand::Rng, w: usize, h: usize| -> Vec<u32> {
+        let blobs: Vec<(f32, f32, f32, [f32; 3])> = (0..7)
+            .map(|_| (r.unit() as f32 * w as f32, r.unit() as f32 * h as f32, (0.08 + 0.25 * r.unit() as f32) * w as f32, [r.unit() as f32 * 255.0, r.unit() as f32 * 255.0, r.unit() as f32 * 255.0]))
+            .collect();
+        let horizon = (0.3 + 0.4 * r.unit() as f32) * h as f32;
+        let sky = [r.unit() as f32 * 120.0 + 100.0, r.unit() as f32 * 120.0 + 100.0, 220.0];
+        let ground = [r.unit() as f32 * 120.0, r.unit() as f32 * 100.0 + 40.0, r.unit() as f32 * 60.0];
+        let mut px = vec![0u32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let mut c = if (y as f32) < horizon { sky } else { ground };
+                for &(bx, by, br, col) in &blobs {
+                    let d2 = ((x as f32 - bx).powi(2) + (y as f32 - by).powi(2)) / (br * br);
+                    let a = (-d2).exp();
+                    for k in 0..3 {
+                        c[k] = c[k] * (1.0 - a) + col[k] * a;
+                    }
+                }
+                let grain = (r.unit() as f32 - 0.5) * 12.0;
+                let v = |f: f32| (f + grain).clamp(0.0, 255.0) as u32;
+                px[y * w + x] = 0xFF00_0000 | v(c[0]) << 16 | v(c[1]) << 8 | v(c[2]);
+            }
+        }
+        px
+    };
+    let map = |px: &[u32], f: &dyn Fn(u32, usize) -> u32| -> Vec<u32> {
+        px.iter().enumerate().map(|(i, &p)| (0..3).fold(0xFF00_0000, |acc, k| acc | f((p >> (16 - 8 * k)) & 255, i).min(255) << (16 - 8 * k))).collect()
+    };
+    let (w, h) = (360usize, 240usize);
+    let mut worst_same = 0;
+    let mut worst_kind = "";
+    let mut photos = Vec::new();
+    for _ in 0..12 {
+        let a = photo(&mut r, w, h);
+        let ha = phash(&a, w, h);
+        // Half the size (each pixel the average of four).
+        let half: Vec<u32> = (0..h / 2)
+            .flat_map(|y| {
+                let a = &a;
+                (0..w / 2).map(move |x| {
+                    let q = [a[2 * y * w + 2 * x], a[2 * y * w + 2 * x + 1], a[(2 * y + 1) * w + 2 * x], a[(2 * y + 1) * w + 2 * x + 1]];
+                    (0..3).fold(0xFF00_0000, |acc, k| acc | (q.iter().map(|p| (p >> (16 - 8 * k)) & 255).sum::<u32>() / 4) << (16 - 8 * k))
+                })
+            })
+            .collect();
+        // Saved again as a rough JPEG: each 8-by-8 block's cosines rounded to steps of 24.
+        let dct = math::dct::Dct8::new();
+        let mut jpeg = a.clone();
+        for by in (0..h).step_by(8) {
+            for bx in (0..w).step_by(8) {
+                for k in 0..3 {
+                    let sh = 16 - 8 * k;
+                    let mut b = [0f32; 64];
+                    for j in 0..64 {
+                        b[j] = ((a[(by + j / 8) * w + bx + j % 8] >> sh) & 255) as f32;
+                    }
+                    dct.forward(&mut b);
+                    for v in b.iter_mut() {
+                        *v = (*v / 24.0).round() * 24.0;
+                    }
+                    dct.inverse(&mut b);
+                    for j in 0..64 {
+                        let at = (by + j / 8) * w + bx + j % 8;
+                        jpeg[at] = (jpeg[at] & !(255 << sh)) | (b[j].round().clamp(0.0, 255.0) as u32) << sh;
+                    }
+                }
+            }
+        }
+        let brighter = map(&a, &|v, _| v * 110 / 100);
+        let noise: Vec<i32> = {
+            let mut nr = math::rand::Rng::new(9);
+            (0..a.len()).map(|_| nr.below(13) as i32 - 6).collect()
+        };
+        let noisy: Vec<u32> = map(&a, &|v, i| (v as i32 + noise[i]).max(0) as u32);
+        // A thin border cut off (2% each side), the rest as it was.
+        let (cx, cy) = (w / 50, h / 50);
+        let cropped: Vec<u32> = (cy..h - cy).flat_map(|y| a[y * w + cx..y * w + w - cx].to_vec()).collect();
+        for (kind, d) in [
+            ("half the size", distance(ha, phash(&half, w / 2, h / 2))),
+            ("saved again as a rough JPEG", distance(ha, phash(&jpeg, w, h))),
+            ("10% brighter", distance(ha, phash(&brighter, w, h))),
+            ("grainier", distance(ha, phash(&noisy, w, h))),
+            ("2% cut off each side", distance(ha, phash(&cropped, w - 2 * cx, h - 2 * cy))),
+        ] {
+            if d > worst_same {
+                worst_same = d;
+                worst_kind = kind;
+            }
+        }
+        photos.push(ha);
+    }
+    let mut closest = 64;
+    for i in 0..photos.len() {
+        for j in i + 1..photos.len() {
+            closest = closest.min(distance(photos[i], photos[j]));
+        }
+    }
+    check(
+        &format!("similar: a photo made smaller, re-saved, brighter, grainier or trimmed stays within {} bits ({} at most, {}); different photos at least {} apart", ALIKE, worst_same, worst_kind, closest),
+        worst_same <= ALIKE && closest > ALIKE,
+        (worst_same, closest),
+    );
+    // Groups: 0 and 3 are byte-for-byte copies; 1 and 4 look alike; 2 stands alone.
+    let exact = [(11, 500), (22, 600), (33, 700), (11, 500), (44, 800)];
+    let look = [Some(photos[0]), Some(photos[1]), Some(photos[2]), Some(photos[0] ^ 0xFFFF_FFFF), Some(photos[1] ^ 0b1011)];
+    let g = groups(&exact, &look, ALIKE);
+    check("similar: copies grouped by their bytes, look-alikes by their hash, the rest left out", g == vec![vec![0, 3], vec![1, 4]], g);
+    // Speed: every pair of 10,000 hashes.
+    let many: Vec<Option<u64>> = (0..10_000).map(|_| Some(r.next_u64())).collect();
+    let ex: Vec<(u64, u64)> = (0..10_000).map(|i| (i as u64, 1)).collect();
+    let t = Instant::now();
+    let g = groups(&ex, &many, ALIKE);
+    check(&format!("similar: every pair of 10,000 photos compared in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0), g.is_empty(), g.len());
+}
+
+fn linalg_checks() {
+    use math::linalg::{det, fit, inverse, least_squares, line, solve, Lu, Mat};
+    let close = |a: &[f64], b: &[f64], tol: f64| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol * (1.0 + y.abs()));
+    // A 3 by 3 with a known inverse and determinant, and one that needs its rows swapped.
+    let a = Mat::from_rows(3, 3, vec![2.0, -1.0, 0.0, -1.0, 2.0, -1.0, 0.0, -1.0, 2.0]).unwrap();
+    let want: Vec<f64> = [3.0, 2.0, 1.0, 2.0, 4.0, 2.0, 1.0, 2.0, 3.0].iter().map(|v| v / 4.0).collect();
+    let swap = Mat::from_rows(2, 2, vec![0.0, 1.0, 1.0, 0.0]).unwrap();
+    let ok = det(&a) == Some(4.0) && close(&inverse(&a).unwrap().a, &want, 1e-14) && det(&swap) == Some(-1.0) && inverse(&swap).unwrap() == swap;
+    check("linalg: inverse and determinant of exact cases (one needing its rows swapped)", ok, (det(&a), inverse(&a)));
+    let flat = Mat::from_rows(3, 3, vec![1.0, 2.0, 3.0, 2.0, 4.0, 6.0, 1.0, 0.0, 1.0]).unwrap();
+    check("linalg: a matrix with a row that's twice another has no inverse, determinant 0", inverse(&flat).is_none() && det(&flat) == Some(0.0), det(&flat));
+    // Random 8 by 8: A times its inverse is the identity; solving leaves nothing over.
+    let mut r = math::rand::Rng::new(31);
+    let mut worst: f64 = 0.0;
+    for _ in 0..50 {
+        let m = Mat::from_rows(8, 8, (0..64).map(|_| r.unit() * 2.0 - 1.0).collect()).unwrap();
+        let lu = Lu::new(&m).unwrap();
+        let id = m.mul(&lu.inverse().unwrap()).unwrap();
+        worst = worst.max(id.a.iter().zip(&Mat::identity(8).a).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max));
+        let b: Vec<f64> = (0..8).map(|_| r.unit()).collect();
+        let x = solve(&m, &b).unwrap();
+        worst = worst.max(m.apply(&x).iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max));
+    }
+    check(&format!("linalg: 50 random 8 by 8 systems solved and inverted (worst error {:.0e})", worst), worst < 1e-10, worst);
+    // Least squares keeps precision: a degree-5 polynomial from 60 points between 0 and 10
+    // (columns from 1 to 100,000), against the normal equations' squared conditioning.
+    let truth = [1.5, -2.0, 0.75, -0.125, 0.01, -0.0003];
+    let xs: Vec<f64> = (0..60).map(|i| i as f64 / 6.0).collect();
+    let mut v = Mat::zeros(60, 6);
+    for (i, &x) in xs.iter().enumerate() {
+        for j in 0..6 {
+            v.set(i, j, x.powi(j as i32));
+        }
+    }
+    let y: Vec<f64> = xs.iter().map(|&x| truth.iter().enumerate().map(|(j, c)| c * x.powi(j as i32)).sum()).collect();
+    let qr = least_squares(&v, &y).unwrap();
+    let qr_err = qr.iter().zip(&truth).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+    let vt = v.transpose();
+    let normal = solve(&vt.mul(&v).unwrap(), &vt.apply(&y)).unwrap();
+    let ne_err = normal.iter().zip(&truth).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+    check(&format!("linalg: a degree-5 polynomial found again from 60 points to {:.0e} (the normal equations: {:.0e})", qr_err, ne_err), qr_err < 1e-9, (qr_err, ne_err));
+    // The spreadsheet makers' own examples: SLOPE, INTERCEPT, CORREL, RSQ and LINEST's.
+    let (s1, _, r1) = line(&[6.0, 5.0, 11.0, 7.0, 5.0, 4.0, 4.0], &[2.0, 3.0, 9.0, 1.0, 8.0, 7.0, 5.0]).unwrap();
+    let (_, b2, _) = line(&[6.0, 5.0, 11.0, 7.0, 5.0], &[2.0, 3.0, 9.0, 1.0, 8.0]).unwrap();
+    let (_, _, r3) = line(&[3.0, 2.0, 4.0, 5.0, 6.0], &[9.0, 7.0, 12.0, 15.0, 17.0]).unwrap();
+    let (s4, b4, _) = line(&[20.0, 28.0, 31.0, 38.0, 40.0], &[6.0, 7.0, 9.0, 15.0, 21.0]).unwrap();
+    let ok = close(&[s1, r1 * r1, b2, r3, b4 + 30.0 * s4], &[0.305556, 0.05795, 0.0483871, 0.997054, 10.607253], 1e-5);
+    check("linalg: SLOPE 0.305556, RSQ 0.05795, INTERCEPT 0.0483871, CORREL 0.997054, FORECAST 10.607253 (the examples' answers)", ok, (s1, r1 * r1, b2, r3, b4 + 30.0 * s4));
+    let x = Mat::from_rows(
+        11,
+        4,
+        vec![
+            2310.0, 2.0, 2.0, 20.0, 2333.0, 2.0, 2.0, 12.0, 2356.0, 3.0, 1.5, 33.0, 2379.0, 3.0, 2.0, 43.0, 2402.0, 2.0, 3.0, 53.0, 2425.0, 4.0, 2.0, 23.0, 2448.0, 2.0, 1.5, 99.0, 2471.0, 2.0, 2.0, 34.0, 2494.0, 3.0, 3.0, 23.0, 2517.0, 4.0, 4.0, 55.0, 2540.0, 2.0, 3.0, 22.0,
+        ],
+    )
+    .unwrap();
+    let y = [142000.0, 144000.0, 151000.0, 150000.0, 139000.0, 169000.0, 126000.0, 142900.0, 163000.0, 169000.0, 149000.0];
+    let f = fit(&x, &y, true).unwrap();
+    let got = [f.coef[0], f.coef[1], f.coef[2], f.coef[3], f.intercept, f.r2, f.se_y, f.f, f.df, f.ss_reg, f.ss_resid, f.se[0], f.se_intercept];
+    let want = [27.64138737, 12529.76817, 2553.21066, -234.2371645, 52317.83051, 0.996747993, 970.5784629, 459.7536742, 6.0, 1732393319.0, 5652135.316, 5.429374042, 12237.3616];
+    check("linalg: LINEST's office-building example (four x's: every coefficient, R², F, sums of squares, standard errors)", close(&got, &want, 1e-7), got);
+}
+
+fn smooth_checks() {
+    use math::smooth::{blend, Margin, OneEuro, Rate};
+    let mut r = math::rand::Rng::new(77);
+    // A finger held still with a pixel or two of jitter (120 readings a second, 2 s): how far
+    // the smoothed point wanders against the raw one.
+    let mut f = OneEuro::new(1.0, 0.02);
+    let (mut raw_path, mut out_path, mut last_raw, mut last_out) = (0.0f32, 0.0f32, (0.0f32, 0.0f32), (0.0f32, 0.0f32));
+    for k in 0..240 {
+        let p = (100.0 + (r.unit() as f32 - 0.5) * 3.0, 100.0 + (r.unit() as f32 - 0.5) * 3.0);
+        let q = f.filter(p.0, p.1, 1.0 / 120.0);
+        if k > 0 {
+            raw_path += ((p.0 - last_raw.0).powi(2) + (p.1 - last_raw.1).powi(2)).sqrt();
+            out_path += ((q.0 - last_out.0).powi(2) + (q.1 - last_out.1).powi(2)).sqrt();
+        }
+        last_raw = p;
+        last_out = q;
+    }
+    // A quick stroke (1,000 pixels a second): how far behind the finger the point is.
+    let mut g = OneEuro::new(1.0, 0.02);
+    let mut behind = 0.0f32;
+    for k in 0..120 {
+        let x = k as f32 * 1000.0 / 120.0;
+        let q = g.filter(x, 0.0, 1.0 / 120.0);
+        behind = x - q.0;
+    }
+    let mut plain = OneEuro::new(1.0, 0.0);
+    let mut plain_behind = 0.0f32;
+    for k in 0..120 {
+        let x = k as f32 * 1000.0 / 120.0;
+        plain_behind = x - plain.filter(x, 0.0, 1.0 / 120.0).0;
+    }
+    check(
+        &format!("smooth: a still finger's jitter: the point wanders {:.0} pixels in 2 s ({:.0} raw); a quick stroke {:.0} pixels behind (a plain 1 Hz filter: {:.0})", out_path, raw_path, behind, plain_behind),
+        out_path * 4.0 < raw_path && behind < 25.0 && plain_behind > 100.0,
+        (out_path, raw_path, behind, plain_behind),
+    );
+    // The margin: wobbling within it moves nothing; a move beyond it loses only the margin.
+    let mut m = Margin::new(2.0);
+    m.follow(0.0, 0.0);
+    let still = (0..100).all(|_| m.follow((r.unit() as f32 - 0.5) * 3.0, (r.unit() as f32 - 0.5) * 3.0) == (0.0, 0.0));
+    let moved = m.follow(50.0, 0.0);
+    check("smooth: wobbling inside the margin moves nothing; 50 beyond it moves 48", still && (moved.0 - 48.0).abs() < 1e-3, moved);
+    // A battery whose draw swings between 8 W and 24 W each minute, 40 Wh left: hours left by
+    // the reading of the moment against by the two-minute average.
+    let (mut avg, mut lo, mut hi, mut raw_lo, mut raw_hi) = (8.0f64, f64::MAX, 0.0f64, f64::MAX, 0.0f64);
+    for minute in 0..60 {
+        let w = if minute % 2 == 0 { 8.0 } else { 24.0 };
+        for _ in 0..12 {
+            avg = blend(avg, w, 5.0, 120.0);
+        }
+        if minute >= 10 {
+            lo = lo.min(40.0 / avg);
+            hi = hi.max(40.0 / avg);
+            raw_lo = raw_lo.min(40.0 / w);
+            raw_hi = raw_hi.max(40.0 / w);
+        }
+    }
+    check(&format!("smooth: a battery drawing 8 W then 24 W in turn: time left {:.1} to {:.1} h (by the moment's rate: {:.1} to {:.1} h)", lo, hi, raw_lo, raw_hi), hi - lo < 1.0 && raw_hi - raw_lo > 3.0, (lo, hi));
+    // A copy of 400 files, some big and some small, at a steady 20 MB a second on average:
+    // the time left it says, against the time it really took.
+    let sizes: Vec<f64> = (0..400).map(|_| if r.below(10) == 0 { 40e6 } else { 0.5e6 + r.unit() * 1e6 }).collect();
+    let total: f64 = sizes.iter().sum();
+    let mut pace = Rate::new(20.0);
+    let (mut t, mut done) = (0.0f64, 0.0f64);
+    let mut worst: f64 = 0.0;
+    for (i, &sz) in sizes.iter().enumerate() {
+        // Each file takes its bytes at 20 MB/s plus 15 ms of its own.
+        t += sz / 20e6 + 0.015;
+        done += sz;
+        pace.add(done, t);
+        if i > 40 && i < 360 {
+            let rest: f64 = sizes[i + 1..].iter().map(|s| s / 20e6 + 0.015).sum();
+            if let Some(eta) = pace.eta(total) {
+                worst = worst.max((eta - rest).abs() / rest.max(1.0));
+            }
+        }
+    }
+    check(&format!("smooth: a copy of big and small files: \"time left\" within {:.0}% of the truth", worst * 100.0), worst < 0.35, worst);
+}
+
+fn check_checks() {
+    use math::check::*;
+    let nine = b"123456789";
+    check("check: CRC-32 of \"123456789\" is cbf43926", crc32(nine) == 0xCBF4_3926, crc32(nine));
+    check("check: CRC-32C of \"123456789\" is e3069283", crc32c(nine) == 0xE306_9283, crc32c(nine));
+    check("check: CRC-16/ARC of \"123456789\" is bb3d", crc16(0, nine) == 0xBB3D, crc16(0, nine));
+    // Against a bit at a time, for every length up to 300 and every starting place.
+    let mut r = math::rand::Rng::new(7);
+    let data: Vec<u8> = (0..4096).map(|_| r.next_u32() as u8).collect();
+    let bitwise = |poly: u32, mut c: u32, d: &[u8]| {
+        for &b in d {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { (c >> 1) ^ poly } else { c >> 1 };
+            }
+        }
+        c
+    };
+    let mut same = true;
+    for start in 0..8 {
+        for len in 0..300 {
+            let d = &data[start..start + len];
+            same &= crc32(d) == !bitwise(0xEDB8_8320, !0, d) && crc32c_raw(0x1234_5678, d) == bitwise(0x82F6_3B78, 0x1234_5678, d);
+        }
+    }
+    check("check: eight bytes at a time give what a bit at a time gives (CRC-32, CRC-32C; 2,400 pieces)", same, ());
+    let joined = (0..=data.len()).step_by(37).all(|k| crc32_more(crc32(&data[..k]), &data[k..]) == crc32(&data));
+    check("check: a CRC-32 carried on over the rest is the CRC-32 of the whole", joined, ());
+    check("check: FNV-1a of \"a\" is af63dc4c8601ec8c", fnv1a(FNV0, b"a") == 0xaf63_dc4c_8601_ec8c, fnv1a(FNV0, b"a"));
+    // XXH64 against the xxhash library's answers.
+    let long: Vec<u8> = (0..3).flat_map(|_| 0..=255u8).chain(*b"xyz").collect();
+    let want = [
+        (&b""[..], 0, 0xef46_db37_51d8_e999u64),
+        (&b"a"[..], 0, 0xd24e_c4f1_a98c_6e5b),
+        (&b"abc"[..], 0, 0x44bc_2cf5_ad77_0999),
+        (&b"123456789"[..], 0, 0x8cb8_41db_40e6_ae83),
+        (&long[..], 0, 0xe921_a1b4_5bd7_79f8),
+        (&b"abc"[..], 2_654_435_761, 0x1318_df30_094a_85fd),
+        (&long[..], 2_654_435_761, 0xf4d7_0d6f_815a_5b88),
+    ];
+    let bad: Vec<_> = want.iter().filter(|(d, seed, h)| xxh64(d, *seed) != *h).map(|(d, _, _)| d.len()).collect();
+    check("check: XXH64 gives the xxhash library's answers (7 cases, up to 771 bytes, two seeds)", bad.is_empty(), bad);
+    let mut pieces = true;
+    for len in [0usize, 1, 31, 32, 33, 64, 100, 1000, 4096] {
+        let d = &data[..len];
+        let mut x = Xxh64::new(5);
+        let mut s = Sha256::new();
+        let mut at = 0;
+        while at < len {
+            let n = (r.below(70) as usize + 1).min(len - at);
+            x.update(&d[at..at + n]);
+            s.update(&d[at..at + n]);
+            at += n;
+        }
+        pieces &= x.finish() == xxh64(d, 5) && s.finish() == sha256(d);
+    }
+    check("check: XXH64 and SHA-256 in pieces of 1 to 70 bytes give what all at once gives", pieces, ());
+    let hex = |h: [u8; 32]| h.iter().map(|b| format!("{:02x}", b)).collect::<String>();
+    let sha = [
+        (b"".to_vec(), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+        (b"abc".to_vec(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+        (b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".to_vec(), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"),
+        (vec![b'a'; 1_000_000], "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"),
+    ];
+    let bad: Vec<_> = sha.iter().filter(|(d, h)| hex(sha256(d)) != *h).map(|(d, _)| d.len()).collect();
+    check("check: SHA-256 gives FIPS 180-2's answers (empty, \"abc\", 56 bytes, a million a's)", bad.is_empty(), bad);
+    // Speed over 16 MiB.
+    let big: Vec<u8> = (0..16 << 20).map(|i: u32| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let mb = big.len() as f64 / 1e6;
+    let time = |f: &dyn Fn(&[u8]) -> u64, d: &[u8]| {
+        let t = Instant::now();
+        std::hint::black_box(f(std::hint::black_box(d)));
+        d.len() as f64 / 1e6 / t.elapsed().as_secs_f64()
+    };
+    let _ = mb;
+    let quarter = &big[..4 << 20];
+    let c_fast = time(&|d| crc32(d) as u64, &big);
+    let c_slow = time(&|d| !bitwise(0xEDB8_8320, !0, d) as u64, quarter);
+    let x_fast = time(&|d| xxh64(d, 0), &big);
+    let f_slow = time(&|d| fnv1a(FNV0, d), &big);
+    let s_rate = time(&|d| sha256(d)[0] as u64, quarter) * 4.0;
+    check(
+        &format!("check: CRC-32 {:.0} MB/s ({:.1} times a bit at a time), XXH64 {:.0} MB/s ({:.1} times FNV-1a's {:.0}), SHA-256 {:.0} MB/s", c_fast, c_fast / c_slow, x_fast, x_fast / f_slow, f_slow, s_rate / 4.0),
+        c_fast > 3.0 * c_slow && x_fast > 2.0 * f_slow,
+        (),
+    );
+}
+
+fn rand_checks() {
+    use math::rand::{below, next_u64, seed, shuffle, unit, Rng};
+    seed(12345);
+    // A die: 600,000 throws, each face within the chi-squared test's 0.1% bound (5 degrees
+    // of freedom: 20.5).
+    let mut faces = [0u64; 6];
+    for _ in 0..600_000 {
+        faces[below(6) as usize] += 1;
+    }
+    let chi: f64 = faces.iter().map(|&f| (f as f64 - 100_000.0).powi(2) / 100_000.0).sum();
+    check(&format!("rand: a die thrown 600,000 times comes up even (chi-squared {:.1} < 20.5)", chi), chi < 20.5, faces);
+    // Below 3 x 2^62: a remainder of 64 random bits would give the lowest third twice as often
+    // as each of the others (the bias Lemire's method takes away).
+    let n = 3u64 << 62;
+    let mut thirds = [0u64; 3];
+    for _ in 0..300_000 {
+        thirds[(below(n) / (1u64 << 62)) as usize] += 1;
+    }
+    let chi: f64 = thirds.iter().map(|&f| (f as f64 - 100_000.0).powi(2) / 100_000.0).sum();
+    check(&format!("rand: below 3 x 2^62, each third as likely (chi-squared {:.1} < 13.8; a remainder would give about 37,500)", chi), chi < 13.8, thirds);
+    // Every order of four things as likely: 24 orders, 240,000 shuffles.
+    let mut seen = std::collections::HashMap::new();
+    for _ in 0..240_000 {
+        let mut v = [0u8, 1, 2, 3];
+        shuffle(&mut v);
+        *seen.entry(v).or_insert(0u64) += 1;
+    }
+    let chi: f64 = seen.values().map(|&f| (f as f64 - 10_000.0).powi(2) / 10_000.0).sum();
+    check(&format!("rand: shuffles of four things give all 24 orders evenly (chi-squared {:.1} < 49.7)", chi), seen.len() == 24 && chi < 49.7, seen.len());
+    let mean = (0..100_000).map(|_| unit()).sum::<f64>() / 100_000.0;
+    let in_range = (0..100_000).all(|_| (0.0..1.0).contains(&unit()));
+    check(&format!("rand: fractions from 0 up to 1, mean {:.4}", mean), in_range && (mean - 0.5).abs() < 0.005, mean);
+    let (mut a, mut b) = (Rng::new(7), Rng::new(7));
+    let same = (0..1000).all(|_| a.next_u64() == b.next_u64());
+    let mut c = Rng::new(8);
+    let differ = (0..1000).filter(|_| a.next_u64() == c.next_u64()).count() == 0;
+    let range_ok = (0..10_000).all(|_| (-3..=3).contains(&a.range(-3, 3)));
+    check("rand: a stream of its own repeats from the same seed, differs from another, and keeps to a range", same && differ && range_ok, ());
+    // The system's stream from four threads at once: no number drawn twice.
+    let all: Vec<u64> = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..4).map(|_| sc.spawn(|| (0..50_000).map(|_| next_u64()).collect::<Vec<u64>>())).collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    let uniq: std::collections::HashSet<u64> = all.iter().copied().collect();
+    check("rand: four threads drawing from the system's stream at once never get the same number", uniq.len() == all.len(), all.len() - uniq.len());
+}
+
+fn sun_checks() {
+    use math::sun::{calendar_date, julian_day, moon, next_phase, sun_day};
+    // PyEphem's sunrise and sunset (the upper edge, 34' of refraction, no pressure), in
+    // minutes after midnight UTC of the day.
+    let refs: [(&str, f64, f64, (i32, u32, u32), f64, f64); 7] = [
+        ("Washington, midsummer", 38.9072, -77.0369, (2026, 6, 21), 583.05, 1476.97),
+        ("Washington, midwinter", 38.9072, -77.0369, (2026, 12, 21), 743.17, 1309.47),
+        ("Washington, equinox", 38.9072, -77.0369, (2026, 3, 20), 671.50, 1400.18),
+        ("London, midsummer", 51.5074, -0.1278, (2026, 6, 21), 223.13, 1221.52),
+        ("London, midwinter", 51.5074, -0.1278, (2026, 12, 21), 483.72, 953.43),
+        ("Anchorage, midsummer", 61.2181, -149.9003, (2026, 6, 21), 740.35, 1902.62),
+        ("Anchorage, midwinter", 61.2181, -149.9003, (2026, 12, 21), 1154.32, 1481.42),
+    ];
+    let mut worst = 0.0f64;
+    let mut all = true;
+    for (_, lat, lon, (y, m, d), rise, set) in refs {
+        let s = sun_day(y, m, d, lat, lon);
+        match (s.rise, s.set) {
+            (Some(r), Some(t)) => worst = worst.max((r - rise).abs()).max((t - set).abs()),
+            _ => all = false,
+        }
+    }
+    check(&format!("sun: sunrise and sunset in Washington, London and Anchorage (midsummer, midwinter, equinox) within 2 minutes of PyEphem (worst {:.2} min)", worst), all && worst < 2.0, worst);
+    let summer = sun_day(2026, 6, 21, 69.65, 18.96);
+    let winter = sun_day(2026, 12, 21, 69.65, 18.96);
+    check("sun: Tromso has the midnight sun in June and the polar night in December", summer.rise.is_none() && summer.up_all_day && winter.rise.is_none() && !winter.up_all_day, (summer, winter));
+    let w = sun_day(2026, 6, 21, 38.9072, -77.0369);
+    check("sun: twilight before sunrise and after sunset, noon between", w.dawn.unwrap() < w.rise.unwrap() && w.dusk.unwrap() > w.set.unwrap() && w.rise.unwrap() < w.noon && w.noon < w.set.unwrap(), w);
+    // The moon: PyEphem's part lit at midnight UTC, and its next full and new moons.
+    let lit = |y, m, d| moon(julian_day(y, m, d, 0.0)).lit * 100.0;
+    let (a, b, c) = (lit(2026, 12, 7), lit(2026, 1, 3), lit(2026, 6, 15));
+    check(&format!("moon: part lit within 1.5% of PyEphem (4.0%, 99.6%, 0.2%: {:.1}%, {:.1}%, {:.1}%)", a, b, c), (a - 4.0).abs() < 1.5 && (b - 99.6).abs() < 1.5 && (c - 0.2).abs() < 1.5, (a, b, c));
+    let full = calendar_date(next_phase(julian_day(2026, 12, 7, 0.0), 180.0));
+    let new = calendar_date(next_phase(julian_day(2026, 5, 10, 0.0), 0.0));
+    let full_err = (julian_day(full.0, full.1, full.2, full.3) - julian_day(2026, 12, 24, 88.15)).abs() * 24.0;
+    let new_err = (julian_day(new.0, new.1, new.2, new.3) - julian_day(2026, 5, 16, 1200.98)).abs() * 24.0;
+    check(&format!("moon: the next full moon (24 Dec 2026 01:28 UTC) and new moon (16 May 2026 20:01) within 2 hours of PyEphem ({:.1} h, {:.1} h)", full_err, new_err), full_err < 2.0 && new_err < 2.0, (full, new));
+    let names: Vec<&str> = [0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0].iter().map(|&e| math::sun::Moon { elongation: e, lit: 0.0, waxing: e < 180.0 }.name()).collect();
+    check("moon: the eight phases named in order", names == ["New moon", "Waxing crescent", "First quarter", "Waxing gibbous", "Full moon", "Waning gibbous", "Last quarter", "Waning crescent"], &names);
+    let back = calendar_date(julian_day(2026, 12, 7, 600.0));
+    check("sun: Julian days there and back", back.0 == 2026 && back.1 == 12 && back.2 == 7 && (back.3 - 600.0).abs() < 0.01, back);
+}
+
 fn diff_checks() {
     use math::diff::{changed_tiles, same, signature, tile_signatures, TileMap, TILE};
     // A pretend desktop (1366 x 770: neither a whole number of tiles), and changes to it.
@@ -2392,6 +2832,12 @@ fn main() {
     motion_checks();
     px_checks();
     diff_checks();
+    sun_checks();
+    rand_checks();
+    check_checks();
+    similar_checks();
+    linalg_checks();
+    smooth_checks();
     fluid_checks();
     wave_checks();
     par::set_runner(|n, f| (0..n).for_each(f), 1);

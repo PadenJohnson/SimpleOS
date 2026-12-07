@@ -12,21 +12,20 @@ mod rtc {
         (2026, 11, 20)
     }
 }
-mod fs {
-    pub mod part {
-        pub fn crc32(data: &[u8]) -> u32 {
-            let mut c = 0xFFFF_FFFFu32;
-            for &b in data {
-                c ^= b as u32;
-                for _ in 0..8 {
-                    c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
-                }
-            }
-            !c
-        }
-    }
+#[path = "../../../src/math/rand.rs"]
+pub mod math_rand;
+#[path = "../../../src/math/check.rs"]
+#[allow(dead_code)]
+pub mod math_check;
+#[path = "../../../src/math/linalg.rs"]
+#[allow(dead_code)]
+pub mod math_linalg;
+/// (What the shared files reach as `crate::math::rand` and `crate::math::check`.)
+mod math {
+    pub use super::math_check as check;
+    pub use super::math_linalg as linalg;
+    pub use super::math_rand as rand;
 }
-
 #[path = "../../../src/doc/mod.rs"]
 #[allow(dead_code)]
 mod doc;
@@ -227,6 +226,61 @@ fn more_functions() {
     check("colour mark is no date", &wb.display(0, r, c), "30750.00");
 }
 
+/// Trend lines and matrices (math::linalg): Excel's own examples' answers.
+fn trend_and_matrices() {
+    let mut wb = Workbook::new();
+    // A1:B7 known x's and y's (SLOPE's example); D1:E2 and D4:E5 two matrices, D7:E8 one with
+    // no inverse; G1:K11 the
+    // office buildings (LINEST's example: four x's and the price).
+    let xs = [6, 5, 11, 7, 5, 4, 4];
+    let ys = [2, 3, 9, 1, 8, 7, 5];
+    for i in 0..7 {
+        wb.set_input(0, i, 0, &xs[i as usize].to_string());
+        wb.set_input(0, i, 1, &ys[i as usize].to_string());
+    }
+    for (r, c, v) in [(0, 3, "4"), (0, 4, "3"), (1, 3, "6"), (1, 4, "3"), (3, 3, "1"), (3, 4, "2"), (4, 3, "3"), (4, 4, "4"), (6, 3, "1"), (6, 4, "2"), (7, 3, "2"), (7, 4, "4")] {
+        wb.set_input(0, r, c, v);
+    }
+    let office = [
+        [2310.0, 2.0, 2.0, 20.0, 142000.0], [2333.0, 2.0, 2.0, 12.0, 144000.0], [2356.0, 3.0, 1.5, 33.0, 151000.0], [2379.0, 3.0, 2.0, 43.0, 150000.0],
+        [2402.0, 2.0, 3.0, 53.0, 139000.0], [2425.0, 4.0, 2.0, 23.0, 169000.0], [2448.0, 2.0, 1.5, 99.0, 126000.0], [2471.0, 2.0, 2.0, 34.0, 142900.0],
+        [2494.0, 3.0, 3.0, 23.0, 163000.0], [2517.0, 4.0, 4.0, 55.0, 169000.0], [2540.0, 2.0, 3.0, 22.0, 149000.0],
+    ];
+    for (r, row) in office.iter().enumerate() {
+        for (c, v) in row.iter().enumerate() {
+            wb.set_input(0, r as u32, 6 + c as u32, &v.to_string());
+        }
+    }
+    wb.recalc();
+    let e = |f: &str| eval_text(&wb, 0, f);
+    check("SLOPE", &e("ROUND(SLOPE(B1:B7,A1:A7),6)"), "0.305556");
+    check("INTERCEPT", &e("ROUND(INTERCEPT(B1:B7,A1:A7),6)"), "3.166667");
+    check("RSQ", &e("ROUND(RSQ(B1:B7,A1:A7),5)"), "0.05795");
+    check("CORREL", &e("ROUND(CORREL(A1:A7,B1:B7),6)"), "0.240728");
+    check("STEYX", &e("ROUND(STEYX(B1:B7,A1:A7),6)"), "3.305719");
+    check("FORECAST", &e("ROUND(FORECAST(8,B1:B7,A1:A7),6)"), "5.611111");
+    check("SLOPE different sizes", &e("SLOPE(B1:B7,A1:A6)"), "#N/A");
+    check("MDETERM", &e("MDETERM(D1:E2)"), "-6");
+    check("MINVERSE first", &e("ROUND(MINVERSE(D1:E2),6)"), "-0.5");
+    check("INDEX of MINVERSE", &e("ROUND(INDEX(MINVERSE(D1:E2),2,2),6)"), "-0.666667");
+    check("SUM of MMULT", &e("SUM(MMULT(D1:E2,D4:E5))"), "72"); // [[13,20],[15,24]]
+    check("INDEX of MMULT", &e("INDEX(MMULT(D1:E2,D4:E5),2,1)"), "15");
+    check("MMULT sizes", &e("MMULT(D1:E2,A1:A7)"), "#VALUE!");
+    check("MINVERSE of a range", &e("MINVERSE(A1:B2)"), "0.375"); // [[6,2],[5,3]]
+    check("MINVERSE none", &e("MINVERSE(D7:E8)"), "#NUM!");
+    check("MDETERM none", &e("MDETERM(D7:E8)"), "0");
+    check("MINVERSE not square", &e("MINVERSE(A1:B3)"), "#VALUE!");
+    check("TRANSPOSE", &e("INDEX(TRANSPOSE(D1:E2),1,2)"), "6");
+    check("LINEST slope", &e("ROUND(LINEST(B1:B7,A1:A7),6)"), "0.305556");
+    check("LINEST four x's", &e("ROUND(INDEX(LINEST(K1:K11,G1:J11),1,4),5)"), "27.64139");
+    check("LINEST intercept", &e("ROUND(INDEX(LINEST(K1:K11,G1:J11),1,5),2)"), "52317.83");
+    check("LINEST R squared", &e("ROUND(INDEX(LINEST(K1:K11,G1:J11,TRUE,TRUE),3,1),9)"), "0.996747993");
+    check("LINEST F", &e("ROUND(INDEX(LINEST(K1:K11,G1:J11,TRUE,TRUE),4,1),4)"), "459.7537");
+    check("LINEST blank stats", &e("INDEX(LINEST(K1:K11,G1:J11,TRUE,TRUE),3,3)"), "#N/A");
+    check("TREND at a new x", &e("ROUND(TREND(B1:B7,A1:A7,8),6)"), "5.611111");
+    check("TREND price of a building", &e("ROUND(TREND(K1:K11,G1:J11,G1:J1),0)"), "141651");
+}
+
 fn check(what: &str, got: &str, want: &str) {
     if got == want {
         println!("ok   {:<40} {}", what, got);
@@ -381,6 +435,7 @@ fn main() {
         println!("wrote samples to {}", dir);
     }
     more_functions();
+    trend_and_matrices();
     rows_and_sorting();
     let fails = unsafe { FAILS };
     println!("{}", if fails == 0 { "ALL PASSED".to_string() } else { format!("{} FAILED", fails) });

@@ -5,6 +5,13 @@
 
 extern crate alloc;
 
+#[path = "../../../src/math/smooth.rs"]
+#[allow(dead_code)]
+pub mod math_smooth;
+/// (What the shared files reach as `crate::math::smooth`.)
+mod math {
+    pub use super::math_smooth as smooth;
+}
 #[path = "../../../src/hid.rs"]
 #[allow(dead_code)]
 mod hid;
@@ -160,8 +167,35 @@ fn main() {
         r
     };
     check("touchpad: a finger lands", d.report(&rep(Some((0, 100, 100)), None, 0, false)), &[], &mut bad);
-    check("touchpad: it moves right and down", d.report(&rep(Some((0, 200, 150)), None, 80, false)), &[Out::Pad { dx: 165, dy: 82, buttons: 0, wheel: 0 }], &mut bad);
-    check("touchpad: lifted after moving (no tap)", d.report(&rep(None, None, 160, false)), &[], &mut bad);
+    // A sudden jump: most of it at once, the rest while the finger rests there (the 1€
+    // filter, math::smooth); 165 and 82 pixels all at once without it.
+    let pads = |outs: &[Out]| outs.iter().fold((0, 0), |a, o| if let Out::Pad { dx, dy, .. } = o { (a.0 + dx, a.1 + dy) } else { a });
+    let first = pads(&d.report(&rep(Some((0, 200, 150)), None, 80, false)));
+    let mut total = first;
+    for k in 1..=12u16 {
+        let m = pads(&d.report(&rep(Some((0, 200, 150)), None, 80 + 80 * k, false)));
+        total = (total.0 + m.0, total.1 + m.1);
+    }
+    check_b("touchpad: it moves right and down (half or more at once, the rest as the finger rests)", first.0 * 2 >= total.0 && (110..=165).contains(&total.0) && (54..=82).contains(&total.1), (first, total), &mut bad);
+    check("touchpad: lifted after moving (no tap)", d.report(&rep(None, None, 1200, false)), &[], &mut bad);
+    // A finger resting, wobbling by up to 3 units each way for two seconds (125 reports): the
+    // pointer stays put. And a long swipe (10 units a report, 100 reports) goes as far as
+    // without smoothing (1,100 pixels), but for a few at the end.
+    let mut wob = 0x1234_5678u32;
+    let mut moved = 0;
+    for k in 0..125u16 {
+        wob = wob.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        let (wx, wy) = (500 + (wob >> 16) as u16 % 7 - 3, 500 + (wob >> 8) as u16 % 7 - 3);
+        let m = pads(&d.report(&rep(Some((9, wx, wy)), None, 1500 + 160 * k, false)));
+        moved += m.0.abs() + m.1.abs();
+    }
+    d.report(&rep(None, None, 22000, false));
+    let mut swipe = 0;
+    for k in 0..=100u16 {
+        swipe += pads(&d.report(&rep(Some((10, 100 + 10 * k, 500)), None, 25000 + 80 * k, false))).0;
+    }
+    d.report(&rep(None, None, 34000, false));
+    check_b(&format!("touchpad: a resting finger's wobble moves the pointer {} pixels in 2 s; a long swipe {} of 1,100", moved, swipe), moved <= 6 && (1080..=1100).contains(&swipe), (moved, swipe), &mut bad);
     d.report(&rep(Some((1, 500, 500)), None, 2000, false));
     check("touchpad: a quick tap is a click", d.report(&rep(None, None, 3000, false)), &[Out::Pad { dx: 0, dy: 0, buttons: 1, wheel: 0 }, Out::Pad { dx: 0, dy: 0, buttons: 0, wheel: 0 }], &mut bad);
     d.report(&rep(Some((2, 400, 600)), Some((3, 600, 600)), 5000, false));
@@ -184,8 +218,14 @@ fn main() {
     assert!(!Decoder::fits(Kind::Synaptics, 0x80, 3, 0x80));
     let mut a = Decoder::new(Kind::Alps);
     check("ALPS: a finger lands", a.packet(&alps_position(1000, 700, 40, 0, false), 0), &[], &mut bad);
-    check("ALPS: and moves right", a.packet(&alps_position(1100, 700, 40, 0, false), 10), &[pd(82, 0, 0, 0)], &mut bad);
-    check("ALPS: no tap after moving", a.packet(&alps_position(0, 0, 0, 0, false), 20), &[], &mut bad);
+    let sum = |outs: Vec<Out>| outs.iter().fold((0, 0), |a, o| if let Out::Pad { dx, dy, .. } = o { (a.0 + dx, a.1 + dy) } else { a });
+    let mut moved = sum(a.packet(&alps_position(1100, 700, 40, 0, false), 10));
+    for k in 2..10 {
+        let m = sum(a.packet(&alps_position(1100, 700, 40, 0, false), 10 * k));
+        moved = (moved.0 + m.0, moved.1 + m.1);
+    }
+    check_b("ALPS: and moves right (82 pixels without smoothing)", (55..=82).contains(&moved.0) && moved.1 == 0, moved, &mut bad);
+    check("ALPS: no tap after moving", a.packet(&alps_position(0, 0, 0, 0, false), 100), &[], &mut bad);
     a.packet(&alps_position(800, 500, 30, 0, false), 1000);
     check("ALPS: a tap is a click", a.packet(&alps_position(0, 0, 0, 0, false), 1100), &[pd(0, 0, 1, 0), pd(0, 0, 0, 0)], &mut bad);
     check("ALPS: two fingers land (position, then count)", a.packet(&alps_position(1000, 700, 50, 0, true), 2000), &[], &mut bad);
@@ -227,8 +267,13 @@ fn main() {
     };
     let mut s = Decoder::new(Kind::Synaptics);
     check("Synaptics: a finger lands", s.packet(&syn(3000, 3000, 60, 4, 0), 0), &[], &mut bad);
-    check("Synaptics: and moves left and up", s.packet(&syn(2900, 3100, 60, 4, 0), 12), &[pd(-41, -41, 0, 0)], &mut bad);
-    s.packet(&syn(1, 1, 0, 4, 0), 24);
+    let mut moved = sum(s.packet(&syn(2900, 3100, 60, 4, 0), 12));
+    for k in 2..10 {
+        let m = sum(s.packet(&syn(2900, 3100, 60, 4, 0), 12 * k));
+        moved = (moved.0 + m.0, moved.1 + m.1);
+    }
+    check_b("Synaptics: and moves left and up (41 each without smoothing, a jump this sudden)", (-41..=-22).contains(&moved.0) && moved.0 == moved.1, moved, &mut bad);
+    s.packet(&syn(1, 1, 0, 4, 0), 124);
     s.packet(&syn(3000, 3000, 60, 0, 0), 1000);
     check("Synaptics: two fingers up scroll down", s.packet(&syn(3000, 3300, 60, 0, 0), 1012), &[pd(0, 0, 0, 1)], &mut bad);
     check("Synaptics: the left button", s.packet(&syn(1, 1, 0, 4, 1), 2000), &[pd(0, 0, 1, 0)], &mut bad);
@@ -281,8 +326,37 @@ fn main() {
     check_b("touch: and nothing when it lifts", t.feed(0, none, 2800, &drag).is_empty(), "", &mut bad);
     t.feed(1, [(100, 100), (0, 0)], 3000, &drag);
     let a = t.feed(1, [(130, 100), (0, 0)], 3050, &drag);
-    check_b("touch: moving where things drag: a mouse drag", a == vec![pt(100, 100, 1), pt(130, 100, 1)], "", &mut bad);
-    check_b("touch: and it lets go", t.feed(0, none, 3100, &drag) == vec![pt(130, 100, 0)], "", &mut bad);
+    // (Smoothed: toward the finger, not all the way at once.)
+    let to = match a.get(1) {
+        Some(Act::Point { x, y: 100, buttons: 1 }) => *x,
+        _ => 0,
+    };
+    check_b("touch: moving where things drag: a mouse drag", a.len() == 2 && a[0] == pt(100, 100, 1) && (110..=130).contains(&to), a.clone(), &mut bad);
+    let b = t.feed(1, [(130, 100), (0, 0)], 3100, &drag);
+    let at = match b.last() {
+        Some(Act::Point { x, .. }) => *x,
+        None => to,
+        _ => 0,
+    };
+    check_b("touch: and it lets go where the drag got to", at >= to && t.feed(0, none, 3150, &drag) == vec![pt(at, 100, 0)], (b, at), &mut bad);
+    // A slow drag (a line drawn in Paint) with the screen's jitter of a pixel or two: the
+    // pointer's path wobbles less than the finger's.
+    t.feed(1, [(100, 400), (0, 0)], 3500, &drag);
+    t.feed(1, [(100, 400), (0, 0)], 4000, &drag);
+    let (mut raw_wobble, mut out_wobble, mut last_y) = (0, 0, 400);
+    for k in 1..=100 {
+        wob = wob.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        let y = 400 + (wob >> 16) as i32 % 5 - 2;
+        raw_wobble += (y - 400).abs();
+        for act in t.feed(1, [(100 + k, y), (0, 0)], 4000 + 16 * k as u32, &drag) {
+            if let Act::Point { y, .. } = act {
+                out_wobble += (y - last_y).abs();
+                last_y = y;
+            }
+        }
+    }
+    t.feed(0, none, 6000, &drag);
+    check_b(&format!("touch: a slow drag's jitter: the finger off its line by {} pixels in all, the pointer's path by {}", raw_wobble, out_wobble), out_wobble * 3 <= raw_wobble, (raw_wobble, out_wobble), &mut bad);
     t.feed(1, [(100, 300), (0, 0)], 4000, &list);
     let a1 = t.feed(1, [(100, 280), (0, 0)], 4050, &list);
     let a2 = t.feed(1, [(100, 250), (0, 0)], 4100, &list);
@@ -291,7 +365,7 @@ fn main() {
     t.feed(1, [(100, 100), (0, 0)], 5000, &list);
     t.feed(1, [(102, 100), (0, 0)], 5400, &list);
     let a = t.feed(1, [(140, 100), (0, 0)], 5450, &list);
-    check_b("touch: holding first, then moving in a list: a drag", a == vec![pt(100, 100, 1), pt(140, 100, 1)], "", &mut bad);
+    check_b("touch: holding first, then moving in a list: a drag", a.len() == 2 && a[0] == pt(100, 100, 1) && matches!(a[1], Act::Point { x: 110..=140, y: 100, buttons: 1 }), a.clone(), &mut bad);
     t.feed(0, none, 5500, &list);
     t.feed(2, [(300, 300), (340, 300)], 6000, &drag);
     let a = t.feed(0, none, 6100, &drag);
