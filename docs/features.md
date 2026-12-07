@@ -521,9 +521,13 @@ Record the screen, the camera and your voice into a video, laid out the way OBS 
   still desktop costs 4.7 ms a picture at 1600 x 900 on a Raspberry Pi 4's four cores, a whole
   screen changing 45 ms; the Video Editor's encoder took 97 ms for a still picture). When the
   coder falls behind, the pictures it missed are sent as "the same again", so the video keeps
-  time with the sound. In QEMU on the Pi (four cores, 1024 x 768, 30 a second) 15 seconds
-  made 465 pictures, 391 of them coded (33 ms each, with the scene drawn) and 73 sent again;
-  the 1.6 MB file plays in ffmpeg with all 465 pictures and 15.5 s of sound.
+  time with the sound.
+- **Only what changed is worked on**: the studio takes only the tiles of the screen that
+  changed (from the desktop's own change map, not a copy of the screen), draws only those
+  parts of the picture again, and the coder looks only at those blocks. In QEMU on the Pi
+  (four cores, 1024 x 768, 30 a second, the preview showing) 15 seconds took 10 ms a picture
+  where it took 33 ms before, 41 KB of the screen a picture instead of 3 MB; 452 of the 456
+  pictures were coded (4 sent again, 73 before), and the file plays in ffmpeg whole.
 - A recording is kept in memory and saved when it stops, a piece at a time so the desktop
   keeps going. One that reaches 2 GB is saved as a part and the next part begins by itself.
 
@@ -959,6 +963,9 @@ the list down the left; each has its own buttons along the top:
 
 - Works on every Intel, AMD and NVIDIA card through the firmware's screen; Solon names the card
   (Settings > About), uses write-combining and sends only the changed parts of the screen.
+  What changed is found once a turn, as tiles of 16 by 16 (`math::diff`), and shared: a
+  second monitor showing the same looks only there, and the Recording Studio takes only those
+  pixels.
 - Screen resolution from a drop-down list, changed at once without a restart: in virtual
   machines the graphics switch modes; on other PCs lower resolutions are drawn at their size
   and scaled smoothly to fill the screen, as a monitor does. Only one bigger than the screen's
