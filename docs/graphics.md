@@ -280,9 +280,19 @@ VBIOS is at hand until the laptop's is saved); the 3080's VBIOS has no such scri
 What a second chip tells is saved by itself, once, half a minute after start (`LASTLOG.TXT`
 with the VBIOS and registers), so it reaches the stick without anyone pressing a key.
 
-**Still to come:** a picture in the chip's memory (its video memory window needs page
-tables first), the older display engine's core and base channels, the pixel clock and the
-HDMI output. Each needs the stage before it tried on the laptop.
+**Lighting HDMI (`src/nvidia/evo.rs`), as far as the laptop has got:** with a monitor
+answering on a TMDS socket the chip is started, a test picture goes into its video memory,
+and the older display engine's core channel is started and given nouveau's mode-set
+commands (`tools/nvtest light` runs all of it against a pretend chip and engine: 11 checks).
+On the Latitude E6530 (GF108, an LG ULTRAGEAR on HDMI) the engine first read its commands
+from the wrong page (fixed: the command buffer is in video memory, where nouveau keeps it;
+on 6 December the engine read all 192 bytes). It then refused the final UPDATE as
+"invalid state": the context DMA the picture is shown from had been made as nouveau makes
+an object given no arguments ("user" privilege, 0x20000 in its last word). nouveau makes the
+display's with arguments (privilege 0, the last word 0: `nv50_wndw_ctxdma_new`), and so does
+Solon now (7 December); the pretend engine refuses the old one the way the laptop did, word
+for word. Next on the laptop: whether the update goes through to the supervisor's three
+steps, the pixel clock, the output scripts, and a picture on the monitor.
 
 ## Tested PCs
 
