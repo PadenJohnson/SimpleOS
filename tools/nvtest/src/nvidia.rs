@@ -374,6 +374,19 @@ impl Chip {
                 }
                 0x0874 | 0x0c74 if w != 0 && self.object(regs, w).is_none() => self.refuse(regs, m, w, 7),
                 0x0080 => {
+                    // A head showing a picture needs a context DMA it can show from: made as
+                    // nouveau makes the display's (gf100 arguments: privilege 0, the last
+                    // word 0). With "user" privilege and 0x20000 last (an object made without
+                    // arguments) the Latitude E6530's engine refused the update as "invalid
+                    // state": so does this one.
+                    let bad_ctxdma = (0..2u32).any(|h| {
+                        let iso = self.asked.get(&(0x874 + h * 0x400)).copied().unwrap_or(0);
+                        iso != 0 && self.asked.get(&(0x804 + h * 0x400)).is_some_and(|&c| c & 0x003f_ffff != 0) && self.object(regs, iso).is_some_and(|o| o[0] & 0x0030_0000 != 0 || o[5] != 0)
+                    });
+                    if bad_ctxdma {
+                        self.refuse(regs, m, w, 5);
+                        continue;
+                    }
                     // The first supervisor request: every head with a clock asked for
                     // changes its mode and its clock.
                     let mut sup = 0;

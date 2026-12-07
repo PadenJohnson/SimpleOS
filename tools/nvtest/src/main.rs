@@ -184,7 +184,7 @@ fn light(rom: &[u8]) {
     println!("-> {:?}", res);
     let lit = chip.lit;
     check("lit: the engine read its commands from video memory", chip.read_from == 1, chip.read_from);
-    check("lit: nothing refused", chip.refused.is_empty(), &chip.refused);
+    check("lit: nothing refused (the update too: the context DMA shown from is made as nouveau makes the display's)", chip.refused.is_empty(), &chip.refused);
     check("lit: 1920x1080 at 148.5 MHz on a single TMDS link", lit.is_some_and(|l| (l.w, l.h, l.khz, l.protocol) == (1920, 1080, 148_500, 1)), lit);
     check("lit: the pixel clock was set before the last supervisor request", chip.pll_set, ());
     check("lit: the test picture is where the engine shows from", lit.is_some_and(|l| chip.vram(l.picture_at) == PICTURE && chip.vram(l.picture_at + l.pitch as u64 * 1079 + 1919 * 4) == PICTURE), lit);
