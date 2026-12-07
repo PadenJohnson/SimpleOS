@@ -59,7 +59,7 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 | `tools/pdftest`, `tools/doctest`, `tools/printtest` | PDF reading and writing, Word/Excel files, printer languages |
 | `tools/g3dtest` | The 3D graphics core against Vulkan's rasterization rules, pixel by pixel (triangles, lines, points), its ray tracing, materials, path tracer (lamps aimed at and the two ways to a light weighed, against sums worked out by hand) and picture developing against what can be worked out by hand, simplifying meshes, and the 3D Editor's mesh operations and files; with a file name, a picture and how long it takes; `traced out.ppm` path traces a scene and says how many rays a second |
 | `tools/nvtest` | A laptop's second NVIDIA chip: its VBIOS scripts walked and run, and an HDMI monitor lit, against a pretend chip and display engine (needs the chip's VBIOS, which Solon saves on its stick) |
-| `tools/mathtest` | The mathematics core (`src/math`), 83 checks: sound's filters as their formulas, BS.1770's loudness check, the limiter and leveller, rate change, hiss taken out, slower and faster at the same pitch, higher and lower at the same pace, clicks mended and clean music left alone; neighbours found in cells, a rope, a cloth and jelly held together by their links (and a cloth torn), water let go settling unsqueezed, leopard's spots and zebra's stripes growing, Mandelbrot points told apart and four-at-once agreeing with one at a time, the Earth's year and a century of its energy, three bodies round the figure of eight; the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
+| `tools/mathtest` | The mathematics core (`src/math`), 111 checks: sRGB there and back, OKLab against Ottosson's figures, sRGB's white found to be D65 and every light's temperature and tint found again, the light in a picture, a picture's main colours, contrast and a colour brought into range; a Gaussian made of three boxes (its spread, its light kept, its shape; small blurs exact), bytes as floats, no dark fringe round a shape on nothing, a blurred edge's profile; resizing (the same size exactly, fine stripes averaged away, enlarging against the true picture), sampling between pixels, homographies, turning and back sharper than linear, a page's corners found and its true shape from a camera's photo, the largest quadrilateral; Béziers flattened within tolerance, strokes' ends and joins by their area, mitre limits, dashes, smooth lines through points; easing curves and a spring; sound's filters as their formulas, BS.1770's loudness check, the limiter and leveller, rate change, hiss taken out, slower and faster at the same pitch, higher and lower at the same pace, clicks mended and clean music left alone; neighbours found in cells, a rope, a cloth and jelly held together by their links (and a cloth torn), water let go settling unsqueezed, leopard's spots and zebra's stripes growing, Mandelbrot points told apart and four-at-once agreeing with one at a time, the Earth's year and a century of its energy, three bodies round the figure of eight; the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
 | `tools/nettest` | The local network (`src/net`) against a pretend house: addresses, finding printers, TCP through a cable that loses frames, and that nothing can be sent or heard beyond the link. `house.py` is a real router and IPP printer-scanner in a virtual machine for Solon's emulator to plug into |
 | `tools/wifitest` | The Wi-Fi station (`src/wifi`): the standards' test vectors for its cryptography, beacons and frames (19 checks); `wifitest house 9200` joins a real WPA2 router, hostapd on Linux's simulated radio in `house.py wifi`, and prints over it (26 checks). Start the house first with `QEMU_AARCH64=... python3 tools/nettest/house.py wifi 900`, stop it with `touch ~/.cache/solon-net/stop` |
 | `tools/spell` | Builds the spelling dictionary from SCOWL's word lists |
@@ -253,6 +253,57 @@ clearer voices (+6 dB at 2.8 kHz, -4 dB below 200 Hz), the leveller, the limiter
 when all is normal. `selftest=sound` checks it and the mathematics with the processor's own
 vector instructions.
 
+For graphics (2026-12-06, later still) the core gained, and Solon uses:
+
+- `colour`: sRGB and linear light (the photo editor's tables and the 3D core's conversions
+  now come from here), OKLab (Ottosson's figures for red to five places), the Planckian locus
+  (Kim et al.) with tint as Duv: sRGB's white comes out 6501 K, Duv +0.0032 (D65: 6504 K,
+  +0.0032), and a light's temperature is found again within 0.05%. White balance is von
+  Kries gains between two lights; the "shades of grey" estimate found a room lit by 3200 K at
+  3198 K. A picture's main colours by k-means in OKLab, WCAG contrast, chroma brought into
+  range keeping lightness and hue. Used by: the editor's Temperature (mireds, cooler the exact
+  inverse of warmer), Auto white balance (in QEMU, a page under a 3800 K lamp read as 3817 K
+  and came out white), Night light (`screen.rs` scales each channel on the way to the screen;
+  white is (255, 200, 132) at 3400 K) and the highlight colour picked from the background
+  (`gfx::accent`, which the desktop and the apps that used their own copy of Solon's blue now
+  share).
+- `blur`: a Gaussian of any size for the same cost per pixel (three box blurs, Kovesi's
+  widths: within 6.4% of a true Gaussian's shape along a line; under 3 pixels the Gaussian's
+  own weights, within 0.03%), on 16-bit planes, pixels (opacity weighed in: no dark fringe)
+  and floats, rows and then strips of columns on every core: a 1920x1080 picture at 20 pixels
+  in 84 ms and a 24-megapixel plane in 435 ms on the Pi's four cores (210 ms for the first in
+  the ARM kernel under QEMU). And a blurred edge's profile (½ erfc), which `Canvas::shadow`
+  now draws. Used by: the editor's clarity and sharpening (the same strength as before),
+  Glow (what's lighter than the middle, blurred and screened over), Background blur (from
+  nothing a sixth of the picture from the focus to all of it at five twelfths) and the glass.
+- `resize`: linear, Catmull-Rom and Lanczos filters widened when shrinking (fine stripes
+  shrunk 4 times: 8 levels of 120 left, against every fourth pixel's 120), cubic sampling
+  (a photo turned 3 degrees and back: 50.8 dB, against 39.9 sampling linearly; straightening
+  now uses it), warping through any map, homographies, finding a page (Otsu, labelled
+  pieces, convex hull, the quadrilateral of most area) and its true shape (Zhang and He's
+  camera from four corners: exact on pages photographed at an angle, where the sides'
+  lengths alone were 72% off). Enlarging twice: cubic 51.2 dB, Lanczos 50.9, linear 38.3, so
+  print enlargements use the cubic and shrinking uses Lanczos (12 megapixels to 1600x1200 in
+  335 ms). Used by: the editor's "Straighten a page" (in QEMU: found in a 480-pixel copy,
+  flattened to 933x1200 for a page 850 by 1100, within 0.6%; saved full size in 650 ms).
+- `curve`: Béziers flattened by Wang's formula (a quarter circle of radius 100 within 0.25 in
+  12 pieces), strokes as pieces all one way round for the nonzero rule (mitred, round and
+  bevelled joins, cut, round and square ends, the mitre limit: areas within 0.4% of the
+  exact ones), dashes, centripetal Catmull-Rom through points. Used by: PDF strokes (now with
+  the file's joins and mitre limit, `j`, `M` and the graphics state's LC/LJ/ML), Paint's line
+  and brush (each stroke a coverage mask, so pieces overlapping don't darken).
+- `motion`: CSS's cubic-bezier easing (its "ease" is 0.8024 halfway, as in browsers) and a
+  critically damped spring stepped exactly. Used by: the desktop's fades, Photo Frame's
+  cross-fades and the wheel's glide (the app scrolls as before; the desktop puts its list
+  back and springs it there through `scroll_info`/`set_scroll`, so every app with a scroll
+  bar glides; caught in QEMU at 180 of 240 pixels on the way).
+
+`selftest=graphics` checks these with the processor's own vector instructions and cores,
+and where they're used: a hand-made PDF's mitred, round and bevelled joins by the pixels at
+a Λ's apex, a page found and flattened by the editor, glow beside a light and nothing far
+off, background blur at the corners and not at the focus, auto white balance on 4000 K
+(-60), a highlight from an orange picture.
+
 ## The look: glass, light and motion
 
 How the desktop's surfaces are drawn (`src/gfx.rs`, `src/icons.rs`, `src/desktop.rs`):
@@ -370,6 +421,7 @@ Boot options (`--cmdline`):
 | `selftest=drivecheck` | The real size of every USB drive and card but Solon's stick checked, as Disks' "Check real size" does, in one go at start-up ("selftest: drivecheck <name>: <verdict>"). `tools/fakedrive.py <image> --keeps 160M` (or `--wraps 128M`) serves an image to QEMU the way a fake stick would: give it as `--usb rwdisk:nbd://127.0.0.1:10809`; when QEMU ends it says whether the part that's really there is as it was |
 | `network` | The local network switched on, as "Find network printers" in Printers does. With `./test.sh --net user` Solon gets an address from QEMU's own little network; with `--net socket,connect=127.0.0.1:9100` it's cabled to `tools/nettest/house.py run` (a router and a network printer-scanner in a virtual machine); `--nic e1000e` for the other Intel card |
 | `selftest=raid`, `selftest=raidwrite` | Every file on the internal disks' other partitions (RAID volumes' too) read, with its size and CRC-32 in the log ("selftest: raid file ..."), for `tools/raidtest/run.py` to compare; `raidwrite` then sets up Solon storage on a RAID volume Solon may write to, writes a 3 MB file and reads it back ("selftest: raidwrite PASSED") |
+| `selftest=graphics` | Graphics: OKLab and D65, a blur's spread, resizing, a mitred L through the rasteriser, a PDF's three kinds of join, a page found and flattened, glow, background blur, auto white balance, a highlight colour (logs "selftest: graphics PASSED (...)") |
 | `selftest=sound` | Sound: a filter as its formula, BS.1770's loudness check, a tone resampled cleanly, slower at the same pitch, a click mended, everything turned up never past full (logs "selftest: sound PASSED (...)") |
 | `selftest=retouch` | The Photos editor's Fix tab and noise reduction: a spot's cover found lined up with a pattern and blended in, a cover from brighter light meeting its edge, twenty specks of dust filled, a big spot built up from patches, noise taken out (logs "selftest: retouch PASSED (...)") |
 | `selftest=experiments` | The Experiments' mathematics with this processor's vector instructions: no ink made or lost, nothing squeezed, the waves' energy kept, a pebble's rings even, a rope's links their length, water unsqueezed, a leopard's spots growing, Mandelbrot four at once as one at a time, the Earth's energy kept (logs "selftest: experiments PASSED (...)") |

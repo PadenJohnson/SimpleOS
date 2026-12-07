@@ -19,6 +19,21 @@ hardware, but haven't been confirmed on a real PC yet.
   Behind a dialog or the PIN pad the desktop is blurred rather than just dimmed, and dark
   frosted glass behind "Who's using the computer?". Windows and menus fade in (about a
   seventh of a second) instead of popping up. Dark colours turn the glass dark too.
+  Shadows (new) fall off as a real shadow does (the shape blurred: half dark at its edge,
+  fading with no visible end), and the fades follow one easing curve (quick at first,
+  settling gently).
+- **Scrolling glides** (new): the mouse wheel moves a list smoothly to its place instead of
+  jumping (a spring: another turn of the wheel before it gets there carries on from where it
+  is, a little faster), in every app with a scroll bar.
+- **Highlight colour** (new, Settings > Appearance): Solon's blue, or one picked out of the
+  background: its most colourful main colour, made as vivid and light as a highlight should
+  be and dark enough for white text on it to read as well as on the blue. Buttons, switches,
+  the dock's Applications button, what's chosen in the menu and the apps all take it.
+- **Night light** (new, Settings > Display): warmer colours in the evening (from 9 pm to 7
+  am, easing in over the half hour before and out over the half hour after) or all the time,
+  warm, warmer or warmest (the screen's white as the light of a 4500 K, 3400 K or 2700 K lamp:
+  white becomes (255, 200, 132) at Warmer). Turning it on or off fades over a couple of
+  seconds; the pointer warms with everything else; screenshots keep their true colours.
 - Starting up: a sunrise over calm water with "SimpleOS", a progress bar and, in plain words,
   what's happening ("Looking for disks, USB drives and the keyboard and mouse..."). Once the
   processor's other cores are awake one of them keeps the bar moving smoothly (it creeps on
@@ -59,6 +74,22 @@ hardware, but haven't been confirmed on a real PC yet.
   vibrance, saturation, black & white), Effects (clarity, vignette, sharpen, fade), 12 presets
   with live previews, before/after, crop with print shapes, rotate and straighten, undo; save
   as a copy, or replace with the original kept for Revert.
+- **Straighten a page** (new, in Crop): a page, a recipe, a painting, a sign or a screen
+  photographed at an angle, seen square on. Solon finds the page's corners itself (what's
+  lighter than the table it lies on) and puts a dot on each; drag any that are off, then
+  Flatten. The page comes out its true shape (worked out from how its sides converge, as a
+  camera saw it: a letter-size page photographed at an angle came out within 0.6% of its
+  real proportions), as big as its longer sides; crop and straighten still work on it, and
+  "Adjust the page" or "Undo the page" later.
+- **Glow and background blur** (new, in Effects): Glow lets the light parts of a photo bloom
+  softly; Background blur keeps what you click sharp and blurs more and more away from it,
+  as a portrait lens does (click the photo where it should stay sharp).
+- **Auto white balance** (new, in Color): the colour of the light a photo was taken in
+  (lamps, shade, a cloudy day) worked out from the photo and taken out. Temperature works in
+  kelvin now (as the eye judges a light's colour), and cooler undoes warmer exactly: a page
+  lit by a 3800 K lamp came out white.
+- Turning and straightening (new) keep the photo sharper (each pixel from the 16 round it,
+  not 4), and a small photo enlarged for printing is sharper too.
 - **Zoom** (new): the mouse wheel over the photo zooms in and out round the pointer, as do
   the - and + buttons in its corner (and the - and + keys); the middle button (or Z) goes
   between fitting the window and the photo's own pixels one to one. Zoomed in, the photo
@@ -153,6 +184,8 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   pictures in Excel files aren't kept when saving.
 - **PDF**: view any PDF, add text, draw, highlight, sign with the mouse, turn/move/delete
   pages, add pages from other PDFs or photos, save and print; "PDF from photos" makes new PDFs.
+  Thick lines (new) have the corners the PDF asks for (mitred to a point, round or bevelled)
+  and their curves are as smooth at any zoom.
   Opens protected PDFs that have no open password, and scanned (fax-style) pages. JPEG 2000
   and JBIG2 pictures in PDFs show as grey boxes for now.
 - **Text Editor**: plain text and code files, keeping their encoding and line endings; wrap,
@@ -531,7 +564,8 @@ click.
 - **Daylight saving time**: the clock moves forward in March and back in November by itself
   (US rules), also when the computer was off at the time; it can be turned off in Settings >
   Date & time.
-- **Paint**: a drawing program like MS Paint with a clean Mac-style look: pencil, brush, spray,
+- **Paint**: a drawing program like MS Paint with a clean Mac-style look: pencil, brush (new:
+  a smooth curve through where the mouse went, with soft edges, instead of a chain of dots), spray,
   eraser, fill, colour picker, text, lines, rectangles, rounded rectangles and ellipses
   (outline, filled or both), stamps (a star, a heart, a flower, a sun, a smiley and a paw
   print, in any colour and six sizes; drag for a trail of them), select and move, copy/cut/paste, crop, rotate, flip, resize, zoom,
@@ -1004,7 +1038,7 @@ the list down the left; each has its own buttons along the top:
 
 In sections with a sidebar, saved in Solon storage:
 
-- **Appearance**: background, and text and icon size (Normal / Large / Extra large, the whole
+- **Appearance**: background, the highlight colour (see above), and text and icon size (Normal / Large / Extra large, the whole
   desktop scaled, which also helps on 4K screens); Bold text (every word on the screen in
   bold). Seeing: Colours (Normal; Stronger, which makes grey words nearly black and pages
   white while keeping colours and the edges of buttons; or Dark, light words on dark grey,
@@ -1016,8 +1050,8 @@ In sections with a sidebar, saved in Solon storage:
   off).
 - **Date & time**: 12/24-hour clock, the date next to the clock, and setting the date on a
   calendar and the time from drop-down lists.
-- **Display**: resolution, the monitor's name and refresh rate, the screens (see above), and
-  the screensaver.
+- **Display**: resolution, the monitor's name and refresh rate, Night light (see above), the
+  screens (see above), and the screensaver.
 - **Sound**: where sound plays, with a Test button for each, and how loud.
 - **Mouse**: the pointer's size (Normal, Large, Extra large: drawn smooth from an outline,
   not blown up), its colour (white, or black for light pages and pictures), and "Shake to
