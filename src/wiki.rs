@@ -361,7 +361,7 @@ impl WikiApp {
         let ah = Self::area(r).h;
         let Some(p) = &mut self.page else { return };
         if p.made_for != w {
-            let st = Style { px: 17, serif: false, width: w, max_image_h: (ah * 2 / 3).max(120), ink: INK };
+            let st = Style { px: 17, serif: false, width: w, max_image_h: (ah * 2 / 3).max(120), ink: INK, justify: false };
             // Only pictures that are in the file.
             let f = &mut self.files[self.open.unwrap_or(0)];
             let mut rd = ZimIo { io: LibIo { storage, usb }, src: &f.src };

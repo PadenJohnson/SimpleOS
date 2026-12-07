@@ -122,7 +122,15 @@ pub fn enable_simd() {}
 
 
 pub fn simd_text() -> String {
-    String::from("NEON")
+    String::from(if aes() { "NEON, AES" } else { "NEON" })
+}
+
+/// The processor has the ARMv8 cryptography extension's AES instructions (ID_AA64ISAR0_EL1's
+/// AES field; the Raspberry Pi 4's Cortex-A72 doesn't).
+pub fn aes() -> bool {
+    let isar0: u64;
+    unsafe { asm!("mrs {}, id_aa64isar0_el1", out(reg) isar0, options(nomem, nostack, preserves_flags)) };
+    (isar0 >> 4) & 0xF != 0
 }
 
 

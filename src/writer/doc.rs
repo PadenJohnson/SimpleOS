@@ -215,8 +215,14 @@ pub fn vert64(f: &mut crate::font::Fonts, st: &Style) -> (i32, i32) {
 const TAB64: i32 = 36 * 64; // half-inch tab stops
 
 /// Break characters s..e of a paragraph into lines no wider than `width` (1/64 pt).
-/// In table rows a tab ends a cell and takes no room.
+/// In table rows a tab ends a cell and takes no room. A justified paragraph's lines are
+/// chosen for the whole paragraph at once (`math::linebreak`), so its spaces come out even.
 fn break_lines(p: &Para, adv: &[i32], s: usize, e: usize, width: i32, cells: bool) -> Vec<(usize, usize)> {
+    if p.p.align == Align::Justify && !cells {
+        if let Some(b) = break_justified(p, adv, s, e, width) {
+            return b;
+        }
+    }
     let mut breaks: Vec<(usize, usize)> = Vec::new();
     let mut start = s;
     while start < e || breaks.is_empty() {
@@ -257,6 +263,65 @@ fn break_lines(p: &Para, adv: &[i32], s: usize, e: usize, width: i32, cells: boo
         start = i;
     }
     breaks
+}
+
+/// A justified paragraph's lines, broken at spaces (Knuth and Plass): None where it has
+/// tabs or line breaks, or a word wider than the line (broken as usual then).
+fn break_justified(p: &Para, adv: &[i32], s: usize, e: usize, width: i32) -> Option<Vec<(usize, usize)>> {
+    use crate::math::linebreak::{breaks, Item, FORCE, NEVER};
+    if e <= s || p.text[s..e].iter().any(|&c| c == '\t' || c == '\n') {
+        return None;
+    }
+    // Words and the spaces after them: (first, end) of each run of characters.
+    let mut items = Vec::new();
+    let mut ends = Vec::new(); // the character after each item
+    let mut i = s;
+    while i < e {
+        let space = p.text[i] == ' ';
+        let mut j = i;
+        let mut w = 0;
+        while j < e && (p.text[j] == ' ') == space {
+            w += adv[j];
+            j += 1;
+        }
+        if space {
+            if !items.is_empty() {
+                let w = w as f32;
+                items.push(Item::Glue { w, stretch: w / 2.0, shrink: w / 3.0 });
+                ends.push(j);
+            }
+        } else {
+            if w > width {
+                return None;
+            }
+            items.push(Item::Box(w as f32));
+            ends.push(j);
+        }
+        i = j;
+    }
+    // (A paragraph ending in spaces: they don't count.)
+    if matches!(items.last(), Some(Item::Glue { .. })) {
+        items.pop();
+        ends.pop();
+    }
+    if items.is_empty() {
+        return None;
+    }
+    items.push(Item::Penalty { w: 0.0, cost: NEVER, flagged: false });
+    items.push(Item::Glue { w: 0.0, stretch: 1e6, shrink: 0.0 });
+    items.push(Item::Penalty { w: 0.0, cost: FORCE, flagged: false });
+    let chosen = breaks(&items, &|_| width as f32, 2.0)?;
+    let mut out = Vec::new();
+    let mut start = s;
+    for l in &chosen {
+        let end = if l.end + 1 >= items.len() || l.end >= ends.len() { e } else { ends[l.end] };
+        out.push((start, end));
+        start = end;
+    }
+    if let Some(last) = out.last_mut() {
+        last.1 = e;
+    }
+    Some(out)
 }
 
 /// Height, baseline and character positions of one line (before alignment).
@@ -300,7 +365,11 @@ fn align_line(p: &Para, s: usize, e: usize, xs: &mut [i32], width: i32, last: bo
     }
     let used = xs[vis_end - s];
     let slack = (width - used).max(0);
-    if p.p.align == Align::Justify && !last {
+    // Justified: the spaces spread to fill the line, or squeezed where the line was chosen a
+    // little tight (the paragraph's lines are chosen together, `break_justified`); the last
+    // line only squeezed.
+    let room = width - used;
+    if p.p.align == Align::Justify && (!last || room < 0) {
         let spaces = (s..vis_end).filter(|&i| p.text[i] == ' ').count() as i32;
         if spaces > 0 {
             let mut extra = 0;
@@ -309,7 +378,7 @@ fn align_line(p: &Para, s: usize, e: usize, xs: &mut [i32], width: i32, last: bo
                 xs[i - s] += extra;
                 if p.text[i] == ' ' && i < vis_end {
                     seen += 1;
-                    extra = slack * seen / spaces;
+                    extra = room * seen / spaces;
                 }
             }
             let l = xs.len() - 1;

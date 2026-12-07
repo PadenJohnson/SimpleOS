@@ -313,6 +313,16 @@ impl ContactsApp {
                 let c = &self.list[i];
                 q.is_empty() || c.name.to_ascii_lowercase().contains(&q) || c.mobile.contains(&q) || c.home.contains(&q) || c.email.to_ascii_lowercase().contains(&q)
             })
+            .collect::<Vec<usize>>()
+            .into_iter()
+            .chain(
+                // Then the names a slip or two away ("Jonh", `math::fuzzy`).
+                (0..self.list.len()).filter(|&i| {
+                    let c = &self.list[i];
+                    let name = c.name.to_ascii_lowercase();
+                    !q.is_empty() && !name.contains(&q) && !c.mobile.contains(&q) && !c.home.contains(&q) && !c.email.to_ascii_lowercase().contains(&q) && crate::math::fuzzy::near_all(&name, &q.split_whitespace().collect::<Vec<_>>()).is_some()
+                }),
+            )
             .collect()
     }
 

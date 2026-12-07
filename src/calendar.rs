@@ -240,74 +240,10 @@ pub fn on_day(events: &[Event], y: u16, m: u8, d: u8) -> Vec<usize> {
     v
 }
 
-/// The n-th (1-based; 5 = last) weekday `wd` (0 = Sunday) of a month.
-fn nth_weekday(y: u16, m: u8, wd: usize, n: u8) -> u8 {
-    let first = weekday(y, m, 1);
-    let mut d = 1 + ((wd + 7 - first) % 7) as u8 + (n - 1) * 7;
-    while d > days_in_month(y, m) {
-        d -= 7;
-    }
-    d
-}
-
-fn easter(y: u16) -> (u8, u8) {
-    let y = y as i32;
-    let a = y % 19;
-    let b = y / 100;
-    let c = y % 100;
-    let d = b / 4;
-    let e = b % 4;
-    let f = (b + 8) / 25;
-    let g = (b - f + 1) / 3;
-    let h = (19 * a + b - d - g + 15) % 30;
-    let i = c / 4;
-    let k = c % 4;
-    let l = (32 + 2 * e + 2 * i - h - k) % 7;
-    let m = (a + 11 * h + 22 * l) / 451;
-    let month = (h + l - 7 * m + 114) / 31;
-    let day = (h + l - 7 * m + 114) % 31 + 1;
-    (month as u8, day as u8)
-}
-
-/// Holidays and special days (United States).
+/// Holidays and special days, in the country of the town chosen (Settings > Date & time;
+/// the United States's when none is): `holidays.rs`.
 pub fn holiday(y: u16, m: u8, d: u8) -> Option<&'static str> {
-    let wd = |n: u8, w: usize| nth_weekday(y, m, w, n) == d;
-    let name = match (m, d) {
-        (1, 1) => "New Year's Day",
-        (2, 14) => "Valentine's Day",
-        (3, 17) => "St. Patrick's Day",
-        (6, 19) => "Juneteenth",
-        (7, 4) => "Independence Day",
-        (10, 31) => "Halloween",
-        (11, 11) => "Veterans Day",
-        (12, 24) => "Christmas Eve",
-        (12, 25) => "Christmas Day",
-        (12, 31) => "New Year's Eve",
-        _ => {
-            if m == 1 && wd(3, 1) {
-                "Martin Luther King Jr. Day"
-            } else if m == 2 && wd(3, 1) {
-                "Presidents' Day"
-            } else if m == 5 && wd(2, 0) {
-                "Mother's Day"
-            } else if m == 5 && wd(5, 1) {
-                "Memorial Day"
-            } else if m == 6 && wd(3, 0) {
-                "Father's Day"
-            } else if m == 9 && wd(1, 1) {
-                "Labor Day"
-            } else if m == 10 && wd(2, 1) {
-                "Columbus Day"
-            } else if m == 11 && wd(4, 4) {
-                "Thanksgiving"
-            } else if easter(y) == (m, d) {
-                "Easter"
-            } else {
-                return None;
-            }
-        }
-    };
-    Some(name)
+    crate::holidays::holiday(y, m, d)
 }
 
 /// Whose birthday it is (February 29 birthdays on February 28 in other years).

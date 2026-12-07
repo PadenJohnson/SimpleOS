@@ -27,6 +27,7 @@ mod camera;
 mod recorder;
 mod edid;
 mod places;
+mod holidays;
 mod studio;
 mod studiorec;
 mod contacts;
@@ -380,6 +381,16 @@ extern "C" fn kernel_main() -> ! {
     let low: alloc::vec::Vec<(u64, u64)> = mmap.entries().iter().filter(|e| e.entry_type == limine::memory_map::EntryType::USABLE && e.base < 0x10_0000).map(|e| (e.base, e.length)).collect();
     sleep::init(&low);
     kprintln!("cpu: floating-point and vector unit {}", cpu::simd_text());
+    // AES by the processor's own instructions where it has them (checked first).
+    let aes_hw = math::aes::set_hardware(cpu::aes());
+    kprintln!(
+        "cpu: AES {}",
+        match (cpu::aes(), aes_hw) {
+            (_, true) => "by the processor's own instructions (they gave FIPS-197's answers)",
+            (true, false) => "with tables: the processor's instructions didn't give FIPS-197's answers",
+            _ => "with tables (no AES instructions on this processor)",
+        }
+    );
 
     let screen = FRAMEBUFFER_REQUEST
         .get_response()

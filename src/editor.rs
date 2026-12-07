@@ -443,6 +443,8 @@ pub struct Editor {
     aspect: Aspect,
     /// Placing a page's corners (parts of the turned photo), before flattening it.
     page_edit: Option<[(f32, f32); 4]>,
+    /// What "Level the horizon" found.
+    level_note: Option<String>,
     drag: Option<Drag>,
     /// Edits in effect when the current drag started (one undo step per drag).
     drag_start: Option<Edits>,
@@ -495,6 +497,7 @@ impl Editor {
             tab: Tab::Light,
             aspect: Aspect::Free,
             page_edit: None,
+            level_note: None,
             drag: None,
             drag_start: None,
             cache: None,
@@ -654,6 +657,29 @@ impl Editor {
         });
         let (w, h) = self.turned();
         kprintln!("editor: page flattened to {}x{}", w, h);
+    }
+    /// "Level horizon", beside "Straighten a page".
+    fn level_btn(r: Rect) -> Rect {
+        Self::page_btn(r, 1)
+    }
+    /// Turn the photo so its horizon is level or its upright edges upright (`math::hough`),
+    /// as Straighten would by hand.
+    fn level(&mut self) {
+        let small = edit::orient(&self.stage.base, self.edits.turns, self.edits.flip).shrink_to_fit(480, 480);
+        let lum: Vec<u8> = small.px.iter().map(|&p| ((((p >> 16) & 255) * 54 + ((p >> 8) & 255) * 183 + (p & 255) * 19) >> 8) as u8).collect();
+        match crate::math::hough::tilt(&lum, small.w, small.h, 20.0) {
+            Some(t) => {
+                let tenths = libm::roundf(t.degrees * 10.0).clamp(-450.0, 450.0) as i32;
+                self.change(|e| e.straighten = tenths);
+                let by = if t.upright { "an upright edge" } else { "the horizon" };
+                kprintln!("editor: levelled by {}: {:.2} degrees", by, t.degrees);
+                self.level_note = Some(if tenths == 0 { format!("Already level (by {})", by) } else { format!("Levelled by {}: {}.{} degrees", by, tenths.abs() / 10, tenths.abs() % 10) });
+            }
+            None => {
+                kprintln!("editor: nothing straight to level by");
+                self.level_note = Some(String::from("No clear horizon or upright edge to go by"));
+            }
+        }
     }
     fn rotate_btn(r: Rect, i: i32) -> Rect {
         let p = Self::panel(r);
@@ -1405,12 +1431,15 @@ impl Editor {
                     button(c, Self::page_btn(r, 1), "Flatten", crate::gfx::accent(), rgb(255, 255, 255));
                     button(c, Self::page_btn(r, 2), "Cancel", BTN, TEXT);
                 } else {
-                    c.text(p.x + 16, hint_y, "Drag the corners or the box to crop.", Size::Small, false, TEXT_DIM);
+                    // (What "Level horizon" found, else how to crop.)
+                    let hint = self.level_note.as_deref().unwrap_or("Drag the corners or the box to crop.");
+                    c.text(p.x + 16, hint_y, hint, Size::Small, false, TEXT_DIM);
                     if self.edits.page.is_some() {
                         button(c, Self::page_btn(r, 1), "Adjust the page", BTN, TEXT);
                         button(c, Self::page_btn(r, 2), "Undo the page", BTN, TEXT);
                     } else {
-                        button(c, Self::page_btn(r, 0), "Straighten a page", BTN, TEXT);
+                        button(c, Self::level_btn(r), "Level horizon", BTN, TEXT);
+                        button(c, Self::page_btn(r, 2), "Straighten a page", BTN, TEXT);
                     }
                 }
             }
@@ -1708,7 +1737,10 @@ impl Editor {
                         });
                         return EditorAction::Redraw;
                     }
-                } else if Self::page_btn(r, 0).contains(x, y) {
+                } else if Self::level_btn(r).contains(x, y) && self.page_edit.is_none() {
+                    self.level();
+                    return EditorAction::Redraw;
+                } else if Self::page_btn(r, 2).contains(x, y) {
                     self.start_page();
                     return EditorAction::Redraw;
                 }

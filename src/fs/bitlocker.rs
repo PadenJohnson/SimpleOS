@@ -35,178 +35,9 @@ fn le64(b: &[u8], p: usize) -> u64 {
     le32(b, p) as u64 | (le32(b, p + 4) as u64) << 32
 }
 
-// ---- AES, with tables (fast enough to read a disk) -----------------------------------------
+// ---- AES: math::aes (the processor's own instructions where it has them) ------------------
 
-const SBOX: [u8; 256] = {
-    let mut s = [0u8; 256];
-    let mut p: u8 = 1;
-    let mut q: u8 = 1;
-    loop {
-        p = p ^ (p << 1) ^ if p & 0x80 != 0 { 0x1B } else { 0 };
-        q ^= q << 1;
-        q ^= q << 2;
-        q ^= q << 4;
-        if q & 0x80 != 0 {
-            q ^= 0x09;
-        }
-        let x = q ^ q.rotate_left(1) ^ q.rotate_left(2) ^ q.rotate_left(3) ^ q.rotate_left(4);
-        s[p as usize] = x ^ 0x63;
-        if p == 1 {
-            break;
-        }
-    }
-    s[0] = 0x63;
-    s
-};
-
-const INV: [u8; 256] = {
-    let mut inv = [0u8; 256];
-    let mut i = 0;
-    while i < 256 {
-        inv[SBOX[i] as usize] = i as u8;
-        i += 1;
-    }
-    inv
-};
-
-const fn gmul(mut a: u8, mut b: u8) -> u8 {
-    let mut p = 0;
-    while b != 0 {
-        if b & 1 != 0 {
-            p ^= a;
-        }
-        a = (a << 1) ^ if a & 0x80 != 0 { 0x1B } else { 0 };
-        b >>= 1;
-    }
-    p
-}
-
-/// Encryption table: SubBytes and MixColumns of one byte (the others are rotations).
-const TE: [u32; 256] = {
-    let mut t = [0u32; 256];
-    let mut i = 0;
-    while i < 256 {
-        let s = SBOX[i];
-        t[i] = (gmul(s, 2) as u32) << 24 | (s as u32) << 16 | (s as u32) << 8 | gmul(s, 3) as u32;
-        i += 1;
-    }
-    t
-};
-
-const TD: [u32; 256] = {
-    let mut t = [0u32; 256];
-    let mut i = 0;
-    while i < 256 {
-        let s = INV[i];
-        t[i] = (gmul(s, 14) as u32) << 24 | (gmul(s, 9) as u32) << 16 | (gmul(s, 13) as u32) << 8 | gmul(s, 11) as u32;
-        i += 1;
-    }
-    t
-};
-
-#[derive(Clone)]
-pub struct Aes {
-    ek: [u32; 60],
-    dk: [u32; 60],
-    rounds: usize,
-}
-
-fn sub_word(w: u32) -> u32 {
-    (SBOX[(w >> 24) as usize] as u32) << 24 | (SBOX[(w >> 16 & 0xFF) as usize] as u32) << 16 | (SBOX[(w >> 8 & 0xFF) as usize] as u32) << 8 | SBOX[(w & 0xFF) as usize] as u32
-}
-
-impl Aes {
-    /// A 16- or 32-byte key.
-    pub fn new(key: &[u8]) -> Aes {
-        let nk = key.len() / 4;
-        let rounds = nk + 6;
-        let mut ek = [0u32; 60];
-        for i in 0..nk {
-            ek[i] = u32::from_be_bytes([key[4 * i], key[4 * i + 1], key[4 * i + 2], key[4 * i + 3]]);
-        }
-        let mut rcon = 1u8;
-        for i in nk..4 * (rounds + 1) {
-            let mut t = ek[i - 1];
-            if i % nk == 0 {
-                t = sub_word(t.rotate_left(8)) ^ (rcon as u32) << 24;
-                rcon = gmul(rcon, 2);
-            } else if nk > 6 && i % nk == 4 {
-                t = sub_word(t);
-            }
-            ek[i] = ek[i - nk] ^ t;
-        }
-        // Decryption keys: in reverse, with InvMixColumns on the middle rounds.
-        let mut dk = [0u32; 60];
-        for r in 0..=rounds {
-            for c in 0..4 {
-                let w = ek[4 * (rounds - r) + c];
-                dk[4 * r + c] = if r == 0 || r == rounds {
-                    w
-                } else {
-                    TD[SBOX[(w >> 24) as usize] as usize]
-                        ^ TD[SBOX[(w >> 16 & 0xFF) as usize] as usize].rotate_right(8)
-                        ^ TD[SBOX[(w >> 8 & 0xFF) as usize] as usize].rotate_right(16)
-                        ^ TD[SBOX[(w & 0xFF) as usize] as usize].rotate_right(24)
-                };
-            }
-        }
-        Aes { ek, dk, rounds }
-    }
-
-    pub fn encrypt(&self, b: &mut [u8; 16]) {
-        let k = &self.ek;
-        let mut s = [0u32; 4];
-        for c in 0..4 {
-            s[c] = u32::from_be_bytes([b[4 * c], b[4 * c + 1], b[4 * c + 2], b[4 * c + 3]]) ^ k[c];
-        }
-        for r in 1..self.rounds {
-            let mut t = [0u32; 4];
-            for c in 0..4 {
-                t[c] = TE[(s[c] >> 24) as usize]
-                    ^ TE[(s[(c + 1) % 4] >> 16 & 0xFF) as usize].rotate_right(8)
-                    ^ TE[(s[(c + 2) % 4] >> 8 & 0xFF) as usize].rotate_right(16)
-                    ^ TE[(s[(c + 3) % 4] & 0xFF) as usize].rotate_right(24)
-                    ^ k[4 * r + c];
-            }
-            s = t;
-        }
-        let r = self.rounds;
-        for c in 0..4 {
-            let w = (SBOX[(s[c] >> 24) as usize] as u32) << 24
-                | (SBOX[(s[(c + 1) % 4] >> 16 & 0xFF) as usize] as u32) << 16
-                | (SBOX[(s[(c + 2) % 4] >> 8 & 0xFF) as usize] as u32) << 8
-                | SBOX[(s[(c + 3) % 4] & 0xFF) as usize] as u32;
-            b[4 * c..4 * c + 4].copy_from_slice(&(w ^ k[4 * r + c]).to_be_bytes());
-        }
-    }
-
-    pub fn decrypt(&self, b: &mut [u8; 16]) {
-        let k = &self.dk;
-        let mut s = [0u32; 4];
-        for c in 0..4 {
-            s[c] = u32::from_be_bytes([b[4 * c], b[4 * c + 1], b[4 * c + 2], b[4 * c + 3]]) ^ k[c];
-        }
-        for r in 1..self.rounds {
-            let mut t = [0u32; 4];
-            for c in 0..4 {
-                t[c] = TD[(s[c] >> 24) as usize]
-                    ^ TD[(s[(c + 3) % 4] >> 16 & 0xFF) as usize].rotate_right(8)
-                    ^ TD[(s[(c + 2) % 4] >> 8 & 0xFF) as usize].rotate_right(16)
-                    ^ TD[(s[(c + 1) % 4] & 0xFF) as usize].rotate_right(24)
-                    ^ k[4 * r + c];
-            }
-            s = t;
-        }
-        let r = self.rounds;
-        for c in 0..4 {
-            let w = (INV[(s[c] >> 24) as usize] as u32) << 24
-                | (INV[(s[(c + 3) % 4] >> 16 & 0xFF) as usize] as u32) << 16
-                | (INV[(s[(c + 2) % 4] >> 8 & 0xFF) as usize] as u32) << 8
-                | INV[(s[(c + 1) % 4] & 0xFF) as usize] as u32;
-            b[4 * c..4 * c + 4].copy_from_slice(&(w ^ k[4 * r + c]).to_be_bytes());
-        }
-    }
-}
+pub use crate::math::aes::Aes;
 
 // ---- SHA-256 (for making a key from a password: math::check) -------------------------------
 
@@ -705,18 +536,26 @@ impl Key {
                 let mut t = [0u8; 16];
                 t[..8].copy_from_slice(&(phys / self.sector).to_le_bytes());
                 self.second.as_ref().unwrap().encrypt(&mut t);
-                for b in s.chunks_exact_mut(16) {
-                    let mut x: [u8; 16] = core::array::from_fn(|i| b[i] ^ t[i]);
-                    self.data.decrypt(&mut x);
-                    for i in 0..16 {
-                        b[i] = x[i] ^ t[i];
+                // Every block's tweak first, so the blocks can all be decrypted at once.
+                let mut tw = [0u8; 4096];
+                for part in s.chunks_mut(4096) {
+                    let n = part.len() / 16 * 16;
+                    for k in (0..n).step_by(16) {
+                        tw[k..k + 16].copy_from_slice(&t);
+                        // The tweak times x in GF(2^128).
+                        let carry = t[15] >> 7;
+                        for i in (1..16).rev() {
+                            t[i] = t[i] << 1 | t[i - 1] >> 7;
+                        }
+                        t[0] = t[0] << 1 ^ if carry != 0 { 0x87 } else { 0 };
                     }
-                    // The tweak times x in GF(2^128).
-                    let carry = t[15] >> 7;
-                    for i in (1..16).rev() {
-                        t[i] = t[i] << 1 | t[i - 1] >> 7;
+                    for (x, y) in part[..n].iter_mut().zip(&tw[..n]) {
+                        *x ^= y;
                     }
-                    t[0] = t[0] << 1 ^ if carry != 0 { 0x87 } else { 0 };
+                    self.data.decrypt_blocks(&mut part[..n]);
+                    for (x, y) in part[..n].iter_mut().zip(&tw[..n]) {
+                        *x ^= y;
+                    }
                 }
             }
             _ => {
@@ -724,15 +563,22 @@ impl Key {
                 let mut iv = [0u8; 16];
                 iv[..8].copy_from_slice(&phys.to_le_bytes());
                 self.data.encrypt(&mut iv);
+                // All the blocks decrypted at once, then each joined with the block before
+                // it as it was (or the IV).
                 let mut prev = iv;
-                for b in s.chunks_exact_mut(16) {
-                    let c: [u8; 16] = b.try_into().unwrap();
-                    let mut x = c;
-                    self.data.decrypt(&mut x);
-                    for i in 0..16 {
-                        b[i] = x[i] ^ prev[i];
+                let mut was = [0u8; 4096];
+                for part in s.chunks_mut(4096) {
+                    let n = part.len() / 16 * 16;
+                    was[..n].copy_from_slice(&part[..n]);
+                    self.data.decrypt_blocks(&mut part[..n]);
+                    for k in (0..n).step_by(16) {
+                        for i in 0..16 {
+                            part[k + i] ^= if k == 0 { prev[i] } else { was[k - 16 + i] };
+                        }
                     }
-                    prev = c;
+                    if n >= 16 {
+                        prev.copy_from_slice(&was[n - 16..n]);
+                    }
                 }
                 if self.method <= 0x8001 {
                     self.elephant(phys, s);

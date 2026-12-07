@@ -2,6 +2,10 @@
 //! Sans), headings larger, list items with their bullets, quotes indented, pictures scaled to
 //! fit, links in blue. Books show it a page at a time (`pages`), the Encyclopedia as one long
 //! scroll.
+//!
+//! Books' paragraphs are justified as printed books are: the lines chosen for the whole
+//! paragraph at once (Knuth and Plass, `math::linebreak`) so the spaces come out even, with
+//! words hyphenated where that helps (TeX's patterns, `math::hyphen`).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -19,6 +23,8 @@ pub struct Style {
     /// The tallest a picture may be (a page's height, for books).
     pub max_image_h: i32,
     pub ink: u32,
+    /// Paragraphs justified and hyphenated (books), else ragged on the right.
+    pub justify: bool,
 }
 
 pub enum Piece {
@@ -34,6 +40,8 @@ pub struct Line {
     pub pieces: Vec<Piece>,
     /// A heading's line: not left alone at the bottom of a page.
     pub keep_with_next: bool,
+    /// It ends with a hyphen put in to break a word (the word goes on on the next line).
+    pub hyphenated: bool,
 }
 
 #[derive(Default)]
@@ -65,9 +73,12 @@ impl Laid {
                 continue;
             }
             if let Some(p) = prev {
-                // A gap (a new paragraph) or a heading ending: a new line.
+                // A gap (a new paragraph) or a heading ending: a new line. A word broken
+                // with a hyphen is put back together.
                 if p.keep_with_next != l.keep_with_next || l.y > p.y + p.h + 4 {
                     text.push('\n');
+                } else if p.hyphenated && text.ends_with('-') {
+                    text.pop();
                 } else if !text.ends_with(' ') {
                     text.push(' ');
                 }
@@ -167,7 +178,7 @@ pub fn layout(doc: &Doc, st: &Style, image_size: &mut dyn FnMut(&str) -> Option<
             Block::Anchor(id) => out.anchors.push((id.clone(), y)),
             Block::Rule => {
                 y += base / 2;
-                out.lines.push(Line { y, h: base, base: base / 2, pieces: Vec::new(), keep_with_next: false });
+                out.lines.push(Line { y, h: base, base: base / 2, pieces: Vec::new(), keep_with_next: false, hyphenated: false });
                 // Drawn as a short centred line: an Image piece with no source would be a box,
                 // so use a text piece of a long dash.
                 let dash = "\u{2014}\u{2014}\u{2014}";
@@ -192,7 +203,7 @@ pub fn layout(doc: &Doc, st: &Style, image_size: &mut dyn FnMut(&str) -> Option<
                 // Small pictures (decorations) aren't blown up.
                 let scale = (max_w as f32 / iw as f32).min(max_h as f32 / ih as f32).min(if tagged { 1.0 } else { 2.0 });
                 let (w, h) = (((iw as f32 * scale) as i32).max(1), ((ih as f32 * scale) as i32).max(1));
-                out.lines.push(Line { y, h: h + base / 2, base: 0, pieces: alloc::vec![Piece::Image { x: (st.width - w) / 2, w, h, src: src.clone() }], keep_with_next: false });
+                out.lines.push(Line { y, h: h + base / 2, base: 0, pieces: alloc::vec![Piece::Image { x: (st.width - w) / 2, w, h, src: src.clone() }], keep_with_next: false, hyphenated: false });
                 y += h + base;
             }
             Block::Pre(text) => {
@@ -201,7 +212,7 @@ pub fn layout(doc: &Doc, st: &Style, image_size: &mut dyn FnMut(&str) -> Option<
                 let lh = px as i32 * 14 / 10;
                 for line in text.lines() {
                     let w = font::width(line, face, px);
-                    out.lines.push(Line { y, h: lh, base: px as i32, pieces: alloc::vec![Piece::Text { x: 20, w, text: String::from(line), face, px, color: st.ink, link: None }], keep_with_next: false });
+                    out.lines.push(Line { y, h: lh, base: px as i32, pieces: alloc::vec![Piece::Text { x: 20, w, text: String::from(line), face, px, color: st.ink, link: None }], keep_with_next: false, hyphenated: false });
                     y += lh;
                 }
                 y += base / 2;
@@ -228,9 +239,137 @@ pub fn layout(doc: &Doc, st: &Style, image_size: &mut dyn FnMut(&str) -> Option<
     out
 }
 
+/// A paragraph justified: its words split where they may be hyphenated, the lines chosen
+/// for the whole paragraph (`math::linebreak`), each word placed with the spaces stretched
+/// or squeezed evenly, the last line as it comes. None for what it can't do (a word wider
+/// than the column), which is then wrapped as usual.
+#[allow(clippy::too_many_arguments)]
+fn justify(lines: &mut Vec<Line>, spans: &[Span], st: &Style, px: u16, indent: i32, bullet: Option<&str>, mut y: i32, lh: i32) -> Option<i32> {
+    use crate::math::linebreak::{breaks, Item, FORCE, NEVER};
+    let width = (st.width - indent).max(40);
+    let base = px as i32 * 105 / 100 + (lh - px as i32 * 125 / 100).max(0) / 2;
+    // Pieces: (text, its width in 1/64 px, a hyphen's width if a break may go after it, the
+    // end of a word, its span, its face).
+    let mut pieces: Vec<(&str, i32, Option<i32>, bool, &Span, Face)> = Vec::new();
+    for sp in spans {
+        let face = Face::new(st.serif, sp.bold, sp.italic);
+        let mut rest = sp.text.as_str();
+        while !rest.is_empty() {
+            let end = rest.find(' ').map(|k| k + 1).unwrap_or(rest.len());
+            let word = &rest[..end];
+            rest = &rest[end..];
+            let trimmed = word.trim_end();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if font::width64(trimmed, face, px) > width * 64 {
+                return None;
+            }
+            // The letters in the middle of it ("beautiful;" or "(paragraph)") may be broken.
+            let lead = trimmed.len() - trimmed.trim_start_matches(|c: char| !c.is_ascii_alphabetic()).len();
+            let core = trimmed[lead..].trim_end_matches(|c: char| !c.is_ascii_alphabetic());
+            let mut cuts: Vec<usize> = crate::math::hyphen::points(core).into_iter().map(|p| lead + p).collect();
+            cuts.push(word.len());
+            let hyphen = font::width64("-", face, px);
+            let mut from = 0;
+            for (k, &c) in cuts.iter().enumerate() {
+                let last = k + 1 == cuts.len();
+                let text = &word[from..c];
+                pieces.push((text, font::width64(text.trim_end(), face, px), (!last).then_some(hyphen), last && word.ends_with(' '), sp, face));
+                from = c;
+            }
+        }
+    }
+    if pieces.is_empty() {
+        return None;
+    }
+    let space = font::width64(" ", Face::new(st.serif, false, false), px) as f32;
+    // The items, and which item each piece's box is.
+    let mut items: Vec<Item> = Vec::new();
+    let mut box_of: Vec<usize> = Vec::new();
+    for (k, p) in pieces.iter().enumerate() {
+        box_of.push(items.len());
+        items.push(Item::Box(p.1 as f32));
+        if k + 1 < pieces.len() {
+            if p.3 {
+                items.push(Item::Glue { w: space, stretch: space / 2.0, shrink: space / 3.0 });
+            } else if let Some(h) = p.2 {
+                items.push(Item::Penalty { w: h as f32, cost: 50.0, flagged: true });
+            }
+        }
+    }
+    items.push(Item::Penalty { w: 0.0, cost: NEVER, flagged: false });
+    items.push(Item::Glue { w: 0.0, stretch: 1e6, shrink: 0.0 });
+    items.push(Item::Penalty { w: 0.0, cost: FORCE, flagged: false });
+    let chosen = breaks(&items, &|_| (width * 64) as f32, 2.0)?;
+    let mut start = 0;
+    let mut first = true;
+    for line in &chosen {
+        let last = line.end + 1 == items.len();
+        // Spaces as they come on the last line (squeezed if it was chosen squeezed); at most
+        // three times as wide elsewhere.
+        let ratio = if last { line.ratio.clamp(-1.0, 0.0) } else { line.ratio.clamp(-1.0, 3.0) };
+        let hyphenated = matches!(items[line.end], Item::Penalty { flagged: true, .. }) && !last;
+        let mut placed: Vec<Piece> = Vec::new();
+        let mut x = 0.0f32;
+        let mut joined = false;
+        for (i, it) in items.iter().enumerate().take(line.end).skip(start) {
+            match *it {
+                Item::Box(w) => {
+                    let k = box_of.binary_search(&i).unwrap_or(0);
+                    let (text, _, _, _, span, face) = pieces[k];
+                    let color = if span.link.is_some() { LINK } else { st.ink };
+                    match placed.last_mut() {
+                        // A word's pieces not broken apart are one piece again.
+                        Some(Piece::Text { text: t, face: f, link, .. }) if joined && *f == face && *link == span.link => t.push_str(text),
+                        _ => placed.push(Piece::Text { x: indent + (x / 64.0) as i32, w: 0, text: String::from(text), face, px, color, link: span.link.clone() }),
+                    }
+                    x += w;
+                    joined = true;
+                }
+                Item::Glue { w, stretch, shrink } => {
+                    // (Spaces at the start of a line are dropped.)
+                    if !placed.is_empty() {
+                        x += w + if ratio >= 0.0 { ratio * stretch } else { ratio * shrink };
+                    }
+                    joined = false;
+                }
+                Item::Penalty { .. } => {}
+            }
+        }
+        if hyphenated {
+            if let Some(Piece::Text { text, .. }) = placed.last_mut() {
+                text.push('-');
+            }
+        }
+        for p in &mut placed {
+            if let Piece::Text { text, face, w, .. } = p {
+                *w = font::width(text.trim_end(), *face, px);
+            }
+        }
+        if first {
+            if let Some(b) = bullet {
+                let face = Face::new(st.serif, false, false);
+                let bw = font::width(b, face, px);
+                placed.insert(0, Piece::Text { x: indent - bw - 8, w: bw, text: String::from(b), face, px, color: st.ink, link: None });
+            }
+        }
+        lines.push(Line { y, h: lh, base, pieces: placed, keep_with_next: false, hyphenated });
+        first = false;
+        y += lh;
+        start = line.end + 1;
+    }
+    Some(y)
+}
+
 /// Wrap styled text into lines starting at `y`; returns the y after them.
 #[allow(clippy::too_many_arguments)]
 fn wrap(lines: &mut Vec<Line>, spans: &[Span], st: &Style, px: u16, heading: bool, indent: i32, bullet: Option<&str>, center: bool, mut y: i32, lh: i32) -> i32 {
+    if st.justify && !heading && !center {
+        if let Some(y2) = justify(lines, spans, st, px, indent, bullet, y, lh) {
+            return y2;
+        }
+    }
     // Words, each with the space after it.
     let mut words: Vec<Word> = Vec::new();
     for s in spans {
@@ -272,7 +411,7 @@ fn wrap(lines: &mut Vec<Line>, spans: &[Span], st: &Style, px: u16, heading: boo
                 pieces.insert(0, Piece::Text { x: indent - bw - 8, w: bw, text: String::from(b), face, px, color: st.ink, link: None });
             }
         }
-        lines.push(Line { y, h: lh, base, pieces, keep_with_next: false });
+        lines.push(Line { y, h: lh, base, pieces, keep_with_next: false, hyphenated: false });
     };
     for wd in &words {
         let face = Face::new(st.serif, wd.span.bold || heading, wd.span.italic);

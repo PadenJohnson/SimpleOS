@@ -65,6 +65,17 @@
 //! - `similar`: photos that look alike: a perceptual hash and groups of copies.
 //! - `linalg`: small dense matrices: LU (solving, inverses, determinants), Cholesky, least
 //!   squares by QR, and fits with their statistics (the spreadsheet's LINEST).
+//! - `solve`: where a function crosses zero (Brent's method, and stepping out from a guess
+//!   until the answer is passed): RATE, IRR, the inverse distributions, Goal Seek.
+//! - `stats`: the bell curve and its inverse, Student's t, chi-squared, binomial, Poisson,
+//!   and the incomplete beta and gamma functions under them.
+//! - `aes`: AES once for the whole system, by tables or by the processor's own AES
+//!   instructions (checked against FIPS-197 before they're used).
+//! - `hough`: how far a photo leans, from its strongest lines near level or upright.
+//! - `hyphen`: where a word may be hyphenated (Liang's algorithm, TeX's patterns).
+//! - `linebreak`: a paragraph's lines chosen all at once (Knuth and Plass).
+//! - `fuzzy`: what was meant despite a typing slip (edit distance with swaps, against a
+//!   word or its start), for every search box.
 //! - `smooth`: what's measured as it comes, smoothed: the 1€ filter for fingers, a margin a
 //!   resting finger can wobble in, averages over time and a rate with the time left.
 //!
@@ -74,6 +85,7 @@
 // (All of each piece is here and `tools/mathtest` checks all of it; the kernel uses part.)
 #![allow(dead_code)]
 
+pub mod aes;
 pub mod audio;
 pub mod blur;
 pub mod check;
@@ -85,8 +97,12 @@ pub mod f4;
 pub mod fft;
 pub mod fluid;
 pub mod fractal;
+pub mod fuzzy;
 pub mod grid;
+pub mod hough;
+pub mod hyphen;
 pub mod linalg;
+pub mod linebreak;
 pub mod motion;
 pub mod orbit;
 pub mod par;
@@ -103,7 +119,9 @@ pub mod seq;
 pub mod sh;
 pub mod similar;
 pub mod smooth;
+pub mod solve;
 pub mod spectral;
+pub mod stats;
 pub mod stretch;
 pub mod sun;
 pub mod trig;

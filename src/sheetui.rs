@@ -58,7 +58,18 @@ enum Tool {
     SortUp,
     SortDown,
     Find,
+    Goal,
     Cells,
+}
+
+/// Goal Seek's panel: the cell to aim (a formula), what it should come to, the cell to
+/// change, which box is being typed in (true: the cell to change), and what happened.
+struct Goal {
+    target: (u32, u32),
+    want: TextField,
+    changing: TextField,
+    on_changing: bool,
+    msg: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -135,6 +146,8 @@ pub struct SheetEditor {
     menu_at: Option<(i32, i32)>,
     /// The Find box, while it's open.
     find: Option<TextField>,
+    /// Goal Seek, while it's open.
+    goal: Option<Goal>,
 }
 
 fn char_w() -> i32 {
@@ -174,6 +187,7 @@ impl SheetEditor {
             note: None,
             menu_at: None,
             find: None,
+            goal: None,
         }
     }
 
@@ -221,6 +235,7 @@ impl SheetEditor {
             (Tool::SortUp, String::from("A-Z")),
             (Tool::SortDown, String::from("Z-A")),
             (Tool::Find, String::from("Find")),
+            (Tool::Goal, String::from("Goal Seek")),
             (Tool::Cells, String::from("Rows v")),
         ])
     }
@@ -335,6 +350,7 @@ impl SheetEditor {
                 Tool::Fill => self.menu == Some(Menu::Fill),
                 Tool::Cells => self.menu == Some(Menu::Cell) && self.menu_at.is_none(),
                 Tool::Find => self.find.is_some(),
+                Tool::Goal => self.goal.is_some(),
                 _ => false,
             };
             let disabled = *t == Tool::Undo && self.undo.is_empty();
@@ -376,6 +392,7 @@ impl SheetEditor {
         self.draw_grid(c, r);
         self.draw_tabs(c, r);
         self.draw_find(c, r);
+        self.draw_goal(c, r);
         self.draw_menu(c, r);
         self.draw_rename(c, r);
         if let Some(f) = &self.edit {
@@ -828,7 +845,14 @@ impl SheetEditor {
             Tool::Sum => self.auto_sum(r),
             Tool::SortUp => self.sort(false),
             Tool::SortDown => self.sort(true),
-            Tool::Find => self.find = if self.find.is_some() { None } else { Some(TextField::new("", 60)) },
+            Tool::Find => {
+                self.goal = None;
+                self.find = if self.find.is_some() { None } else { Some(TextField::new("", 60)) };
+            }
+            Tool::Goal => {
+                self.find = None;
+                self.open_goal();
+            }
             Tool::Cells => {
                 self.menu_at = None;
                 toggle_menu(self, Menu::Cell);
@@ -1044,6 +1068,109 @@ impl SheetEditor {
         button(c, Rect::new(b.x + 304, b.y + 6, 38, 32), "x", false);
     }
 
+    // ---- Goal Seek ----
+
+    /// Open Goal Seek on the cell the cursor is on (it must hold a formula): what it comes to
+    /// now, and the first number cell its formula uses as the one to change.
+    fn open_goal(&mut self) {
+        if self.goal.is_some() {
+            self.goal = None;
+            return;
+        }
+        let s = self.sheet;
+        let target = self.cur;
+        let Some(Content::Formula(f, _)) = self.sh().cells.get(&target).map(|c| &c.content) else {
+            self.note = Some(String::from("Goal Seek: first click the cell with the formula to aim"));
+            return;
+        };
+        let changing = crate::doc::goal::refs(f).into_iter().find(|rc| matches!(self.sh().cells.get(rc).map(|c| &c.content), Some(Content::Num(_))));
+        let now = match self.wb.value(s, target.0, target.1) {
+            Value::Num(n) => general(n),
+            _ => String::new(),
+        };
+        self.goal = Some(Goal {
+            target,
+            want: TextField::new(&now, 24),
+            changing: TextField::new(&changing.map(|(r, c)| cell_name(r, c)).unwrap_or_default(), 12),
+            on_changing: false,
+            msg: None,
+        });
+    }
+
+    /// The panel and its parts: (panel, the value box, the cell box, Solve, close, where
+    /// "by changing" goes).
+    fn goal_parts(&self, r: Rect) -> Option<(Rect, Rect, Rect, Rect, Rect, i32)> {
+        let g = self.goal.as_ref()?;
+        let grid = self.grid(r);
+        let w = 560.min(grid.w - 16);
+        let b = Rect::new(grid.x + grid.w - w - 16, grid.y + HH + 8, w, 92);
+        let lead = text_width(&format!("Make {} come to", cell_name(g.target.0, g.target.1)), Size::Small, false);
+        let want = Rect::new(b.x + 14 + lead + 10, b.y + 8, 130, 32);
+        let by = want.x + want.w + 12;
+        let changing = Rect::new(by + text_width("by changing", Size::Small, false) + 10, b.y + 8, 80, 32);
+        let close = Rect::new(b.x + b.w - 8 - 38, b.y + 50, 38, 32);
+        let solve = Rect::new(close.x - 8 - 80, b.y + 50, 80, 32);
+        Some((b, want, changing, solve, close, by))
+    }
+
+    fn draw_goal(&self, c: &mut Canvas, r: Rect) {
+        let (Some(g), Some((b, want, changing, solve, close, by))) = (&self.goal, self.goal_parts(r)) else { return };
+        c.round_rect_alpha(b.x + 2, b.y + 4, b.w, b.h, 8, 0, 60);
+        c.round_rect(b.x, b.y, b.w, b.h, 8, rgb(255, 255, 255));
+        c.outline_rect(b.x, b.y, b.w, b.h, GRID);
+        c.text(b.x + 14, b.y + 14, &format!("Make {} come to", cell_name(g.target.0, g.target.1)), Size::Small, false, INK);
+        c.text(by, b.y + 14, "by changing", Size::Small, false, INK);
+        for (field, rect, on) in [(&g.want, want, !g.on_changing), (&g.changing, changing, g.on_changing)] {
+            if on {
+                field.draw(c, rect);
+            } else {
+                c.round_rect(rect.x, rect.y, rect.w, rect.h, 6, rgb(255, 255, 255));
+                c.outline_rect(rect.x, rect.y, rect.w, rect.h, GRID);
+                c.text(rect.x + 10, rect.y + 8, &field.text, Size::Small, false, INK);
+            }
+        }
+        let msg = g.msg.as_deref().unwrap_or(if g.on_changing { "Type a cell, or click one in the sheet" } else { "Type what it should come to" });
+        let msg = crate::photos::ellipsize(msg, solve.x - b.x - 24, Size::Small, false);
+        c.text(b.x + 14, b.y + 57, &msg, Size::Small, false, DIM);
+        button(c, solve, "Solve", true);
+        button(c, close, "x", false);
+    }
+
+    /// Find the number for the cell to change (undone with Undo, like any change).
+    fn solve_goal(&mut self) {
+        let Some(g) = &self.goal else { return };
+        let want = g.want.text.trim().replace(',', "");
+        let want = match crate::doc::sheet::parse_number(&want) {
+            Some((n, _)) => n,
+            None => {
+                self.goal.as_mut().unwrap().msg = Some(String::from("What should it come to? Type a number"));
+                return;
+            }
+        };
+        let Some(changing) = crate::doc::sheet::parse_cell(g.changing.text.trim()) else {
+            self.goal.as_mut().unwrap().msg = Some(String::from("Which cell should change? Type one, like B1"));
+            return;
+        };
+        let target = g.target;
+        self.snapshot();
+        let s = self.sheet;
+        let msg = match crate::doc::goal::seek(&mut self.wb, s, target, changing, want) {
+            Ok(f) => {
+                self.dirty = true;
+                kprintln!("sheet: goal seek: {} = {} gives {} = {}", cell_name(changing.0, changing.1), f.value, cell_name(target.0, target.1), f.result);
+                format!("Done: {} is now {}, so {} comes to {}", cell_name(changing.0, changing.1), self.wb.display(s, changing.0, changing.1), cell_name(target.0, target.1), self.wb.display(s, target.0, target.1))
+            }
+            Err(e) => {
+                self.undo.pop();
+                e
+            }
+        };
+        kprintln!("sheet: goal seek: {}", msg);
+        if let Some(g) = &mut self.goal {
+            g.msg = Some(msg);
+        }
+    }
+
     /// Go to the next cell after the cursor that shows (or holds) what's in the Find box.
     fn find_next(&mut self, r: Rect) {
         let Some(q) = self.find.as_ref().map(|f| f.text.trim().to_lowercase()).filter(|q| !q.is_empty()) else { return };
@@ -1195,6 +1322,28 @@ impl SheetEditor {
             }
             self.menu = None;
             // Clicking another tool still works below.
+        }
+        if let Some((b, want, changing, solve, close, _)) = self.goal_parts(r) {
+            if b.contains(x, y) {
+                let g = self.goal.as_mut().unwrap();
+                if want.contains(x, y) {
+                    g.on_changing = false;
+                } else if changing.contains(x, y) {
+                    g.on_changing = true;
+                } else if solve.contains(x, y) {
+                    self.solve_goal();
+                } else if close.contains(x, y) {
+                    self.goal = None;
+                }
+                return SheetAction::Redraw;
+            }
+            // Typing the cell to change: a click on a cell puts its name there.
+            if self.goal.as_ref().is_some_and(|g| g.on_changing) {
+                if let Some(cell) = self.cell_at(self.grid(r), x, y) {
+                    self.goal.as_mut().unwrap().changing = TextField::new(&cell_name(cell.0, cell.1), 12);
+                    return SheetAction::Redraw;
+                }
+            }
         }
         if self.find.is_some() {
             let b = self.find_rect(r);
@@ -1361,6 +1510,22 @@ impl SheetEditor {
                 TextEvent::Changed => SheetAction::Redraw,
                 TextEvent::None => SheetAction::None,
             };
+        }
+        if let (Some(g), false) = (&mut self.goal, self.ctrl) {
+            // Typing goes to Goal Seek while it's open: Tab to the other box, Enter solves,
+            // Esc closes.
+            if sc == 0x0F {
+                g.on_changing = !g.on_changing;
+                return SheetAction::Redraw;
+            }
+            let field = if g.on_changing { &mut g.changing } else { &mut g.want };
+            match field.on_key(sc) {
+                TextEvent::Submit => self.solve_goal(),
+                TextEvent::Cancel => self.goal = None,
+                TextEvent::Changed => g.msg = None,
+                TextEvent::None => return SheetAction::None,
+            }
+            return SheetAction::Redraw;
         }
         if let (Some(f), false) = (&mut self.find, self.ctrl) {
             // Typing goes to the Find box while it's open: Enter for the next one, Esc to

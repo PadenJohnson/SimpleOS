@@ -76,6 +76,12 @@ pub fn rank(hay: &str, words: &[String]) -> Option<u8> {
     })
 }
 
+/// `rank`, or else, when every word is near one in `hay` but for a slip or two (a name or
+/// title, `math::fuzzy`): 4 with one slip, 5 with more (after everything found as typed).
+pub fn rank_near(hay: &str, words: &[String]) -> Option<u8> {
+    rank(hay, words).or_else(|| crate::math::fuzzy::near_all(hay, words).map(|slips| if slips <= 1 { 4 } else { 5 }))
+}
+
 /// The app a file opens in (None: nothing opens it, so it isn't offered).
 pub fn app_for(name: &str) -> Option<App> {
     let n = name.to_ascii_lowercase();
@@ -167,7 +173,7 @@ impl Index {
             .iter()
             .filter(|f| allowed(f.app))
             .filter_map(|f| {
-                let r = rank(&f.key, words)?;
+                let r = rank_near(&f.key, words)?;
                 let stem = f.entry.name.rfind('.').map_or(f.entry.name.as_str(), |k| &f.entry.name[..k]);
                 let place = if f.dir.name.is_empty() { String::from("Solon storage") } else { f.dir.name.clone() };
                 let (title, detail) = match &f.song {

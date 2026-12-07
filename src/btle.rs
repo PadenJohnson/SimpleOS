@@ -15,77 +15,13 @@
 
 use alloc::vec::Vec;
 
-// ---- AES-128 (FIPS 197) ---------------------------------------------------------------------
-
-const SBOX: [u8; 256] = {
-    let mut s = [0u8; 256];
-    let mut p: u8 = 1;
-    let mut q: u8 = 1;
-    loop {
-        // p * 3; q / 3 (in GF(2^8)).
-        p = p ^ (p << 1) ^ if p & 0x80 != 0 { 0x1B } else { 0 };
-        q ^= q << 1;
-        q ^= q << 2;
-        q ^= q << 4;
-        if q & 0x80 != 0 {
-            q ^= 0x09;
-        }
-        let x = q ^ q.rotate_left(1) ^ q.rotate_left(2) ^ q.rotate_left(3) ^ q.rotate_left(4);
-        s[p as usize] = x ^ 0x63;
-        if p == 1 {
-            break;
-        }
-    }
-    s[0] = 0x63;
-    s
-};
-
-fn xtime(b: u8) -> u8 {
-    (b << 1) ^ if b & 0x80 != 0 { 0x1B } else { 0 }
-}
+// ---- AES-128: math::aes (the processor's own instructions where it has them) ---------------
 
 /// AES-128 of one block, key and block in FIPS byte order.
 pub fn aes128(key: &[u8; 16], block: &[u8; 16]) -> [u8; 16] {
-    let mut rk = [0u8; 176];
-    rk[..16].copy_from_slice(key);
-    let mut rcon = 1u8;
-    for i in 4..44 {
-        let mut t = [rk[4 * i - 4], rk[4 * i - 3], rk[4 * i - 2], rk[4 * i - 1]];
-        if i % 4 == 0 {
-            t = [SBOX[t[1] as usize] ^ rcon, SBOX[t[2] as usize], SBOX[t[3] as usize], SBOX[t[0] as usize]];
-            rcon = xtime(rcon);
-        }
-        for k in 0..4 {
-            rk[4 * i + k] = rk[4 * i - 16 + k] ^ t[k];
-        }
-    }
-    let mut s = *block;
-    for k in 0..16 {
-        s[k] ^= rk[k];
-    }
-    for round in 1..=10 {
-        // SubBytes and ShiftRows.
-        let mut t = [0u8; 16];
-        for c in 0..4 {
-            for r in 0..4 {
-                t[4 * c + r] = SBOX[s[4 * ((c + r) % 4) + r] as usize];
-            }
-        }
-        // MixColumns (not in the last round).
-        if round < 10 {
-            for c in 0..4 {
-                let a = [t[4 * c], t[4 * c + 1], t[4 * c + 2], t[4 * c + 3]];
-                let all = a[0] ^ a[1] ^ a[2] ^ a[3];
-                for r in 0..4 {
-                    t[4 * c + r] = a[r] ^ all ^ xtime(a[r] ^ a[(r + 1) % 4]);
-                }
-            }
-        }
-        for k in 0..16 {
-            s[k] = t[k] ^ rk[16 * round + k];
-        }
-    }
-    s
+    let mut b = *block;
+    crate::math::aes::Aes::new(key).encrypt(&mut b);
+    b
 }
 
 fn rev(b: &[u8; 16]) -> [u8; 16] {

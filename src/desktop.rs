@@ -453,7 +453,12 @@ fn app_rank(a: App, find: &str) -> Option<u8> {
     } else if app_matches(a, find) {
         Some(2)
     } else {
-        None
+        // A slip or two: "calender", "exel", "wrighter" (`math::fuzzy`), its name or a word
+        // it's known by.
+        let (about, more) = a.about();
+        let hay = alloc::format!("{} {} {}", name, about.to_ascii_lowercase(), more);
+        let words: Vec<&str> = f.split_whitespace().collect();
+        crate::math::fuzzy::near_all(&hay, &words).map(|_| 3)
     }
 }
 
@@ -1287,6 +1292,8 @@ impl Desktop {
     fn apply_settings(&mut self, n: Settings) {
         let old = self.settings;
         self.settings = n;
+        // The Calendar's holidays: the chosen town's country's.
+        crate::holidays::set_country(crate::places::country(n.place));
         if n != old {
             self.settings_rev += 1;
         }
@@ -5618,7 +5625,7 @@ impl Desktop {
     /// What's typed in the Applications menu changed: find the things that match (files in
     /// Solon storage by name, people, notes, and an offer to look it up in the Encyclopedia).
     fn update_find(&mut self) {
-        use crate::search::{rank, Hit, Target};
+        use crate::search::{rank, rank_near, Hit, Target};
         self.find_hits.clear();
         if !self.searching() {
             self.find_index = None;
@@ -5651,7 +5658,9 @@ impl Desktop {
         let mut hits = idx.find(&words, &allowed, 12);
         if allowed(App::Contacts) {
             for (i, p) in self.contacts.list.iter().enumerate() {
-                let r = rank(&p.name.to_lowercase(), &words).or_else(|| rank(&format!("{} {} {} {} {}", p.mobile, p.home, p.email, p.address, p.notes).to_lowercase(), &words).map(|_| 3));
+                let r = rank(&p.name.to_lowercase(), &words)
+                    .or_else(|| rank(&format!("{} {} {} {} {}", p.mobile, p.home, p.email, p.address, p.notes).to_lowercase(), &words).map(|_| 3))
+                    .or_else(|| rank_near(&p.name.to_lowercase(), &words));
                 if let Some(r) = r {
                     // Their phone number, or (found by something else) what has the words.
                     let phone = if p.mobile.is_empty() { &p.home } else { &p.mobile };
@@ -5664,7 +5673,7 @@ impl Desktop {
         }
         if allowed(App::Notes) {
             for (i, n) in self.notes.notes.iter().enumerate() {
-                let r = rank(&n.title().to_lowercase(), &words).or_else(|| rank(&n.text.to_lowercase(), &words).map(|_| 3));
+                let r = rank(&n.title().to_lowercase(), &words).or_else(|| rank(&n.text.to_lowercase(), &words).map(|_| 3)).or_else(|| rank_near(&n.title().to_lowercase(), &words));
                 if let Some(r) = r {
                     // The line that has the words, if it isn't the title.
                     let line = n.text.lines().map(|l| l.trim()).find(|l| !l.is_empty() && *l != n.title() && words.iter().any(|w| l.to_lowercase().contains(w.as_str()))).unwrap_or("");

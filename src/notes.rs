@@ -167,7 +167,8 @@ impl NotesApp {
                     return true;
                 }
                 let t = self.notes[i].text.to_lowercase();
-                words.iter().all(|w| t.contains(w.as_str()))
+                // Every word in it, or near a word of its title but for a slip (`math::fuzzy`).
+                words.iter().all(|w| t.contains(w.as_str())) || crate::math::fuzzy::near_all(&self.notes[i].title().to_lowercase(), &words).is_some()
             })
             .collect()
     }

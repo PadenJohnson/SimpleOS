@@ -943,7 +943,7 @@ impl SettingsApp {
 
         ui.card("Where you are");
         let region = self.region.or_else(|| crate::places::chosen(s.place).map(|p| p.region as usize)).unwrap_or(0);
-        let row = ui.row("Region", "For sunrise, sunset and the moon (nothing is looked up)", ROW + 8);
+        let row = ui.row("Region", "For sunrise, sunset, the moon and holidays (nothing is looked up)", ROW + 8);
         ui.drop_right(row, 260, crate::places::REGIONS[region], Act::Open(Drop::Region));
         let town = crate::places::chosen(s.place).filter(|p| p.region as usize == region).map(|p| p.name).unwrap_or("Choose a town");
         let help = match crate::places::chosen(s.place) {
@@ -956,6 +956,10 @@ impl SettingsApp {
         };
         let row = ui.row("Town", &help, ROW + 8);
         ui.drop_right(row, 260, town, Act::Open(Drop::Town));
+        // Whose holidays the Calendar shows.
+        let c = crate::places::country(s.place);
+        let hol = if c == crate::holidays::Country::Other { String::from("New Year only: holidays for this country aren't known yet") } else { format!("Holidays of {}", c.name()) };
+        ui.row("Holidays", &hol, ROW);
         ui.end_card();
 
         ui.card("Date and time");

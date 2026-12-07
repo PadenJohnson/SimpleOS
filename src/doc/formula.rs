@@ -11,7 +11,11 @@
 //! INTERCEPT RSQ CORREL PEARSON FORECAST STEYX LINEST TREND), matrices (MMULT MINVERSE
 //! MDETERM TRANSPOSE: a whole matrix inside SUM or INDEX, its first number on its own), sums (PI RAND RANDBETWEEN
 //! FLOOR CEILING TRUNC SIGN EXP LN LOG LOG10 SIN COS TAN RADIANS DEGREES MROUND), tests (IFS
-//! XOR SWITCH ISBLANK ISNUMBER ISTEXT ISERROR ISNA IFNA NA) and loans (PMT FV PV). Whole
+//! XOR SWITCH ISBLANK ISNUMBER ISTEXT ISERROR ISNA IFNA NA), loans and investments (PMT FV
+//! PV NPV IRR XNPV XIRR RATE NPER IPMT PPMT: the rates found by `math::solve`) and
+//! probability (NORM.DIST NORM.INV T.DIST T.INV CHISQ.DIST BINOM.DIST POISSON.DIST
+//! EXPON.DIST CONFIDENCE PERCENTILE QUARTILE ERF GAMMALN and their older names:
+//! `math::stats`). Whole
 //! columns (A:A) work as ranges. Anything else shows the value the file last saved, or
 //! #NAME?.
 
@@ -22,6 +26,7 @@ use alloc::vec::Vec;
 
 use super::sheet::{date_parts, date_serial, general, parse_cell, today_serial, weekday, Content, NumFmt, Value, Workbook};
 use crate::math::linalg::{self, Mat};
+use crate::math::{solve, stats};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
@@ -390,6 +395,11 @@ const KNOWN: &[&str] = &[
     "RANDBETWEEN", "FLOOR", "CEILING", "TRUNC", "SIGN", "EXP", "LN", "LOG", "LOG10", "SIN", "COS", "TAN", "RADIANS", "DEGREES", "MROUND", "IFS", "XOR", "SWITCH", "ISBLANK",
     "ISNUMBER", "ISTEXT", "ISERROR", "ISERR", "ISNA", "IFNA", "NA", "PMT", "FV", "PV", "SLOPE", "INTERCEPT", "RSQ", "CORREL", "PEARSON",
     "FORECAST", "FORECAST.LINEAR", "STEYX", "LINEST", "TREND", "MMULT", "MINVERSE", "MDETERM", "TRANSPOSE",
+    "NPV", "IRR", "XNPV", "XIRR", "RATE", "NPER", "IPMT", "PPMT", "NORM.DIST", "NORMDIST", "NORM.INV", "NORMINV", "NORM.S.DIST",
+    "NORMSDIST", "NORM.S.INV", "NORMSINV", "STANDARDIZE", "T.DIST", "T.DIST.2T", "T.DIST.RT", "TDIST", "T.INV", "T.INV.2T", "TINV",
+    "CONFIDENCE", "CONFIDENCE.NORM", "CONFIDENCE.T", "BINOM.DIST", "BINOMDIST", "POISSON.DIST", "POISSON", "EXPON.DIST",
+    "EXPONDIST", "CHISQ.DIST", "CHISQ.DIST.RT", "CHIDIST", "CHISQ.INV", "CHISQ.INV.RT", "CHIINV", "GAMMALN", "GAMMALN.PRECISE",
+    "ERF", "ERFC", "PERCENTILE", "PERCENTILE.INC", "QUARTILE", "QUARTILE.INC",
     "SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "IF", "IFERROR", "ROUND", "ROUNDUP", "ROUNDDOWN", "ABS", "AND", "OR", "NOT", "CONCATENATE", "CONCAT", "LEN", "UPPER",
     "LOWER", "TRIM", "LEFT", "RIGHT", "MID", "TODAY", "SUMIF", "COUNTIF", "PRODUCT", "INT", "MOD", "SQRT", "POWER", "NOW",
 ];
@@ -1550,6 +1560,232 @@ impl<'a> Eval<'a> {
                         _ if rate == 0.0 => -(y + x * periods),
                         _ => -(y + x * early * (grow - 1.0) / rate) / grow,
                     })
+                }
+                // ---- investments: the rate found backwards (math::solve) ----
+                "NPV" if n >= 2 => {
+                    let rate = self.num(s, &args[0])?;
+                    let v = self.nums(s, &args[1..])?;
+                    finite(v.iter().enumerate().map(|(i, x)| x / libm::pow(1.0 + rate, i as f64 + 1.0)).sum())
+                }
+                "IRR" if want(1, 2) => {
+                    let v = self.nums(s, &args[..1])?;
+                    let guess = self.opt(s, args, 1, 0.1)?;
+                    if !(v.iter().any(|&x| x > 0.0) && v.iter().any(|&x| x < 0.0)) {
+                        return Err(ERR_NUM);
+                    }
+                    let npv = |r: f64| if r <= -1.0 { f64::NAN } else { v.iter().enumerate().map(|(i, x)| x / libm::pow(1.0 + r, i as f64)).sum::<f64>() };
+                    finite(solve::seek(&mut |r| npv(r), guess, 0.05, 1e-12, 60).ok_or(ERR_NUM)?)
+                }
+                "XNPV" | "XIRR" if (name == "XNPV" && n == 3) || (name == "XIRR" && want(2, 3)) => {
+                    let (vi, di) = if name == "XNPV" { (1, 2) } else { (0, 1) };
+                    let v = self.nums(s, &args[vi..vi + 1])?;
+                    let d = self.nums(s, &args[di..di + 1])?;
+                    if v.len() != d.len() || v.is_empty() {
+                        return Err(ERR_NUM);
+                    }
+                    let xnpv = |r: f64| if r <= -1.0 { f64::NAN } else { v.iter().zip(&d).map(|(x, t)| x / libm::pow(1.0 + r, (t - d[0]) / 365.0)).sum::<f64>() };
+                    if name == "XNPV" {
+                        return finite(xnpv(self.num(s, &args[0])?));
+                    }
+                    let guess = self.opt(s, args, 2, 0.1)?;
+                    finite(solve::seek(&mut |r| xnpv(r), guess, 0.05, 1e-12, 60).ok_or(ERR_NUM)?)
+                }
+                "RATE" if want(3, 6) => {
+                    let (periods, pay, pv) = (self.num(s, &args[0])?, self.num(s, &args[1])?, self.num(s, &args[2])?);
+                    let fv = self.opt(s, args, 3, 0.0)?;
+                    let at_start = self.opt(s, args, 4, 0.0)? != 0.0;
+                    let guess = self.opt(s, args, 5, 0.1)?;
+                    // What's left at the end at rate r (0 when the rate is right).
+                    let left = |r: f64| {
+                        if r <= -1.0 {
+                            return f64::NAN;
+                        }
+                        if r.abs() < 1e-12 {
+                            return pv + pay * periods + fv;
+                        }
+                        let g = libm::pow(1.0 + r, periods);
+                        pv * g + pay * (1.0 + if at_start { r } else { 0.0 }) * (g - 1.0) / r + fv
+                    };
+                    finite(solve::seek(&mut |r| left(r), guess, 0.01, 1e-12, 60).ok_or(ERR_NUM)?)
+                }
+                "NPER" if want(3, 5) => {
+                    let (rate, pay, pv) = (self.num(s, &args[0])?, self.num(s, &args[1])?, self.num(s, &args[2])?);
+                    let fv = self.opt(s, args, 3, 0.0)?;
+                    let early = if self.opt(s, args, 4, 0.0)? != 0.0 { 1.0 + rate } else { 1.0 };
+                    if rate == 0.0 {
+                        if pay == 0.0 {
+                            return Err(ERR_NUM);
+                        }
+                        return finite(-(pv + fv) / pay);
+                    }
+                    let (a, b) = (pay * early - fv * rate, pay * early + pv * rate);
+                    if a / b <= 0.0 {
+                        return Err(ERR_NUM);
+                    }
+                    finite(libm::log(a / b) / libm::log(1.0 + rate))
+                }
+                "IPMT" | "PPMT" if want(4, 6) => {
+                    let (rate, per, periods, pv) = (self.num(s, &args[0])?, self.num(s, &args[1])?, self.num(s, &args[2])?, self.num(s, &args[3])?);
+                    let fv = self.opt(s, args, 4, 0.0)?;
+                    let at_start = self.opt(s, args, 5, 0.0)? != 0.0;
+                    if per < 1.0 || per > periods {
+                        return Err(ERR_NUM);
+                    }
+                    let g = libm::pow(1.0 + rate, periods);
+                    let early = if at_start { 1.0 + rate } else { 1.0 };
+                    let pay = if rate == 0.0 { -(pv + fv) / periods } else { -rate * (pv * g + fv) / (early * (g - 1.0)) };
+                    // What's owed after k payments.
+                    let owed = |k: f64| if rate == 0.0 { pv + pay * k } else { pv * libm::pow(1.0 + rate, k) + pay * early * (libm::pow(1.0 + rate, k) - 1.0) / rate };
+                    // (Paid at the start of each period, a payment holds the interest of the
+                    // period before: none in the first.)
+                    let interest = if at_start {
+                        if per == 1.0 { 0.0 } else { -owed(per - 1.0) * rate / (1.0 + rate) }
+                    } else {
+                        -owed(per - 1.0) * rate
+                    };
+                    finite(if name == "IPMT" { interest } else { pay - interest })
+                }
+                // ---- probability (math::stats) ----
+                "NORM.DIST" | "NORMDIST" if n == 4 => {
+                    let (x, mean, sd) = (self.num(s, &args[0])?, self.num(s, &args[1])?, self.num(s, &args[2])?);
+                    let cum = truthy(self.eval(s, &args[3]))?;
+                    if sd <= 0.0 {
+                        return Err(ERR_NUM);
+                    }
+                    let z = (x - mean) / sd;
+                    finite(if cum { stats::norm_cdf(z) } else { stats::norm_pdf(z) / sd })
+                }
+                "NORM.S.DIST" if n == 2 => {
+                    let z = self.num(s, &args[0])?;
+                    finite(if truthy(self.eval(s, &args[1]))? { stats::norm_cdf(z) } else { stats::norm_pdf(z) })
+                }
+                "NORMSDIST" if n == 1 => finite(stats::norm_cdf(self.num(s, &args[0])?)),
+                "NORM.INV" | "NORMINV" if n == 3 => {
+                    let (p, mean, sd) = (self.num(s, &args[0])?, self.num(s, &args[1])?, self.num(s, &args[2])?);
+                    if sd <= 0.0 {
+                        return Err(ERR_NUM);
+                    }
+                    finite(mean + sd * stats::norm_inv(p).ok_or(ERR_NUM)?)
+                }
+                "NORM.S.INV" | "NORMSINV" if n == 1 => finite(stats::norm_inv(self.num(s, &args[0])?).ok_or(ERR_NUM)?),
+                "STANDARDIZE" if n == 3 => {
+                    let (x, mean, sd) = (self.num(s, &args[0])?, self.num(s, &args[1])?, self.num(s, &args[2])?);
+                    if sd <= 0.0 {
+                        return Err(ERR_NUM);
+                    }
+                    finite((x - mean) / sd)
+                }
+                "T.DIST" | "T.DIST.2T" | "T.DIST.RT" | "TDIST" if n == 2 || n == 3 => {
+                    let (x, df) = (self.num(s, &args[0])?, libm::trunc(self.num(s, &args[1])?));
+                    if df < 1.0 {
+                        return Err(ERR_NUM);
+                    }
+                    finite(match name {
+                        "T.DIST" if n == 3 => {
+                            if truthy(self.eval(s, &args[2]))? { stats::t_cdf(x, df) } else { stats::t_pdf(x, df) }
+                        }
+                        "T.DIST.RT" if n == 2 => 1.0 - stats::t_cdf(x, df),
+                        "T.DIST.2T" if n == 2 && x >= 0.0 => 2.0 * (1.0 - stats::t_cdf(x, df)),
+                        "TDIST" if n == 3 && x >= 0.0 => {
+                            let tails = libm::trunc(self.num(s, &args[2])?);
+                            match tails as i64 {
+                                1 => 1.0 - stats::t_cdf(x, df),
+                                2 => 2.0 * (1.0 - stats::t_cdf(x, df)),
+                                _ => return Err(ERR_NUM),
+                            }
+                        }
+                        _ => return Err(if n == 2 || n == 3 { ERR_NUM } else { ERR_VALUE }),
+                    })
+                }
+                "T.INV" | "T.INV.2T" | "TINV" if n == 2 => {
+                    let (p, df) = (self.num(s, &args[0])?, libm::trunc(self.num(s, &args[1])?));
+                    if df < 1.0 {
+                        return Err(ERR_NUM);
+                    }
+                    let q = if name == "T.INV" { p } else { 1.0 - p / 2.0 };
+                    finite(stats::t_inv(q, df).ok_or(ERR_NUM)?)
+                }
+                "CONFIDENCE" | "CONFIDENCE.NORM" | "CONFIDENCE.T" if n == 3 => {
+                    let (alpha, sd, size) = (self.num(s, &args[0])?, self.num(s, &args[1])?, libm::trunc(self.num(s, &args[2])?));
+                    if !(alpha > 0.0 && alpha < 1.0) || sd <= 0.0 || size < 1.0 || (name == "CONFIDENCE.T" && size < 2.0) {
+                        return Err(if name == "CONFIDENCE.T" && size == 1.0 { ERR_DIV } else { ERR_NUM });
+                    }
+                    let z = if name == "CONFIDENCE.T" { stats::t_inv(1.0 - alpha / 2.0, size - 1.0) } else { stats::norm_inv(1.0 - alpha / 2.0) };
+                    finite(z.ok_or(ERR_NUM)? * sd / libm::sqrt(size))
+                }
+                "BINOM.DIST" | "BINOMDIST" if n == 4 => {
+                    let (k, tries, p) = (libm::trunc(self.num(s, &args[0])?), libm::trunc(self.num(s, &args[1])?), self.num(s, &args[2])?);
+                    if k < 0.0 || k > tries || !(0.0..=1.0).contains(&p) {
+                        return Err(ERR_NUM);
+                    }
+                    finite(if truthy(self.eval(s, &args[3]))? { stats::binom_cdf(k, tries, p) } else { stats::binom_pmf(k, tries, p) })
+                }
+                "POISSON.DIST" | "POISSON" if n == 3 => {
+                    let (k, mean) = (libm::trunc(self.num(s, &args[0])?), self.num(s, &args[1])?);
+                    if k < 0.0 || mean < 0.0 {
+                        return Err(ERR_NUM);
+                    }
+                    finite(if truthy(self.eval(s, &args[2]))? { stats::poisson_cdf(k, mean) } else { stats::poisson_pmf(k, mean) })
+                }
+                "EXPON.DIST" | "EXPONDIST" if n == 3 => {
+                    let (x, lambda) = (self.num(s, &args[0])?, self.num(s, &args[1])?);
+                    if x < 0.0 || lambda <= 0.0 {
+                        return Err(ERR_NUM);
+                    }
+                    finite(if truthy(self.eval(s, &args[2]))? { 1.0 - libm::exp(-lambda * x) } else { lambda * libm::exp(-lambda * x) })
+                }
+                "CHISQ.DIST" | "CHISQ.DIST.RT" | "CHIDIST" if (name == "CHISQ.DIST" && n == 3) || (name != "CHISQ.DIST" && n == 2) => {
+                    let (x, df) = (self.num(s, &args[0])?, libm::trunc(self.num(s, &args[1])?));
+                    if x < 0.0 || df < 1.0 {
+                        return Err(ERR_NUM);
+                    }
+                    finite(match name {
+                        "CHISQ.DIST" if truthy(self.eval(s, &args[2]))? => stats::chi2_cdf(x, df),
+                        "CHISQ.DIST" => stats::chi2_pdf(x, df),
+                        _ => 1.0 - stats::chi2_cdf(x, df),
+                    })
+                }
+                "CHISQ.INV" | "CHISQ.INV.RT" | "CHIINV" if n == 2 => {
+                    let (p, df) = (self.num(s, &args[0])?, libm::trunc(self.num(s, &args[1])?));
+                    if df < 1.0 {
+                        return Err(ERR_NUM);
+                    }
+                    finite(stats::chi2_inv(if name == "CHISQ.INV" { p } else { 1.0 - p }, df).ok_or(ERR_NUM)?)
+                }
+                "GAMMALN" | "GAMMALN.PRECISE" if n == 1 => {
+                    let x = self.num(s, &args[0])?;
+                    if x <= 0.0 {
+                        return Err(ERR_NUM);
+                    }
+                    finite(stats::ln_gamma(x))
+                }
+                "ERF" if want(1, 2) => {
+                    let a = self.num(s, &args[0])?;
+                    finite(match args.get(1) {
+                        Some(e) => libm::erf(self.num(s, e)?) - libm::erf(a),
+                        None => libm::erf(a),
+                    })
+                }
+                "ERFC" if n == 1 => finite(libm::erfc(self.num(s, &args[0])?)),
+                "PERCENTILE" | "PERCENTILE.INC" | "QUARTILE" | "QUARTILE.INC" if n == 2 => {
+                    let mut v = self.nums(s, &args[..1])?;
+                    let k = self.num(s, &args[1])?;
+                    let k = if name.starts_with("QUARTILE") {
+                        let q = libm::trunc(k);
+                        if !(0.0..=4.0).contains(&q) {
+                            return Err(ERR_NUM);
+                        }
+                        q / 4.0
+                    } else {
+                        k
+                    };
+                    if v.is_empty() || !(0.0..=1.0).contains(&k) {
+                        return Err(ERR_NUM);
+                    }
+                    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+                    let at = k * (v.len() - 1) as f64;
+                    let (i, f) = (libm::floor(at) as usize, at - libm::floor(at));
+                    finite(if i + 1 < v.len() { v[i] + f * (v[i + 1] - v[i]) } else { v[i] })
                 }
                 _ => Err(NOT_MINE),
             }

@@ -624,7 +624,7 @@ fn derive_ptk(pmk: &[u8; 32], aa: &Mac, spa: &Mac, anonce: &[u8; 32], snonce: &[
     data.extend_from_slice(n1);
     data.extend_from_slice(n2);
     let k = crypto::prf(pmk, b"Pairwise key expansion", &data, 48);
-    Ptk { kck: k[..16].try_into().unwrap(), kek: k[16..32].try_into().unwrap(), tk: Aes::new(&k[32..48].try_into().unwrap()) }
+    Ptk { kck: k[..16].try_into().unwrap(), kek: k[16..32].try_into().unwrap(), tk: Aes::new(&k[32..48]) }
 }
 
 /// An EAPOL-Key frame (802.1X version 1), with its MIC if a key is given.

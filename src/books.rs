@@ -287,7 +287,7 @@ impl BooksApp {
             pictures.push((path, img));
             size
         };
-        let st = Style { px, serif: true, width: w, max_image_h: ph - 20, ink: INK };
+        let st = Style { px, serif: true, width: w, max_image_h: ph - 20, ink: INK, justify: true };
         rd.laid = crate::reader::layout(&doc, &st, &mut size_of);
         rd.pages = rd.laid.pages(ph);
         rd.made_for = (w, px, ph);

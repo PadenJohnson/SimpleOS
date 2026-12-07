@@ -219,6 +219,35 @@ pub fn chosen(n: u16) -> Option<&'static Place> {
     PLACES.get((n as usize).checked_sub(1)?)
 }
 
+/// The country whose holidays a town keeps (`holidays.rs`; 0: no town, the United States).
+pub fn country(n: u16) -> crate::holidays::Country {
+    use crate::holidays::Country::*;
+    let Some(pl) = chosen(n) else { return Us };
+    // The US towns are named with their state ("Albany, NY").
+    if pl.name.contains(", ") {
+        return Us;
+    }
+    match pl.name {
+        "Calgary" | "Halifax" | "Montreal" | "Ottawa" | "Toronto" | "Vancouver" | "Winnipeg" => Ca,
+        "Mexico City" => Mx,
+        "London" => Gb,
+        "Dublin" => Ie,
+        "Paris" => Fr,
+        "Berlin" => De,
+        "Amsterdam" => Nl,
+        "Madrid" => Es,
+        "Rome" => It,
+        "Lisbon" => Pt,
+        "Stockholm" => Se,
+        "Helsinki" => Fi,
+        "Warsaw" => Pl,
+        "Athens" => Gr,
+        "Sydney" | "Melbourne" | "Brisbane" | "Perth" => Au,
+        "Auckland" => Nz,
+        _ => Other,
+    }
+}
+
 /// A day's sunrise and sunset (and twilight), in minutes after the town's midnight on its
 /// clock; and the moon at that day's middle.
 pub struct SunToday {

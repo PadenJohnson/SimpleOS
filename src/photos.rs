@@ -620,7 +620,8 @@ impl Photos {
                 Shown::OnThisDay => p.date.0 != 0 && p.date.0 < today.0 && (p.date.1, p.date.2) == (today.1, today.2),
                 Shown::Album(k) => albums.get(k).is_some_and(|a| a.1.contains(&p.key)),
             };
-            in_view && (q.is_empty() || p.name.to_lowercase().contains(&q) || p.key.to_lowercase().contains(&q))
+            // (A name or folder a slip or two from what's typed counts too: `math::fuzzy`.)
+            in_view && (q.is_empty() || p.name.to_lowercase().contains(&q) || p.key.to_lowercase().contains(&q) || crate::math::fuzzy::near_all(&p.key.to_lowercase(), &q.split_whitespace().collect::<Vec<_>>()).is_some())
         };
         let (mut shown_photos, hidden): (Vec<Photo>, Vec<Photo>) = all.into_iter().partition(|p| fits(p));
         // The library by date: the newest first. Duplicates in their groups, the one to keep

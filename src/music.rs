@@ -693,7 +693,8 @@ impl MusicApp {
                     l.retain(|&i| {
                         let t = &s[i];
                         let hay = format!("{} {} {} {}", t.title, t.artist, t.album, t.name).to_lowercase();
-                        words.iter().all(|w| hay.contains(w.as_str()))
+                        // (Or near them but for a slip or two: "Beatels", `math::fuzzy`.)
+                        words.iter().all(|w| hay.contains(w.as_str())) || crate::math::fuzzy::near_all(&hay, &words).is_some()
                     });
                 }
                 l

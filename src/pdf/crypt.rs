@@ -68,140 +68,9 @@ pub fn rc4(key: &[u8], data: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-// ---- AES (decryption, and encryption of single blocks for R6 hashing) --------------------
+// ---- AES: math::aes (the processor's own instructions where it has them) ------------------
 
-const SBOX: [u8; 256] = {
-    let mut s = [0u8; 256];
-    let mut p: u8 = 1;
-    let mut q: u8 = 1;
-    loop {
-        p = p ^ (p << 1) ^ if p & 0x80 != 0 { 0x1B } else { 0 };
-        q ^= q << 1;
-        q ^= q << 2;
-        q ^= q << 4;
-        if q & 0x80 != 0 {
-            q ^= 0x09;
-        }
-        let x = q ^ q.rotate_left(1) ^ q.rotate_left(2) ^ q.rotate_left(3) ^ q.rotate_left(4);
-        s[p as usize] = x ^ 0x63;
-        if p == 1 {
-            break;
-        }
-    }
-    s[0] = 0x63;
-    s
-};
-
-const INV_SBOX: [u8; 256] = {
-    let mut inv = [0u8; 256];
-    let mut i = 0;
-    while i < 256 {
-        inv[SBOX[i] as usize] = i as u8;
-        i += 1;
-    }
-    inv
-};
-
-fn xtime(x: u8) -> u8 {
-    (x << 1) ^ if x & 0x80 != 0 { 0x1B } else { 0 }
-}
-fn gmul(mut a: u8, mut b: u8) -> u8 {
-    let mut p = 0;
-    while b != 0 {
-        if b & 1 != 0 {
-            p ^= a;
-        }
-        a = xtime(a);
-        b >>= 1;
-    }
-    p
-}
-
-struct Aes {
-    rk: Vec<[u8; 16]>,
-}
-
-impl Aes {
-    fn new(key: &[u8]) -> Aes {
-        let nk = key.len() / 4;
-        let nr = nk + 6;
-        let mut w: Vec<[u8; 4]> = key.chunks(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
-        let mut rcon = 1u8;
-        for i in nk..4 * (nr + 1) {
-            let mut t = w[i - 1];
-            if i % nk == 0 {
-                t = [SBOX[t[1] as usize] ^ rcon, SBOX[t[2] as usize], SBOX[t[3] as usize], SBOX[t[0] as usize]];
-                rcon = xtime(rcon);
-            } else if nk > 6 && i % nk == 4 {
-                t = [SBOX[t[0] as usize], SBOX[t[1] as usize], SBOX[t[2] as usize], SBOX[t[3] as usize]];
-            }
-            let p = w[i - nk];
-            w.push([p[0] ^ t[0], p[1] ^ t[1], p[2] ^ t[2], p[3] ^ t[3]]);
-        }
-        let rk = w.chunks(4).map(|c| core::array::from_fn(|k| c[k / 4][k % 4])).collect();
-        Aes { rk }
-    }
-
-    fn encrypt(&self, b: &mut [u8; 16]) {
-        let nr = self.rk.len() - 1;
-        for k in 0..16 {
-            b[k] ^= self.rk[0][k];
-        }
-        for r in 1..=nr {
-            for x in b.iter_mut() {
-                *x = SBOX[*x as usize];
-            }
-            let s = *b;
-            for c in 0..4 {
-                for row in 0..4 {
-                    b[c * 4 + row] = s[((c + row) % 4) * 4 + row];
-                }
-            }
-            if r != nr {
-                for c in 0..4 {
-                    let a = [b[c * 4], b[c * 4 + 1], b[c * 4 + 2], b[c * 4 + 3]];
-                    b[c * 4] = gmul(a[0], 2) ^ gmul(a[1], 3) ^ a[2] ^ a[3];
-                    b[c * 4 + 1] = a[0] ^ gmul(a[1], 2) ^ gmul(a[2], 3) ^ a[3];
-                    b[c * 4 + 2] = a[0] ^ a[1] ^ gmul(a[2], 2) ^ gmul(a[3], 3);
-                    b[c * 4 + 3] = gmul(a[0], 3) ^ a[1] ^ a[2] ^ gmul(a[3], 2);
-                }
-            }
-            for k in 0..16 {
-                b[k] ^= self.rk[r][k];
-            }
-        }
-    }
-
-    fn decrypt(&self, b: &mut [u8; 16]) {
-        let nr = self.rk.len() - 1;
-        for k in 0..16 {
-            b[k] ^= self.rk[nr][k];
-        }
-        for r in (0..nr).rev() {
-            let s = *b;
-            for c in 0..4 {
-                for row in 0..4 {
-                    b[((c + row) % 4) * 4 + row] = s[c * 4 + row];
-                }
-            }
-            for x in b.iter_mut() {
-                *x = INV_SBOX[*x as usize];
-            }
-            for k in 0..16 {
-                b[k] ^= self.rk[r][k];
-            }
-            if r != 0 {
-                for c in 0..4 {
-                    let a = [b[c * 4], b[c * 4 + 1], b[c * 4 + 2], b[c * 4 + 3]];
-                    b[c * 4] = gmul(a[0], 14) ^ gmul(a[1], 11) ^ gmul(a[2], 13) ^ gmul(a[3], 9);
-                    b[c * 4 + 1] = gmul(a[0], 9) ^ gmul(a[1], 14) ^ gmul(a[2], 11) ^ gmul(a[3], 13);
-                    b[c * 4 + 2] = gmul(a[0], 13) ^ gmul(a[1], 9) ^ gmul(a[2], 14) ^ gmul(a[3], 11);
-                    b[c * 4 + 3] = gmul(a[0], 11) ^ gmul(a[1], 13) ^ gmul(a[2], 9) ^ gmul(a[3], 14);
-                }
-            }
-        }
-    }
-}
+use crate::math::aes::Aes;
 
 /// AES-CBC decryption; the first 16 bytes are the IV. Removes PKCS#7 padding.
 pub fn aes_cbc_decrypt(key: &[u8], data: &[u8]) -> Vec<u8> {
@@ -209,16 +78,12 @@ pub fn aes_cbc_decrypt(key: &[u8], data: &[u8]) -> Vec<u8> {
         return Vec::new();
     }
     let aes = Aes::new(key);
-    let mut prev: [u8; 16] = data[..16].try_into().unwrap();
-    let mut out = Vec::with_capacity(data.len());
-    for c in data[16..].chunks_exact(16) {
-        let mut b: [u8; 16] = c.try_into().unwrap();
-        aes.decrypt(&mut b);
-        for k in 0..16 {
-            b[k] ^= prev[k];
-        }
-        prev = c.try_into().unwrap();
-        out.extend_from_slice(&b);
+    // Every block decrypted at once, then each joined with the one before it (the IV first).
+    let body = &data[16..data.len() / 16 * 16];
+    let mut out = body.to_vec();
+    aes.decrypt_blocks(&mut out);
+    for (k, x) in out.iter_mut().enumerate() {
+        *x ^= data[k];
     }
     if let Some(&pad) = out.last() {
         if (1..=16).contains(&pad) && out.len() >= pad as usize {
