@@ -1102,13 +1102,27 @@ In sections with a sidebar, saved in Solon storage:
 - **Date & time**: 12/24-hour clock, the date next to the clock, and setting the date on a
   calendar and the time from drop-down lists.
 - **Display**: resolution, the monitor's name and refresh rate, Night light (see above), the
-  screens (see above), and the screensaver.
+  screens (see above), and the screensaver. **Refresh rate** (new): Automatic, or any rate
+  the monitor Solon lights itself offers at its size and its socket carries (from everything
+  its EDID lists: detailed timings, CTA modes, standard ones; a 1440p gaming monitor's 60,
+  100, 120 and 144 Hz, say). On Intel graphics it changes at once (the monitor lit again
+  with the new timing, the desktop's picture as it was); on NVIDIA when it's next lit. The
+  main screen's rate is the PC's firmware's (shown, not changeable). Automatic now picks,
+  when a monitor's own timing is more than the socket carries, its biggest picture the
+  socket does at the rate nearest 60 Hz (a 1440p monitor on an Intel HDMI socket gets 1080p,
+  where it got 1024 x 768), and never more than the monitor's own size (a 1440p monitor that
+  also lists 4K for consoles isn't sent 4K).
 - **Sound**: where sound plays, with a Test button for each, and how loud.
 - **Mouse**: the pointer's size (Normal, Large, Extra large: drawn smooth from an outline,
   not blown up), its colour (white, or black for light pages and pictures), and "Shake to
   find it" (on unless switched off: a quick shake from side to side, a few short strokes,
   makes the pointer four times bigger for a moment, then it shrinks back; moving across the
-  screen and back to click things doesn't); pointer speed. Clicking:
+  screen and back to click things doesn't). **Pointer speed** (new: 20 steps, 20% to 400% of
+  the mouse's own move, 10 normal, with a step down and up either side; the old Slow, Normal
+  and Fast carry over as 6, 10 and 14), "Quicker moves go further" (a slow move at as
+  little as 60% for fine work, a quick one at up to 250% to cross the screen), **Scrolling**
+  (half, normal, double or triple a notch of the wheel or a touchpad's two-finger notch),
+  and a **Touchpad speed** of its own (the same 20 steps). Clicking:
   "Open with one click" (photos, songs, files, folders and documents open with a single
   click; in Files a round tick at each row's left picks it for Rename, Move or Delete without
   opening it), the double-click speed (Normal 0.5 s, Slow 0.8 s, Very slow 1.2 s, for every
