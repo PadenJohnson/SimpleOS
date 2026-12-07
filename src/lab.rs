@@ -1,8 +1,8 @@
 //! Experiments: things made of mathematics to watch and play with (`sim/`, on the
 //! mathematics core's solvers): ink stirred in water, a pond's surface, water poured and
-//! sloshed, cloth, rope and jelly, animals' coats, the Mandelbrot set, planets, and falling
-//! sand. Chosen from a list down the left; each has its own buttons along the top. Ink and
-//! the pond are also screensavers (`Saver`).
+//! sloshed, cloth, rope and jelly, animals' coats, the Mandelbrot set, planets, falling
+//! sand, and blocks and balls (the physics engine). Chosen from a list down the left; each
+//! has its own buttons along the top. Ink and the pond are also screensavers (`Saver`).
 
 use alloc::format;
 use alloc::string::String;
@@ -33,10 +33,11 @@ pub enum Tab {
     Mandel,
     Planets,
     Sand,
+    Blocks,
 }
 
 /// The list down the left: each experiment and its name there.
-const TABS: [(Tab, &str); 8] = [
+const TABS: [(Tab, &str); 9] = [
     (Tab::Ink, "Ink in water"),
     (Tab::Pond, "A pond"),
     (Tab::Liquid, "Pouring water"),
@@ -45,6 +46,7 @@ const TABS: [(Tab, &str); 8] = [
     (Tab::Mandel, "Mandelbrot set"),
     (Tab::Planets, "Planets"),
     (Tab::Sand, "Falling sand"),
+    (Tab::Blocks, "Blocks and balls"),
 ];
 
 impl Tab {
@@ -57,6 +59,7 @@ impl Tab {
             Tab::Mandel => Box::new(crate::sim::mandel::MandelScene::new()),
             Tab::Planets => Box::new(crate::sim::planets::PlanetScene::new(w, h, seed)),
             Tab::Sand => Box::new(crate::sim::sand::SandScene::new(w, h, seed)),
+            Tab::Blocks => Box::new(crate::sim::blocks::BlocksScene::new(w, h, seed)),
             Tab::Ink | Tab::Pond => return None,
         })
     }
@@ -96,7 +99,7 @@ pub struct Lab {
     /// How long the last step and the last picture took (µs), and whether the log has them.
     step_us: u64,
     draw_us: u64,
-    logged: [bool; 8],
+    logged: [bool; TABS.len()],
     /// Steps of the experiment showing since it was chosen (its speed is logged once it's
     /// settled).
     steps: u32,
@@ -105,7 +108,7 @@ pub struct Lab {
 
 impl Lab {
     pub fn new() -> Lab {
-        Lab { tab: Tab::Ink, ink: None, pond: None, scene: None, frame: Canvas::new(1, 1), colour: 0, dark: false, stir: true, rain: false, drag: None, next: 0, step_us: 0, draw_us: 0, logged: [false; 8], steps: 0, seed: 1 }
+        Lab { tab: Tab::Ink, ink: None, pond: None, scene: None, frame: Canvas::new(1, 1), colour: 0, dark: false, stir: true, rain: false, drag: None, next: 0, step_us: 0, draw_us: 0, logged: [false; TABS.len()], steps: 0, seed: 1 }
     }
 
     /// Opened: something different each time.

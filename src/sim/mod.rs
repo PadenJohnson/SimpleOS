@@ -2,11 +2,12 @@
 //! water (`ink.rs`, on `math::fluid`), a pond's surface (`pond.rs`, on `math::wave`), water
 //! poured and sloshed (`liquid.rs`, on `math::pbf`), cloth, rope and jelly (`cloth.rs`, on
 //! `math::pbd`), animals' coats (`patterns.rs`, on `math::rd`), the Mandelbrot set
-//! (`mandel.rs`, on `math::fractal`), planets (`planets.rs`, on `math::orbit`) and falling
-//! sand (`sand.rs`). Each is stepped a thirtieth of a second at a time and drawn into a
+//! (`mandel.rs`, on `math::fractal`), planets (`planets.rs`, on `math::orbit`), falling
+//! sand (`sand.rs`) and blocks and balls (`blocks.rs`, on `math::rigid`). Each is stepped a thirtieth of a second at a time and drawn into a
 //! picture of any size. Free of the kernel (the Experiments app and the screensavers show
 //! them; `tools/mathtest` draws them on the host).
 
+pub mod blocks;
 pub mod cloth;
 pub mod ink;
 pub mod liquid;
