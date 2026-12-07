@@ -1123,11 +1123,14 @@ its default for TMDS) and the colour saturation (1024, where 2047 was sent).
 engine (a model of the core channel from nouveau's class headers: it reads the buffer from
 where it was told, refuses methods the class lacks and names not in the object table, makes
 the three supervisor requests, and shows BAR1 through the page tables), with the laptop's
-real VBIOS: its PLL table and its HDMI scripts. 11 checks: lit from video memory with
-nothing refused; the fall-back when video memory is read wrong; saying so when nowhere
-works; a refused command passed over. With the laptop's fault switched on, the pretend
-engine gives the laptop's own log line. It checks the driver against itself and nouveau's
-headers, not against the chip: *waiting for the next log.*
+real VBIOS: its PLL table and its HDMI scripts. 15 checks: lit from video memory with
+nothing refused and the capabilities read; the fall-back when video memory is read wrong;
+saying so when nowhere works; a refused command passed over; and, with the engine set to
+refuse the update as "invalid state" until it has the cursor channels, the base channel
+allowed, or the base channel started, the driver trying each in turn and lighting (or, if
+nothing helps, saying so with every refusal's code). It checks the driver against itself
+and nouveau's headers, not against the chip: *waiting for the next log* (the 6 and 7
+December logs: the update refused as invalid state, code 0x0e; see graphics.md).
 
 ## Touch screens (2026-12-03)
 

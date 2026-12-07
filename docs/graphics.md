@@ -283,16 +283,24 @@ with the VBIOS and registers), so it reaches the stick without anyone pressing a
 **Lighting HDMI (`src/nvidia/evo.rs`), as far as the laptop has got:** with a monitor
 answering on a TMDS socket the chip is started, a test picture goes into its video memory,
 and the older display engine's core channel is started and given nouveau's mode-set
-commands (`tools/nvtest light` runs all of it against a pretend chip and engine: 11 checks).
+commands (`tools/nvtest light` runs all of it against a pretend chip and engine: 15 checks).
 On the Latitude E6530 (GF108, an LG ULTRAGEAR on HDMI) the engine first read its commands
 from the wrong page (fixed: the command buffer is in video memory, where nouveau keeps it;
 on 6 December the engine read all 192 bytes). It then refused the final UPDATE as
-"invalid state": the context DMA the picture is shown from had been made as nouveau makes
-an object given no arguments ("user" privilege, 0x20000 in its last word). nouveau makes the
-display's with arguments (privilege 0, the last word 0: `nv50_wndw_ctxdma_new`), and so does
-Solon now (7 December); the pretend engine refuses the old one the way the laptop did, word
-for word. Next on the laptop: whether the update goes through to the supervisor's three
-steps, the pixel clock, the output scripts, and a picture on the monitor.
+"invalid state", code 0x0e. Making the picture's context DMA as nouveau makes the display's
+(7 December) changed nothing: the same refusal, word for word. The register snapshot shows
+the engine kept some of the head's values (the colour format, the context DMA, the cursor,
+the colour settings) but not the pixel clock, the raster, the picture's size and place or
+the viewport, which still read as they were at power-on.
+
+Both nouveaus do things first that Solon didn't: they give the core channel a notifier and
+ask the engine what it can do (GET_CAPABILITIES), start both heads' cursor channels, allow
+each head's base channel and start it. So the mode set is now tried with one more of these
+each time it's refused, in turn, all in one boot (capabilities; cursor channels; the base
+channel allowed; the base channel started; the older nouveau's own value for that, 0x311
+on both heads), and the log says each refusal's code and what the engine wrote into the
+notifier. The snapshot now also covers the rest of the display's channel and head state.
+*Waiting for the next log* to say which, if any, the engine wanted.
 
 ## Tested PCs
 
