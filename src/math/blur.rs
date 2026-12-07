@@ -163,19 +163,21 @@ fn blur_plane(plane: &mut [u16], w: usize, h: usize, plan: &Plan) {
     let groups = if small { 1 } else { strips };
     let per_group = strips.div_ceil(groups);
     run(groups, &|g| {
+      // (The scratch lines, once for all of this core's strips: big buffers come from the
+      // slower of the heap's two halves, so not one a strip.)
+      let mut lines = vec![0u16; STRIP * h];
+      let (mut pad, mut tmp) = (Vec::with_capacity(h + 2 * plan.reach()), vec![0u16; h]);
       for s in g * per_group..((g + 1) * per_group).min(strips) {
         let p = &p;
         // SAFETY: each strip has its own columns.
         let plane = unsafe { core::slice::from_raw_parts_mut(p.0, len) };
         let (x0, x1) = (s * STRIP, ((s + 1) * STRIP).min(w));
         let cols = x1 - x0;
-        let mut lines = vec![0u16; cols * h];
         for y in 0..h {
             for c in 0..cols {
                 lines[c * h + y] = plane[y * w + x0 + c];
             }
         }
-        let (mut pad, mut tmp) = (Vec::with_capacity(h + 2 * plan.reach()), vec![0u16; h]);
         for c in 0..cols {
             blur_line(&mut lines[c * h..(c + 1) * h], h, 1, plan, &mut pad, &mut tmp);
         }

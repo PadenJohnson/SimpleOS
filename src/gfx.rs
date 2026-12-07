@@ -746,19 +746,14 @@ impl Canvas {
     }
 }
 
-/// Integer square root (rounded down).
+/// Integer square root (rounded down): the processor's own square root (one instruction, in
+/// double precision exact for every i32), not Newton's steps with a division each.
+#[inline]
 pub fn isqrt(n: i32) -> i32 {
     if n <= 0 {
         return 0;
     }
-    let n = n as u32;
-    let mut x = n;
-    let mut y = (x + 1) / 2;
-    while y < x {
-        x = y;
-        y = (x + n / x) / 2;
-    }
-    x as i32
+    libm::sqrt(n as f64) as i32
 }
 
 impl Canvas {
@@ -769,9 +764,10 @@ impl Canvas {
     pub fn shadow(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, blur: i32, alpha: u32) {
         let r = r.min(w / 2).min(h / 2).max(0);
         let blur = blur.max(1);
-        // A blur of `blur` spreads two standard deviations; drawn out to three.
+        // A blur of `blur` spreads two standard deviations; drawn out to two and a half
+        // (beyond, less than a shade is left).
         let sigma = blur as f32 / 2.0;
-        let ext = (blur * 3 + 1) / 2;
+        let ext = (blur * 5 + 2) / 4;
         // The profile every half pixel from 2·ext inside to 2·ext outside, worked out once.
         let table: Vec<u32> = (-2 * ext..=2 * ext).map(|d| (alpha as f32 * crate::math::blur::edge(d as f32 / 2.0, sigma) + 0.5) as u32).collect();
         let (cx2, cy2) = (2 * x + w, 2 * y + h);
@@ -781,7 +777,9 @@ impl Canvas {
                 let qx = (2 * px + 1 - cx2).abs() - (w - 2 * r);
                 let qy = (2 * py + 1 - cy2).abs() - (h - 2 * r);
                 let (ox, oy) = (qx.max(0), qy.max(0));
-                let d = isqrt(ox * ox + oy * oy) + qx.max(qy).min(0) - 2 * r; // half pixels
+                // (Along the straight sides the distance is one of them: no square root.)
+                let out = if ox == 0 { oy } else if oy == 0 { ox } else { isqrt(ox * ox + oy * oy) };
+                let d = out + qx.max(qy).min(0) - 2 * r; // half pixels
                 if d >= 2 * ext {
                     continue;
                 }

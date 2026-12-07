@@ -35,11 +35,26 @@ fn tint() -> Option<[u32; 3]> {
     if g == [256; 3] { None } else { Some(g) }
 }
 
-/// A row of desktop pixels as the night light shows them.
+/// A desktop pixel as the night light shows it.
 #[inline]
-fn tinted(src: &[u32], g: [u32; 3], out: &mut Vec<u32>) {
-    out.clear();
-    out.extend(src.iter().map(|&p| ((((p >> 16) & 255) * g[0]) >> 8) << 16 | ((((p >> 8) & 255) * g[1]) >> 8) << 8 | ((p & 255) * g[2]) >> 8));
+fn tinted(p: u32, g: [u32; 3]) -> u32 {
+    ((((p >> 16) & 255) * g[0]) >> 8) << 16 | ((((p >> 8) & 255) * g[1]) >> 8) << 8 | ((p & 255) * g[2]) >> 8
+}
+
+/// A row sent through `put` a piece at a time, each piece first warmed by the night light
+/// (into a buffer on the stack: nothing allocated for each row).
+#[inline]
+fn tinted_pieces(src: &[u32], g: [u32; 3], mut put: impl FnMut(usize, &[u32])) {
+    let mut buf = [0u32; 256];
+    let mut at = 0;
+    while at < src.len() {
+        let n = (src.len() - at).min(buf.len());
+        for (b, &p) in buf[..n].iter_mut().zip(&src[at..at + n]) {
+            *b = tinted(p, g);
+        }
+        put(at, &buf[..n]);
+        at += n;
+    }
 }
 
 /// A colour as the night light shows it (for what's drawn straight to the screen: the pointer).
@@ -268,25 +283,24 @@ impl Screen {
         if y >= self.height || n == 0 {
             return;
         }
-        let warm;
-        let src = match tint() {
-            Some(g) => {
-                let mut v = Vec::with_capacity(n);
-                tinted(&src[..n], g, &mut v);
-                warm = v;
-                &warm[..]
-            }
-            None => src,
-        };
+        match tint() {
+            Some(g) => tinted_pieces(&src[..n], g, |at, piece| self.put_span(y, x + at, piece)),
+            None => self.put_span(y, x, &src[..n]),
+        }
+        self.written.set(self.written.get() + n as u64);
+    }
+
+    /// Pixels to row `y` from column `x` (already clipped to the screen).
+    #[inline]
+    fn put_span(&self, y: usize, x: usize, src: &[u32]) {
         let dst = unsafe { self.base.add(y * self.pitch + x * 4) as *mut u32 };
         if self.native() {
-            unsafe { ptr::copy_nonoverlapping(src.as_ptr(), dst, n) };
+            unsafe { ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len()) };
         } else {
-            for (i, &p) in src[..n].iter().enumerate() {
+            for (i, &p) in src.iter().enumerate() {
                 unsafe { ptr::write_volatile(dst.add(i), self.conv(p)) };
             }
         }
-        self.written.set(self.written.get() + n as u64);
     }
 
     /// Put the desktop canvas on the screen in `dst` (x, y, w, h): directly when it fills the
@@ -471,22 +485,20 @@ impl Rows {
         if y >= self.height || n == 0 {
             return;
         }
-        let warm;
-        let src = match tint() {
-            Some(g) => {
-                let mut v = Vec::with_capacity(n);
-                tinted(&src[..n], g, &mut v);
-                warm = v;
-                &warm[..]
-            }
-            None => src,
-        };
+        match tint() {
+            Some(g) => tinted_pieces(&src[..n], g, |at, piece| self.put_span(y, x + at, piece)),
+            None => self.put_span(y, x, &src[..n]),
+        }
+    }
+
+    #[inline]
+    fn put_span(&self, y: usize, x: usize, src: &[u32]) {
         let dst = (self.base + y * self.pitch + x * 4) as *mut u32;
         if self.shifts == (16, 8, 0) {
-            unsafe { ptr::copy_nonoverlapping(src.as_ptr(), dst, n) };
+            unsafe { ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len()) };
         } else {
             let (r, g, b) = self.shifts;
-            for (i, &p) in src[..n].iter().enumerate() {
+            for (i, &p) in src.iter().enumerate() {
                 let v = ((p >> 16) & 0xff) << r | ((p >> 8) & 0xff) << g | (p & 0xff) << b;
                 unsafe { ptr::write_volatile(dst.add(i), v) };
             }
