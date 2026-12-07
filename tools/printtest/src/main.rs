@@ -3,6 +3,9 @@
 
 extern crate alloc;
 
+#[path = "../../../src/math/mod.rs"]
+#[allow(dead_code)]
+mod math;
 #[path = "../../../src/image.rs"]
 #[allow(dead_code)]
 mod image;

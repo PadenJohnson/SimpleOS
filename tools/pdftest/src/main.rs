@@ -7,6 +7,9 @@ macro_rules! kprintln {
     ($($t:tt)*) => { println!($($t)*) };
 }
 
+#[path = "../../../src/math/mod.rs"]
+#[allow(dead_code)]
+mod math;
 #[path = "../../../src/raster.rs"]
 #[allow(dead_code)]
 mod raster;

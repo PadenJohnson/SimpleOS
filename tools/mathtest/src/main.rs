@@ -1304,6 +1304,367 @@ fn restore_checks() {
     check("restore: clicks found and filled in (a tenth as far off or less), a clean melody left alone (under 0.1% changed)", after < before / 10.0 && changed * 1000 < clean.len(), (before, after, changed));
 }
 
+fn colour_checks() {
+    use math::colour::*;
+    // sRGB: there and back, every byte, through the 12-bit tables and the formulas.
+    let (to, back) = (linear_table_12(), srgb_table_12());
+    let tables_ok = (0..256).all(|v| back[to[v] as usize] as usize == v);
+    let worst = (0..=1000).map(|i| { let c = i as f32 / 1000.0; (linear_to_srgb(srgb_to_linear(c)) - c).abs() }).fold(0.0f32, f32::max);
+    check("colour: sRGB to linear light and back, every byte through the tables and the formulas within 1e-6", tables_ok && worst < 1e-6, worst);
+    // OKLab: white, and Ottosson's own figures for sRGB red; there and back.
+    let w = oklab([1.0, 1.0, 1.0]);
+    let red = oklab([1.0, 0.0, 0.0]);
+    let mut p = seq::Pcg(5);
+    let mut rt = 0.0f32;
+    for _ in 0..1000 {
+        let c = [p.next(), p.next(), p.next()];
+        let b = from_oklab(oklab(c));
+        rt = rt.max((0..3).map(|i| (b[i] - c[i]).abs()).fold(0.0, f32::max));
+    }
+    println!("      OKLab: white {:.5} {:.5} {:.5}; red {:.5} {:.5} {:.5} (Ottosson: 0.62796 0.22486 0.12585); there and back within {:.1e}", w[0], w[1], w[2], red[0], red[1], red[2], rt);
+    check("colour: OKLab's white and red as Ottosson gives them, there and back within 1e-4", (w[0] - 1.0).abs() < 1e-4 && w[1].abs() < 1e-4 && w[2].abs() < 1e-4 && (red[0] - 0.62796).abs() < 2e-4 && (red[1] - 0.22486).abs() < 2e-4 && (red[2] - 0.12585).abs() < 2e-4 && rt < 1e-4, (w, red, rt));
+    // The colour of a light: sRGB's white is D65, whose temperature is 6504 K, 0.0032 above
+    // the locus; and temperature_of undoes white() everywhere.
+    let (k65, duv65) = temperature_of([1.0, 1.0, 1.0]);
+    let mut worst_k = 0.0f32;
+    let mut worst_d = 0.0f32;
+    for &k in &[2000.0f32, 2700.0, 4000.0, 5000.0, 6504.0, 10_000.0, 20_000.0] {
+        for &d in &[-0.01f32, 0.0, 0.01] {
+            let (k2, d2) = temperature_of(white(k, d));
+            worst_k = worst_k.max((k2 / k - 1.0).abs());
+            worst_d = worst_d.max((d2 - d).abs());
+        }
+    }
+    let (x, y) = kelvin_xy(6504.0);
+    println!("      sRGB's white: {:.0} K, Duv {:+.4} (D65: 6504 K, +0.0032); the locus at 6504 K x {:.4} y {:.4} (Planck: 0.3135 0.3236); a light's temperature found again within {:.3}%, Duv within {:.1e}", k65, duv65, x, y, worst_k * 100.0, worst_d);
+    check("colour: sRGB's white is 6504 K and +0.0032 off the locus (D65), and every light's temperature and tint found again", (k65 - 6504.0).abs() < 25.0 && (duv65 - 0.0032).abs() < 4e-4 && worst_k < 0.002 && worst_d < 2e-4 && (x - 0.3135).abs() < 6e-4 && (y - 0.3236).abs() < 6e-4, (k65, duv65, worst_k, worst_d));
+    let same = gains((5000.0, 0.0), (5000.0, 0.0));
+    let warm = gains((6504.0, 0.0), (3000.0, 0.0));
+    let back_again = gains((3000.0, 0.0), (6504.0, 0.0));
+    let sg = screen_gains(6504.0, 3400.0);
+    check("colour: white balance gains: none for the same light, warmer is redder, there and back is none, a warmer screen never brighter", same.iter().all(|&v| (v - 1.0).abs() < 1e-5) && warm[0] > warm[1] && warm[1] > warm[2] && (0..3).all(|i| (warm[i] * back_again[i] - warm.iter().zip(back_again.iter()).map(|(a, b)| a * b).sum::<f32>() / 3.0).abs() < 1e-3) && (sg[0] - 1.0).abs() < 1e-6 && sg[2] < sg[1] && sg[1] < 1.0, (warm, sg));
+    // A room of coloured things lit by 3200 K: the light found from the picture.
+    let lit = white(3200.0, 0.0);
+    let base = white(6504.0, 0.0);
+    let mut px = Vec::new();
+    let mut q = seq::Pcg(9);
+    for _ in 0..40_000 {
+        let c = [0.05 + 0.6 * q.next(), 0.05 + 0.6 * q.next(), 0.05 + 0.6 * q.next()];
+        px.push(pack([c[0] * lit[0] / base[0] * 0.8, c[1] * lit[1] / base[1] * 0.8, c[2] * lit[2] / base[2] * 0.8]));
+    }
+    let est = light_in(&px);
+    let (ke, _) = temperature_of([est[0] * base[0], est[1] * base[1], est[2] * base[2]]);
+    println!("      a room lit by 3200 K: its light found at {:.0} K", ke);
+    check("colour: the light in a picture of many colours found within 8% of its temperature", (ke / 3200.0 - 1.0).abs() < 0.08, ke);
+    // Main colours: a picture half blue, 30% orange, 20% green.
+    let cols = [0x2060C0u32, 0xF08020, 0x30A040];
+    let px: Vec<u32> = (0..10_000).map(|i| if i < 5000 { cols[0] } else if i < 8000 { cols[1] } else { cols[2] }).collect();
+    let pal = palette(&px, 3);
+    let ok_pal = pal.len() == 3 && (0..3).all(|k| { let want = oklab(unpack(cols[k])); let d = ((pal[k].0[0] - want[0]).powi(2) + (pal[k].0[1] - want[1]).powi(2) + (pal[k].0[2] - want[2]).powi(2)).sqrt(); d < 0.01 }) && (pal[0].1 - 0.5).abs() < 0.03 && (pal[1].1 - 0.3).abs() < 0.03;
+    check("colour: a picture's main colours and their shares found (k-means in OKLab)", ok_pal, pal.iter().map(|c| c.1).collect::<Vec<_>>());
+    let lch = [0.6f32, 0.4, 2.0];
+    let fitted = fit(lch[0], lch[1], lch[2]);
+    let back = oklch(fitted);
+    check("colour: contrast black on white 21, a colour too vivid to show brought in keeping its lightness and hue", (contrast([0.0; 3], [1.0; 3]) - 21.0).abs() < 1e-3 && shown(fitted) && (back[0] - 0.6).abs() < 2e-3 && (back[2] - 2.0).abs() < 2e-3 && back[1] < 0.4, back);
+}
+
+fn blur_checks() {
+    use math::blur::*;
+    // The boxes spread as far as asked.
+    let worst = [3.0f32, 3.5, 5.0, 10.0, 30.0, 80.0].iter().map(|&s| (spread(&boxes(s, 3)) - s).abs() / s).fold(0.0f32, f32::max);
+    check("blur: three boxes spread as far as the Gaussian asked for (within 6% from 3 pixels up, where they're used; nearer as it grows)", worst < 0.06, worst);
+    // An impulse: kept in total, spread as the boxes say, shaped like a Gaussian.
+    let (w, h) = (201usize, 201usize);
+    let sigma = 12.0f32;
+    let mut img = vec![0.0f32; w * h];
+    img[100 * w + 100] = 1.0;
+    gauss_f32(&mut img, w, h, sigma);
+    let total: f32 = img.iter().sum();
+    let var: f32 = (0..w).map(|x| { let col: f32 = (0..h).map(|y| img[y * w + x]).sum(); col * (x as f32 - 100.0) * (x as f32 - 100.0) }).sum::<f32>() / total;
+    let s = spread(&boxes(sigma, 3));
+    // Its shape along a line, against a true Gaussian's (as a share of the peak).
+    let mut line = vec![0.0f32; 401];
+    line[200] = 1.0;
+    gauss_f32(&mut line, 401, 1, sigma);
+    let peak = line[200];
+    let shape = (0..401).map(|x| { let d = x as f32 - 200.0; let g = (-(d * d) / (2.0 * s * s)).exp() / ((2.0 * std::f32::consts::PI).sqrt() * s); (line[x] - g).abs() / peak }).fold(0.0f32, f32::max);
+    let mut small = vec![0.0f32; 41];
+    small[20] = 1.0;
+    gauss_f32(&mut small, 41, 1, 1.0);
+    let small_shape = (0..41).map(|x| { let d = x as f32 - 20.0; ((-(d * d) / 2.0).exp() / (2.0 * std::f32::consts::PI).sqrt() - small[x]).abs() }).fold(0.0f32, f32::max) / small[20];
+    println!("      a point blurred at {:.0}: total {:.6}, spread {:.2} (the boxes': {:.2}), within {:.1}% of a true Gaussian's shape along a line; blurred at 1 (its own weights): within {:.2}%", sigma, total, var.sqrt(), s, shape * 100.0, small_shape * 100.0);
+    check("blur: a point's light all kept, spread as far as the boxes say, shaped like a Gaussian (within 7% of its peak; a small blur exactly)", (total - 1.0).abs() < 1e-4 && (var.sqrt() / s - 1.0).abs() < 0.01 && shape < 0.07 && small_shape < 0.01, (total, var.sqrt(), shape, small_shape));
+    // Bytes and floats agree; flat stays flat.
+    let (w, h) = (160usize, 120usize);
+    let src: Vec<u8> = (0..w * h).map(|i| (((i % w) * 7 + (i / w) * 13) % 256) as u8).collect();
+    let b8 = gauss_u8(&src, w, h, 4.0);
+    let mut f: Vec<f32> = src.iter().map(|&v| v as f32).collect();
+    gauss_f32(&mut f, w, h, 4.0);
+    let diff = b8.iter().zip(&f).map(|(&a, &b)| (a as f32 - b).abs()).fold(0.0f32, f32::max);
+    let flat = gauss_u8(&vec![77u8; w * h], w, h, 9.0);
+    check("blur: bytes blurred as floats are (within 1), and an even picture stays exactly as it was", diff <= 1.0 && flat.iter().all(|&v| v == 77), diff);
+    // A red square on nothing: blurred edges stay red, not dark.
+    let (w, h) = (64usize, 64usize);
+    let mut px: Vec<u32> = (0..w * h).map(|i| { let (x, y) = (i % w, i / w); if (20..44).contains(&x) && (20..44).contains(&y) { 0xFFFF0000 } else { 0 } }).collect();
+    gauss_argb(&mut px, w, h, 3.0);
+    let fringe = px.iter().filter(|&&p| (p >> 24) > 12).map(|&p| 255 - ((p >> 16) & 255) as i32).max().unwrap_or(0);
+    let soft = px.iter().filter(|&&p| { let a = p >> 24; a > 20 && a < 235 }).count();
+    check("blur: a coloured shape on nothing blurs soft at its edges with no dark fringe (opacity weighed in)", fringe <= 2 && soft > 200, (fringe, soft));
+    // A blurred edge's profile, against a step blurred.
+    let mut step = vec![0.0f32; 400];
+    for v in step[200..].iter_mut() {
+        *v = 1.0;
+    }
+    gauss_f32(&mut step, 400, 1, 8.0);
+    let s = spread(&boxes(8.0, 3));
+    let worst = (150..250).map(|x| (step[x] - (1.0 - edge(x as f32 - 199.5, s))).abs()).fold(0.0f32, f32::max);
+    check("blur: a blurred edge's profile (half erfc) as a blurred step comes out (within 0.02); ½ on the edge", worst < 0.02 && (edge(0.0, 3.0) - 0.5).abs() < 1e-6 && (edge(3.0, 3.0) - 0.158_655).abs() < 1e-4, worst);
+    // How quick: a screen of pixels and a 24-megapixel brightness plane.
+    par::set_runner(pool::run, 4);
+    let (w, h) = (1920usize, 1080usize);
+    let mut px: Vec<u32> = (0..w * h).map(|i| 0xFF000000 | (i as u32 * 2654435761) >> 8).collect();
+    let t = Instant::now();
+    gauss_argb(&mut px, w, h, 20.0);
+    let screen = t.elapsed().as_secs_f64() * 1000.0;
+    let big = vec![128u8; 6000 * 4000];
+    let t = Instant::now();
+    let _ = gauss_u8(&big, 6000, 4000, 40.0);
+    let photo = t.elapsed().as_secs_f64() * 1000.0;
+    let t = Instant::now();
+    let _ = gauss_u8(&big, 6000, 4000, 4.0);
+    let photo_small = t.elapsed().as_secs_f64() * 1000.0;
+    println!("      on four threads: 1920x1080 colour blurred at 20 in {:.1} ms; a 24-megapixel brightness plane at 40 in {:.0} ms, at 4 in {:.0} ms (the same cost)", screen, photo, photo_small);
+    par::set_runner(pool::run, 1);
+}
+
+fn resize_checks() {
+    use math::resize::*;
+    let (w, h) = (96usize, 64usize);
+    let smooth = |x: f32, y: f32| -> f32 { 128.0 + 90.0 * (x * 0.7).sin() * (y * 0.5).cos() };
+    let img: Vec<u32> = (0..w * h).map(|i| { let v = smooth((i % w) as f32, (i / w) as f32).clamp(0.0, 255.0) as u32; 0xFF000000 | v << 16 | v << 8 | v }).collect();
+    let same = resize(&img, w, h, w, h, Filter::Lanczos);
+    check("resize: to the same size, every pixel as it was (each filter is 1 at its centre and 0 a whole pixel away)", same == img && resize(&img, w, h, w, h, Filter::Cubic) == img, 0);
+    // Shrinking fine stripes: they average to grey (no moiré), where taking every fourth
+    // pixel would keep them.
+    let (sw, sh) = (400usize, 300usize);
+    let stripes: Vec<u32> = (0..sw * sh).map(|i| { let v = if ((i % sw) * 7 / 3) % 2 == 0 { 255 } else { 0 }; 0xFF000000 | v << 16 | v << 8 | v }).collect();
+    let small = resize(&stripes, sw, sh, 100, 75, Filter::Lanczos);
+    let vals: Vec<f32> = small.iter().map(|&p| (p & 255) as f32).collect();
+    let mean = vals.iter().sum::<f32>() / vals.len() as f32;
+    let sd = (vals.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / vals.len() as f32).sqrt();
+    let naive: Vec<f32> = (0..100 * 75).map(|i| (stripes[(i / 100) * 4 * sw + (i % 100) * 4] & 255) as f32).collect();
+    let nm = naive.iter().sum::<f32>() / naive.len() as f32;
+    let nsd = (naive.iter().map(|v| (v - nm) * (v - nm)).sum::<f32>() / naive.len() as f32).sqrt();
+    println!("      stripes finer than the new pixels, shrunk 4 times: spread {:.1} levels (every fourth pixel: {:.1})", sd, nsd);
+    check("resize: shrinking averages detail too fine to keep, instead of breaking it into stripes (a tenth or less left)", sd < 10.0 && nsd > 60.0, (sd, nsd));
+    // Enlarging a smooth picture twice: nearer the true picture with each sharper filter.
+    let err = |f: Filter| {
+        let big = resize(&img, w, h, w * 2, h * 2, f);
+        let mut e = 0.0f64;
+        let mut n = 0;
+        for y in 8..h * 2 - 8 {
+            for x in 8..w * 2 - 8 {
+                let want = smooth((x as f32 + 0.5) / 2.0 - 0.5, (y as f32 + 0.5) / 2.0 - 0.5).clamp(0.0, 255.0);
+                let d = (big[y * w * 2 + x] & 255) as f64 - want as f64;
+                e += d * d;
+                n += 1;
+            }
+        }
+        10.0 * (255.0f64 * 255.0 / (e / n as f64)).log10()
+    };
+    let (el, ec, ela) = (err(Filter::Linear), err(Filter::Cubic), err(Filter::Lanczos));
+    println!("      a detailed picture enlarged twice: linear {:.1} dB, cubic {:.1} dB, Lanczos {:.1} dB from the true picture", el, ec, ela);
+    check("resize: enlarging, the cubic and Lanczos far nearer the true picture than linear (10 dB or more)", ec > el + 10.0 && ela > el + 10.0, (el, ec, ela));
+    // Sampling between pixels: whole places exact, a ramp followed exactly.
+    let ramp: Vec<u32> = (0..64 * 8).map(|i| { let v = (i % 64) as u32 * 3; 0xFF000000 | v << 16 | v << 8 | v }).collect();
+    let s1 = sample(&ramp, 64, 8, 10.0, 3.0);
+    let s2 = sample(&ramp, 64, 8, 20.37, 4.6);
+    check("resize: sampling between pixels exact at whole places, and following a ramp exactly between", (s1[0] - 30.0).abs() < 1e-3 && (s2[0] - 61.11).abs() < 1e-2 && (s2[3] - 1.0).abs() < 1e-5, (s1, s2));
+    // Perspective: four points to a square and back.
+    let from = [(12.0, 30.0), (310.0, 8.0), (290.0, 260.0), (40.0, 240.0)];
+    let to = [(0.0, 0.0), (210.0, 0.0), (210.0, 297.0), (0.0, 297.0)];
+    let hm = Homography::from_points(from, to).unwrap();
+    let inv = hm.inverse().unwrap();
+    let worst = (0..4).map(|k| { let (u, v) = hm.map(from[k].0, from[k].1); let (x, y) = inv.map(u, v); ((u - to[k].0).abs() + (v - to[k].1).abs()).max((x - from[k].0).abs() + (y - from[k].1).abs()) }).fold(0.0f64, f64::max);
+    check("resize: the homography takes four corners where asked, and its inverse brings them back (within 1e-6)", worst < 1e-6, worst);
+    // Turning a photo a little and back: sharper with the cubic than with linear sampling.
+    let (pw, ph) = (160usize, 120usize);
+    let mut q = seq::Pcg(3);
+    let photo: Vec<u32> = { let mut f = vec![0.0f32; pw * ph]; for v in f.iter_mut() { *v = q.next() * 255.0; } math::blur::gauss_f32(&mut f, pw, ph, 1.2); f.iter().map(|&v| { let v = (v.clamp(0.0, 255.0)) as u32; 0xFF000000 | v << 16 | v << 8 | v }).collect() };
+    let a = 3.0f32.to_radians();
+    let (s, c) = (a.sin(), a.cos());
+    let (cx, cy) = (pw as f32 / 2.0, ph as f32 / 2.0);
+    let rot = |sign: f32| move |x: f32, y: f32| { let (dx, dy) = (x - cx, y - cy); (c * dx + sign * s * dy + cx, -sign * s * dx + c * dy + cy) };
+    let there = warp(&photo, pw, ph, pw, ph, &rot(1.0));
+    let back = warp(&there, pw, ph, pw, ph, &rot(-1.0));
+    let lin = |img: &[u32], x: f32, y: f32| -> f32 { let (x0, y0) = (x.floor() as usize, y.floor() as usize); let (fx, fy) = (x - x0 as f32, y - y0 as f32); let p = |i: usize, j: usize| (img[j.min(ph - 1) * pw + i.min(pw - 1)] & 255) as f32; (p(x0, y0) * (1.0 - fx) + p(x0 + 1, y0) * fx) * (1.0 - fy) + (p(x0, y0 + 1) * (1.0 - fx) + p(x0 + 1, y0 + 1) * fx) * fy };
+    let there_l: Vec<f32> = (0..pw * ph).map(|i| { let (x, y) = rot(1.0)((i % pw) as f32, (i / pw) as f32); lin(&photo, x, y) }).collect();
+    let there_lu: Vec<u32> = there_l.iter().map(|&v| 0xFF000000 | (v as u32) << 16 | (v as u32) << 8 | v as u32).collect();
+    let back_l: Vec<f32> = (0..pw * ph).map(|i| { let (x, y) = rot(-1.0)((i % pw) as f32, (i / pw) as f32); lin(&there_lu, x, y) }).collect();
+    let psnr_of = |get: &dyn Fn(usize) -> f32| { let mut e = 0.0f64; let mut n = 0; for y in 16..ph - 16 { for x in 16..pw - 16 { let d = get(y * pw + x) as f64 - (photo[y * pw + x] & 255) as f64; e += d * d; n += 1; } } 10.0 * (255.0f64 * 255.0 / (e / n as f64)).log10() };
+    let pc = psnr_of(&|i| (back[i] & 255) as f32);
+    let pl = psnr_of(&|i| back_l[i]);
+    println!("      a photo turned 3 degrees and back: {:.1} dB with the cubic, {:.1} dB sampling linearly", pc, pl);
+    check("resize: turning a photo and back keeps it sharper with the cubic than with linear sampling", pc > pl + 2.0, (pc, pl));
+    // A page photographed at an angle on a dark table: its corners found.
+    let (tw, th) = (320usize, 240usize);
+    let corners = [(52.0f32, 40.0f32), (268.0, 58.0), (250.0, 210.0), (70.0, 196.0)];
+    let inside = |x: f32, y: f32| (0..4).all(|k| { let (a, b) = (corners[k], corners[(k + 1) % 4]); (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0) >= 0.0 });
+    let mut q = seq::Pcg(11);
+    let lum: Vec<u8> = (0..tw * th).map(|i| { let (x, y) = ((i % tw) as f32 + 0.5, (i / tw) as f32 + 0.5); let n = q.next() * 30.0; if inside(x, y) { if (i / tw) % 12 < 2 && (i % tw) % 40 > 8 { (120.0 + n) as u8 } else { (215.0 + n) as u8 } } else { (50.0 + n) as u8 } }).collect();
+    let found = find_page(&lum, tw, th);
+    let off = found.map(|f| (0..4).map(|k| ((f[k].0 - corners[k].0).powi(2) + (f[k].1 - corners[k].1).powi(2)).sqrt()).fold(0.0f32, f32::max));
+    let none = find_page(&(0..tw * th).map(|_| (q.next() * 255.0) as u8).collect::<Vec<_>>(), tw, th);
+    println!("      a page at an angle on a dark table: corners found within {:.1} pixels", off.unwrap_or(-1.0));
+    check("resize: a page's four corners found in a photo of it (within 3 pixels), and none in noise", off.is_some_and(|o| o < 3.0) && none.is_none(), (off, none.is_some()));
+    // A page's true shape from a camera's photo of it: an A4 page and a letter, tipped back
+    // and turned, through a pinhole camera.
+    let shoot = |pw: f64, ph: f64, tilt: f64, turn: f64, f: f64| -> [(f32, f32); 4] {
+        let (st, ct, sr, cr) = (tilt.to_radians().sin(), tilt.to_radians().cos(), turn.to_radians().sin(), turn.to_radians().cos());
+        let pts = [(-pw / 2.0, -ph / 2.0), (pw / 2.0, -ph / 2.0), (pw / 2.0, ph / 2.0), (-pw / 2.0, ph / 2.0)];
+        pts.map(|(x, y)| {
+            let (x, y) = (x * cr - y * sr, x * sr + y * cr);
+            let (y, z) = (y * ct, 600.0 + y * st);
+            ((f * x / z + 800.0) as f32, (f * y / z + 600.0) as f32)
+        })
+    };
+    let mut worst = 0.0f32;
+    let mut sides_worst = 0.0f32;
+    for &(pw, ph) in &[(210.0, 297.0), (215.9, 279.4), (297.0, 210.0)] {
+        for &(tilt, turn, f) in &[(35.0, 8.0, 1000.0), (50.0, -12.0, 1400.0), (20.0, 25.0, 900.0)] {
+            let c = shoot(pw, ph, tilt, turn, f);
+            let want = (pw / ph) as f32;
+            if let Some(a) = page_aspect(c, 1600.0, 1200.0) {
+                worst = worst.max((a / want - 1.0).abs());
+            } else {
+                worst = 1.0;
+            }
+            let (sw, sh) = page_size(c);
+            sides_worst = sides_worst.max((sw / sh / want - 1.0).abs());
+        }
+    }
+    println!("      pages photographed at an angle: their shape found within {:.2}% (by their sides' lengths alone: {:.0}% off)", worst * 100.0, sides_worst * 100.0);
+    check("resize: a page's true shape from a photo of it (the camera worked out from its corners), within 1%", worst < 0.01, worst);
+    // The largest four-cornered shape in a regular octagon is the square (area 2r²).
+    let oct: Vec<(f32, f32)> = (0..8).map(|k| { let a = k as f32 * std::f32::consts::TAU / 8.0; (a.cos() * 10.0, a.sin() * 10.0) }).collect();
+    let q4 = largest_quad(&oct).unwrap();
+    let area = math::curve::area2(&q4).abs() / 2.0;
+    check("resize: the four-cornered shape of most area in an octagon is its square (2r²)", (area - 200.0).abs() < 1e-3, area);
+    // How quick: a 12-megapixel photo to print size and to a screen.
+    par::set_runner(pool::run, 4);
+    let big: Vec<u32> = (0..4000 * 3000).map(|i| 0xFF000000 | (i as u32).wrapping_mul(2654435761) >> 8).collect();
+    let t = Instant::now();
+    let _ = resize(&big, 4000, 3000, 1600, 1200, Filter::Lanczos);
+    let down = t.elapsed().as_secs_f64() * 1000.0;
+    let t = Instant::now();
+    let _ = resize(&big[..1000 * 750], 1000, 750, 3000, 2250, Filter::Lanczos);
+    let up = t.elapsed().as_secs_f64() * 1000.0;
+    println!("      on four threads, Lanczos: 12 megapixels to 1600x1200 in {:.0} ms; 1000x750 to 3000x2250 in {:.0} ms", down, up);
+    par::set_runner(pool::run, 1);
+}
+
+fn curve_checks() {
+    use math::curve::*;
+    // A quarter circle as a cubic, flattened: within the tolerance everywhere, in few pieces.
+    let k = 0.552_284_8f32 * 100.0;
+    let (p0, p1, p2, p3) = ((100.0, 0.0), (100.0, k), (k, 100.0), (0.0, 100.0));
+    let mut pts = vec![p0];
+    flatten_cubic(p0, p1, p2, p3, 0.25, &mut pts);
+    let worst = (0..=1000).map(|i| { let c = cubic_at(p0, p1, p2, p3, i as f32 / 1000.0); pts.windows(2).map(|s| seg_dist(c, s[0], s[1])).fold(f32::MAX, f32::min) }).fold(0.0f32, f32::max);
+    println!("      a quarter circle of radius 100 within 0.25: {} pieces, at most {:.3} off", pts.len() - 1, worst);
+    check("curve: a Bézier flattened stays within its tolerance in few pieces", worst <= 0.26 && pts.len() - 1 <= 12 && pts[pts.len() - 1] == p3, (pts.len(), worst));
+    // Strokes, by their area (counting 1/4-pixel cells covered with the nonzero rule).
+    let cover = |polys: &[Vec<P>]| -> f32 {
+        let mut n = 0u32;
+        for j in -120..520 {
+            for i in -120..520 {
+                let (x, y) = (i as f32 * 0.25 + 0.125, j as f32 * 0.25 + 0.125);
+                if polys.iter().map(|p| winding(p, (x, y))).sum::<i32>() != 0 {
+                    n += 1;
+                }
+            }
+        }
+        n as f32 / 16.0
+    };
+    let line = [(0.0, 0.0), (100.0, 0.0)];
+    let butt = cover(&stroke(&line, false, &Style::new(10.0), 0.05));
+    let square = cover(&stroke(&line, false, &Style { cap: Cap::Square, ..Style::new(10.0) }, 0.05));
+    let round = cover(&stroke(&line, false, &Style { cap: Cap::Round, ..Style::new(10.0) }, 0.05));
+    let ell = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0)];
+    let mi = cover(&stroke(&ell, false, &Style::new(10.0), 0.05));
+    let be = cover(&stroke(&ell, false, &Style { join: Join::Bevel, ..Style::new(10.0) }, 0.05));
+    let ro = cover(&stroke(&ell, false, &Style { join: Join::Round, ..Style::new(10.0) }, 0.05));
+    println!("      a line 100 long, 10 wide: ends cut {:.1} (1000), square {:.1} (1100), round {:.1} (1078.5); turning a corner, mitred {:.1} (2000), bevelled {:.1} (1987.5), round {:.1} (1994.6)", butt, square, round, mi, be, ro);
+    let near = |a: f32, b: f32| (a / b - 1.0).abs() < 0.004;
+    check("curve: strokes cover what their ends and joins should (cut, square, round ends; mitred, bevelled, round corners)", near(butt, 1000.0) && near(square, 1100.0) && near(round, 1078.54) && near(mi, 2000.0) && near(be, 1987.5) && near(ro, 1994.63), (butt, square, round, mi, be, ro));
+    // A sharp turn's mitre is bevelled past the limit.
+    let sharp = [(0.0, 0.0), (100.0, 0.0), (0.0, 8.0)];
+    let limited = stroke(&sharp, false, &Style::new(10.0), 0.05);
+    let far = limited.iter().flatten().map(|p| p.0).fold(f32::MIN, f32::max);
+    check("curve: a mitre on a very sharp turn is cut off at the limit instead of reaching far out", far < 110.0, far);
+    // Dashes: 10 on, 5 off along 100; starting 5 in.
+    let d = dash(&line, false, &[10.0, 5.0], 0.0);
+    let len = |v: &Vec<P>| v.windows(2).map(|s| ((s[1].0 - s[0].0).powi(2) + (s[1].1 - s[0].1).powi(2)).sqrt()).sum::<f32>();
+    let total: f32 = d.iter().map(len).sum();
+    let d2 = dash(&line, false, &[10.0, 5.0], 5.0);
+    check("curve: dashes as long and as many as the pattern says, and its starting place kept", d.len() == 7 && (total - 70.0).abs() < 1e-3 && (len(&d2[0]) - 5.0).abs() < 1e-3, (d.len(), total));
+    // A smooth line through points passes through them, without overshoot on a zigzag.
+    let zig: Vec<P> = (0..8).map(|i| (i as f32 * 20.0, if i % 2 == 0 { 0.0 } else { 20.0 })).collect();
+    let sm = smooth(&zig, 0.2);
+    let through = zig.iter().all(|z| sm.iter().any(|s| (s.0 - z.0).abs() < 1e-3 && (s.1 - z.1).abs() < 1e-3));
+    let over = sm.iter().map(|s| (-s.1).max(s.1 - 20.0)).fold(0.0f32, f32::max);
+    check("curve: a smooth line through points goes through every one and overshoots little (centripetal Catmull-Rom)", through && over < 3.0, over);
+}
+
+fn seg_dist(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy).max(1e-12)).clamp(0.0, 1.0);
+    ((p.0 - a.0 - t * dx).powi(2) + (p.1 - a.1 - t * dy).powi(2)).sqrt()
+}
+
+fn winding(poly: &[(f32, f32)], p: (f32, f32)) -> i32 {
+    let mut w = 0;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        let side = (b.0 - a.0) * (p.1 - a.1) - (p.0 - a.0) * (b.1 - a.1);
+        if a.1 <= p.1 {
+            if b.1 > p.1 && side > 0.0 {
+                w += 1;
+            }
+        } else if b.1 <= p.1 && side < 0.0 {
+            w -= 1;
+        }
+    }
+    w
+}
+
+fn motion_checks() {
+    use math::motion::*;
+    let ease_half = EASE.at(0.5);
+    let mono = (0..100).all(|i| DECELERATE.at(i as f32 / 100.0) <= DECELERATE.at((i + 1) as f32 / 100.0) + 1e-6);
+    println!("      CSS's ease halfway: {:.4} (browsers: 0.8024); decelerate a tenth of the way in: {:.3}", ease_half, DECELERATE.at(0.1));
+    check("motion: easing curves start at 0, end at 1, never go back, and CSS's ease is where browsers put it", (ease_half - 0.8024).abs() < 1e-3 && mono && EASE.at(0.0) == 0.0 && EASE.at(1.0) == 1.0 && DECELERATE.at(0.1) > 0.3, ease_half);
+    // A spring: settles in the time asked, never past its target, the same however it's
+    // stepped.
+    let mut s = Spring::new(0.0, 0.3);
+    let mut most = 0.0f32;
+    for _ in 0..18 {
+        s.step(1.0, 1.0 / 60.0);
+        most = most.max(s.value);
+    }
+    let mut one = Spring::new(0.0, 0.3);
+    one.step(1.0, 0.3);
+    let mut moved = Spring::new(0.0, 0.3);
+    for _ in 0..6 {
+        moved.step(1.0, 1.0 / 60.0);
+    }
+    for _ in 0..30 {
+        moved.step(2.0, 1.0 / 60.0);
+    }
+    println!("      a spring meant to settle in 0.3 s: {:.4} after 18 frames, {:.4} in one step of 0.3 s; moved on half way, at {:.3} after 0.6 s", s.value, one.value, moved.value);
+    check("motion: a spring settles in the time asked, never overshoots, steps the same whatever the frame rate, and carries on when its target moves", (s.value - 1.0).abs() < 2e-3 && most <= 1.0 + 1e-6 && (s.value - one.value).abs() < 1e-4 && (moved.value - 2.0).abs() < 0.01 && one.settled(1.0, 0.002), (s.value, one.value, moved.value));
+}
+
 fn read_ppm(path: &str) -> (usize, usize, Vec<u32>) {
     let b = std::fs::read(path).unwrap();
     let mut fields = Vec::new();
@@ -1818,6 +2179,11 @@ fn main() {
     spectral_checks();
     stretch_checks();
     restore_checks();
+    colour_checks();
+    blur_checks();
+    resize_checks();
+    curve_checks();
+    motion_checks();
     fluid_checks();
     wave_checks();
     par::set_runner(|n, f| (0..n).for_each(f), 1);
