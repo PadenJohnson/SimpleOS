@@ -1616,6 +1616,75 @@ fn curve_checks() {
     check("curve: a smooth line through points goes through every one and overshoots little (centripetal Catmull-Rom)", through && over < 3.0, over);
 }
 
+
+fn px_checks() {
+    use math::px::{mix, mix_row, mix_row_even, mix_rows, Keep};
+    let old = |a: u32, b: u32, t: u32| -> u32 {
+        let ch = |s: u32| ((((a >> s) & 0xFF) * (255 - t) + ((b >> s) & 0xFF) * t) / 255) << s;
+        ch(16) | ch(8) | ch(0)
+    };
+    // Every weight, every pair of values in one channel and a spread of whole colours.
+    let mut same = true;
+    for t in 0..256u32 {
+        for x in 0..256u32 {
+            for y in (0..256u32).step_by(5) {
+                same &= mix(x, y, t) == old(x, y, t) && mix(x << 8, y << 8, t) == old(x << 8, y << 8, t) && mix(x << 16, y << 16, t) == old(x << 16, y << 16, t);
+            }
+        }
+    }
+    let mut p = seq::Pcg(21);
+    for _ in 0..200_000 {
+        let (a, b, t) = (p.next_u32(), p.next_u32(), p.next_u32() & 255);
+        same &= mix(a, b, t) == old(a, b, t);
+    }
+    check("px: three channels mixed side by side exactly as one at a time (every weight)", same, 0);
+    // Rows four at a time against one at a time, every length (so the leftovers too).
+    let keep = 0x0100_0000u32;
+    let mut rows_same = true;
+    for n in 0..40 {
+        let base: Vec<u32> = (0..n).map(|_| p.next_u32() & 0x01FF_FFFF).collect();
+        let src: Vec<u32> = (0..n).map(|_| p.next_u32()).collect();
+        let t: Vec<u8> = (0..n).map(|_| (p.next_u32() & 255) as u8).collect();
+        let c = p.next_u32() & 0xFF_FFFF;
+        for k in [Keep::Always(keep), Keep::BelowHalf(keep)] {
+            let mut a = base.clone();
+            mix_row(&mut a, c, &t, k);
+            let m = |w: u32| match k { Keep::Always(m) => m, Keep::BelowHalf(m) => if w < 128 { m } else { 0 } };
+            rows_same &= a.iter().enumerate().all(|(i, &v)| v == old(base[i], c, t[i] as u32) | (base[i] & m(t[i] as u32)));
+            let w = (p.next_u32() & 255) as u32;
+            let mut b = base.clone();
+            mix_row_even(&mut b, c, w, k);
+            rows_same &= b.iter().enumerate().all(|(i, &v)| v == old(base[i], c, w) | (base[i] & m(w)));
+            let mut d = base.clone();
+            mix_rows(&mut d, &src, w, k);
+            rows_same &= d.iter().enumerate().all(|(i, &v)| v == old(base[i], src[i], w) | (base[i] & m(w)));
+        }
+    }
+    check("px: rows mixed four at a time (vector registers) exactly as one at a time, the flag kept as asked", rows_same, 0);
+    // How quick: a 1920-pixel row of text-like coverage, a million times over.
+    let mut row: Vec<u32> = (0..1920).map(|i| i as u32 * 2654435761).collect();
+    let cov: Vec<u8> = (0..1920).map(|i| (i * 37 % 256) as u8).collect();
+    let t0 = Instant::now();
+    for _ in 0..520 {
+        mix_row(&mut row, 0x203040, &cov, Keep::Always(keep));
+    }
+    let fast = t0.elapsed().as_secs_f64();
+    let t0 = Instant::now();
+    for _ in 0..520 {
+        // (The glyph loop as it was: each pixel through the old mix, skipping the blank.)
+        for (d, &a) in row.iter_mut().zip(&cov) {
+            if a == 255 {
+                *d = 0x203040 | (*d & keep);
+            } else if a > 0 {
+                *d = old(*d, 0x203040, a as u32) | (*d & keep);
+            }
+        }
+    }
+    let slow = t0.elapsed().as_secs_f64();
+    println!("      a million pixels blended: {:.2} ms four at a time, {:.2} ms one at a time the old way ({:.1} times quicker)", fast * 1000.0, slow * 1000.0, slow / fast);
+    check("px: blending four at a time quicker than one at a time", fast < slow, (fast, slow));
+}
+
 fn seg_dist(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy).max(1e-12)).clamp(0.0, 1.0);
@@ -2184,6 +2253,7 @@ fn main() {
     resize_checks();
     curve_checks();
     motion_checks();
+    px_checks();
     fluid_checks();
     wave_checks();
     par::set_runner(|n, f| (0..n).for_each(f), 1);
