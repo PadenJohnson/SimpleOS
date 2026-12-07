@@ -54,27 +54,11 @@ const BLOCK_UNINIT: u16 = 0x2;
 const FL_INDEX: u32 = 0x1000;
 const FL_EXTENTS: u32 = 0x8_0000;
 
-/// CRC-32C (Castagnoli) as Linux's crc32c(): no inversion in or out.
-fn crc32c(mut crc: u32, data: &[u8]) -> u32 {
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0x82F6_3B78 } else { crc >> 1 };
-        }
-    }
-    crc
-}
+// CRC-32C (Castagnoli) as Linux's crc32c(): no inversion in or out.
+use crate::math::check::crc32c_raw as crc32c;
 
-/// CRC-16 (as Linux's crc16(): reflected 0x8005), for "uninit_bg" group checksums.
-fn crc16(mut crc: u16, data: &[u8]) -> u16 {
-    for &b in data {
-        crc ^= b as u16;
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xA001 } else { crc >> 1 };
-        }
-    }
-    crc
-}
+// CRC-16 (as Linux's crc16(): reflected 0x8005), for "uninit_bg" group checksums.
+use crate::math::check::crc16;
 
 /// What's needed while adding: the superblock as it is now, and the checksum seed.
 struct Sb {

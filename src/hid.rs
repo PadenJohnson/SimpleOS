@@ -324,6 +324,12 @@ pub struct Gestures {
     rest: (i32, i32),
     /// The pad's own button (bit 0 left, 1 right).
     button: u8,
+    /// One finger moving the pointer: its place smoothed (the 1€ filter, `math::smooth`),
+    /// which finger that is, and the movement below one unit left over.
+    smooth: crate::math::smooth::OneEuro,
+    margin: crate::math::smooth::Margin,
+    smooth_id: Option<i32>,
+    frac: (f32, f32),
 }
 
 impl Gestures {
@@ -353,11 +359,38 @@ impl Gestures {
         t.most = t.most.max(n);
         // How the matching fingers moved since the last report.
         let moves: Vec<(i32, i32)> = fingers.iter().filter_map(|(id, x, y)| t.fingers.iter().find(|p| p.0 == *id).map(|p| (x - p.1, y - p.2))).collect();
+        // One finger: where it is, smoothed, and a margin of a 400th of the pad it can
+        // wobble in. Resting, the pointer stays still (a finger wobbles by a few units); quick,
+        // it follows closely. (1.5 Hz still; a pad's width a second adds 30 Hz.)
+        let steady = match fingers.as_slice() {
+            [(id, x, y)] => {
+                if t.smooth_id != Some(*id) || t.fingers.len() != 1 {
+                    t.smooth = crate::math::smooth::OneEuro::new(1.5, 30.0 / xr as f32);
+                    t.margin = crate::math::smooth::Margin::new(xr as f32 / 400.0);
+                    t.smooth_id = Some(*id);
+                    t.frac = (0.0, 0.0);
+                }
+                let before = t.margin.value();
+                let f = t.smooth.filter(*x as f32, *y as f32, dt.clamp(1, 200) as f32 / 1000.0);
+                let after = t.margin.follow(f.0, f.1);
+                before.map(|b| {
+                    let (fx, fy) = (after.0 - b.0 + t.frac.0, after.1 - b.1 + t.frac.1);
+                    let (ix, iy) = (fx as i32, fy as i32);
+                    t.frac = (fx - ix as f32, fy - iy as f32);
+                    (ix, iy)
+                })
+            }
+            _ => {
+                t.smooth_id = None;
+                None
+            }
+        };
         if !moves.is_empty() && n == t.fingers.len() {
             let (mx, my) = (moves.iter().map(|m| m.0).sum::<i32>() / moves.len() as i32, moves.iter().map(|m| m.1).sum::<i32>() / moves.len() as i32);
             t.moved += mx.abs() + my.abs();
             match n {
                 1 => {
+                    let (mx, my) = steady.unwrap_or((mx, my));
                     // Quicker movements go further (simple acceleration).
                     let fast = if mx.abs() + my.abs() > xr / 60 { 3 } else { 2 };
                     let (ax, ay) = (scale(mx) * fast / 2 + t.rest.0, scale(my) * fast / 2 + t.rest.1);

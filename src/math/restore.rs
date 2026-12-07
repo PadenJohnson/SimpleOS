@@ -104,38 +104,9 @@ fn fill(x: &mut [f32], a: &[f64], from: usize, to: usize) {
         *v = -s;
     }
     // Cholesky (R is symmetric and positive).
-    for j in 0..m {
-        let mut d = r[j * m + j];
-        for k in 0..j {
-            d -= r[j * m + k] * r[j * m + k];
-        }
-        if d <= 1e-12 {
-            x[from..to].copy_from_slice(&saved);
-            return;
-        }
-        let d = libm::sqrt(d);
-        r[j * m + j] = d;
-        for i in j + 1..m {
-            let mut s = r[i * m + j];
-            for k in 0..j {
-                s -= r[i * m + k] * r[j * m + k];
-            }
-            r[i * m + j] = s / d;
-        }
-    }
-    for i in 0..m {
-        let mut s = rhs[i];
-        for k in 0..i {
-            s -= r[i * m + k] * rhs[k];
-        }
-        rhs[i] = s / r[i * m + i];
-    }
-    for i in (0..m).rev() {
-        let mut s = rhs[i];
-        for k in i + 1..m {
-            s -= r[k * m + i] * rhs[k];
-        }
-        rhs[i] = s / r[i * m + i];
+    if !super::linalg::cholesky_solve(&mut r, m, &mut rhs) {
+        x[from..to].copy_from_slice(&saved);
+        return;
     }
     for i in 0..m {
         x[from + i] = rhs[i] as f32;

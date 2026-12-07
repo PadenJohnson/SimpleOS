@@ -389,14 +389,8 @@ pub fn encode_png(img: &Image) -> Vec<u8> {
         let start = out.len();
         out.extend_from_slice(t);
         out.extend_from_slice(d);
-        let mut crc = 0xFFFF_FFFFu32;
-        for &b in &out[start..] {
-            crc ^= b as u32;
-            for _ in 0..8 {
-                crc = if crc & 1 != 0 { 0xEDB8_8320 ^ (crc >> 1) } else { crc >> 1 };
-            }
-        }
-        out.extend_from_slice(&(!crc).to_be_bytes());
+        let crc = crate::math::check::crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
     };
     let mut ihdr = Vec::new();
     ihdr.extend_from_slice(&(img.w as u32).to_be_bytes());

@@ -64,6 +64,8 @@ pub enum PhotoAction {
     Picture(usize),
     /// Print these photos.
     DoPrint { indices: Vec<usize>, layout: crate::print::Layout, printer: crate::print::PrinterInfo },
+    /// Move these photos to the Recycle bin (copies of others, from Duplicates).
+    Recycle(Vec<usize>),
 }
 
 /// File bytes, either borrowed from memory or freshly read.
@@ -96,6 +98,8 @@ pub struct Photo {
     key: String,
     /// Its place in the full list (filters hide photos and bring them back in this order).
     order: usize,
+    /// Its own number (a saved copy shares its original's place, not this).
+    id: usize,
     /// Original pixel size of the file.
     pub src_w: usize,
     pub src_h: usize,
@@ -104,6 +108,26 @@ pub struct Photo {
     /// When it was taken (year, month, day): from the photo itself once it's been read, till
     /// then from the list kept of those, or else the file's own date. (0, 0, 0): not known.
     date: (u16, u8, u8),
+    /// Once read: its bytes' hash (XXH64) and how it looks (a perceptual hash of its
+    /// thumbnail), to find copies and look-alikes.
+    fp: Option<(u64, u64)>,
+}
+
+/// A photo file's size in bytes.
+fn source_size(source: &Source) -> u64 {
+    match source {
+        Source::Library { entry, .. } | Source::Usb { entry, .. } | Source::Boot { entry } => entry.size,
+        Source::Memory(b) => b.len() as u64,
+    }
+}
+
+/// "2.4 MB", "830 KB".
+fn size_text(bytes: u64) -> String {
+    if bytes >= 1_000_000 {
+        format!("{}.{} MB", bytes / 1_000_000, bytes % 1_000_000 / 100_000)
+    } else {
+        format!("{} KB", (bytes + 999) / 1000)
+    }
 }
 
 /// A file's date from its FAT-style time.
@@ -137,6 +161,8 @@ enum Shown {
     /// The list of albums.
     Albums,
     Album(usize),
+    /// Copies of the same photo and photos that look alike, in groups.
+    Duplicates,
 }
 
 fn key_of(source: &Source) -> String {
@@ -220,6 +246,15 @@ pub struct Photos {
     layout_h: i32,
     layout_for: (i32, usize, u32),
     stamp: u32,
+    /// Copies and look-alikes found once every photo was read: each group's photos (by their
+    /// place in the full list, the one to keep first) and whether they're the same bytes.
+    dups: Vec<(Vec<usize>, bool)>,
+    /// In Duplicates: the photos to keep (the others go to the Recycle bin), and where each
+    /// group's heading is in the grid.
+    dup_keep: alloc::collections::BTreeSet<usize>,
+    dup_heads: Vec<(i32, usize)>,
+    /// The number the next photo added gets (`Photo::id`).
+    next_id: usize,
 }
 
 fn ticks() -> u64 {
@@ -304,6 +339,10 @@ impl Photos {
             layout_h: 0,
             layout_for: (0, 0, 0),
             stamp: 0,
+            dups: Vec::new(),
+            dup_keep: alloc::collections::BTreeSet::new(),
+            dup_heads: Vec::new(),
+            next_id: 0,
         }
     }
 
@@ -357,7 +396,7 @@ impl Photos {
     /// The photos have all been read: put them in their real date order (if any date turned
     /// out different), and have the dates saved for next time.
     fn dates_settled(&mut self) {
-        if self.resort && self.by_date && self.collections && matches!(self.mode, Mode::Grid) && self.editor.is_none() {
+        if self.resort && self.by_date && self.collections && self.shown != Shown::Duplicates && matches!(self.mode, Mode::Grid) && self.editor.is_none() {
             self.resort = false;
             let keep = self.selected.and_then(|i| self.photos.get(i)).map(|p| p.order);
             self.photos.sort_by(|a, b| b.date.cmp(&a.date).then(a.order.cmp(&b.order)));
@@ -378,7 +417,83 @@ impl Photos {
 
     /// The grid in date order with month headings (the library, when that order is chosen).
     fn dated(&self) -> bool {
-        self.by_date && self.collections && self.shown != Shown::Albums
+        self.by_date && self.collections && !matches!(self.shown, Shown::Albums | Shown::Duplicates)
+    }
+
+    /// Find the copies and look-alikes among the photos read so far (every pair compared).
+    fn find_duplicates(&mut self) {
+        self.dups.clear();
+        if !self.collections {
+            return;
+        }
+        let t0 = ticks();
+        let all: Vec<&Photo> = self.photos.iter().chain(self.hidden.iter()).collect();
+        // (A photo not read has a key of its own, so it's no one's copy.)
+        let exact: Vec<(u64, u64)> = all.iter().map(|p| p.fp.map_or((p.id as u64, u64::MAX), |f| (f.0, source_size(&p.source)))).collect();
+        let look: Vec<Option<u64>> = all.iter().map(|p| p.fp.map(|f| f.1)).collect();
+        let groups = crate::math::similar::groups(&exact, &look, crate::math::similar::ALIKE);
+        for g in groups {
+            let mut g: Vec<&Photo> = g.iter().map(|&i| all[i]).collect();
+            // The one to keep first: the most pixels, then the biggest file, then the first.
+            g.sort_by(|a, b| (b.src_w * b.src_h).cmp(&(a.src_w * a.src_h)).then(source_size(&b.source).cmp(&source_size(&a.source))).then(a.order.cmp(&b.order)));
+            let same = g.iter().all(|p| p.fp.map(|f| f.0) == g[0].fp.map(|f| f.0) && source_size(&p.source) == source_size(&g[0].source));
+            self.dups.push((g.iter().map(|p| p.id).collect(), same));
+        }
+        let photos: usize = self.dups.iter().map(|g| g.0.len()).sum();
+        let copies = self.dups.iter().filter(|g| g.1).count();
+        kprintln!("photos: {} group(s) of duplicates ({} photos; {} of exact copies) among {} in {} ms", self.dups.len(), photos, copies, all.len(), (ticks() - t0) * 1000 / HZ);
+        for (g, same) in self.dups.iter().take(12) {
+            let names: Vec<&str> = g.iter().filter_map(|o| all.iter().find(|p| p.id == *o)).map(|p| if p.key.is_empty() { p.name.as_str() } else { p.key.as_str() }).collect();
+            kprintln!("photos: {}: {}", if *same { "same photo" } else { "look alike" }, names.join(", "));
+        }
+    }
+
+    /// The Duplicates view's heading for group `g`.
+    fn dup_title(&self, g: usize) -> String {
+        match self.dups.get(g) {
+            Some((orders, true)) => format!("The same photo, {} copies", orders.len()),
+            Some((orders, false)) => format!("{} photos that look alike", orders.len()),
+            None => String::new(),
+        }
+    }
+
+    /// The photos of group `g` not kept (their places in the grid): what its button deletes.
+    fn dup_gone(&self, g: usize) -> Vec<usize> {
+        let Some((orders, _)) = self.dups.get(g) else { return Vec::new() };
+        orders.iter().filter(|o| !self.dup_keep.contains(o)).filter_map(|o| self.photos.iter().position(|p| p.id == *o)).collect()
+    }
+
+    fn dup_delete_btn(&self, r: Rect, hy: i32, n: usize) -> Rect {
+        let cols = Self::cols(r);
+        let left = r.x + (r.w - cols * CELL_W) / 2;
+        let w = text_width(&Self::delete_label(n), Size::Small, true) + 32;
+        Rect::new(left + cols * CELL_W - 14 - w, Self::grid_area(r).y + hy - self.scroll + 6, w, 32)
+    }
+
+    fn delete_label(n: usize) -> String {
+        if n == 1 { String::from("Delete 1 photo") } else { format!("Delete {} photos", n) }
+    }
+
+    /// In Duplicates: the "Keep" / "Delete" label on photo `i`'s thumbnail.
+    fn keep_pill(&self, i: usize, r: Rect) -> Option<Rect> {
+        let p = self.photos.get(i)?;
+        let State::Ready { thumb, .. } = &p.state else { return None };
+        let cell = self.cell_rect(i, r);
+        let (bx, by) = (cell.x + (CELL_W - THUMB_W) / 2, cell.y + 8);
+        let (tx, ty) = (bx + (THUMB_W - thumb.w as i32) / 2, by + (THUMB_H - thumb.h as i32) / 2);
+        Some(Rect::new(tx + 6, ty + 6, 72, 26))
+    }
+
+    /// Photos at these places went to the Recycle bin: take them out (and out of their
+    /// groups).
+    pub fn remove_items(&mut self, gone: &[usize]) {
+        let orders: Vec<usize> = gone.iter().filter_map(|&i| self.photos.get(i)).map(|p| p.id).collect();
+        self.photos.retain(|p| !orders.contains(&p.id));
+        for g in self.dups.iter_mut() {
+            g.0.retain(|o| !orders.contains(o));
+        }
+        self.dups.retain(|g| g.0.len() > 1);
+        self.refilter();
     }
 
     /// Work out where each photo goes in the grid (and the month headings), if anything
@@ -392,11 +507,30 @@ impl Photos {
         self.layout_for = key;
         self.layout.clear();
         self.heads.clear();
+        self.dup_heads.clear();
         let dated = self.dated();
+        let dups = self.shown == Shown::Duplicates;
+        let dup_at: alloc::collections::BTreeMap<usize, usize> = self.dups.iter().enumerate().flat_map(|(g, d)| d.0.iter().map(move |&o| (o, g))).collect();
+        let group_of = |o: usize| dup_at.get(&o).copied();
         let mut y = 8;
         let mut col = 0;
         let mut month = None;
+        let mut group = None;
         for p in &self.photos {
+            if dups && group != group_of(p.id) {
+                // A new group: its heading (and its button) on a row of its own.
+                if col > 0 {
+                    y += CELL_H;
+                }
+                group = group_of(p.id);
+                if let Some(g) = group {
+                    let title = self.dup_title(g);
+                    self.heads.push((y, title));
+                    self.dup_heads.push((y, g));
+                }
+                y += 44;
+                col = 0;
+            }
             if dated && month != Some((p.date.0, p.date.1)) {
                 // A new month: its heading, on a row of its own.
                 if col > 0 {
@@ -471,9 +605,17 @@ impl Photos {
         let q = self.search.text.trim().to_lowercase();
         let today = crate::rtc::date();
         let (favs, albums, shown) = (&self.favorites, &self.albums, self.shown);
+        // Duplicates: each photo's group and place in it.
+        let mut dup_at = alloc::collections::BTreeMap::new();
+        for (g, (orders, _)) in self.dups.iter().enumerate() {
+            for (k, &o) in orders.iter().enumerate() {
+                dup_at.insert(o, (g, k));
+            }
+        }
         let fits = |p: &Photo| {
             let in_view = match shown {
                 Shown::All | Shown::Albums => true,
+                Shown::Duplicates => dup_at.contains_key(&p.id),
                 Shown::Favorites => favs.contains(&p.key),
                 Shown::OnThisDay => p.date.0 != 0 && p.date.0 < today.0 && (p.date.1, p.date.2) == (today.1, today.2),
                 Shown::Album(k) => albums.get(k).is_some_and(|a| a.1.contains(&p.key)),
@@ -481,8 +623,18 @@ impl Photos {
             in_view && (q.is_empty() || p.name.to_lowercase().contains(&q) || p.key.to_lowercase().contains(&q))
         };
         let (mut shown_photos, hidden): (Vec<Photo>, Vec<Photo>) = all.into_iter().partition(|p| fits(p));
-        // The library by date: the newest first.
-        if self.by_date && self.collections {
+        // The library by date: the newest first. Duplicates in their groups, the one to keep
+        // first.
+        if shown == Shown::Duplicates {
+            shown_photos.sort_by_key(|p| dup_at.get(&p.id).copied());
+            let in_groups: alloc::collections::BTreeSet<usize> = dup_at.keys().copied().collect();
+            self.dup_keep.retain(|o| in_groups.contains(o));
+            for (orders, _) in &self.dups {
+                if !orders.iter().any(|o| self.dup_keep.contains(o)) {
+                    self.dup_keep.insert(orders[0]);
+                }
+            }
+        } else if self.by_date && self.collections {
             shown_photos.sort_by(|a, b| b.date.cmp(&a.date).then(a.order.cmp(&b.order)));
         }
         self.photos = shown_photos;
@@ -515,8 +667,11 @@ impl Photos {
         self.photos = items
             .into_iter()
             .enumerate()
-            .map(|(order, (name, source))| Photo { key: key_of(&source), order, name, src_w: 0, src_h: 0, date: file_date(&source), source, state: State::Pending })
+            .map(|(order, (name, source))| Photo { key: key_of(&source), order, id: order, name, src_w: 0, src_h: 0, date: file_date(&source), source, state: State::Pending, fp: None })
             .collect();
+        self.next_id = self.photos.len();
+        self.dups.clear();
+        self.dup_keep.clear();
         self.stamp += 1;
         self.resort = false;
         self.hidden.clear();
@@ -581,7 +736,9 @@ impl Photos {
         let at = (i + 1).min(self.photos.len());
         let order = self.photos.get(i).map(|p| p.order).unwrap_or(0);
         let date = self.photos.get(i).map_or((0, 0, 0), |p| p.date);
-        self.photos.insert(at, Photo { key: key_of(&source), order, name, src_w: 0, src_h: 0, date, source, state: State::Pending });
+        let id = self.next_id;
+        self.next_id += 1;
+        self.photos.insert(at, Photo { key: key_of(&source), order, id, name, src_w: 0, src_h: 0, date, source, state: State::Pending, fp: None });
         self.stamp += 1;
         self.view_cache = None;
         self.mode = Mode::View(at);
@@ -591,7 +748,7 @@ impl Photos {
     /// The photo at `i` was replaced (or reverted): point it at the new file and reload it.
     pub fn replace_item(&mut self, i: usize, name: String, source: Source) {
         if let Some(p) = self.photos.get_mut(i) {
-            *p = Photo { key: key_of(&source), order: p.order, name, src_w: 0, src_h: 0, date: p.date, source, state: State::Pending };
+            *p = Photo { key: key_of(&source), order: p.order, id: p.id, name, src_w: 0, src_h: 0, date: p.date, source, state: State::Pending, fp: None };
             self.view_cache = None;
             self.mode = Mode::View(i);
         }
@@ -730,8 +887,10 @@ impl Photos {
         // The grid only needs a thumbnail: HEIC photos carry one, much quicker than the full picture.
         let want_full = viewing == Some(i);
         let mut taken = None;
+        let mut bytes_hash = None;
         p.state = match fetch(&p.source).and_then(|bytes| {
             taken = image::exif_date(&bytes);
+            bytes_hash = Some(crate::math::check::xxh64(&bytes, 0));
             if want_full { image::decode(&bytes).map(|f| (f.w, f.h, f)) } else { image::decode_preview(&bytes, THUMB_W as usize).map(|(f, (w, h))| (w, h, f)) }
         }) {
             Ok((src_w, src_h, full)) => {
@@ -739,6 +898,7 @@ impl Photos {
                 p.src_h = src_h;
                 let image = shrink_owned(full, max_w, max_h);
                 let thumb = image.shrink_to_fit(THUMB_W as usize, THUMB_H as usize);
+                p.fp = bytes_hash.map(|b| (b, crate::math::similar::phash(&thumb.px, thumb.w, thumb.h)));
                 kprintln!("solon: photo {} {}x{} loaded in {} ms", p.name, p.src_w, p.src_h, (ticks() - t0) * 1000 / HZ);
                 State::Ready { image: (viewing == Some(i)).then_some(image), thumb }
             }
@@ -759,6 +919,7 @@ impl Photos {
         if !self.needs_loading() {
             kprintln!("solon: all photos loaded");
             self.dates_settled();
+            self.find_duplicates();
         }
         true
     }
@@ -794,7 +955,7 @@ impl Photos {
             },
             Err(_) => 0,
         };
-        let results: Vec<spin::Mutex<Option<Result<(usize, usize, Image), &'static str>>>> = (0..work.len()).map(|_| spin::Mutex::new(None)).collect();
+        let results: Vec<spin::Mutex<Option<Result<(usize, usize, Image, (u64, u64)), &'static str>>>> = (0..work.len()).map(|_| spin::Mutex::new(None)).collect();
         let (max_w, max_h) = (self.max_w, self.max_h);
         let mut start = 0;
         let mut groups = 0;
@@ -814,7 +975,10 @@ impl Photos {
                 let r = match &group[j].1 {
                     Ok(bytes) => image::decode_preview(bytes, THUMB_W as usize).map(|(full, (w, h))| {
                         let image = shrink_owned(full, max_w, max_h);
-                        (w, h, image.shrink_to_fit(THUMB_W as usize, THUMB_H as usize))
+                        let thumb = image.shrink_to_fit(THUMB_W as usize, THUMB_H as usize);
+                        // Its bytes' hash and how it looks (for Duplicates).
+                        let fp = (crate::math::check::xxh64(bytes, 0), crate::math::similar::phash(&thumb.px, thumb.w, thumb.h));
+                        (w, h, thumb, fp)
                     }),
                     Err(e) => Err(*e),
                 };
@@ -831,9 +995,10 @@ impl Photos {
         for (k, (i, _)) in work.iter().enumerate() {
             let p = &mut self.photos[*i];
             p.state = match results[k].lock().take() {
-                Some(Ok((w, h, thumb))) => {
+                Some(Ok((w, h, thumb, fp))) => {
                     p.src_w = w;
                     p.src_h = h;
+                    p.fp = Some(fp);
                     kprintln!("solon: photo {} {}x{} loaded in {} ms", p.name, w, h, ms);
                     State::Ready { image: None, thumb }
                 }
@@ -850,6 +1015,7 @@ impl Photos {
         if !self.needs_loading() {
             kprintln!("solon: all photos loaded");
             self.dates_settled();
+            self.find_duplicates();
         }
         true
     }
@@ -918,6 +1084,16 @@ impl Photos {
     }
     fn day_shown(&self, r: Rect) -> bool {
         self.order_shown(r) && Self::day_btn(r).x + 150 + 16 < Self::search_box(r).x && (self.shown == Shown::OnThisDay || self.on_this_day() > 0)
+    }
+    /// "Duplicates", after those, when copies or look-alikes were found (with room for it).
+    fn dup_btn(&self, r: Rect) -> Rect {
+        let after = if self.day_shown(r) { Self::day_btn(r) } else { Self::order_btn(r) };
+        Rect::new(after.x + after.w + 8, after.y, 124, 32)
+    }
+    fn dup_shown(&self, r: Rect) -> bool {
+        self.collections
+            && (self.shown == Shown::Duplicates || (!self.dups.is_empty() && !matches!(self.shown, Shown::Albums | Shown::Album(_))))
+            && self.dup_btn(r).x + 124 + 16 < Self::search_box(r).x
     }
 
     /// The toolbar: the three tabs (library only) and the search box.
@@ -1091,11 +1267,11 @@ impl Photos {
         if self.collections {
             let labels = ["All photos", "Favorites", "Albums"];
             let on = match self.shown {
-                Shown::All | Shown::OnThisDay => 0,
+                Shown::All => 0,
+                Shown::OnThisDay | Shown::Duplicates => 9,
                 Shown::Favorites => 1,
                 Shown::Albums | Shown::Album(_) => 2,
             };
-            let on = if self.shown == Shown::OnThisDay { 9 } else { on };
             for (k, t) in Self::tabs(r).iter().enumerate() {
                 c.round_rect(t.x, t.y, t.w, t.h, 16, if k == on { crate::gfx::accent() } else { rgb(232, 235, 240) });
                 c.text_centered(t.x + t.w / 2, t.y + 7, labels[k], Size::Small, true, if k == on { rgb(255, 255, 255) } else { INK });
@@ -1113,6 +1289,12 @@ impl Photos {
                 let on = self.shown == Shown::OnThisDay;
                 c.round_rect(d.x, d.y, d.w, d.h, 16, if on { crate::gfx::accent() } else { rgb(255, 236, 200) });
                 c.text_centered(d.x + d.w / 2, d.y + 7, "On this day", Size::Small, true, if on { rgb(255, 255, 255) } else { rgb(120, 70, 0) });
+            }
+            if self.dup_shown(r) {
+                let d = self.dup_btn(r);
+                let on = self.shown == Shown::Duplicates;
+                c.round_rect(d.x, d.y, d.w, d.h, 16, if on { crate::gfx::accent() } else { rgb(228, 236, 250) });
+                c.text_centered(d.x + d.w / 2, d.y + 7, "Duplicates", Size::Small, true, if on { rgb(255, 255, 255) } else { rgb(30, 70, 140) });
             }
             if let Shown::Album(k) = self.shown {
                 let t = Self::tabs(r)[2];
@@ -1199,6 +1381,7 @@ impl Photos {
                 _ if !self.search.text.trim().is_empty() => "No photo's name or folder has those words.",
                 Shown::Favorites => "No favorites yet: open a photo and click the heart.",
                 Shown::Album(_) => "This album is empty.",
+                Shown::Duplicates => "No copies left: every photo is different.",
                 _ => "",
             };
             let a = Self::grid_area(r);
@@ -1215,6 +1398,16 @@ impl Photos {
             if y + 44 >= area.y && y <= area.y + area.h {
                 c.text(left + 14, y + 12, title, Size::Medium, true, INK);
             }
+        }
+        // Duplicates: each group's button for the photos not kept.
+        for &(hy, g) in &self.dup_heads {
+            let gone = self.dup_gone(g);
+            let b = self.dup_delete_btn(r, hy, gone.len());
+            if gone.is_empty() || b.y + b.h < area.y || b.y > area.y + area.h {
+                continue;
+            }
+            c.round_rect(b.x, b.y, b.w, b.h, 8, rgb(200, 60, 50));
+            c.text_centered(b.x + b.w / 2, b.y + 7, &Self::delete_label(gone.len()), Size::Small, true, rgb(255, 255, 255));
         }
         for (i, p) in self.photos.iter().enumerate() {
             let cell = self.cell_rect(i, r);
@@ -1248,6 +1441,17 @@ impl Photos {
                     let msg = ellipsize(e, THUMB_W - 12, Size::Small, false);
                     c.text_centered(bx + THUMB_W / 2, by + THUMB_H / 2 + 2, &msg, Size::Small, false, INK_DIM);
                 }
+            }
+            if self.shown == Shown::Duplicates {
+                // Keep or delete, on the thumbnail; its size and file size under it.
+                if let Some(k) = self.keep_pill(i, r) {
+                    let keep = self.dup_keep.contains(&p.id);
+                    c.round_rect(k.x, k.y, k.w, k.h, 13, if keep { rgb(30, 140, 70) } else { rgb(255, 255, 255) });
+                    c.text_centered(k.x + k.w / 2, k.y + 4, if keep { "Keep" } else { "Delete" }, Size::Small, true, if keep { rgb(255, 255, 255) } else { rgb(200, 60, 50) });
+                }
+                let label = ellipsize(&format!("{} x {}, {}", p.src_w, p.src_h, size_text(source_size(&p.source))), CELL_W - 16, Size::Small, false);
+                c.text_centered(cell.x + CELL_W / 2, cell.y + THUMB_H + 16, &label, Size::Small, false, INK);
+                continue;
             }
             let label = ellipsize(&p.name, CELL_W - 16, Size::Small, false);
             c.text_centered(cell.x + CELL_W / 2, cell.y + THUMB_H + 16, &label, Size::Small, false, INK);
@@ -1537,6 +1741,34 @@ impl Photos {
                     self.shown = if self.shown == Shown::OnThisDay { Shown::All } else { Shown::OnThisDay };
                     self.refilter();
                     return true;
+                }
+                if self.dup_shown(r) && self.dup_btn(r).contains(x, y) {
+                    self.shown = if self.shown == Shown::Duplicates { Shown::All } else { Shown::Duplicates };
+                    self.refilter();
+                    return true;
+                }
+                if self.shown == Shown::Duplicates && Self::grid_area(r).contains(x, y) {
+                    for &(hy, g) in &self.dup_heads {
+                        let gone = self.dup_gone(g);
+                        if !gone.is_empty() && self.dup_delete_btn(r, hy, gone.len()).contains(x, y) {
+                            self.pending = Some(PhotoAction::Recycle(gone));
+                            return true;
+                        }
+                    }
+                    for i in 0..self.photos.len() {
+                        if self.keep_pill(i, r).is_some_and(|k| k.contains(x, y)) {
+                            let o = self.photos[i].id;
+                            if !self.dup_keep.remove(&o) {
+                                self.dup_keep.insert(o);
+                            } else if let Some((orders, _)) = self.dups.iter().find(|g| g.0.contains(&o)) {
+                                // One of each group stays.
+                                if !orders.iter().any(|q| self.dup_keep.contains(q)) {
+                                    self.dup_keep.insert(o);
+                                }
+                            }
+                            return true;
+                        }
+                    }
                 }
                 if let Shown::Album(k) = self.shown {
                     if Self::remove_album_btn(r).contains(x, y) && k < self.albums.len() {

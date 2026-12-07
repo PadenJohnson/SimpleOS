@@ -395,6 +395,31 @@ impl Storage {
         Ok(moved.name)
     }
 
+    /// Where folder `dir` is in Solon storage ("Photos/2024 Trip"; "" for the top), found
+    /// by looking down from the top (folders are told apart by where their contents start).
+    pub fn folder_path(&mut self, usb: &mut Usb, dir: &DirEntry) -> Option<String> {
+        let root = self.root(usb).ok()?;
+        if dir.first_cluster == root.first_cluster {
+            return Some(String::new());
+        }
+        let mut stack = Vec::from([(root, String::new(), 0u32)]);
+        while let Some((d, path, depth)) = stack.pop() {
+            for e in self.list(usb, &d).unwrap_or_default() {
+                if !e.is_dir {
+                    continue;
+                }
+                let p = if path.is_empty() { e.name.clone() } else { format!("{}/{}", path, e.name) };
+                if e.first_cluster == dir.first_cluster {
+                    return Some(p);
+                }
+                if depth < 8 {
+                    stack.push((e, p, depth + 1));
+                }
+            }
+        }
+        None
+    }
+
     /// Undo a `recycle`: the item called `bin_name` in the bin goes back where it came from.
     /// Returns the folder it's back in.
     pub fn unrecycle(&mut self, usb: &mut Usb, bin_name: &str) -> Result<String, FsError> {

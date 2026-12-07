@@ -26,6 +26,7 @@ mod clock;
 mod camera;
 mod recorder;
 mod edid;
+mod places;
 mod studio;
 mod studiorec;
 mod contacts;
@@ -631,6 +632,9 @@ extern "C" fn kernel_main() -> ! {
         None => Settings::defaults(w, h),
     };
     kprintln!("settings: {:?}", settings);
+    // The system's random numbers (games, shuffles, RAND): seeded from the processor's cycle
+    // counter, the clock and when the computer started.
+    math::rand::seed(cpu::timestamp() ^ (rtc::fat_timestamp() as u64) << 20 ^ cpu::now_us().rotate_left(40));
     ps2::set_pointer(settings::pointer_percent(settings.pointer_speed), settings::pointer_percent(settings.pad_speed), settings.pointer_accel, settings::SCROLL_SPEEDS[settings.scroll.min(settings::SCROLL_SPEEDS.len() - 1)].1);
     display::REFRESH.store(settings.refresh, core::sync::atomic::Ordering::Relaxed);
     nvidia::evo::REFRESH.store(settings.refresh, core::sync::atomic::Ordering::Relaxed);

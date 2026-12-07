@@ -8,13 +8,19 @@
 //!   it a drag anywhere (to move something in a list). In a photo or a book's page, a quick
 //!   swipe sideways turns to the next or previous one (the arrow keys).
 //! - Two fingers moving scroll anywhere; a two-finger tap is a right click.
+//! - A drag goes through the 1€ filter (`math::smooth`): a slow finger's jitter is held
+//!   still (a steadier line in Paint), a quick one followed closely.
 //!
 //! The fingers come from hid.rs (USB and I2C touch screens) through ps2.rs's queue, already
 //! placed on the desktop (on the screen they're on). This file uses nothing from the kernel but
 //! `alloc`, so `tools/hidtest` checks it on the host.
 
+use crate::math::smooth::OneEuro;
 use alloc::vec::Vec;
 use spin::Mutex;
+
+/// The drag's filter: still, 1 Hz; each 100 pixels a second adds 2 Hz.
+const SMOOTH: OneEuro = OneEuro::new(1.0, 0.02);
 
 /// What a touch does: the pointer to (x, y) with these buttons (bit 0 left, 1 right), the
 /// wheel there (positive scrolls down), or a key (set 1 scancode, pressed and released).
@@ -96,6 +102,9 @@ pub struct Touch {
     /// true) or scrolling (Some false), once that's clear.
     dist: i32,
     pinch: Option<bool>,
+    /// A drag: the finger smoothed, and when the last point came (ms).
+    smooth: OneEuro,
+    last_ms: u32,
 }
 
 /// How far apart two fingers are (pixels, roughly: the larger difference plus half the other).
@@ -114,7 +123,15 @@ impl Default for Touch {
 }
 
 impl Touch {
-    pub const INIT: Touch = Touch { mode: Mode::Idle, start: (0, 0), start_ms: 0, last: (0, 0), kind: Kind::Drag, rest: 0, dist: 0, pinch: None };
+    pub const INIT: Touch = Touch { mode: Mode::Idle, start: (0, 0), start_ms: 0, last: (0, 0), kind: Kind::Drag, rest: 0, dist: 0, pinch: None, smooth: SMOOTH, last_ms: 0 };
+
+    /// The finger at `p` during a drag, smoothed.
+    fn smoothed(&mut self, p: (i32, i32), ms: u32) -> (i32, i32) {
+        let dt = ms.wrapping_sub(self.last_ms).clamp(1, 200) as f32 / 1000.0;
+        self.last_ms = ms;
+        let (x, y) = self.smooth.filter(p.0 as f32, p.1 as f32, dt);
+        ((x + 0.5) as i32, (y + 0.5) as i32)
+    }
 
     pub fn new() -> Touch {
         Self::INIT
@@ -180,7 +197,14 @@ impl Touch {
                         } else {
                             self.mode = Mode::Drag;
                             let (x, y) = self.start;
-                            out.extend([Act::Point { x, y, buttons: 1 }, Act::Point { x: p.0, y: p.1, buttons: 1 }]);
+                            // (Smoothed from where it touched.)
+                            self.smooth = SMOOTH;
+                            self.last_ms = self.start_ms;
+                            self.smoothed(self.start, self.start_ms);
+                            let q = self.smoothed(p, ms);
+                            out.extend([Act::Point { x, y, buttons: 1 }, Act::Point { x: q.0, y: q.1, buttons: 1 }]);
+                            self.last = q;
+                            return out;
                         }
                     }
                     self.last = p;
@@ -191,10 +215,11 @@ impl Touch {
                     self.last = p;
                 }
                 Mode::Drag => {
-                    if p != self.last {
-                        out.push(Act::Point { x: p.0, y: p.1, buttons: 1 });
+                    let q = self.smoothed(p, ms);
+                    if q != self.last {
+                        out.push(Act::Point { x: q.0, y: q.1, buttons: 1 });
                     }
-                    self.last = p;
+                    self.last = q;
                 }
                 Mode::Swipe => self.last = p,
                 Mode::Held | Mode::Two(_) => {}

@@ -55,15 +55,9 @@ pub struct Slideshow {
     started: u64,
 }
 
-/// A simple random number generator (xorshift), seeded from the clock.
+/// Every order as likely, from `seed` (the system's generator, `math::rand`).
 fn shuffle(v: &mut [usize], seed: u64) {
-    let mut s = seed | 1;
-    for i in (1..v.len()).rev() {
-        s ^= s << 13;
-        s ^= s >> 7;
-        s ^= s << 17;
-        v.swap(i, (s % (i as u64 + 1)) as usize);
-    }
+    crate::math::rand::Rng::new(seed).shuffle(v)
 }
 
 impl Slideshow {

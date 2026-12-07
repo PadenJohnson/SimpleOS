@@ -1885,7 +1885,7 @@ impl Usb {
                             todo.push((p, e));
                         } else if e.size <= fs::MAX_FILE {
                             match self.read_file(id, v, &e) {
-                                Ok(data) => kprintln!("selftest: raid file {}|{}|{}|{:08x}", name, p, data.len(), fs::part::crc32(&data)),
+                                Ok(data) => kprintln!("selftest: raid file {}|{}|{}|{:08x}", name, p, data.len(), crate::math::check::crc32(&data)),
                                 Err(err) => kprintln!("selftest: raid file {}|{}|error {:?}", name, p, err),
                             }
                             files += 1;

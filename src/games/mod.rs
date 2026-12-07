@@ -12,7 +12,6 @@ pub mod sudoku;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use crate::gfx::{rgb, Canvas, Rect, Size};
 
@@ -27,31 +26,16 @@ impl GameAction {
     }
 }
 
-// ---- random numbers -------------------------------------------------------------------------
+// ---- random numbers (the system's generator, `math::rand`) ----------------------------------
 
-static SEED: AtomicU64 = AtomicU64::new(0);
-
-/// A random 32-bit number (xorshift, seeded from the CPU's cycle counter).
-pub fn rand() -> u32 {
-    let mut s = SEED.load(Relaxed);
-    if s == 0 {
-        s = crate::cpu::timestamp() | 1;
-    }
-    s ^= s << 13;
-    s ^= s >> 7;
-    s ^= s << 17;
-    SEED.store(s, Relaxed);
-    (s >> 16) as u32
-}
-
+/// From 0 to n - 1, each as likely (not a remainder, which favours the small numbers).
 pub fn rand_below(n: usize) -> usize {
-    (rand() as usize) % n.max(1)
+    crate::math::rand::below(n as u64) as usize
 }
 
+/// Every order as likely.
 pub fn shuffle<T>(v: &mut [T]) {
-    for i in (1..v.len()).rev() {
-        v.swap(i, rand_below(i + 1));
-    }
+    crate::math::rand::shuffle(v)
 }
 
 // ---- drawing helpers ------------------------------------------------------------------------

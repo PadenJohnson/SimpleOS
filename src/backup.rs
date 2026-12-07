@@ -46,15 +46,8 @@ const GOOD: u32 = rgb(30, 140, 70);
 const WARN: u32 = rgb(214, 120, 20);
 const BAD: u32 = rgb(200, 60, 50);
 
-const FNV0: u64 = 0xcbf2_9ce4_8422_2325;
-
-/// FNV-1a: a quick checksum to check copies with.
-fn fnv(mut h: u64, data: &[u8]) -> u64 {
-    for &b in data {
-        h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3);
-    }
-    h
-}
+// FNV-1a: a quick checksum to check copies with (what every backup's index holds).
+use crate::math::check::{fnv1a as fnv, FNV0};
 
 /// One file in a backup.
 #[derive(Clone, Debug)]
@@ -331,6 +324,9 @@ pub struct Job {
     pub done: usize,
     pub bytes_total: u64,
     pub bytes_done: u64,
+    /// How fast it's going, smoothed over about 20 seconds (`math::smooth::Rate`): what
+    /// "about 4 min left" goes by.
+    pace: crate::math::smooth::Rate,
     pub current: String,
     // Results.
     pub new_files: usize,
@@ -408,6 +404,7 @@ impl Job {
             done: 0,
             bytes_total: 0,
             bytes_done: 0,
+            pace: crate::math::smooth::Rate::new(20.0),
             current: String::new(),
             new_files: 0,
             changed: 0,
@@ -473,6 +470,7 @@ impl Job {
             done: 0,
             bytes_total: bytes,
             bytes_done: 0,
+            pace: crate::math::smooth::Rate::new(20.0),
             current: String::new(),
             new_files: 0,
             changed: 0,
@@ -1180,6 +1178,9 @@ impl BackupApp {
         let Some(job) = &mut self.job else { return BackupAction::None };
         let before = (job.done, job.phase);
         job.step(storage, usb);
+        if !job.scanning() {
+            job.pace.add(job.bytes_done as f64, now as f64 / crate::interrupts::HZ as f64);
+        }
         if !job.finished() {
             // Redraw a few times a second, or when something visible changed.
             if before.1 != job.phase || now >= self.drawn + crate::interrupts::HZ / 4 {
@@ -1365,12 +1366,18 @@ impl BackupApp {
         } else if job.total == 0 {
             String::from("Finishing...")
         } else {
+            let left = match job.pace.eta(job.bytes_total as f64) {
+                Some(s) if s >= 90.0 => format!("  |  about {} left", crate::battery::duration_text(((s + 30.0) / 60.0) as u32)),
+                Some(s) if s >= 1.0 => String::from("  |  less than 2 min left"),
+                _ => String::new(),
+            };
             format!(
-                "{} of {} files  |  {} of {}",
+                "{} of {} files  |  {} of {}{}",
                 count(job.done.min(job.total)),
                 count(job.total),
                 crate::disk::human(job.bytes_done.min(job.bytes_total)),
-                crate::disk::human(job.bytes_total)
+                crate::disk::human(job.bytes_total),
+                left
             )
         };
         c.text(x, y + 46, &line, Size::Small, false, INK);

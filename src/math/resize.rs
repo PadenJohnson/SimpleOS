@@ -256,29 +256,15 @@ impl Homography {
     /// The map taking each of four points to the matching one of four others (none three of
     /// either in a line), by solving the eight equations they make.
     pub fn from_points(from: [(f64, f64); 4], to: [(f64, f64); 4]) -> Option<Homography> {
-        let mut m = [[0.0f64; 9]; 8];
+        let mut m = super::linalg::Mat::zeros(8, 8);
+        let mut rhs = [0.0f64; 8];
         for k in 0..4 {
             let ((x, y), (u, v)) = (from[k], to[k]);
-            m[2 * k] = [x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y, u];
-            m[2 * k + 1] = [0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y, v];
+            m.a[16 * k..16 * k + 16].copy_from_slice(&[x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y, 0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y]);
+            rhs[2 * k] = u;
+            rhs[2 * k + 1] = v;
         }
-        // Gaussian elimination with the largest pivot each column.
-        for c in 0..8 {
-            let p = (c..8).max_by(|&a, &b| m[a][c].abs().partial_cmp(&m[b][c].abs()).unwrap_or(core::cmp::Ordering::Equal))?;
-            if m[p][c].abs() < 1e-12 {
-                return None;
-            }
-            m.swap(c, p);
-            for r in 0..8 {
-                if r != c {
-                    let k = m[r][c] / m[c][c];
-                    for j in c..9 {
-                        m[r][j] -= k * m[c][j];
-                    }
-                }
-            }
-        }
-        let s: Vec<f64> = (0..8).map(|r| m[r][8] / m[r][r]).collect();
+        let s = super::linalg::solve(&m, &rhs)?;
         Some(Homography([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], 1.0]))
     }
 

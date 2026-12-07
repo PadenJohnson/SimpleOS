@@ -517,6 +517,27 @@ impl CalendarApp {
             } else {
                 c.text(nx + 10 - text_width(&num, Size::Small, true) / 2, cr.y + 8, &num, Size::Small, true, if this_month { INK } else { rgb(170, 175, 185) });
             }
+            // The moon's new, quarter and full on their days (on the town's clock, else UTC).
+            let off = crate::places::chosen(s.place).map_or(0, |pl| crate::places::offset(pl, date.0, date.1, date.2));
+            if let Some(q) = crate::places::moon_event(date.0, date.1, date.2, off) {
+                let (mx, my, rr) = (cr.x + cr.w - 16, cr.y + 16, 7);
+                let dark = rgb(70, 78, 96);
+                match q {
+                    0 => c.circle(mx, my, rr, dark),
+                    2 => {
+                        c.circle(mx, my, rr, dark);
+                        c.circle(mx, my, rr - 1, rgb(255, 236, 160));
+                    }
+                    _ => {
+                        // A half: the lit half right for the first quarter, left for the last.
+                        c.circle(mx, my, rr, dark);
+                        c.circle(mx, my, rr - 1, rgb(255, 236, 160));
+                        let x0 = if q == 1 { mx - rr } else { mx };
+                        c.fill_rect(x0, my - rr, rr, 2 * rr + 1, if sel { rgb(228, 236, 250) } else if this_month { rgb(255, 255, 255) } else { rgb(246, 247, 249) });
+                        c.circle(mx, my, 1, dark);
+                    }
+                }
+            }
             // Chips: the holiday, then events, as many as fit.
             let mut y = cr.y + 34;
             let room = |y: i32| y + 18 <= cr.y + cr.h - 2;
@@ -553,6 +574,11 @@ impl CalendarApp {
         let (y, m, d) = self.sel;
         c.text(sx + 18, r.y + 22, DAYS[weekday(y, m, d)], Size::Medium, true, INK);
         c.text(sx + 18, r.y + 52, &format!("{} {}, {}", LONG_MONTHS[m as usize - 1], d, y), Size::Small, false, DIM);
+        if let Some(pl) = crate::places::chosen(s.place) {
+            let t = crate::places::today(pl, y, m, d);
+            c.text(sx + 18, r.y + 74, &crate::photos::ellipsize(&crate::places::sun_line(s, &t), sw - 30, Size::Small, false), Size::Small, false, DIM);
+            c.text(sx + 18, r.y + 94, &crate::photos::ellipsize(&crate::places::moon_line(&t), sw - 30, Size::Small, false), Size::Small, false, DIM);
+        }
         let mut k = 0;
         if let Some(h) = holiday(y, m, d) {
             let ar = Self::agenda_row(r, k);

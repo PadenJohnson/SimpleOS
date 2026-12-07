@@ -7,7 +7,9 @@
 //! (VLOOKUP HLOOKUP XLOOKUP INDEX MATCH CHOOSE), dates (YEAR MONTH DAY WEEKDAY DATE DAYS
 //! EDATE EOMONTH DATEDIF HOUR MINUTE SECOND), text (TEXT FIND SEARCH SUBSTITUTE REPLACE VALUE
 //! PROPER REPT EXACT TEXTJOIN), statistics (MEDIAN LARGE SMALL RANK STDEV VAR COUNTBLANK
-//! AVERAGEIF SUMIFS COUNTIFS AVERAGEIFS MAXIFS MINIFS SUMPRODUCT), sums (PI RAND RANDBETWEEN
+//! AVERAGEIF SUMIFS COUNTIFS AVERAGEIFS MAXIFS MINIFS SUMPRODUCT; trend lines: SLOPE
+//! INTERCEPT RSQ CORREL PEARSON FORECAST STEYX LINEST TREND), matrices (MMULT MINVERSE
+//! MDETERM TRANSPOSE: a whole matrix inside SUM or INDEX, its first number on its own), sums (PI RAND RANDBETWEEN
 //! FLOOR CEILING TRUNC SIGN EXP LN LOG LOG10 SIN COS TAN RADIANS DEGREES MROUND), tests (IFS
 //! XOR SWITCH ISBLANK ISNUMBER ISTEXT ISERROR ISNA IFNA NA) and loans (PMT FV PV). Whole
 //! columns (A:A) work as ranges. Anything else shows the value the file last saved, or
@@ -19,6 +21,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::sheet::{date_parts, date_serial, general, parse_cell, today_serial, weekday, Content, NumFmt, Value, Workbook};
+use crate::math::linalg::{self, Mat};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
@@ -375,13 +378,18 @@ fn parse(f: &str) -> Result<Expr, &'static str> {
     Ok(e)
 }
 
+/// Functions whose answer is a whole matrix (math::linalg's): inside SUM, AVERAGE and the
+/// like every number counts, INDEX picks one, and on their own they show the first.
+const MATRIX_FNS: &[&str] = &["MMULT", "MINVERSE", "TRANSPOSE", "LINEST", "TREND"];
+
 /// The names of functions Solon can calculate.
 const KNOWN: &[&str] = &[
     "VLOOKUP", "HLOOKUP", "XLOOKUP", "INDEX", "MATCH", "CHOOSE", "YEAR", "MONTH", "DAY", "WEEKDAY", "DATE", "DAYS", "EDATE", "EOMONTH", "DATEDIF", "HOUR", "MINUTE", "SECOND",
     "TEXT", "FIND", "SEARCH", "SUBSTITUTE", "REPLACE", "VALUE", "PROPER", "REPT", "EXACT", "TEXTJOIN", "MEDIAN", "LARGE", "SMALL", "RANK", "RANK.EQ", "STDEV", "STDEV.S",
     "STDEV.P", "STDEVP", "VAR", "VAR.S", "VAR.P", "VARP", "COUNTBLANK", "AVERAGEIF", "SUMIFS", "COUNTIFS", "AVERAGEIFS", "MAXIFS", "MINIFS", "SUMPRODUCT", "PI", "RAND",
     "RANDBETWEEN", "FLOOR", "CEILING", "TRUNC", "SIGN", "EXP", "LN", "LOG", "LOG10", "SIN", "COS", "TAN", "RADIANS", "DEGREES", "MROUND", "IFS", "XOR", "SWITCH", "ISBLANK",
-    "ISNUMBER", "ISTEXT", "ISERROR", "ISERR", "ISNA", "IFNA", "NA", "PMT", "FV", "PV",
+    "ISNUMBER", "ISTEXT", "ISERROR", "ISERR", "ISNA", "IFNA", "NA", "PMT", "FV", "PV", "SLOPE", "INTERCEPT", "RSQ", "CORREL", "PEARSON",
+    "FORECAST", "FORECAST.LINEAR", "STEYX", "LINEST", "TREND", "MMULT", "MINVERSE", "MDETERM", "TRANSPOSE",
     "SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "IF", "IFERROR", "ROUND", "ROUNDUP", "ROUNDDOWN", "ABS", "AND", "OR", "NOT", "CONCATENATE", "CONCAT", "LEN", "UPPER",
     "LOWER", "TRIM", "LEFT", "RIGHT", "MID", "TODAY", "SUMIF", "COUNTIF", "PRODUCT", "INT", "MOD", "SQRT", "POWER", "NOW",
 ];
@@ -458,8 +466,177 @@ impl<'a> Eval<'a> {
                 }
                 Arg::Many(v)
             }
+            Expr::Call(name, args) if MATRIX_FNS.contains(&name.as_str()) => match self.matrix_call(s, name, args) {
+                Ok(m) => Arg::Many(m.a.iter().map(|&x| if x.is_nan() { Value::Err(ERR_NA) } else { Value::Num(x) }).collect()),
+                Err(e) => Arg::One(Value::Err(e)),
+            },
             other => Arg::One(self.eval(s, other)),
         }
+    }
+
+    /// A range of numbers, or a matrix function's answer, or one number, as a matrix (a
+    /// blank or a word in it: #VALUE!, as Excel).
+    fn matrix(&mut self, s: usize, e: &Expr) -> Result<Mat, &'static str> {
+        match e {
+            Expr::Range(..) | Expr::Ref(..) => {
+                let (si, r0, c0, _, _) = self.rect(s, e)?;
+                // (As written: a range past the cells in use counts its blanks.)
+                let (rows, cols) = match e {
+                    Expr::Range(_, (a, b), (c, d)) if *c - *a < 100_000 => (c - a + 1, d - b + 1),
+                    Expr::Range(..) => {
+                        let (_, _, _, r1, c1) = self.rect(s, e)?;
+                        (r1 - r0 + 1, c1 - c0 + 1)
+                    }
+                    _ => (1, 1),
+                };
+                if rows as u64 * cols as u64 > 1_000_000 {
+                    return Err(ERR_NUM);
+                }
+                let mut a = Vec::with_capacity((rows * cols) as usize);
+                for r in 0..rows {
+                    for c in 0..cols {
+                        match self.cell(si, r0 + r, c0 + c) {
+                            Value::Num(x) => a.push(x),
+                            Value::Err(e) => return Err(e),
+                            _ => return Err(ERR_VALUE),
+                        }
+                    }
+                }
+                Mat::from_rows(rows as usize, cols as usize, a).ok_or(ERR_VALUE)
+            }
+            Expr::Call(name, args) if MATRIX_FNS.contains(&name.as_str()) => self.matrix_call(s, name, args),
+            other => Ok(Mat { rows: 1, cols: 1, a: alloc::vec![self.num(s, other)?] }),
+        }
+    }
+
+    /// Known y's and x's for a fit (LINEST, TREND): the x's a row per point, and whether the
+    /// y's ran down a column.
+    fn fit_data(&mut self, s: usize, args: &[Expr]) -> Result<(Mat, Vec<f64>, bool), &'static str> {
+        let y = self.matrix(s, &args[0])?;
+        if y.rows != 1 && y.cols != 1 {
+            return Err(ERR_REF);
+        }
+        let down = y.cols == 1;
+        let n = y.a.len();
+        let x = match args.get(1) {
+            None => Mat { rows: n, cols: 1, a: (1..=n).map(|i| i as f64).collect() },
+            Some(e) => {
+                let x = self.matrix(s, e)?;
+                // A column of y's: a column of x's for each thing; a row of y's: a row each.
+                if down && x.rows == n {
+                    x
+                } else if !down && x.cols == n {
+                    x.transpose()
+                } else if x.a.len() == n {
+                    Mat { rows: n, cols: 1, a: x.a }
+                } else {
+                    return Err(ERR_REF);
+                }
+            }
+        };
+        Ok((x, y.a, down))
+    }
+
+    /// MMULT, MINVERSE, TRANSPOSE, LINEST and TREND (#N/A kept as NaN where a cell has none).
+    fn matrix_call(&mut self, s: usize, name: &str, args: &[Expr]) -> Result<Mat, &'static str> {
+        let n = args.len();
+        match name {
+            "MMULT" if n == 2 => {
+                let (a, b) = (self.matrix(s, &args[0])?, self.matrix(s, &args[1])?);
+                a.mul(&b).ok_or(ERR_VALUE)
+            }
+            "MINVERSE" if n == 1 => {
+                let a = self.matrix(s, &args[0])?;
+                if a.rows != a.cols {
+                    return Err(ERR_VALUE);
+                }
+                linalg::inverse(&a).ok_or(ERR_NUM)
+            }
+            "TRANSPOSE" if n == 1 => Ok(self.matrix(s, &args[0])?.transpose()),
+            "LINEST" if (1..=4).contains(&n) => {
+                let (x, y, _) = self.fit_data(s, args)?;
+                let konst = match args.get(2) {
+                    Some(e) => truthy(self.eval(s, e))?,
+                    None => true,
+                };
+                let stats = match args.get(3) {
+                    Some(e) => truthy(self.eval(s, e))?,
+                    None => false,
+                };
+                let f = linalg::fit(&x, &y, konst).ok_or(ERR_NUM)?;
+                // The coefficients last x first, then the intercept (as Excel lays them out).
+                let k = f.coef.len();
+                let mut row: Vec<f64> = f.coef.iter().rev().copied().collect();
+                row.push(f.intercept);
+                if !stats {
+                    return Ok(Mat { rows: 1, cols: k + 1, a: row });
+                }
+                let mut m = Mat::zeros(5, k + 1);
+                m.a.iter_mut().for_each(|v| *v = f64::NAN);
+                m.a[..k + 1].copy_from_slice(&row);
+                for (j, se) in f.se.iter().rev().enumerate() {
+                    m.set(1, j, *se);
+                }
+                m.set(1, k, if konst { f.se_intercept } else { f64::NAN });
+                for (r, (a, b)) in [(f.r2, f.se_y), (f.f, f.df), (f.ss_reg, f.ss_resid)].into_iter().enumerate() {
+                    m.set(r + 2, 0, a);
+                    m.set(r + 2, 1, b);
+                }
+                Ok(m)
+            }
+            "TREND" if (1..=4).contains(&n) => {
+                let (x, y, down) = self.fit_data(s, args)?;
+                let konst = match args.get(3) {
+                    Some(e) => truthy(self.eval(s, e))?,
+                    None => true,
+                };
+                let f = linalg::fit(&x, &y, konst).ok_or(ERR_NUM)?;
+                let k = f.coef.len();
+                let new = match args.get(2) {
+                    Some(e) => {
+                        let m = self.matrix(s, e)?;
+                        // A point to a row (or a column, beside a row of y's).
+                        if k == 1 {
+                            Mat { rows: m.a.len(), cols: 1, a: m.a }
+                        } else if m.cols == k {
+                            m
+                        } else if m.rows == k {
+                            m.transpose()
+                        } else {
+                            return Err(ERR_REF);
+                        }
+                    }
+                    None => x,
+                };
+                let out: Vec<f64> = (0..new.rows).map(|i| f.intercept + (0..k).map(|j| f.coef[j] * new.at(i, j)).sum::<f64>()).collect();
+                let len = out.len();
+                Ok(if down { Mat { rows: len, cols: 1, a: out } } else { Mat { rows: 1, cols: len, a: out } })
+            }
+            _ => Err(ERR_VALUE),
+        }
+    }
+
+    /// The pairs of numbers two ranges of the same size hold at the same places (where
+    /// either has a blank or a word, the pair is left out), for SLOPE and friends.
+    fn pairs(&mut self, s: usize, ys: &Expr, xs: &Expr) -> Result<(Vec<f64>, Vec<f64>), &'static str> {
+        let (y, _) = self.line(s, ys)?;
+        let (x, _) = self.line(s, xs)?;
+        let count = |e: &Expr| raw_size(e).0 as u64 * raw_size(e).1 as u64;
+        if count(ys) != count(xs) {
+            return Err(ERR_NA);
+        }
+        let (mut px, mut py) = (Vec::new(), Vec::new());
+        for (a, b) in x.into_iter().zip(y) {
+            match (a, b) {
+                (Value::Err(e), _) | (_, Value::Err(e)) => return Err(e),
+                (Value::Num(a), Value::Num(b)) => {
+                    px.push(a);
+                    py.push(b);
+                }
+                _ => {}
+            }
+        }
+        Ok((px, py))
     }
 
     fn nums(&mut self, s: usize, args: &[Expr]) -> Result<Vec<f64>, &'static str> {
@@ -738,19 +915,9 @@ fn finite(x: f64) -> Result<Value, &'static str> {
     }
 }
 
-/// A number from 0 up to (not including) 1, different each time.
+/// A number from 0 up to (not including) 1, different each time (the system's generator).
 fn rand() -> f64 {
-    use core::sync::atomic::{AtomicU64, Ordering};
-    static SEED: AtomicU64 = AtomicU64::new(0);
-    let mut x = SEED.load(Ordering::Relaxed);
-    if x == 0 {
-        x = 0x9E37_79B9_7F4A_7C15 ^ (today_serial() as u64).wrapping_mul(0x2545_F491_4F6C_DD1D);
-    }
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    SEED.store(x, Ordering::Relaxed);
-    (x >> 11) as f64 / (1u64 << 53) as f64
+    crate::math::rand::unit()
 }
 
 /// The year and month a count of months since year 0 falls in.
@@ -931,6 +1098,20 @@ impl<'a> Eval<'a> {
                     let m = self.opt(s, args, 2, 1.0)?;
                     let mode = if m > 0.0 { 1 } else if m < 0.0 { -1 } else { 0 };
                     Ok(Value::Num(find_in(&keys, &key, mode).ok_or(ERR_NA)? as f64 + 1.0))
+                }
+                "INDEX" if want(2, 3) && matches!(&args[0], Expr::Call(f, _) if MATRIX_FNS.contains(&f.as_str())) => {
+                    let m = self.matrix(s, &args[0])?;
+                    let a = self.num(s, &args[1])? as i64;
+                    let (r, c) = match args.get(2) {
+                        Some(e) => (a, self.num(s, e)? as i64),
+                        None if m.rows == 1 => (1, a),
+                        None => (a, 1),
+                    };
+                    if r < 1 || c < 1 || r > m.rows as i64 || c > m.cols as i64 {
+                        return Err(ERR_REF);
+                    }
+                    let v = m.at(r as usize - 1, c as usize - 1);
+                    if v.is_nan() { Err(ERR_NA) } else { finite(v) }
                 }
                 "INDEX" if want(2, 3) => {
                     let (si, r0, c0, _, _) = self.rect(s, &args[0])?;
@@ -1209,6 +1390,41 @@ impl<'a> Eval<'a> {
                     }
                     Ok(Value::Num(sum))
                 }
+                // ---- trend lines and matrices (math::linalg) ----
+                "SLOPE" | "INTERCEPT" | "RSQ" | "CORREL" | "PEARSON" | "STEYX" if n == 2 => {
+                    // (CORREL and PEARSON take either order; the others y's first.)
+                    let (x, y) = self.pairs(s, &args[0], &args[1])?;
+                    let (slope, intercept, r) = linalg::line(&x, &y).ok_or(ERR_DIV)?;
+                    match name {
+                        "SLOPE" => finite(slope),
+                        "INTERCEPT" => finite(intercept),
+                        "RSQ" => finite(r * r),
+                        "STEYX" if x.len() < 3 => Err(ERR_DIV),
+                        "STEYX" => {
+                            let ss: f64 = x.iter().zip(&y).map(|(x, y)| (y - intercept - slope * x) * (y - intercept - slope * x)).sum();
+                            finite(libm::sqrt(ss / (x.len() - 2) as f64))
+                        }
+                        _ => finite(r),
+                    }
+                }
+                "FORECAST" | "FORECAST.LINEAR" if n == 3 => {
+                    let at = self.num(s, &args[0])?;
+                    let (x, y) = self.pairs(s, &args[1], &args[2])?;
+                    let (slope, intercept, _) = linalg::line(&x, &y).ok_or(ERR_DIV)?;
+                    finite(intercept + slope * at)
+                }
+                "MDETERM" if n == 1 => {
+                    let m = self.matrix(s, &args[0])?;
+                    finite(linalg::det(&m).ok_or(ERR_VALUE)?)
+                }
+                f if MATRIX_FNS.contains(&f) => {
+                    let m = self.matrix_call(s, f, args)?;
+                    match m.a.first() {
+                        Some(v) if v.is_nan() => Err(ERR_NA),
+                        Some(&v) => finite(v),
+                        None => Err(ERR_VALUE),
+                    }
+                }
                 // ---- sums ----
                 "PI" if n == 0 => Ok(Value::Num(core::f64::consts::PI)),
                 "RAND" if n == 0 => Ok(Value::Num(rand())),
@@ -1217,7 +1433,8 @@ impl<'a> Eval<'a> {
                     if hi < lo {
                         return Err(ERR_NUM);
                     }
-                    Ok(Value::Num(lo + libm::floor(rand() * (hi - lo + 1.0))))
+                    // (Each whole number as likely: not a scaled fraction, which isn't quite.)
+                    Ok(Value::Num(if hi - lo < 9.0e15 { (lo as i64 + crate::math::rand::below((hi - lo) as u64 + 1) as i64) as f64 } else { lo + libm::floor(rand() * (hi - lo + 1.0)) }))
                 }
                 "FLOOR" | "CEILING" if want(1, 2) => {
                     let x = self.num(s, &args[0])?;

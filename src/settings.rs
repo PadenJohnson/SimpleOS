@@ -70,7 +70,7 @@ pub const NO_PIN: u32 = 10_000;
 /// How the screen's colours are shown (gfx::Filter), and the magnifier's zoom (1 = off).
 pub const COLOURS: [&str; 3] = ["Normal", "Stronger", "Dark"];
 /// Night light: when, and how warm (the screen's light as a lamp's, in kelvin).
-pub const NIGHT: [&str; 3] = ["Off", "Evenings", "Always"];
+pub const NIGHT: [&str; 4] = ["Off", "Evenings", "Always", "Sunset to sunrise"];
 pub const WARMTH: [(&str, f32); 3] = [("Warm", 4500.0), ("Warmer", 3400.0), ("Warmest", 2700.0)];
 pub const MAGNIFIER: [(&str, usize); 4] = [("Off", 1), ("2x", 2), ("3x", 3), ("4x", 4)];
 /// Pointer sizes (times normal).
@@ -180,6 +180,9 @@ pub struct Settings {
     /// The refresh rate wanted for monitors Solon switches on itself, in hundredths of a
     /// hertz (0: each monitor's own choice).
     pub refresh: u32,
+    /// Where the computer is: a town in `places::PLACES` (its number plus one; 0: not said),
+    /// for sunrise, sunset and the moon.
+    pub place: u16,
     /// Reading aloud: the voice (VOICES), how fast (SPEECH_SPEEDS), and notices read out.
     pub voice: usize,
     pub speech_speed: usize,
@@ -216,6 +219,7 @@ impl Settings {
         self.screens = from.screens;
         self.main_screen = from.main_screen;
         self.refresh = from.refresh;
+        self.place = from.place;
         self.side = from.side;
         self.align = from.align;
         self.sound_out = from.sound_out;
@@ -288,6 +292,7 @@ impl Settings {
             pointer_accel: false,
             scroll: 1,
             refresh: 0,
+            place: 0,
             voice: 0,
             speech_speed: 1,
             read_notices: false,
@@ -367,7 +372,7 @@ impl Settings {
         let mut t = self.to_text_old();
         t += &format!("pointer={}\npointer_dark={}\nshake_find={}\n", self.pointer, self.pointer_dark as u8, self.shake_find as u8);
         t += &format!("dbl_speed={}\none_click={}\nsteady={}\n", self.dbl_speed, self.one_click as u8, self.steady as u8);
-        t += &format!("pointer_speed={}\npad_speed={}\npointer_accel={}\nscroll={}\nrefresh={}\n", self.pointer_speed, self.pad_speed, self.pointer_accel as u8, self.scroll, self.refresh);
+        t += &format!("pointer_speed={}\npad_speed={}\npointer_accel={}\nscroll={}\nrefresh={}\nplace={}\n", self.pointer_speed, self.pad_speed, self.pointer_accel as u8, self.scroll, self.refresh, self.place);
         t += &format!("voice={}\nspeech_speed={}\nread_notices={}\nnatural_voice={}\n", self.voice, self.speech_speed, self.read_notices as u8, self.natural_voice as u8);
         t += &format!("colours={}\nbold_text={}\nmagnifier={}\n", self.colours, self.bold_text as u8, self.magnifier);
         t += &format!("kids={}\nkids_pin={}\nkids_apps={}\n", self.kids as u8, self.kids_pin, self.kids_apps);
@@ -460,6 +465,7 @@ impl Settings {
                 "pointer_accel" if n <= 1 => s.pointer_accel = n == 1,
                 "scroll" if n < SCROLL_SPEEDS.len() => s.scroll = n,
                 "refresh" if n <= 100_000 => s.refresh = n as u32,
+                "place" if n <= crate::places::PLACES.len() => s.place = n as u16,
                 "voice" if n < VOICES.len() => s.voice = n,
                 "speech_speed" if n < SPEECH_SPEEDS.len() => s.speech_speed = n,
                 "read_notices" if n <= 1 => s.read_notices = n == 1,

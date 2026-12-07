@@ -251,7 +251,6 @@ pub struct MusicApp {
     /// Dragging: 1 = the position, 2 = the volume.
     dragging: u8,
     last_click: Option<(usize, u64)>,
-    rng: u64,
     /// What the player bar shows (seconds), to redraw when it changes.
     shown_sec: u64,
     scanned: bool,
@@ -305,7 +304,6 @@ impl MusicApp {
             spectrum: None,
             dragging: 0,
             last_click: None,
-            rng: crate::cpu::timestamp() | 1,
             shown_sec: u64::MAX,
             scanned: false,
             tag_next: 0,
@@ -887,13 +885,8 @@ impl MusicApp {
     }
 
     fn shuffle_queue(&mut self) {
-        for i in (1..self.queue.len()).rev() {
-            self.rng ^= self.rng << 13;
-            self.rng ^= self.rng >> 7;
-            self.rng ^= self.rng << 17;
-            let j = (self.rng % (i as u64 + 1)) as usize;
-            self.queue.swap(i, j);
-        }
+        // (Every order as likely: the system's generator, `math::rand`.)
+        crate::math::rand::shuffle(&mut self.queue);
     }
 
     /// Open the song at `qpos` and play it from the start. `fresh`: start the sound output

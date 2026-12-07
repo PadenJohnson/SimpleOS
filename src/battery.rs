@@ -56,6 +56,8 @@ pub struct Battery {
     pub critical: bool,
     pub remaining: Option<u32>,
     pub rate: Option<u32>,
+    /// The rate smoothed over a couple of minutes (`Power::smooth`), what "time left" goes by.
+    pub avg_rate: Option<u32>,
     /// mV
     pub voltage: Option<u32>,
 }
@@ -74,7 +76,7 @@ impl Battery {
 
     /// Minutes until empty (discharging) or full (charging), if the battery says how fast.
     pub fn minutes(&self) -> Option<u32> {
-        let rate = self.rate.filter(|&r| r > 0)?;
+        let rate = self.avg_rate.or(self.rate).filter(|&r| r > 0)?;
         let r = self.remaining?;
         let left = if self.discharging {
             r
@@ -132,6 +134,20 @@ impl Power {
     /// Running on the battery: unplugged, or a battery says it's emptying.
     pub fn on_battery(&self) -> bool {
         self.has_battery() && (self.on_ac == Some(false) || (self.on_ac.is_none() && self.present().any(|b| b.discharging)))
+    }
+
+    /// Smooth the batteries' rates, from the reading `dt` seconds before (`prev`): each rate
+    /// averaged over about two minutes (`math::smooth::blend`), so a minute of hard work or of
+    /// idling doesn't swing "time left" by hours. Starting to charge or to drain starts over.
+    pub fn smooth(&mut self, prev: &Power, dt: f64) {
+        for b in self.batteries.iter_mut() {
+            let Some(rate) = b.rate.filter(|&r| r > 0) else { continue };
+            let old = prev.batteries.iter().find(|o| o.name == b.name && o.charging == b.charging && o.discharging == b.discharging).and_then(|o| o.avg_rate.or(o.rate)).filter(|&r| r > 0);
+            b.avg_rate = Some(match old {
+                Some(o) => crate::math::smooth::blend(o as f64, rate as f64, dt, 120.0) as u32,
+                None => rate,
+            });
+        }
     }
 
     pub fn minutes(&self) -> Option<u32> {

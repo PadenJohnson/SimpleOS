@@ -6,6 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::{exfat, fat, le32, le64, utf16_name, BlockDev, FsError};
+use crate::math::check::crc32;
 
 /// GPT partition type that marks Solon's library. Solon writes to no other partition.
 pub const SOLON_TYPE: [u8; 16] = guid(0x5010A1B5, 0x2026, 0x4A4C, [0x9C, 0x4E, 0x53, 0x4F, 0x4C, 0x4F, 0x4E, 0x4C]);
@@ -166,17 +167,6 @@ fn apple_partitions(dev: &mut dyn BlockDev, total: u64) -> Vec<(u64, u64)> {
         k += 1;
     }
     out
-}
-
-pub fn crc32(data: &[u8]) -> u32 {
-    let mut c = 0xFFFF_FFFFu32;
-    for &b in data {
-        c ^= b as u32;
-        for _ in 0..8 {
-            c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
-        }
-    }
-    !c
 }
 
 pub fn read_gpt(dev: &mut dyn BlockDev, total: u64) -> Option<Gpt> {

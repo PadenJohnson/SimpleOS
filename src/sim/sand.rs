@@ -28,7 +28,7 @@ pub struct SandScene {
     /// What painting puts down (EMPTY rubs out), and whether sand pours by itself.
     brush: u8,
     pour: bool,
-    rng: u32,
+    rng: crate::math::rand::Rng,
     frame: u32,
     view: (usize, usize),
 }
@@ -36,7 +36,7 @@ pub struct SandScene {
 impl SandScene {
     pub fn new(w: usize, h: usize, seed: u32) -> SandScene {
         let (cw, ch) = ((w / CELL).max(8), (h / CELL).max(8));
-        let mut s = SandScene { w: cw, h: ch, stuff: vec![EMPTY; cw * ch], shade: vec![0; cw * ch], brush: SAND, pour: true, rng: seed | 1, frame: 0, view: (w, h) };
+        let mut s = SandScene { w: cw, h: ch, stuff: vec![EMPTY; cw * ch], shade: vec![0; cw * ch], brush: SAND, pour: true, rng: crate::math::rand::Rng::new(seed as u64), frame: 0, view: (w, h) };
         // Something to fall on: a stone shelf or two.
         for x in cw / 5..cw * 2 / 5 {
             s.stuff[(ch * 2 / 3) * cw + x] = STONE;
@@ -50,13 +50,7 @@ impl SandScene {
 
     #[inline]
     fn rand(&mut self) -> u32 {
-        // xorshift
-        let mut x = self.rng;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        self.rng = x;
-        x
+        self.rng.next_u32()
     }
 
     fn put(&mut self, x: i32, y: i32, what: u8) {
@@ -209,8 +203,8 @@ impl Scene for SandScene {
             4 => self.pour = !self.pour,
             _ => {
                 let (w, h) = self.view;
-                let (brush, pour, rng) = (self.brush, self.pour, self.rng);
-                *self = SandScene::new(w, h, rng);
+                let (brush, pour, seed) = (self.brush, self.pour, self.rng.next_u32());
+                *self = SandScene::new(w, h, seed);
                 self.brush = brush;
                 self.pour = pour;
             }

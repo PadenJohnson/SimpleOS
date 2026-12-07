@@ -123,6 +123,8 @@ enum Drop {
     SleepWait,
     Bedtime,
     Refresh,
+    Region,
+    Town,
 }
 
 /// What a click on an item does.
@@ -351,6 +353,8 @@ pub struct SettingsApp {
     open: Option<(Drop, Rect)>,
     /// The background chooser is open.
     bg_picker: bool,
+    /// The region whose towns Date & time lists (None: the chosen town's).
+    region: Option<usize>,
     /// How far the page is scrolled.
     scroll: i32,
     /// Previews of the built-in photos, and of the user's own desktop picture.
@@ -390,7 +394,7 @@ const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
 impl SettingsApp {
     pub fn new() -> SettingsApp {
         let thumbs = PHOTOS.iter().filter_map(|p| crate::image::decode(p.2).ok()).collect();
-        let mut s = SettingsApp { page: Page::Appearance, t: (2026, 1, 1, 0, 0), edited: false, month: (2026, 1), open: None, bg_picker: false, scroll: 0, thumbs, custom_thumb: None, all_outputs: false, remove_ask: None };
+        let mut s = SettingsApp { page: Page::Appearance, t: (2026, 1, 1, 0, 0), edited: false, month: (2026, 1), open: None, bg_picker: false, region: None, scroll: 0, thumbs, custom_thumb: None, all_outputs: false, remove_ask: None };
         s.reload_time();
         s
     }
@@ -937,6 +941,23 @@ impl SettingsApp {
         ui.items.push((Rect::new(row.x + row.w - 52, row.y + (row.h - 28) / 2, 52, 28), It::Toggle { on: s.dst_auto, act: Act::Dst }));
         ui.end_card();
 
+        ui.card("Where you are");
+        let region = self.region.or_else(|| crate::places::chosen(s.place).map(|p| p.region as usize)).unwrap_or(0);
+        let row = ui.row("Region", "For sunrise, sunset and the moon (nothing is looked up)", ROW + 8);
+        ui.drop_right(row, 260, crate::places::REGIONS[region], Act::Open(Drop::Region));
+        let town = crate::places::chosen(s.place).filter(|p| p.region as usize == region).map(|p| p.name).unwrap_or("Choose a town");
+        let help = match crate::places::chosen(s.place) {
+            Some(pl) => {
+                let (y, m, d) = crate::rtc::date();
+                let t = crate::places::today(pl, y, m, d);
+                format!("{}; {}", crate::places::sun_line(s, &t), crate::places::moon_line(&t))
+            }
+            None => String::from("The nearest town in your time zone"),
+        };
+        let row = ui.row("Town", &help, ROW + 8);
+        ui.drop_right(row, 260, town, Act::Open(Drop::Town));
+        ui.end_card();
+
         ui.card("Date and time");
         let (y, mo, d, h, mi) = self.t;
         let top = ui.y + 14;
@@ -1077,13 +1098,22 @@ impl SettingsApp {
         ui.end_card();
 
         ui.card("Night light");
-        let help = match s.night {
-            1 => "Warmer from 9 pm to 7 am",
-            2 => "Warmer all the time",
-            _ => "Warmer colours late in the day",
+        let sun = crate::places::chosen(s.place).map(|pl| {
+            let (y, m, d) = crate::rtc::date();
+            crate::places::today(pl, y, m, d)
+        });
+        let help = match (s.night, &sun) {
+            (1, _) => String::from("Warmer from 9 pm to 7 am"),
+            (2, _) => String::from("Warmer all the time"),
+            (3, Some(t)) => match (t.sun.set, t.sun.rise) {
+                (Some(e), Some(r)) => format!("Warmer from sunset ({}) to sunrise ({})", crate::places::clock(s, e), crate::places::clock(s, r)),
+                _ => String::from("Warmer while the sun is down"),
+            },
+            (3, None) => String::from("Choose your town in Date & time; until then, 9 pm to 7 am"),
+            _ => String::from("Warmer colours late in the day"),
         };
-        let row = ui.row("Night light", help, ROW + 8);
-        let opts: Vec<(&str, bool, bool, Act)> = NIGHT.iter().enumerate().map(|(i, &l)| (l, s.night == i, true, Act::Night(i))).collect();
+        let row = ui.row("Night light", &help, ROW + 8);
+        let opts: Vec<(&str, bool, bool, Act)> = [0usize, 1, 3, 2].iter().map(|&i| (if i == 3 { "At sunset" } else { NIGHT[i] }, s.night == i, true, Act::Night(i))).collect();
         ui.seg(row, &opts);
         let row = ui.row("How warm", "Like a lamp, or a candle", ROW + 8);
         let opts: Vec<(&str, bool, bool, Act)> = WARMTH.iter().enumerate().map(|(i, &(l, _))| (l, s.warmth == i, s.night != 0, Act::Warmth(i))).collect();
@@ -1233,6 +1263,13 @@ impl SettingsApp {
             Drop::SleepWait => (SLEEP_WAIT.iter().map(|x| String::from(x.0)).collect(), 1, Some(s.sleep_wait)),
             Drop::Bedtime => (BEDTIMES.iter().map(|x| String::from(x.0)).collect(), 1, Some(s.bedtime)),
             Drop::SlideTime => (SLIDE_TIME.iter().map(|x| String::from(x.0)).collect(), 1, Some(s.slide_time)),
+            Drop::Region => (crate::places::REGIONS.iter().map(|r| String::from(*r)).collect(), 1, self.region.or_else(|| crate::places::chosen(s.place).map(|p| p.region as usize))),
+            Drop::Town => {
+                let region = self.region.or_else(|| crate::places::chosen(s.place).map(|p| p.region as usize)).unwrap_or(0);
+                let towns: Vec<(usize, &crate::places::Place)> = crate::places::PLACES.iter().enumerate().filter(|(_, p)| p.region as usize == region).collect();
+                let cols = if towns.len() > 22 { 3 } else if towns.len() > 10 { 2 } else { 1 };
+                (towns.iter().map(|(_, p)| String::from(p.name)).collect(), cols, towns.iter().position(|(i, _)| *i + 1 == s.place as usize))
+            }
             Drop::Refresh => {
                 let rates = crate::display::refresh_choices();
                 let mut v = alloc::vec![String::from("Automatic")];
@@ -1296,6 +1333,13 @@ impl SettingsApp {
             Drop::SlideTime => n.slide_time = i,
             Drop::Bedtime => n.bedtime = i,
             Drop::Refresh => n.refresh = if i == 0 { 0 } else { crate::display::refresh_choices().get(i - 1).copied().unwrap_or(0) },
+            Drop::Region => self.region = Some(i),
+            Drop::Town => {
+                let region = self.region.or_else(|| crate::places::chosen(s.place).map(|p| p.region as usize)).unwrap_or(0);
+                if let Some((k, _)) = crate::places::PLACES.iter().enumerate().filter(|(_, p)| p.region as usize == region).nth(i) {
+                    n.place = k as u16 + 1;
+                }
+            }
         }
         n.mouse = if n.pointer_speed <= 7 { 0 } else if n.pointer_speed <= 11 { 1 } else { 2 };
         if n != *s {

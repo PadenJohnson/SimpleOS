@@ -294,6 +294,26 @@ impl ClockApp {
         let (y, mo, d) = crate::rtc::date();
         c.text(r.x + 22, r.y + 14, &s.clock_text(h, m), Size::Large, true, INK);
         c.text(r.x + 24, r.y + 64, &format!("{}, {} {}", DAYS[weekday(y, mo, d)], crate::settings::MONTHS[mo as usize - 1], d), Size::Small, false, DIM);
+        // The sun and the moon today, where the computer is (Settings > Date & time): between
+        // the time and the tabs, when there's room.
+        if let Some(pl) = crate::places::chosen(s.place) {
+            let t = crate::places::today(pl, y, mo, d);
+            let lines = match (t.sun.rise, t.sun.set) {
+                (Some(a), Some(b)) => [format!("Sunrise {}", crate::places::clock(s, a)), format!("Sunset {}", crate::places::clock(s, b))],
+                _ => [crate::places::sun_line(s, &t), String::new()],
+            };
+            let moon = crate::places::moon_line(&t);
+            let right = Self::tab_btn(r, 0).x - 20;
+            let left = r.x + 24 + crate::gfx::text_width(&s.clock_text(h, m), Size::Large, true).max(160) + 24;
+            let all = [lines[0].as_str(), lines[1].as_str(), moon.as_str()];
+            let widest = all.iter().map(|l| crate::gfx::text_width(l, Size::Small, false)).max().unwrap_or(0);
+            if right - widest >= left {
+                for (k, line) in all.iter().filter(|l| !l.is_empty()).enumerate() {
+                    let w = crate::gfx::text_width(line, Size::Small, false);
+                    c.text(right - w, r.y + 12 + k as i32 * 24, line, Size::Small, false, DIM);
+                }
+            }
+        }
         for (k, (tab, label)) in [(Tab::Alarms, "Alarms"), (Tab::Timer, "Timer"), (Tab::Stopwatch, "Stopwatch")].iter().enumerate() {
             let mut name = String::from(*label);
             if *tab == Tab::Timer && self.timer_running() && self.tab != Tab::Timer {

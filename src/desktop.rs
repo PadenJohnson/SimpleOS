@@ -417,6 +417,8 @@ const MENU_FOOT: i32 = 44;
 /// there), or a note, person, event or alarm that was just deleted.
 enum Undo {
     Bin(String),
+    /// Several things back from the Recycle bin (Photos' Duplicates).
+    Bins(Vec<String>),
     Note(crate::notes::Note),
     Contact(crate::contacts::Contact),
     Event(crate::calendar::Event),
@@ -722,6 +724,8 @@ pub struct Desktop {
     /// say), when last stepped, and whether the screens need everything sent again.
     night: crate::math::motion::Spring,
     night_at: u64,
+    /// "At sunset": today's sunrise and sunset for the town (the date and town worked out for).
+    night_sun: ((u16, u8, u8, u16), Option<f64>, Option<f64>, bool),
     screen_refresh: bool,
     /// Where the firmware's picture is (physical), to tell whose display engine shows it.
     pub main_fb_phys: u64,
@@ -737,6 +741,8 @@ pub struct Desktop {
     /// A laptop's batteries and charger (`aml.rs` reads them), and the lowest charge warned
     /// about since it was last plugged in.
     power: Option<crate::battery::Power>,
+    /// When that reading came (ticks).
+    power_at: u64,
     power_warned: u8,
     /// The volume before the mute key, to go back to.
     volume_before_mute: u8,
@@ -1026,6 +1032,7 @@ impl Desktop {
             glide: None,
             night: crate::math::motion::Spring::new(0.0, 2.0),
             night_at: 0,
+            night_sun: ((0, 0, 0, 0), None, None, false),
             screen_refresh: false,
             main_fb_phys: 0,
             custom_wallpaper: None,
@@ -1037,6 +1044,7 @@ impl Desktop {
             usb,
             toast: None,
             power: None,
+            power_at: 0,
             power_warned: 100,
             volume_before_mute: 50,
             dock_hover: None,
@@ -1547,6 +1555,16 @@ impl Desktop {
                 self.files.refresh(&mut self.storage, &mut self.usb);
                 self.library_changed();
                 msg
+            }
+            Undo::Bins(names) => {
+                let back = names.iter().filter(|n| self.storage.unrecycle(&mut self.usb, n).is_ok()).count();
+                self.files.refresh(&mut self.storage, &mut self.usb);
+                self.library_changed();
+                if back == names.len() {
+                    format!("{} back", if back == 1 { String::from("1 photo is") } else { format!("{} photos are", back) })
+                } else {
+                    format!("Only {} of {} could be put back", back, names.len())
+                }
             }
             Undo::Note(n) => {
                 self.notes.restore(n, now);
@@ -3093,6 +3111,37 @@ impl Desktop {
                 }
                 self.refresh_storage_view();
             }
+            PhotoAction::Recycle(list) => {
+                // Copies from Duplicates go to the Recycle bin, from wherever they are.
+                let mut bin_names = Vec::new();
+                let mut gone = Vec::new();
+                let mut failed = None;
+                for i in list {
+                    let Some(Source::Library { dir, entry }) = self.photos.source(i).cloned() else { continue };
+                    let from = self.storage.folder_path(&mut self.usb, &dir).unwrap_or_default();
+                    match self.storage.recycle(&mut self.usb, &entry, &from) {
+                        Ok(name) => {
+                            kprintln!("photos: \"{}/{}\" moved to the Recycle bin", from, entry.name);
+                            bin_names.push(name);
+                            gone.push(i);
+                        }
+                        Err(e) => failed = Some(e.message()),
+                    }
+                }
+                self.photos.remove_items(&gone);
+                let now = Self::now();
+                let msg = match (gone.len(), failed) {
+                    (_, Some(e)) => format!("Couldn't move every copy to the Recycle bin: {}", e),
+                    (1, None) => String::from("1 photo moved to the Recycle bin"),
+                    (n, None) => format!("{} photos moved to the Recycle bin", n),
+                };
+                self.toast = Some((msg.clone(), now + 10 * HZ));
+                if !bin_names.is_empty() {
+                    self.undo = Some((Undo::Bins(bin_names), msg, now + 10 * HZ));
+                }
+                self.files.refresh(&mut self.storage, &mut self.usb);
+                self.refresh_storage_view();
+            }
         }
         true
     }
@@ -3729,7 +3778,7 @@ impl Desktop {
             if back != data {
                 return Err(String::from("what was read back differs"));
             }
-            kprintln!("selftest: wrote RAID test.bin ({} bytes, CRC-32 {:08x})", data.len(), crate::fs::part::crc32(&data));
+            kprintln!("selftest: wrote RAID test.bin ({} bytes, CRC-32 {:08x})", data.len(), crate::math::check::crc32(&data));
             Ok(())
         })();
         kprintln!("selftest: raidwrite {}", if r.is_ok() { "PASSED" } else { "FAILED" });
@@ -7730,12 +7779,17 @@ impl Desktop {
 
     pub fn set_power(&mut self, p: Option<crate::battery::Power>, now: u64) -> bool {
         use crate::battery::status_text;
-        let Some(p) = p.filter(|p| p.has_battery()) else {
+        let Some(mut p) = p.filter(|p| p.has_battery()) else {
             let changed = self.power.is_some();
             self.power = None;
             return changed;
         };
         let pc = p.percent().unwrap_or(100);
+        // "Time left" from the rate over the last few minutes, not this moment's.
+        if let Some(old) = &self.power {
+            p.smooth(old, now.saturating_sub(self.power_at) as f64 / HZ as f64);
+        }
+        self.power_at = now;
         if let Some(old) = &self.power {
             if old.on_battery() && !p.on_battery() {
                 self.toast = Some((format!("Charger connected - {}", status_text(&p)), now + 5 * HZ));
@@ -7823,10 +7877,23 @@ impl Desktop {
     fn tick_night(&mut self, now: u64) -> bool {
         let (h, m) = self.clock;
         let minute = h as f32 * 60.0 + m as f32;
-        let target = match self.settings.night {
-            1 if minute >= 720.0 => ((minute - 1230.0) / 30.0).clamp(0.0, 1.0),
-            1 => 1.0 - ((minute - 420.0) / 30.0).clamp(0.0, 1.0),
-            2 => 1.0,
+        // "At sunset": the town's sunset and sunrise today (worked out once a day); without a
+        // town, as in the evenings.
+        let sun = (self.settings.night == 3).then(|| crate::places::chosen(self.settings.place)).flatten().map(|pl| {
+            let (y, m, d) = self.date;
+            if self.night_sun.0 != (y, m, d, self.settings.place) {
+                let t = crate::places::today(pl, y, m, d).sun;
+                self.night_sun = ((y, m, d, self.settings.place), t.rise, t.set, t.up_all_day);
+            }
+            (self.night_sun.1, self.night_sun.2, self.night_sun.3)
+        });
+        let target = match (self.settings.night, sun) {
+            (3, Some((Some(_), Some(set), _))) if minute >= 720.0 => ((minute - set as f32) / 30.0).clamp(0.0, 1.0),
+            (3, Some((Some(rise), Some(_), _))) => 1.0 - ((minute - rise as f32) / 30.0).clamp(0.0, 1.0),
+            (3, Some((_, _, up))) => if up { 0.0 } else { 1.0 },
+            (1 | 3, _) if minute >= 720.0 => ((minute - 1230.0) / 30.0).clamp(0.0, 1.0),
+            (1 | 3, _) => 1.0 - ((minute - 420.0) / 30.0).clamp(0.0, 1.0),
+            (2, _) => 1.0,
             _ => 0.0,
         };
         let dt = (now.saturating_sub(self.night_at)) as f32 / HZ as f32;

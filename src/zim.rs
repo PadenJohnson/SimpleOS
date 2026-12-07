@@ -291,13 +291,9 @@ impl Zim {
             return None;
         }
         let main = self.main_page(rd);
-        let mut x = seed | 1;
+        let mut rng = crate::math::rand::Rng::new(seed);
         for _ in 0..64 {
-            // xorshift
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            let i = (x % self.entries as u64) as u32;
+            let i = rng.below(self.entries as u64) as u32;
             let Some((i, e)) = self.resolve(rd, i) else { continue };
             if e.ns != self.content_ns || Some(i) == main {
                 continue;

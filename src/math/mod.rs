@@ -7,6 +7,8 @@
 //! - `trig`: sines and cosines of a fraction of a turn, for the many random angles of
 //!   sampling: a polynomial on an eighth of a turn, six times quicker than `libm`'s and
 //!   within 2e-7 of it.
+//! - `rand`: one random-number generator for Solon's own randomness (games, shuffles, RAND,
+//!   screensavers): SplitMix64, safe on every core at once, unbiased below n, fair shuffles.
 //! - `seq`: numbers that spread out (Owen-scrambled Sobol, Burley 2020) and a plain random
 //!   hash (PCG), the same on every core and every run.
 //! - `sh`: spherical harmonics up to the second band: light from all round in nine numbers,
@@ -52,9 +54,19 @@
 //! - `motion`: easing curves and a critically damped spring, for things that move on screen.
 //! - `px`: pixels mixed exactly and quickly: three channels in two multiplies, rows four
 //!   pixels at a time in the vector registers.
+//! - `sun`: sunrise, sunset, solar noon and twilight for a date and place (NOAA), and the
+//!   moon's phase and the next new and full moon (Meeus).
 //! - `diff`: what changed between two pictures, in tiles of 16 by 16 (a map of them, read
 //!   back as rectangles), and 64-bit fingerprints of areas: worked out once a frame and
 //!   shared by the screen, the second monitor and the Recording Studio.
+//!
+//! - `check`: every checksum and hash, once: CRC-32 and CRC-32C eight bytes at a time,
+//!   CRC-16, FNV-1a, XXH64 (a file's bytes, quickly) and SHA-256.
+//! - `similar`: photos that look alike: a perceptual hash and groups of copies.
+//! - `linalg`: small dense matrices: LU (solving, inverses, determinants), Cholesky, least
+//!   squares by QR, and fits with their statistics (the spreadsheet's LINEST).
+//! - `smooth`: what's measured as it comes, smoothed: the 1€ filter for fingers, a margin a
+//!   resting finger can wobble in, averages over time and a rate with the time left.
 //!
 //! Not here: what belongs to one part (the codecs' transforms, the 3D core's matrices with
 //! Vulkan's conventions).
@@ -64,6 +76,7 @@
 
 pub mod audio;
 pub mod blur;
+pub mod check;
 pub mod colour;
 pub mod curve;
 pub mod dct;
@@ -73,6 +86,7 @@ pub mod fft;
 pub mod fluid;
 pub mod fractal;
 pub mod grid;
+pub mod linalg;
 pub mod motion;
 pub mod orbit;
 pub mod par;
@@ -81,12 +95,16 @@ pub mod pbd;
 pub mod pbf;
 pub mod poisson;
 pub mod px;
+pub mod rand;
 pub mod rd;
 pub mod resize;
 pub mod restore;
 pub mod seq;
 pub mod sh;
+pub mod similar;
+pub mod smooth;
 pub mod spectral;
 pub mod stretch;
+pub mod sun;
 pub mod trig;
 pub mod wave;
