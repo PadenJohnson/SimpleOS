@@ -142,8 +142,10 @@ measured, not estimated.
   in a pond and watch the rings spread, the long waves leading; let a few thousand drops of
   water go in a tank and watch them splash; pull a flag about in the wind (and tear it),
   swing ropes, throw jelly; grow a leopard's spots and a zebra's stripes; dive into the
-  Mandelbrot set; throw planets into orbit; pour sand and water. All worked out from the
-  equations as you watch; four can be the screensaver.
+  Mandelbrot set; throw planets into orbit; pour sand and water; and new, on Solon's own
+  physics engine: knock down towers of blocks, topple dominoes, load a rope bridge and set
+  Newton's cradle going. All worked out from the equations as you watch; four can be the
+  screensaver.
 - **The everyday things.** A Calendar with reminders, a Clock with alarms, a kitchen timer and a
   stopwatch, Contacts with everyone's birthdays, and Notes that save themselves.
 - **Record your screen** (new). The Recording Studio, laid out like OBS: scenes with the
