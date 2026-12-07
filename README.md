@@ -116,14 +116,17 @@ measured, not estimated.
   still: a page photographed at an angle found and flattened to its true shape, glow and a
   portrait-style background blur, and white balance worked out from the photo. Newest:
   Duplicates finds the same photo stored twice and photos that look alike (made smaller,
-  saved again, brightened) and moves the extra copies to the Recycle bin.
+  saved again, brightened) and moves the extra copies to the Recycle bin; and one click
+  levels a photo's horizon.
 - **Everyday documents.** Writer opens and saves Word files, with find and replace;
-  Spreadsheets opens and saves Excel files and works out 127 functions itself (VLOOKUP,
-  SUMIFS, dates, loans, and new: trend lines and matrices such as LINEST, TREND and MINVERSE), sorts lists and adds rows without breaking formulas; PDFs can be
+  Spreadsheets opens and saves Excel files and works out 174 functions itself (VLOOKUP,
+  SUMIFS, dates, loans, trend lines and matrices, and new: IRR, RATE, NORM.DIST and the like,
+  and a Goal Seek that finds the number a formula needs), sorts lists and adds rows without breaking formulas; PDFs can be
   filled in, signed and combined; and spelling works everywhere you type.
 - **Find anything.** Type a word in the Applications menu: apps, documents, photos, songs by
-  title or artist, people, notes and books all answer, and a "Carry on" card on the desktop
-  reopens the book, video or document you had open last.
+  title or artist, people, notes and books all answer (new: a typing slip is forgiven, so
+  "calender" finds the Calendar), and a "Carry on" card on the desktop reopens the book, video
+  or document you had open last.
 - **3D of its own, ray traced.** A 3D graphics core that follows Vulkan's rules pixel for
   pixel and draws with every processor core, so it needs no graphics driver; and (new) the
   kind of ray tracing graphics cards are sold for, done the same way: acceleration
@@ -181,6 +184,7 @@ measured, not estimated.
   or changed, breaks and a bedtime, Paint stamps, and children's books and encyclopedias.
 - **Books to read.** A shelf and a page-turning reader for EPUB e-books that remembers your
   place, with ten classics on a new stick, from Pride and Prejudice to The Wind in the Willows.
+  New: pages set as a printed book is, justified with even spaces and hyphens where they help.
 - **Wikipedia, offline.** The Encyclopedia reads Kiwix's ZIM files, from the 50,000 best-known
   articles to all of Wikipedia with pictures, with title search and working links.
 - **Email, offline** (new). Mail opens the `.eml` and `.mbox` files your email program saves,
