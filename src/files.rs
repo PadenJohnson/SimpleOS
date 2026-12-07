@@ -26,7 +26,6 @@ const TICK_W: i32 = 40;
 
 const INK: u32 = rgb(40, 44, 52);
 const DIM: u32 = rgb(110, 116, 126);
-const ACCENT: u32 = rgb(46, 134, 222);
 const BTN: u32 = rgb(230, 233, 238);
 const SIDE_BG: u32 = rgb(240, 242, 246);
 
@@ -118,7 +117,7 @@ pub struct Files {
 fn button(c: &mut Canvas, b: Rect, label: &str, primary: bool, enabled: bool) {
     let (bg, fg) = match (primary, enabled) {
         (_, false) => (rgb(244, 245, 247), rgb(190, 194, 200)),
-        (true, true) => (ACCENT, rgb(255, 255, 255)),
+        (true, true) => (crate::gfx::accent(), rgb(255, 255, 255)),
         (false, true) => (BTN, INK),
     };
     c.round_rect(b.x, b.y, b.w, b.h, 8, bg);
@@ -416,13 +415,13 @@ impl Files {
                 continue;
             }
             if self.selected == Some(i) {
-                c.round_rect_alpha(rr.x, rr.y, rr.w, rr.h, 8, ACCENT, 40);
+                c.round_rect_alpha(rr.x, rr.y, rr.w, rr.h, 8, crate::gfx::accent(), 40);
             }
             // One click opens: a round tick to pick the row instead.
             let shift = if self.ticks() {
                 let (cx, cy) = (rr.x + 20, rr.y + rr.h / 2);
                 if self.selected == Some(i) {
-                    c.circle(cx, cy, 11, ACCENT);
+                    c.circle(cx, cy, 11, crate::gfx::accent());
                     c.line_thick(cx - 5, cy, cx - 1, cy + 4, 2, rgb(255, 255, 255));
                     c.line_thick(cx - 1, cy + 4, cx + 6, cy - 4, 2, rgb(255, 255, 255));
                 } else {
@@ -557,7 +556,7 @@ impl Files {
             button(c, Self::dlg_cancel(d), "Cancel", false, true);
         }
         let ob = Self::dlg_ok(d);
-        c.round_rect(ob.x, ob.y, ob.w, ob.h, 8, if danger { rgb(210, 70, 60) } else { ACCENT });
+        c.round_rect(ob.x, ob.y, ob.w, ob.h, 8, if danger { rgb(210, 70, 60) } else { crate::gfx::accent() });
         c.text_centered(ob.x + ob.w / 2, ob.y + 10, ok, Size::Small, true, rgb(255, 255, 255));
     }
 
@@ -605,7 +604,7 @@ impl Files {
         for (i, f) in p.folders.iter().take(Self::picker_rows(d)).enumerate() {
             let rr = Self::picker_row(d, i);
             if p.selected == Some(i) {
-                c.round_rect_alpha(rr.x, rr.y, rr.w, rr.h, 6, ACCENT, 40);
+                c.round_rect_alpha(rr.x, rr.y, rr.w, rr.h, 6, crate::gfx::accent(), 40);
             }
             c.round_rect(rr.x + 8, rr.y + 10, 22, 16, 3, rgb(250, 196, 60));
             let n = crate::photos::ellipsize(&f.name, rr.w - 50, Size::Small, true);

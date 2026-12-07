@@ -58,6 +58,9 @@ pub const NO_PIN: u32 = 10_000;
 
 /// How the screen's colours are shown (gfx::Filter), and the magnifier's zoom (1 = off).
 pub const COLOURS: [&str; 3] = ["Normal", "Stronger", "Dark"];
+/// Night light: when, and how warm (the screen's light as a lamp's, in kelvin).
+pub const NIGHT: [&str; 3] = ["Off", "Evenings", "Always"];
+pub const WARMTH: [(&str, f32); 3] = [("Warm", 4500.0), ("Warmer", 3400.0), ("Warmest", 2700.0)];
 pub const MAGNIFIER: [(&str, usize); 4] = [("Off", 1), ("2x", 2), ("3x", 3), ("4x", 4)];
 /// Pointer sizes (times normal).
 pub const POINTER_SIZES: [(&str, usize); 3] = [("Normal", 1), ("Large", 2), ("Extra large", 3)];
@@ -129,6 +132,11 @@ pub struct Settings {
     pub treble: usize,
     pub voices: bool,
     pub even: bool,
+    /// Night light (NIGHT: off, evenings, always) and how warm (WARMTH); the highlight colour
+    /// (0: Solon's blue, 1: picked out of the background).
+    pub night: usize,
+    pub warmth: usize,
+    pub accent: usize,
     /// Move the clock for daylight saving time (US rules), and whether it shows daylight
     /// saving time now (None: not known yet, worked out from the date at the next check).
     pub dst_auto: bool,
@@ -238,6 +246,9 @@ impl Settings {
             treble: 1,
             voices: false,
             even: false,
+            night: 0,
+            warmth: 1,
+            accent: 0,
             dst_auto: true,
             dst_on: None,
             sleep_wait: 3,
@@ -337,6 +348,7 @@ impl Settings {
         t += &format!("deep_idle={}\n", self.deep_idle);
         t += &format!("local_network={}\n", self.local_network as u8);
         t += &format!("bass={}\ntreble={}\nvoices={}\neven={}\n", self.bass, self.treble, self.voices as u8, self.even as u8);
+        t += &format!("night={}\nwarmth={}\naccent={}\n", self.night, self.warmth, self.accent);
         t
     }
 
@@ -395,6 +407,9 @@ impl Settings {
                 "treble" if n < TONE_STEPS.len() => s.treble = n,
                 "voices" if n <= 1 => s.voices = n == 1,
                 "even" if n <= 1 => s.even = n == 1,
+                "night" if n < NIGHT.len() => s.night = n,
+                "warmth" if n < WARMTH.len() => s.warmth = n,
+                "accent" if n <= 1 => s.accent = n,
                 "dst" if n <= 1 => s.dst_auto = n == 1,
                 "dst_on" if n <= 1 => s.dst_on = Some(n == 1),
                 "sleep_wait" if n < SLEEP_WAIT.len() => s.sleep_wait = n,

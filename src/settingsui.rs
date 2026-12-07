@@ -12,12 +12,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::gfx::{mix, rgb, text_width, Canvas, Rect, Size};
-use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, POINTER_SIZES, DOUBLE_CLICK, VOICES, SPEECH_SPEEDS, COLOURS, MAGNIFIER, KIDS_CHOICES, NO_PIN, BREAKS, BEDTIMES, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS, TONE_STEPS};
+use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, POINTER_SIZES, DOUBLE_CLICK, VOICES, SPEECH_SPEEDS, COLOURS, MAGNIFIER, KIDS_CHOICES, NO_PIN, BREAKS, BEDTIMES, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS, TONE_STEPS, NIGHT, WARMTH};
 use crate::wallpaper::{CUSTOM, FIRST_PHOTO, PHOTOS};
 
 const INK: u32 = rgb(32, 36, 44);
 const DIM: u32 = rgb(108, 114, 126);
-const ON: u32 = rgb(46, 134, 222);
 const OFF: u32 = rgb(232, 235, 240);
 const LINE: u32 = rgb(226, 229, 234);
 const PAGE_BG: u32 = rgb(246, 247, 249);
@@ -157,6 +156,9 @@ enum Act {
     Colours(usize),
     BoldText,
     Magnifier(usize),
+    Night(usize),
+    Warmth(usize),
+    Accent(usize),
     Voice(usize),
     SpeechSpeed(usize),
     ReadNotices,
@@ -870,6 +872,8 @@ impl SettingsApp {
         ui.text(row.x + 116, row.y + 24, crate::wallpaper::name(s.background), Size::Small, true, INK);
         ui.text(row.x + 116, row.y + 46, "The picture or colour behind your windows", Size::Small, false, DIM);
         ui.button(Rect::new(row.x + row.w - 190, row.y + 26, 190, 38), "Change background", false, Act::BgPicker);
+        let row = ui.row("Highlight colour", "Buttons, switches, what's chosen", ROW + 8);
+        ui.seg(row, &[("Blue", s.accent == 0, true, Act::Accent(0)), ("From the background", s.accent == 1, true, Act::Accent(1))]);
         ui.end_card();
         ui.card("Text and icons");
         let row = ui.row("Size", "Bigger sizes need a bigger screen", ROW + 8);
@@ -1028,6 +1032,20 @@ impl SettingsApp {
             }
         }
         ui.text(row.x + row.w - text_width(&m, Size::Small, false), row.y + 20, &m, Size::Small, false, INK);
+        ui.end_card();
+
+        ui.card("Night light");
+        let help = match s.night {
+            1 => "Warmer from 9 pm to 7 am",
+            2 => "Warmer all the time",
+            _ => "Warmer colours late in the day",
+        };
+        let row = ui.row("Night light", help, ROW + 8);
+        let opts: Vec<(&str, bool, bool, Act)> = NIGHT.iter().enumerate().map(|(i, &l)| (l, s.night == i, true, Act::Night(i))).collect();
+        ui.seg(row, &opts);
+        let row = ui.row("How warm", "Like a lamp, or a candle", ROW + 8);
+        let opts: Vec<(&str, bool, bool, Act)> = WARMTH.iter().enumerate().map(|(i, &(l, _))| (l, s.warmth == i, s.night != 0, Act::Warmth(i))).collect();
+        ui.seg(row, &opts);
         ui.end_card();
 
         self.screens(ui, s, &info);
@@ -1285,7 +1303,7 @@ impl SettingsApp {
             for (i, b) in rects.iter().enumerate() {
                 let on = sel == Some(i);
                 if on {
-                    c.round_rect(b.x + 2, b.y + 2, b.w - 4, b.h - 4, 6, ON);
+                    c.round_rect(b.x + 2, b.y + 2, b.w - 4, b.h - 4, 6, crate::gfx::accent());
                 }
                 let col = if on { rgb(255, 255, 255) } else { INK };
                 if b.w <= 60 {
@@ -1321,7 +1339,7 @@ impl SettingsApp {
             It::Button { label, primary, act } => {
                 let enabled = *act != Act::None;
                 let (bg, fg) = match (primary, enabled) {
-                    (true, true) => (ON, rgb(255, 255, 255)),
+                    (true, true) => (crate::gfx::accent(), rgb(255, 255, 255)),
                     (_, false) => (rgb(240, 242, 245), rgb(176, 182, 190)),
                     _ => (OFF, INK),
                 };
@@ -1329,7 +1347,7 @@ impl SettingsApp {
                 c.text_centered(b.x + b.w / 2, b.y + b.h / 2 - 9, label, Size::Small, true, fg);
             }
             It::Seg { label, on, ok, ends, .. } => {
-                let bg = if *on { ON } else { OFF };
+                let bg = if *on { crate::gfx::accent() } else { OFF };
                 let fg = if *on { rgb(255, 255, 255) } else if *ok { INK } else { rgb(180, 186, 194) };
                 // Rounded only at the outer ends.
                 c.round_rect(b.x, b.y, b.w, b.h, 8, bg);
@@ -1344,7 +1362,7 @@ impl SettingsApp {
             }
             It::Face { person } => crate::people::draw_person(c, b.x + b.w / 2, b.y + b.h / 2, b.w / 2, person),
             It::Toggle { on, .. } => {
-                c.round_rect(b.x, b.y, b.w, b.h, b.h / 2, if *on { ON } else { rgb(204, 208, 214) });
+                c.round_rect(b.x, b.y, b.w, b.h, b.h / 2, if *on { crate::gfx::accent() } else { rgb(204, 208, 214) });
                 let k = b.h - 6;
                 let kx = if *on { b.x + b.w - 3 - k } else { b.x + 3 };
                 c.circle(kx + k / 2, b.y + b.h / 2, k / 2, rgb(255, 255, 255));
@@ -1352,7 +1370,7 @@ impl SettingsApp {
             It::Drop { label, act } => {
                 let enabled = *act != Act::None;
                 let open = matches!((self.open, act), (Some((d, _)), Act::Open(e)) if d == *e);
-                c.round_rect(b.x, b.y, b.w, b.h, 8, if open { ON } else { rgb(214, 218, 224) });
+                c.round_rect(b.x, b.y, b.w, b.h, 8, if open { crate::gfx::accent() } else { rgb(214, 218, 224) });
                 c.round_rect(b.x + 1, b.y + 1, b.w - 2, b.h - 2, 7, rgb(255, 255, 255));
                 c.text(b.x + 14, b.y + b.h / 2 - 9, label, Size::Small, false, if enabled { INK } else { DIM });
                 if enabled {
@@ -1362,7 +1380,7 @@ impl SettingsApp {
             }
             It::Day { label, sel, today, .. } => {
                 if *sel {
-                    c.round_rect(b.x, b.y, b.w, b.h, 8, ON);
+                    c.round_rect(b.x, b.y, b.w, b.h, 8, crate::gfx::accent());
                 } else if *today {
                     c.round_rect(b.x, b.y, b.w, b.h, 8, rgb(222, 234, 252));
                 }
@@ -1371,15 +1389,15 @@ impl SettingsApp {
             It::BgPreview => self.draw_bg_tile(c, b, s.background, false),
             It::Radio { on, .. } => {
                 let (cx, cy, r) = (b.x + b.w / 2, b.y + b.h / 2, b.w / 2);
-                c.circle(cx, cy, r, if *on { ON } else { rgb(190, 196, 204) });
+                c.circle(cx, cy, r, if *on { crate::gfx::accent() } else { rgb(190, 196, 204) });
                 c.circle(cx, cy, r - 2, rgb(255, 255, 255));
                 if *on {
-                    c.circle(cx, cy, r - 6, ON);
+                    c.circle(cx, cy, r - 6, crate::gfx::accent());
                 }
             }
             It::Hit { .. } => {}
             It::Monitor { name, res, main, shows, .. } => {
-                c.round_rect(b.x, b.y, b.w, b.h, 8, if *main { ON } else { rgb(70, 76, 88) });
+                c.round_rect(b.x, b.y, b.w, b.h, 8, if *main { crate::gfx::accent() } else { rgb(70, 76, 88) });
                 let glass = match (shows, main) {
                     (2, _) => rgb(28, 30, 36),
                     (_, true) => rgb(92, 158, 230),
@@ -1412,14 +1430,14 @@ impl SettingsApp {
             It::Side { page, on } => {
                 if *on {
                     c.round_rect(b.x, b.y, b.w, b.h, 10, rgb(255, 255, 255));
-                    c.round_rect(b.x + 4, b.y + b.h / 4, 4, b.h / 2, 2, ON);
+                    c.round_rect(b.x + 4, b.y + b.h / 4, 4, b.h / 2, 2, crate::gfx::accent());
                 }
                 if b.h >= 46 {
-                    c.text(b.x + 18, b.y + 6, page.name(), Size::Small, true, if *on { ON } else { INK });
+                    c.text(b.x + 18, b.y + 6, page.name(), Size::Small, true, if *on { crate::gfx::accent() } else { INK });
                     c.text(b.x + 18, b.y + 27, page.blurb(), Size::Small, false, DIM);
                 } else {
                     // A short window: the names only.
-                    c.text(b.x + 18, b.y + (b.h - 18) / 2, page.name(), Size::Small, true, if *on { ON } else { INK });
+                    c.text(b.x + 18, b.y + (b.h - 18) / 2, page.name(), Size::Small, true, if *on { crate::gfx::accent() } else { INK });
                 }
             }
         }
@@ -1529,6 +1547,9 @@ impl SettingsApp {
             Act::Colours(i) => n.colours = i,
             Act::BoldText => n.bold_text = !n.bold_text,
             Act::Magnifier(i) => n.magnifier = i,
+            Act::Night(i) => n.night = i,
+            Act::Warmth(i) => n.warmth = i,
+            Act::Accent(i) => n.accent = i,
             Act::Voice(i) => n.voice = i,
             Act::SpeechSpeed(i) => n.speech_speed = i,
             Act::ReadNotices => n.read_notices = !n.read_notices,
@@ -1654,7 +1675,7 @@ impl SettingsApp {
     /// A small picture of background `bg` in `b`.
     fn draw_bg_tile(&self, c: &mut Canvas, b: Rect, bg: usize, selected: bool) {
         if selected {
-            c.round_rect(b.x - 4, b.y - 4, b.w + 8, b.h + 8, 10, ON);
+            c.round_rect(b.x - 4, b.y - 4, b.w + 8, b.h + 8, 10, crate::gfx::accent());
         }
         if bg < FIRST_PHOTO {
             let (_, top, bottom) = BACKGROUNDS[bg];
@@ -1680,7 +1701,7 @@ impl SettingsApp {
     fn draw_bg_picker(&self, c: &mut Canvas, r: Rect, s: &Settings) {
         c.text(r.x + 32, r.y + 22, "Choose a background", Size::Medium, true, INK);
         let b = Self::bg_done(r);
-        c.round_rect(b.x, b.y, b.w, b.h, 8, ON);
+        c.round_rect(b.x, b.y, b.w, b.h, 8, crate::gfx::accent());
         c.text_centered(b.x + b.w / 2, b.y + b.h / 2 - 9, "Done", Size::Small, true, rgb(255, 255, 255));
         c.text(r.x + 32, Self::photo_tile(r, 0).y - 32, "Nature photos", Size::Small, true, DIM);
         for (i, p) in PHOTOS.iter().enumerate() {

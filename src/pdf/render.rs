@@ -366,7 +366,11 @@ struct GS {
     fa: f32,
     sa: f32,
     lw: f32,
+    /// Line ends (0 cut, 1 round, 2 square), joins (0 mitred, 1 round, 2 bevelled) and the
+    /// mitre limit.
     cap: u8,
+    join: u8,
+    ml: f32,
     dash: (Vec<f32>, f32),
     clip: Option<Rc<Clip>>,
     /// Blend mode Multiply (highlighter-style).
@@ -439,6 +443,8 @@ impl PdfDoc {
             sa: 1.0,
             lw: 1.0,
             cap: 0,
+            join: 0,
+            ml: 10.0,
             dash: (Vec::new(), 0.0),
             clip: None,
             multiply: false,
@@ -676,11 +682,11 @@ impl Ren<'_> {
     }
 
     fn stroke_path(&mut self, path: &[P]) {
+        use crate::math::curve::{dash, flatten_cubic, stroke, Cap, Join, Style};
         let gs = self.gs().clone();
         let s = scale_of(&gs.ctm);
         let w = (gs.lw * s).max(1.0);
-        let hw = w / 2.0;
-        // Flatten into polylines.
+        // Into lines of points (curves within a fifth of a pixel: `math::curve`).
         let mut lines: Vec<(Vec<(f32, f32)>, bool)> = Vec::new();
         let mut cur: Vec<(f32, f32)> = Vec::new();
         for p in path {
@@ -694,20 +700,18 @@ impl Ren<'_> {
                 }
                 P::Line(x, y) => cur.push((x, y)),
                 P::Cubic(a, b, c, d, e, f) => {
-                    let (x0, y0) = *cur.last().unwrap_or(&(a, b));
-                    let len = (a - x0).abs() + (b - y0).abs() + (c - a).abs() + (d - b).abs() + (e - c).abs() + (f - d).abs();
-                    let n = ((libm::sqrtf(len) * 1.5) as usize).clamp(2, 64);
-                    for k in 1..=n {
-                        let t = k as f32 / n as f32;
-                        let mt = 1.0 - t;
-                        let (q0, q1, q2, q3) = (mt * mt * mt, 3.0 * mt * mt * t, 3.0 * mt * t * t, t * t * t);
-                        cur.push((q0 * x0 + q1 * a + q2 * c + q3 * e, q0 * y0 + q1 * b + q2 * d + q3 * f));
+                    let p0 = *cur.last().unwrap_or(&(a, b));
+                    if cur.is_empty() {
+                        cur.push(p0);
                     }
+                    flatten_cubic(p0, (a, b), (c, d), (e, f), 0.2, &mut cur);
                 }
                 P::Close => {
                     if let Some(&first) = cur.first() {
-                        cur.push(first);
-                        lines.push((core::mem::take(&mut cur), true));
+                        let pts = core::mem::take(&mut cur);
+                        if pts.len() > 1 {
+                            lines.push((pts, true));
+                        }
                         cur.push(first);
                     }
                 }
@@ -716,118 +720,37 @@ impl Ren<'_> {
         if cur.len() > 1 {
             lines.push((cur, false));
         }
-        // Dashes.
+        // Dashes: each a line of its own.
         if !gs.dash.0.is_empty() && gs.dash.0.iter().any(|&d| d > 0.0) {
             let pat: Vec<f32> = gs.dash.0.iter().map(|d| (d * s).max(0.5)).collect();
-            let mut out = Vec::new();
-            for (pts, _) in &lines {
-                let mut k = 0;
-                let mut left = pat[0];
-                let mut phase = gs.dash.1 * s;
-                while phase > 0.0 {
-                    if phase >= left {
-                        phase -= left;
-                        k = (k + 1) % pat.len();
-                        left = pat[k];
-                    } else {
-                        left -= phase;
-                        phase = 0.0;
-                    }
-                }
-                let mut on: Vec<(f32, f32)> = Vec::new();
-                if k % 2 == 0 {
-                    on.push(pts[0]);
-                }
-                for seg in pts.windows(2) {
-                    let (a, b) = (seg[0], seg[1]);
-                    let mut len = libm::sqrtf((b.0 - a.0) * (b.0 - a.0) + (b.1 - a.1) * (b.1 - a.1));
-                    let mut pos = a;
-                    let dirx = if len > 0.0 { (b.0 - a.0) / len } else { 0.0 };
-                    let diry = if len > 0.0 { (b.1 - a.1) / len } else { 0.0 };
-                    while len > left {
-                        pos = (pos.0 + dirx * left, pos.1 + diry * left);
-                        len -= left;
-                        if k % 2 == 0 {
-                            on.push(pos);
-                            out.push((core::mem::take(&mut on), false));
-                        } else {
-                            on.push(pos);
-                        }
-                        k = (k + 1) % pat.len();
-                        left = pat[k];
-                        if out.len() > 20000 {
-                            break;
-                        }
-                    }
-                    left -= len;
-                    if k % 2 == 0 {
-                        on.push(b);
-                    }
-                }
-                if k % 2 == 0 && on.len() > 1 {
-                    out.push((on, false));
-                }
-            }
-            lines = out;
+            lines = lines.iter().flat_map(|(pts, closed)| dash(pts, *closed, &pat, gs.dash.1 * s)).filter(|d| d.len() > 1).map(|d| (d, false)).collect();
         }
-        let r = &mut self.raster;
-        let circle = |r: &mut Raster, cx: f32, cy: f32| {
-            let n = ((hw * 2.0) as usize).clamp(8, 32);
-            r.move_to(cx + hw, cy);
-            for k in 1..n {
-                let t = k as f32 * core::f32::consts::TAU / n as f32;
-                r.line_to(cx + hw * libm::cosf(t), cy + hw * libm::sinf(t));
-            }
-            r.close();
+        let style = Style {
+            width: w,
+            join: match gs.join {
+                1 => Join::Round,
+                2 => Join::Bevel,
+                _ => Join::Miter,
+            },
+            cap: match gs.cap {
+                1 => Cap::Round,
+                2 => Cap::Square,
+                _ => Cap::Butt,
+            },
+            miter_limit: gs.ml,
         };
+        // Every piece of every outline the same way round: the nonzero rule joins them.
+        let r = &mut self.raster;
         for (pts, closed) in &lines {
-            for seg in pts.windows(2) {
-                let (a, b) = (seg[0], seg[1]);
-                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-                let len = libm::sqrtf(dx * dx + dy * dy);
-                if len < 1e-4 {
-                    continue;
-                }
-                let (nx, ny) = (-dy / len * hw, dx / len * hw);
-                // Same winding for every piece so overlaps add up instead of cancelling.
-                let quad = [(a.0 + nx, a.1 + ny), (b.0 + nx, b.1 + ny), (b.0 - nx, b.1 - ny), (a.0 - nx, a.1 - ny)];
-                let area: f32 = (0..4).map(|i| quad[i].0 * quad[(i + 1) % 4].1 - quad[(i + 1) % 4].0 * quad[i].1).sum();
-                let order: [usize; 4] = if area > 0.0 { [0, 1, 2, 3] } else { [3, 2, 1, 0] };
-                r.move_to(quad[order[0]].0, quad[order[0]].1);
-                for &i in &order[1..] {
-                    r.line_to(quad[i].0, quad[i].1);
+            for poly in stroke(pts, *closed, &style, 0.2) {
+                r.move_to(poly[0].0, poly[0].1);
+                for &(x, y) in &poly[1..] {
+                    r.line_to(x, y);
                 }
                 r.close();
             }
-            if hw > 1.0 {
-                let n = pts.len();
-                for (i, &(x, y)) in pts.iter().enumerate() {
-                    let end = !closed && (i == 0 || i == n - 1);
-                    if !end || gs.cap == 1 {
-                        circle(r, x, y);
-                    }
-                }
-            }
-            if gs.cap == 2 && !closed && pts.len() > 1 {
-                for (p, q) in [(pts[0], pts[1]), (pts[pts.len() - 1], pts[pts.len() - 2])] {
-                    let (dx, dy) = (p.0 - q.0, p.1 - q.1);
-                    let len = libm::sqrtf(dx * dx + dy * dy).max(1e-4);
-                    let (ux, uy) = (dx / len * hw, dy / len * hw);
-                    let (nx, ny) = (-uy, ux);
-                    let quad = [(p.0 + nx, p.1 + ny), (p.0 + nx + ux, p.1 + ny + uy), (p.0 - nx + ux, p.1 - ny + uy), (p.0 - nx, p.1 - ny)];
-                    let area: f32 = (0..4).map(|i| quad[i].0 * quad[(i + 1) % 4].1 - quad[(i + 1) % 4].0 * quad[i].1).sum();
-                    let order: [usize; 4] = if area > 0.0 { [0, 1, 2, 3] } else { [3, 2, 1, 0] };
-                    r.move_to(quad[order[0]].0, quad[order[0]].1);
-                    for &i in &order[1..] {
-                        r.line_to(quad[i].0, quad[i].1);
-                    }
-                    r.close();
-                }
-            }
         }
         let paint = gs.stroke.clone();
-        // Circles were drawn the same way round as the quads only by chance: use even-odd
-        // safe nonzero by taking the absolute winding (the rasteriser's nonzero does that).
         self.paint_raster(false, &paint, gs.sa, (0, 0));
     }
 
@@ -943,6 +866,8 @@ impl Ren<'_> {
                 }
                 b"w" => self.gs.last_mut().unwrap().lw = num(&ops, 0),
                 b"J" => self.gs.last_mut().unwrap().cap = num(&ops, 0) as u8,
+                b"j" => self.gs.last_mut().unwrap().join = num(&ops, 0) as u8,
+                b"M" => self.gs.last_mut().unwrap().ml = num(&ops, 0).max(1.0),
                 b"d" => {
                     let arr: Vec<f32> = ops.first().and_then(|o| o.as_array()).map(|a| a.iter().map(|x| x.as_f32().unwrap_or(0.0)).collect()).unwrap_or_default();
                     self.gs.last_mut().unwrap().dash = (arr, num(&ops, 1));
@@ -964,6 +889,15 @@ impl Ren<'_> {
                                 }
                                 if let Some(v) = file.dget(e, "LW").as_f32() {
                                     g.lw = v;
+                                }
+                                if let Some(v) = file.dget(e, "LC").as_f32() {
+                                    g.cap = v as u8;
+                                }
+                                if let Some(v) = file.dget(e, "LJ").as_f32() {
+                                    g.join = v as u8;
+                                }
+                                if let Some(v) = file.dget(e, "ML").as_f32() {
+                                    g.ml = v.max(1.0);
                                 }
                                 if let Obj::Array(fnt) = file.dget(e, "Font") {
                                     if let (Some(f), Some(sz)) = (fnt.first(), fnt.get(1).and_then(|x| x.as_f32())) {
@@ -1760,6 +1694,8 @@ impl PdfDoc {
             sa: 1.0,
             lw: 1.0,
             cap: 0,
+            join: 0,
+            ml: 10.0,
             dash: (Vec::new(), 0.0),
             clip: None,
             multiply: false,

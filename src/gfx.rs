@@ -75,6 +75,71 @@ pub fn text_width(s: &str, size: Size, bold: bool) -> i32 {
 /// it where they're faint and clear it where they're mostly themselves.
 pub const KEEP: u32 = 0x0100_0000;
 
+// ---- the highlight colour ------------------------------------------------------------------
+
+/// Solon's blue, and the pressed and pale shades of it the desktop has always used.
+pub const BLUE: u32 = rgb(46, 134, 222);
+const BLUE_DEEP: u32 = rgb(30, 100, 210);
+const BLUE_PALE: u32 = rgb(222, 232, 250);
+
+/// The highlight colour for buttons, switches and what's chosen (Settings > Appearance), a
+/// deeper shade for what's pressed or open, and a pale one for what's chosen in a list.
+static ACCENT: [core::sync::atomic::AtomicU32; 3] = [core::sync::atomic::AtomicU32::new(BLUE), core::sync::atomic::AtomicU32::new(BLUE_DEEP), core::sync::atomic::AtomicU32::new(BLUE_PALE)];
+
+pub fn accent() -> u32 {
+    ACCENT[0].load(core::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn accent_deep() -> u32 {
+    ACCENT[1].load(core::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn accent_pale() -> u32 {
+    ACCENT[2].load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Use this highlight colour (None: Solon's blue). True if it changed.
+pub fn set_accent(c: Option<u32>) -> bool {
+    use crate::math::colour::{fit, oklch, pack, unpack};
+    use core::sync::atomic::Ordering::Relaxed;
+    let three = match c {
+        None => [BLUE, BLUE_DEEP, BLUE_PALE],
+        Some(c) => {
+            let [l, ch, h] = oklch(unpack(c));
+            [c, pack(fit((l - 0.09).max(0.25), ch, h)), pack(fit(0.94, (ch * 0.25).min(0.035), h))]
+        }
+    };
+    let changed = ACCENT[0].load(Relaxed) != three[0];
+    for (a, v) in ACCENT.iter().zip(three) {
+        a.store(v, Relaxed);
+    }
+    changed
+}
+
+/// A highlight colour picked out of a picture (the background): its most colourful main
+/// colour (by OKLab chroma, weighed by how much of the picture it is), made as vivid and
+/// as light as a highlight should be, and dark enough for white text on it to read as well
+/// as on Solon's blue. None for a picture without a colour to speak of (grey, black, white).
+pub fn accent_from(px: &[u32]) -> Option<u32> {
+    use crate::math::colour::{contrast, fit, palette, pack, unpack};
+    let pal = palette(px, 6);
+    let (score, lab) = pal.iter().filter(|c| c.1 >= 0.03).map(|(lab, share)| (libm::sqrtf(lab[1] * lab[1] + lab[2] * lab[2]) * libm::sqrtf(*share), *lab)).max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal))?;
+    let chroma = libm::sqrtf(lab[1] * lab[1] + lab[2] * lab[2]);
+    if chroma < 0.035 || score <= 0.0 {
+        return None;
+    }
+    let hue = libm::atan2f(lab[2], lab[1]);
+    let white = [1.0f32; 3];
+    let need = contrast(unpack(BLUE), white);
+    let mut l = 0.62f32;
+    let mut c = fit(l, chroma.clamp(0.10, 0.17), hue);
+    while contrast(c, white) < need && l > 0.3 {
+        l -= 0.02;
+        c = fit(l, chroma.clamp(0.10, 0.17), hue);
+    }
+    Some(pack(c))
+}
+
 /// A see-through shape's colour laid over `dst`: mixed, and still part of the picture
 /// underneath only where it's faint.
 #[inline]
@@ -367,7 +432,7 @@ impl Canvas {
     }
 
     /// Frosted glass over what's already drawn in a rounded rectangle: what's behind blurred
-    /// (at a quarter of the size, three box blurs, as smooth as a Gaussian, then stretched
+    /// (at a quarter of the size, three box blurs as smooth as a Gaussian, then stretched
     /// back smoothly: a frost needs no fine detail, and it costs a sixteenth), lifted towards
     /// light (or taken down, for dark glass), its colours a little richer, a sheet of `tint`
     /// over it at `alpha` (of 255), a fine darker edge and a fine light line along its top.
@@ -403,27 +468,9 @@ impl Canvas {
                 a[2 * lw * lh + i] = ((sb << 6) / n) as u16;
             }
         }
-        let mut b: Vec<u16> = vec![0; lw * lh * 3];
-        let inv = (65536 / (2 * R + 1)) as u32;
-        let box_pass = |src: &[u16], dst: &mut [u16], n: usize, stride: usize, count: usize, step: usize| {
-            // `count` lines of `n` values `stride` apart, starting `step` apart.
-            for line in 0..count {
-                let base = line * step;
-                let at = |i: isize| src[base + i.clamp(0, n as isize - 1) as usize * stride] as u32;
-                let mut sum: u32 = (-(R as isize)..=R as isize).map(at).sum();
-                for i in 0..n {
-                    dst[base + i * stride] = ((sum * inv) >> 16) as u16;
-                    sum = sum + at(i as isize + R as isize + 1) - at(i as isize - R as isize);
-                }
-            }
-        };
-        for _ in 0..3 {
-            // Across each row of each plane, then down each column.
-            box_pass(&a, &mut b, lw, 1, lh * 3, lw);
-            for plane in 0..3 {
-                let (src, dst) = (&b[plane * lw * lh..(plane + 1) * lw * lh], &mut a[plane * lw * lh..(plane + 1) * lw * lh]);
-                box_pass(src, dst, lh, lw, lw, 1);
-            }
+        // Three box blurs each way (`math::blur`), each colour on its own.
+        for plane in a.chunks_mut(lw * lh) {
+            crate::math::blur::boxes_u16(plane, lw, lh, &[R, R, R]);
         }
         // The glass's own colour at each cell of the small picture: light glass lifts what's
         // behind towards white (dark glass takes it down), a little richer (saturation 1.25),
@@ -715,37 +762,39 @@ pub fn isqrt(n: i32) -> i32 {
 }
 
 impl Canvas {
-    /// A soft drop shadow around the rounded rectangle (x, y, w, h): it fades out over `blur`
-    /// pixels. Only the band around the edge is drawn (the inside will be covered anyway).
+    /// A soft drop shadow around the rounded rectangle (x, y, w, h), as the shape blurred by a
+    /// Gaussian would be (`math::blur::edge`: half dark at its edge, fading out over about
+    /// `blur` pixels as light does round a real thing, never with a visible end). Only the
+    /// band round the edge is drawn (the inside will be covered anyway).
     pub fn shadow(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, blur: i32, alpha: u32) {
         let r = r.min(w / 2).min(h / 2).max(0);
         let blur = blur.max(1);
+        // A blur of `blur` spreads two standard deviations; drawn out to three.
+        let sigma = blur as f32 / 2.0;
+        let ext = (blur * 3 + 1) / 2;
+        // The profile every half pixel from 2·ext inside to 2·ext outside, worked out once.
+        let table: Vec<u32> = (-2 * ext..=2 * ext).map(|d| (alpha as f32 * crate::math::blur::edge(d as f32 / 2.0, sigma) + 0.5) as u32).collect();
         let (cx2, cy2) = (2 * x + w, 2 * y + h);
-        let (x0, y0, x1, y1) = (x - blur, y - blur, x + w + blur, y + h + blur);
+        let (x0, y0, x1, y1) = (x - ext, y - ext, x + w + ext, y + h + ext);
         let seg = |c: &mut Canvas, py: i32, xa: i32, xb: i32| {
             for px in xa..xb {
                 let qx = (2 * px + 1 - cx2).abs() - (w - 2 * r);
                 let qy = (2 * py + 1 - cy2).abs() - (h - 2 * r);
                 let (ox, oy) = (qx.max(0), qy.max(0));
                 let d = isqrt(ox * ox + oy * oy) + qx.max(qy).min(0) - 2 * r; // half pixels
-                if d >= 2 * blur {
+                if d >= 2 * ext {
                     continue;
                 }
-                let a = if d <= 0 {
-                    alpha
-                } else {
-                    let t = (2 * blur - d) as u32;
-                    alpha * t * t / (4 * (blur * blur) as u32)
-                };
+                let a = table[(d.max(-2 * ext) + 2 * ext) as usize];
                 if a > 0 {
                     c.blend(px, py, 0, a);
                 }
             }
         };
         for py in y0..y1 {
-            if py >= y + r && py < y + h - r {
-                seg(self, py, x0, x + r + 1);
-                seg(self, py, x + w - r - 1, x1);
+            if py >= y + r + ext && py < y + h - r - ext {
+                seg(self, py, x0, x + r + ext + 1);
+                seg(self, py, x + w - r - ext - 1, x1);
             } else {
                 seg(self, py, x0, x1);
             }

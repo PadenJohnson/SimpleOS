@@ -25,7 +25,6 @@ const PANEL: u32 = rgb(32, 35, 41);
 const TEXT: u32 = rgb(230, 232, 236);
 const TEXT_DIM: u32 = rgb(150, 156, 166);
 const BTN: u32 = rgb(60, 64, 74);
-const BTN_ON: u32 = rgb(46, 134, 222);
 const DISABLED: u32 = rgb(44, 47, 54);
 const TRACK: u32 = rgb(70, 75, 86);
 
@@ -62,6 +61,8 @@ enum Field {
     Sharpen,
     Fade,
     Noise,
+    Glow,
+    Blur,
     Straighten,
     /// Not an edit: how wide the Fix tab's brush is.
     Brush,
@@ -85,13 +86,15 @@ impl Field {
             Field::Sharpen => "Sharpen",
             Field::Fade => "Fade",
             Field::Noise => "Noise reduction",
+            Field::Glow => "Glow",
+            Field::Blur => "Background blur",
             Field::Straighten => "Straighten",
             Field::Brush => "Brush size",
         }
     }
     fn range(self) -> (i32, i32) {
         match self {
-            Field::Sharpen | Field::Fade | Field::Noise => (0, 100),
+            Field::Sharpen | Field::Fade | Field::Noise | Field::Glow | Field::Blur => (0, 100),
             Field::Brush => (1, 100),
             Field::Straighten => (-450, 450),
             _ => (-100, 100),
@@ -114,6 +117,8 @@ impl Field {
             Field::Sharpen => e.sharpen,
             Field::Fade => e.fade,
             Field::Noise => e.noise,
+            Field::Glow => e.glow,
+            Field::Blur => e.blur,
             Field::Straighten => e.straighten,
             Field::Brush => 0,
         }
@@ -137,6 +142,8 @@ impl Field {
             Field::Sharpen => e.sharpen = v,
             Field::Fade => e.fade = v,
             Field::Noise => e.noise = v,
+            Field::Glow => e.glow = v,
+            Field::Blur => e.blur = v,
             Field::Straighten => e.straighten = v,
             Field::Brush => {}
         }
@@ -159,7 +166,7 @@ fn fields(t: Tab) -> &'static [Field] {
     match t {
         Tab::Light => &[Field::Exposure, Field::Contrast, Field::Highlights, Field::Shadows, Field::Whites, Field::Blacks],
         Tab::Color => &[Field::Temperature, Field::Tint, Field::Vibrance, Field::Saturation],
-        Tab::Effects => &[Field::Clarity, Field::Vignette, Field::Sharpen, Field::Noise, Field::Fade],
+        Tab::Effects => &[Field::Clarity, Field::Vignette, Field::Sharpen, Field::Noise, Field::Fade, Field::Glow, Field::Blur],
         Tab::Crop => &[Field::Straighten],
         Tab::Fix => &[Field::Brush],
         Tab::Presets => &[],
@@ -219,6 +226,8 @@ enum Drag {
     Slider(Field),
     CropMove { mx: i32, my: i32, start: Crop },
     CropCorner(u8),
+    /// A corner of a page being flattened.
+    PageCorner(u8),
     /// Painting over a spot (the points are in `stroke`).
     Paint,
     /// Moving the zoomed photo round: where the drag began, and the middle then.
@@ -227,15 +236,39 @@ enum Drag {
     Map,
 }
 
-/// The framing of the preview: (turns, flip, straighten, crop, showing the crop box, area,
-/// the spots' revision, dust taken out, showing the photo as it was, noise taken out).
-type GeomKey = (u8, bool, i32, Crop, bool, i32, i32, u32, bool, bool, i32);
+/// The framing of the preview: (turns, flip, straighten, crop, showing (0: the edited
+/// picture, 1: the crop box, 2: a page's corners), area, the spots' revision, dust taken out,
+/// showing the photo as it was, noise taken out, the page flattened).
+type GeomKey = (u8, bool, i32, Crop, u8, i32, i32, u32, bool, bool, i32, Option<[u16; 8]>);
+
+/// Glow and background blur as they were worked out: (glow, blur, focus).
+type SoftKey = (i32, i32, (u16, u16));
+
+/// The picture with glow and background blur (kept while they stay the same; clarity's
+/// detail is worked out again when they change), or the picture itself without them.
+fn softened<'a>(soft: &'a mut Option<(SoftKey, Image)>, detail: &mut Option<Detail>, base: &'a Image, e: &Edits, view: edit::View) -> &'a Image {
+    if e.glow == 0 && e.blur == 0 {
+        if soft.take().is_some() {
+            *detail = None;
+        }
+        return base;
+    }
+    let key = (e.glow, e.blur, e.focus);
+    if soft.as_ref().map(|s| s.0) != Some(key) {
+        let mut img = Image { w: base.w, h: base.h, px: base.px.clone(), opaque: base.opaque };
+        edit::soften(&mut img, e, view);
+        *soft = Some((key, img));
+        *detail = None;
+    }
+    &soft.as_ref().unwrap().1
+}
 
 struct Cache {
     geom: GeomKey,
     /// The framed photo at preview size, before light and color, and its counts.
     base: Image,
     base_hist: [[u32; 256]; 4],
+    soft: Option<(SoftKey, Image)>,
     detail: Option<Detail>,
     /// What the preview shows: (edits, before) it was made for.
     out_key: (Edits, bool),
@@ -251,6 +284,7 @@ type ZoomKey = (GeomKey, u32, (i32, i32), bool);
 struct ZoomCache {
     key: ZoomKey,
     base: Image,
+    soft: Option<(SoftKey, Image)>,
     detail: Option<Detail>,
     out_key: (Edits, bool),
     out: Image,
@@ -407,6 +441,8 @@ pub struct Editor {
     tried: Vec<(i32, i32)>,
     tab: Tab,
     aspect: Aspect,
+    /// Placing a page's corners (parts of the turned photo), before flattening it.
+    page_edit: Option<[(f32, f32); 4]>,
     drag: Option<Drag>,
     /// Edits in effect when the current drag started (one undo step per drag).
     drag_start: Option<Edits>,
@@ -458,6 +494,7 @@ impl Editor {
             tried: Vec::new(),
             tab: Tab::Light,
             aspect: Aspect::Free,
+            page_edit: None,
             drag: None,
             drag_start: None,
             cache: None,
@@ -532,6 +569,11 @@ impl Editor {
         let t = self.slider_track(r, fields(Tab::Color).len());
         Rect::new(t.x - 8, t.y - 18, t.w + 16, 36)
     }
+    /// White balance worked out from the photo.
+    fn wb_btn(&self, r: Rect) -> Rect {
+        let b = self.bw_btn(r);
+        Rect::new(b.x, b.y + 46, b.w, b.h)
+    }
     /// The Fix tab's switches: 0 dust and hairs, 1 faded colours.
     fn fix_btn(r: Rect, i: i32) -> Rect {
         let p = Self::panel(r);
@@ -541,6 +583,77 @@ impl Editor {
     fn another_btn(r: Rect) -> Rect {
         let p = Self::panel(r);
         Rect::new(p.x + 16, Self::content_y(r) + 172, PANEL_W - 32, 34)
+    }
+    /// "Straighten a page" (or, with a page flattened, "Adjust the page" and "Undo the
+    /// page"; while placing its corners, "Flatten" and "Cancel"): `half` 0 the whole width,
+    /// 1 the left half, 2 the right.
+    fn page_btn(r: Rect, half: i32) -> Rect {
+        let p = Self::panel(r);
+        let y = Self::content_y(r) + 352;
+        let w = PANEL_W - 32;
+        match half {
+            0 => Rect::new(p.x + 16, y, w, 36),
+            1 => Rect::new(p.x + 16, y, w / 2 - 4, 36),
+            _ => Rect::new(p.x + 16 + w / 2 + 4, y, w / 2 - 4, 36),
+        }
+    }
+    /// A point of the edited picture (parts across and down) on the screen, and back.
+    fn parts_to_screen(&mut self, r: Rect, u: f32, v: f32) -> (i32, i32) {
+        if self.zoomed() {
+            let (a, b, c, d) = self.view_map(r);
+            (((u - a) / b.max(1e-9)) as i32, ((v - c) / d.max(1e-9)) as i32)
+        } else {
+            let p = self.preview_rect(r);
+            (p.x + (u * p.w as f32) as i32, p.y + (v * p.h as f32) as i32)
+        }
+    }
+    fn screen_to_parts(&mut self, r: Rect, x: i32, y: i32) -> (f32, f32) {
+        if self.zoomed() {
+            let (a, b, c, d) = self.view_map(r);
+            (a + x as f32 * b, c + y as f32 * d)
+        } else {
+            let p = self.preview_rect(r);
+            ((x - p.x) as f32 / p.w.max(1) as f32, (y - p.y) as f32 / p.h.max(1) as f32)
+        }
+    }
+    /// Start placing a page's corners: where they were, or where a page is found in the
+    /// photo (lighter than what it lies on), or a little in from the photo's corners.
+    fn start_page(&mut self) {
+        let corners = match self.edits.page {
+            Some(q) => core::array::from_fn(|k| (q[2 * k] as f32 / FULL as f32, q[2 * k + 1] as f32 / FULL as f32)),
+            None => {
+                let small = edit::orient(&self.stage.base, self.edits.turns, self.edits.flip).shrink_to_fit(480, 480);
+                let lum: Vec<u8> = small.px.iter().map(|&p| ((((p >> 16) & 255) * 54 + ((p >> 8) & 255) * 183 + (p & 255) * 19) >> 8) as u8).collect();
+                match crate::math::resize::find_page(&lum, small.w, small.h) {
+                    Some(c) => {
+                        kprintln!("editor: a page found at ({:.0},{:.0}) ({:.0},{:.0}) ({:.0},{:.0}) ({:.0},{:.0}) of {}x{}", c[0].0, c[0].1, c[1].0, c[1].1, c[2].0, c[2].1, c[3].0, c[3].1, small.w, small.h);
+                        c.map(|p| (p.0 / small.w as f32, p.1 / small.h as f32))
+                    }
+                    None => {
+                        kprintln!("editor: no page found; corners start a little in");
+                        [(0.1, 0.1), (0.9, 0.1), (0.9, 0.9), (0.1, 0.9)]
+                    }
+                }
+            }
+        };
+        self.page_edit = Some(corners);
+    }
+    /// Flatten the page whose corners were placed.
+    fn finish_page(&mut self) {
+        let Some(c) = self.page_edit.take() else { return };
+        let c = crate::math::resize::order_corners(c);
+        let q: [u16; 8] = core::array::from_fn(|i| {
+            let v = if i % 2 == 0 { c[i / 2].0 } else { c[i / 2].1 };
+            (v.clamp(0.0, 1.0) * FULL as f32) as u16
+        });
+        self.aspect = Aspect::Free;
+        self.change(|e| {
+            e.page = Some(q);
+            e.crop = Crop::ALL;
+            e.straighten = 0;
+        });
+        let (w, h) = self.turned();
+        kprintln!("editor: page flattened to {}x{}", w, h);
     }
     fn rotate_btn(r: Rect, i: i32) -> Rect {
         let p = Self::panel(r);
@@ -804,21 +917,23 @@ impl Editor {
             }
             let src = if before { &stage.base } else { stage.source(e.noise) };
             let (sw, sh) = (self.src_w, self.src_h);
-            let at = |u: f32, v: f32| edit::to_source(&e, sw, sh, u, v);
-            let (o, ux, vy) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
+            let frame = edit::Frame::new(&e, sw, sh);
+            let affine = frame.affine();
+            let (o, ux, vy) = (frame.to_source(0.0, 0.0), frame.to_source(1.0, 0.0), frame.to_source(0.0, 1.0));
             let mut px = Vec::with_capacity((shown.w * shown.h) as usize);
             for y in shown.y..shown.y + shown.h {
                 let v = c + y as f32 * d;
                 for x in shown.x..shown.x + shown.w {
                     let u = a + x as f32 * b;
-                    let su = o.0 + (ux.0 - o.0) * u + (vy.0 - o.0) * v;
-                    let sv = o.1 + (ux.1 - o.1) * u + (vy.1 - o.1) * v;
+                    // (Turned and straightened, three points give the rest; a page put
+                    // into perspective is worked out point by point.)
+                    let (su, sv) = if affine { (o.0 + (ux.0 - o.0) * u + (vy.0 - o.0) * v, o.1 + (ux.1 - o.1) * u + (vy.1 - o.1) * v) } else { frame.to_source(u, v) };
                     px.push(sample(src, su * src.w as f32 - 0.5, sv * src.h as f32 - 0.5));
                 }
             }
             let base = Image { w: shown.w as usize, h: shown.h as usize, px, opaque: true };
             let none = || Image { w: 0, h: 0, px: Vec::new(), opaque: true };
-            self.zoom_cache = Some(ZoomCache { key, base, detail: None, out_key: (Edits::default(), true), out: none(), map: none() });
+            self.zoom_cache = Some(ZoomCache { key, base, soft: None, detail: None, out_key: (Edits::default(), true), out: none(), map: none() });
         }
         let want = (self.edits.look(), self.before);
         let (fit_long, z) = {
@@ -827,12 +942,19 @@ impl Editor {
         };
         let whole = self.cache.as_ref().map(|c| c.base_hist);
         let fit_out = self.cache.as_ref().map(|c| c.out.shrink_to_fit(180, 120));
+        // Where the part shown lies in the whole edited picture (for glow and blur).
+        let view = {
+            let shown = self.shown_rect(r);
+            let (a, b, c, d) = self.view_map(r);
+            edit::View { w: 1.0 / b.max(1e-9), h: 1.0 / d.max(1e-9), ox: a / b.max(1e-9) + shown.x as f32, oy: c / d.max(1e-9) + shown.y as f32 }
+        };
         let zc = self.zoom_cache.as_mut().unwrap();
         if zc.out_key != want || zc.out.w == 0 {
-            let mut out = Image { w: zc.base.w, h: zc.base.h, px: zc.base.px.clone(), opaque: true };
+            let src = if self.before { &zc.base } else { softened(&mut zc.soft, &mut zc.detail, &zc.base, &self.edits, view) };
+            let mut out = Image { w: src.w, h: src.h, px: src.px.clone(), opaque: true };
             if !self.before {
                 if (self.edits.clarity != 0 || self.edits.sharpen != 0) && zc.detail.is_none() {
-                    zc.detail = Some(Detail::with_reach(&zc.base, (fit_long / 70.0 * z) as usize));
+                    zc.detail = Some(Detail::with_reach(src, (fit_long / 70.0 * z) as usize));
                 }
                 edit::render_part(&mut out, &self.edits, zc.detail.as_ref(), whole.as_ref());
             }
@@ -941,9 +1063,9 @@ impl Editor {
         self.spots_rev += 1;
     }
 
-    /// Size of the photo after rotating (original pixels).
+    /// Size of the photo after rotating and flattening a page (original pixels).
     fn turned(&self) -> (usize, usize) {
-        edit::turned_size(self.src_w, self.src_h, self.edits.turns)
+        edit::framed_size(&self.edits, self.src_w, self.src_h)
     }
 
     /// Largest centered crop of the chosen shape (same orientation as the photo).
@@ -969,7 +1091,9 @@ impl Editor {
         let crop_mode = self.tab == Tab::Crop;
         let e = &self.edits;
         let noise = if self.holding_noise() { self.stage.noise_shown(e.noise) } else { e.noise };
-        (e.turns, e.flip, e.straighten, if crop_mode { Crop::ALL } else { e.crop }, crop_mode, a.w, a.h, self.spots_rev, e.dust, self.before, noise)
+        let mode = if self.page_edit.is_some() { 2 } else { crop_mode as u8 };
+        let (straighten, page) = if mode == 2 { (0, None) } else { (e.straighten, e.page) };
+        (e.turns, e.flip, straighten, if crop_mode { Crop::ALL } else { e.crop }, mode, a.w, a.h, self.spots_rev, e.dust, self.before, noise, page)
     }
 
     /// Bring the preview up to date. In the crop tab the picture is shown uncropped so the
@@ -982,18 +1106,21 @@ impl Editor {
             // (Before: the photo as it was, dust, spots and all.)
             self.prepare();
             let src = if self.before { &self.stage.base } else { self.source() };
-            let base = edit::geometry(src, &self.edits, !crop_mode).shrink_to_fit(area.w.max(1) as usize, area.h.max(1) as usize);
+            // (Placing a page's corners: the photo only turned, as it was taken.)
+            let framed = if self.page_edit.is_some() { edit::orient(src, self.edits.turns, self.edits.flip) } else { edit::geometry(src, &self.edits, !crop_mode) };
+            let base = framed.shrink_to_fit(area.w.max(1) as usize, area.h.max(1) as usize);
             let empty = Image { w: 0, h: 0, px: Vec::new(), opaque: true };
             let base_hist = edit::histogram(&base);
-            self.cache = Some(Cache { geom: key, base, base_hist, detail: None, out_key: (Edits::default(), true), out: empty, hist: [[0; 256]; 4] });
+            self.cache = Some(Cache { geom: key, base, base_hist, soft: None, detail: None, out_key: (Edits::default(), true), out: empty, hist: [[0; 256]; 4] });
         }
         let want = (self.edits.look(), self.before);
         let c = self.cache.as_mut().unwrap();
         if c.out_key != want || c.out.w == 0 {
-            let mut out = Image { w: c.base.w, h: c.base.h, px: c.base.px.clone(), opaque: c.base.opaque };
+            let src = if self.before { &c.base } else { softened(&mut c.soft, &mut c.detail, &c.base, &self.edits, edit::View::whole(&c.base)) };
+            let mut out = Image { w: src.w, h: src.h, px: src.px.clone(), opaque: src.opaque };
             if !self.before {
                 if (self.edits.clarity != 0 || self.edits.sharpen != 0) && c.detail.is_none() {
-                    c.detail = Some(Detail::of(&c.base));
+                    c.detail = Some(Detail::of(src));
                 }
                 edit::render_part(&mut out, &self.edits, c.detail.as_ref(), Some(&c.base_hist));
             }
@@ -1049,12 +1176,12 @@ impl Editor {
         button(c, Self::cancel_btn(r), "Cancel", BTN, TEXT);
         let title = crate::photos::ellipsize(&self.name, (Self::before_btn(r).x - r.x - 140).max(40), Size::Small, true);
         c.text(r.x + 124, r.y + 15, &title, Size::Small, true, TEXT);
-        button(c, Self::before_btn(r), if self.before { "Showing before" } else { "Before / after" }, if self.before { BTN_ON } else { BTN }, TEXT);
+        button(c, Self::before_btn(r), if self.before { "Showing before" } else { "Before / after" }, if self.before { crate::gfx::accent() } else { BTN }, TEXT);
         let undo_ok = !self.history.is_empty();
         button(c, Self::undo_btn(r), "Undo", if undo_ok { BTN } else { DISABLED }, if undo_ok { TEXT } else { TEXT_DIM });
         let reset_ok = !self.edits.is_original() || !self.spots.is_empty();
         button(c, Self::reset_btn(r), "Reset", if reset_ok { BTN } else { DISABLED }, if reset_ok { TEXT } else { TEXT_DIM });
-        button(c, Self::save_btn(r), "Save", BTN_ON, rgb(255, 255, 255));
+        button(c, Self::save_btn(r), "Save", crate::gfx::accent(), rgb(255, 255, 255));
 
         // Picture (zoomed in: the part of it in the area)
         let p = if self.zoomed() {
@@ -1075,7 +1202,19 @@ impl Editor {
             c.round_rect_alpha(p.x + 10, p.y + 10, 86, 28, 6, 0, 150);
             c.text(p.x + 22, p.y + 15, "Before", Size::Small, true, rgb(255, 255, 255));
         }
-        if self.tab == Tab::Crop && !self.before {
+        if self.tab == Tab::Crop && !self.before && self.page_edit.is_some() {
+            // The page's corners and the lines between them, on the photo as taken.
+            let pc = self.page_edit.unwrap();
+            let mut pts: Vec<(i32, i32)> = pc.iter().map(|&(u, v)| (p.x + (u * p.w as f32) as i32, p.y + (v * p.h as f32) as i32)).collect();
+            pts.push(pts[0]);
+            c.stroke_alpha(&pts, 2, 0, 140);
+            c.stroke_alpha(&pts, 1, rgb(255, 255, 255), 240);
+            pts.pop();
+            for &(hx, hy) in &pts {
+                c.circle(hx, hy, 11, rgb(255, 255, 255));
+                c.circle(hx, hy, 7, crate::gfx::accent());
+            }
+        } else if self.tab == Tab::Crop && !self.before {
             let cr = self.crop_screen(r);
             c.fill_rect_alpha(p.x, p.y, p.w, cr.y - p.y, 0, 140);
             c.fill_rect_alpha(p.x, cr.y + cr.h, p.w, p.y + p.h - cr.y - cr.h, 0, 140);
@@ -1094,10 +1233,21 @@ impl Editor {
             c.fill_rect(cr.x + cr.w - 2, cr.y, 2, cr.h, white);
             for (hx, hy) in [(cr.x, cr.y), (cr.x + cr.w, cr.y), (cr.x, cr.y + cr.h), (cr.x + cr.w, cr.y + cr.h)] {
                 c.fill_rect(hx - 7, hy - 7, 14, 14, white);
-                c.fill_rect(hx - 5, hy - 5, 10, 10, BTN_ON);
+                c.fill_rect(hx - 5, hy - 5, 10, 10, crate::gfx::accent());
             }
         }
 
+        if self.tab == Tab::Effects && self.edits.blur > 0 && !self.before {
+            let label = "Click where it should stay sharp";
+            let lw = crate::gfx::text_width(label, Size::Small, true) + 24;
+            c.round_rect_alpha(p.x + 10, p.y + 10, lw, 28, 6, 0, 150);
+            c.text(p.x + 22, p.y + 15, label, Size::Small, true, rgb(255, 255, 255));
+            let (fx, fy) = (self.edits.focus.0 as f32 / FULL as f32, self.edits.focus.1 as f32 / FULL as f32);
+            let (sx, sy) = self.parts_to_screen(r, fx, fy);
+            c.ring(sx, sy, 15, 3, rgb(0, 0, 0), 90);
+            c.ring(sx, sy, 14, 2, rgb(255, 255, 255), 230);
+            c.circle(sx, sy, 3, rgb(255, 255, 255));
+        }
         if self.tab == Tab::Fix && !self.before {
             // What's being painted, and the brush.
             let br = self.brush_px();
@@ -1209,7 +1359,7 @@ impl Editor {
         if !matches!(f, Field::Temperature | Field::Tint) {
             let zero = t.x + ((0.max(lo) - lo) as i64 * t.w as i64 / (hi - lo) as i64) as i32;
             let (a, b) = if kx < zero { (kx, zero) } else { (zero, kx) };
-            c.fill_rect(a, t.y, b - a, t.h, BTN_ON);
+            c.fill_rect(a, t.y, b - a, t.h, crate::gfx::accent());
         }
         c.circle(kx, t.y + 3, 9, rgb(255, 255, 255));
     }
@@ -1218,12 +1368,12 @@ impl Editor {
         let p = Self::panel(r);
         c.fill_rect(p.x, p.y, p.w, p.h, PANEL);
         self.draw_histogram(c, r);
-        button(c, Self::auto_btn(r), "Auto", BTN_ON, rgb(255, 255, 255));
+        button(c, Self::auto_btn(r), "Auto", crate::gfx::accent(), rgb(255, 255, 255));
         for (i, (t, name)) in TABS.iter().enumerate() {
             let tr = Self::tab_rect(r, i);
             let on = self.tab == *t;
             if on {
-                c.fill_rect(tr.x + 4, tr.y + tr.h - 3, tr.w - 8, 3, BTN_ON);
+                c.fill_rect(tr.x + 4, tr.y + tr.h - 3, tr.w - 8, 3, crate::gfx::accent());
             }
             c.text_centered(tr.x + tr.w / 2, tr.y + 10, name, Size::Small, true, if on { TEXT } else { TEXT_DIM });
         }
@@ -1236,7 +1386,8 @@ impl Editor {
         match self.tab {
             Tab::Color => {
                 let b = self.bw_btn(r);
-                button(c, b, if self.edits.bw { "Black & white: on" } else { "Black & white: off" }, if self.edits.bw { BTN_ON } else { BTN }, TEXT);
+                button(c, b, if self.edits.bw { "Black & white: on" } else { "Black & white: off" }, if self.edits.bw { crate::gfx::accent() } else { BTN }, TEXT);
+                button(c, self.wb_btn(r), "Auto white balance", BTN, TEXT);
             }
             Tab::Crop => {
                 c.text(p.x + 16, y0, "Rotate", Size::Small, true, TEXT_DIM);
@@ -1246,11 +1397,22 @@ impl Editor {
                 c.text(p.x + 16, Self::aspect_btn(r, 0).y - 26, "Shape", Size::Small, true, TEXT_DIM);
                 for (i, a) in Aspect::ALL.iter().enumerate() {
                     let on = self.aspect == *a;
-                    button(c, Self::aspect_btn(r, i as i32), a.name(), if on { BTN_ON } else { BTN }, TEXT);
+                    button(c, Self::aspect_btn(r, i as i32), a.name(), if on { crate::gfx::accent() } else { BTN }, TEXT);
                 }
                 let hint_y = Self::aspect_btn(r, 5).y + 50;
-                c.text(p.x + 16, hint_y, "Drag the corners to crop, or", Size::Small, false, TEXT_DIM);
-                c.text(p.x + 16, hint_y + 20, "inside the box to move it.", Size::Small, false, TEXT_DIM);
+                if self.page_edit.is_some() {
+                    c.text(p.x + 16, hint_y, "Drag the dots onto the page's corners.", Size::Small, false, TEXT_DIM);
+                    button(c, Self::page_btn(r, 1), "Flatten", crate::gfx::accent(), rgb(255, 255, 255));
+                    button(c, Self::page_btn(r, 2), "Cancel", BTN, TEXT);
+                } else {
+                    c.text(p.x + 16, hint_y, "Drag the corners or the box to crop.", Size::Small, false, TEXT_DIM);
+                    if self.edits.page.is_some() {
+                        button(c, Self::page_btn(r, 1), "Adjust the page", BTN, TEXT);
+                        button(c, Self::page_btn(r, 2), "Undo the page", BTN, TEXT);
+                    } else {
+                        button(c, Self::page_btn(r, 0), "Straighten a page", BTN, TEXT);
+                    }
+                }
             }
             Tab::Fix => {
                 c.text(p.x + 16, y0, "Remove spots", Size::Small, true, TEXT_DIM);
@@ -1271,7 +1433,7 @@ impl Editor {
                 for (i, (label, on)) in [("Dust and hairs", e.dust), ("Faded colours", e.faded)].iter().enumerate() {
                     let text = format!("{}: {}", label, if *on { "taken out" } else { "off" });
                     let text = if i == 1 && *on { format!("{}: brought back", label) } else { text };
-                    button(c, Self::fix_btn(r, i as i32), &text, if *on { BTN_ON } else { BTN }, TEXT);
+                    button(c, Self::fix_btn(r, i as i32), &text, if *on { crate::gfx::accent() } else { BTN }, TEXT);
                 }
                 let note = Self::fix_btn(r, 1).y + 50;
                 c.text(p.x + 16, note, "For scanned prints. A far-off bird can", Size::Small, false, TEXT_DIM);
@@ -1284,7 +1446,7 @@ impl Editor {
                 let thumbs = self.preset_thumbs(r);
                 for (i, cell) in cells.iter().enumerate() {
                     if chosen == i && (i != 0 || !original) {
-                        c.round_rect(cell.x - 3, cell.y - 3, cell.w + 6, cell.h + 6, 8, BTN_ON);
+                        c.round_rect(cell.x - 3, cell.y - 3, cell.w + 6, cell.h + 6, 8, crate::gfx::accent());
                     }
                     c.round_rect(cell.x, cell.y, cell.w, cell.h, 6, rgb(44, 48, 56));
                     let t = &thumbs[i];
@@ -1322,7 +1484,7 @@ impl Editor {
             "This photo isn't in Solon storage, so it can only be saved as a copy."
         };
         c.text(d.x + 24, d.y + 62, why, Size::Small, false, dim);
-        button(c, Self::dlg_copy(r), "Save as a new copy", BTN_ON, rgb(255, 255, 255));
+        button(c, Self::dlg_copy(r), "Save as a new copy", crate::gfx::accent(), rgb(255, 255, 255));
         let (bg, fg) = if self.can_replace { (rgb(226, 230, 236), ink) } else { (rgb(242, 244, 247), rgb(190, 194, 200)) };
         button(c, Self::dlg_replace(r), "Replace original", bg, fg);
         button(c, Self::dlg_cancel(r), "Cancel", rgb(226, 230, 236), ink);
@@ -1414,6 +1576,16 @@ impl Editor {
                 self.on_drag(x, y, r);
                 return EditorAction::Redraw;
             }
+            // The background blurred: a click on the photo says what stays sharp.
+            if self.tab == Tab::Effects && self.edits.blur > 0 && !self.space && Self::image_area(r).contains(x, y) {
+                let (u, v) = self.screen_to_parts(r, x, y);
+                if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
+                    let f = ((u * FULL as f32) as u16, (v * FULL as f32) as u16);
+                    self.change(|e| e.focus = f);
+                    kprintln!("editor: focus at {:.2} {:.2}", u, v);
+                    return EditorAction::Redraw;
+                }
+            }
             // Holding Space, or anywhere but the Fix tab: dragging the zoomed photo moves it.
             if self.zoomed() && Self::image_area(r).contains(x, y) && (self.space || self.tab != Tab::Fix) {
                 self.drag = Some(Drag::Pan { mx: x, my: y, start: self.centre });
@@ -1430,6 +1602,7 @@ impl Editor {
         for (i, (t, _)) in TABS.iter().enumerate() {
             if Self::tab_rect(r, i).contains(x, y) {
                 self.tab = *t;
+                self.page_edit = None;
                 return EditorAction::Redraw;
             }
         }
@@ -1485,6 +1658,16 @@ impl Editor {
                     self.change(|e| e.bw = !e.bw);
                     return EditorAction::Redraw;
                 }
+                if self.wb_btn(r).contains(x, y) {
+                    // From the photo as framed, before any colour is changed.
+                    self.update(r);
+                    let (t, m) = edit::auto_white(&self.cache.as_ref().unwrap().base);
+                    self.change(|e| {
+                        e.temperature = t;
+                        e.tint = m;
+                    });
+                    return EditorAction::Redraw;
+                }
             }
             Tab::Presets => {
                 for i in 0..PRESETS.len() {
@@ -1495,7 +1678,40 @@ impl Editor {
                     }
                 }
             }
+            Tab::Crop if self.page_edit.is_some() => {
+                if Self::page_btn(r, 1).contains(x, y) {
+                    self.finish_page();
+                    return EditorAction::Redraw;
+                }
+                if Self::page_btn(r, 2).contains(x, y) {
+                    self.page_edit = None;
+                    return EditorAction::Redraw;
+                }
+                let p = self.preview_rect(r);
+                let c = self.page_edit.unwrap();
+                if let Some(k) = c.iter().position(|&(u, v)| (x - (p.x + (u * p.w as f32) as i32)).abs() <= 16 && (y - (p.y + (v * p.h as f32) as i32)).abs() <= 16) {
+                    self.drag = Some(Drag::PageCorner(k as u8));
+                    return EditorAction::None;
+                }
+            }
             Tab::Crop => {
+                if self.edits.page.is_some() {
+                    if Self::page_btn(r, 1).contains(x, y) {
+                        self.start_page();
+                        return EditorAction::Redraw;
+                    }
+                    if Self::page_btn(r, 2).contains(x, y) {
+                        self.aspect = Aspect::Free;
+                        self.change(|e| {
+                            e.page = None;
+                            e.crop = Crop::ALL;
+                        });
+                        return EditorAction::Redraw;
+                    }
+                } else if Self::page_btn(r, 0).contains(x, y) {
+                    self.start_page();
+                    return EditorAction::Redraw;
+                }
                 for i in 0..3 {
                     if Self::rotate_btn(r, i).contains(x, y) {
                         match i {
@@ -1534,6 +1750,13 @@ impl Editor {
     pub fn on_drag(&mut self, x: i32, y: i32, r: Rect) -> bool {
         let Some(d) = self.drag else { return false };
         match d {
+            Drag::PageCorner(k) => {
+                let p = self.preview_rect(r);
+                if let Some(c) = self.page_edit.as_mut() {
+                    c[k as usize] = (((x - p.x) as f32 / p.w.max(1) as f32).clamp(0.0, 1.0), ((y - p.y) as f32 / p.h.max(1) as f32).clamp(0.0, 1.0));
+                }
+                true
+            }
             Drag::Slider(f) => {
                 let k = fields(self.tab).iter().position(|g| *g == f).unwrap_or(0);
                 let t = self.slider_track(r, k);
@@ -1651,6 +1874,10 @@ impl Editor {
         if matches!(self.drag, Some(Drag::Pan { .. } | Drag::Map)) {
             self.drag = None;
             return false;
+        }
+        if matches!(self.drag, Some(Drag::PageCorner(_))) {
+            self.drag = None;
+            return true;
         }
         if matches!(self.drag, Some(Drag::Slider(Field::Noise))) {
             // The noise held while dragging: worked out now.

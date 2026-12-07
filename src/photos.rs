@@ -28,7 +28,6 @@ const WHEEL_STEP: i32 = 60;
 
 const INK: u32 = rgb(40, 44, 52);
 const INK_DIM: u32 = rgb(110, 116, 126);
-const ACCENT: u32 = rgb(46, 134, 222);
 const VIEW_BG: u32 = rgb(24, 26, 30);
 const VIEW_BAR: u32 = rgb(38, 41, 48);
 const VIEW_TEXT: u32 = rgb(230, 232, 236);
@@ -1098,7 +1097,7 @@ impl Photos {
             };
             let on = if self.shown == Shown::OnThisDay { 9 } else { on };
             for (k, t) in Self::tabs(r).iter().enumerate() {
-                c.round_rect(t.x, t.y, t.w, t.h, 16, if k == on { ACCENT } else { rgb(232, 235, 240) });
+                c.round_rect(t.x, t.y, t.w, t.h, 16, if k == on { crate::gfx::accent() } else { rgb(232, 235, 240) });
                 c.text_centered(t.x + t.w / 2, t.y + 7, labels[k], Size::Small, true, if k == on { rgb(255, 255, 255) } else { INK });
             }
             // The order (newest first under month headings, or by folder and name), and
@@ -1112,7 +1111,7 @@ impl Photos {
             if self.day_shown(r) {
                 let d = Self::day_btn(r);
                 let on = self.shown == Shown::OnThisDay;
-                c.round_rect(d.x, d.y, d.w, d.h, 16, if on { ACCENT } else { rgb(255, 236, 200) });
+                c.round_rect(d.x, d.y, d.w, d.h, 16, if on { crate::gfx::accent() } else { rgb(255, 236, 200) });
                 c.text_centered(d.x + d.w / 2, d.y + 7, "On this day", Size::Small, true, if on { rgb(255, 255, 255) } else { rgb(120, 70, 0) });
             }
             if let Shown::Album(k) = self.shown {
@@ -1127,7 +1126,7 @@ impl Photos {
         }
         let sb = Self::search_box(r);
         if self.search_focus {
-            c.round_rect_alpha(sb.x - 3, sb.y - 3, sb.w + 6, sb.h + 6, 9, ACCENT, 90);
+            c.round_rect_alpha(sb.x - 3, sb.y - 3, sb.w + 6, sb.h + 6, 9, crate::gfx::accent(), 90);
         }
         self.search.draw(c, sb);
         if self.search.text.is_empty() && !self.search_focus {
@@ -1223,7 +1222,7 @@ impl Photos {
                 continue;
             }
             if self.selected == Some(i) {
-                c.round_rect_alpha(cell.x + 4, cell.y, cell.w - 8, cell.h - 4, 10, ACCENT, 45);
+                c.round_rect_alpha(cell.x + 4, cell.y, cell.w - 8, cell.h - 4, 10, crate::gfx::accent(), 45);
             }
             let (bx, by) = (cell.x + (CELL_W - THUMB_W) / 2, cell.y + 8);
             match &p.state {
@@ -1290,7 +1289,7 @@ impl Photos {
         c.text(left, r.y + 15, &info, Size::Small, false, VIEW_TEXT);
         if self.has_full(i) {
             let eb = Self::edit_button(r);
-            c.round_rect(eb.x, eb.y, eb.w, eb.h, 8, ACCENT);
+            c.round_rect(eb.x, eb.y, eb.w, eb.h, 8, crate::gfx::accent());
             c.text_centered(eb.x + eb.w / 2, eb.y + 7, "Edit", Size::Small, true, rgb(255, 255, 255));
             let pb = Self::print_button(r);
             c.round_rect(pb.x, pb.y, pb.w, pb.h, 8, rgb(60, 64, 74));
@@ -1403,7 +1402,7 @@ impl Photos {
         for (k, (name, keys)) in self.albums.iter().enumerate() {
             let row = self.album_row(r, k);
             let on = keys.contains(key);
-            c.round_rect(row.x + 6, row.y + 7, 20, 20, 5, if on { ACCENT } else { rgb(214, 218, 226) });
+            c.round_rect(row.x + 6, row.y + 7, 20, 20, 5, if on { crate::gfx::accent() } else { rgb(214, 218, 226) });
             if on {
                 c.line_thick(row.x + 10, row.y + 17, row.x + 15, row.y + 22, 2, rgb(255, 255, 255));
                 c.line_thick(row.x + 15, row.y + 22, row.x + 22, row.y + 12, 2, rgb(255, 255, 255));
@@ -1418,7 +1417,7 @@ impl Photos {
             c.text(nf.x + 12, nf.y + 8, "A name, like \"Grandkids\"", Size::Small, false, rgb(160, 166, 176));
         }
         let cb = self.album_create_btn(r);
-        c.round_rect(cb.x, cb.y, cb.w, cb.h, 8, if field.text.trim().is_empty() { rgb(200, 206, 214) } else { ACCENT });
+        c.round_rect(cb.x, cb.y, cb.w, cb.h, 8, if field.text.trim().is_empty() { rgb(200, 206, 214) } else { crate::gfx::accent() });
         c.text_centered(cb.x + cb.w / 2, cb.y + 8, "Create", Size::Small, true, rgb(255, 255, 255));
     }
 

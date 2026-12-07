@@ -113,7 +113,7 @@ impl Osk {
         for (k, b) in self.keys(r) {
             let dark = !matches!(k, K::Char(_) | K::Space);
             let on = matches!(k, K::Shift) && (self.shift || self.caps);
-            let bg = if on { rgb(52, 120, 220) } else if dark { rgb(182, 189, 202) } else { rgb(252, 252, 254) };
+            let bg = if on { crate::gfx::accent() } else if dark { rgb(182, 189, 202) } else { rgb(252, 252, 254) };
             c.round_rect(b.x, b.y + 2, b.w, b.h, 8, rgb(150, 156, 168));
             c.round_rect(b.x, b.y, b.w, b.h, 8, bg);
             let upper = self.shift || self.caps;

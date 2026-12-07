@@ -190,7 +190,8 @@ impl Slideshow {
             self.next = None;
             self.fade = None;
         }
-        let a = self.fade.map(|t| ((TICKS.load(Relaxed).saturating_sub(t)) * 256 / FADE).min(256) as u32);
+        // (One photo into the next gently at both ends: `math::motion`'s standard curve.)
+        let a = self.fade.map(|t| (crate::math::motion::STANDARD.at_time(TICKS.load(Relaxed).saturating_sub(t), FADE) * 256.0) as u32);
         if let Some(scene) = &mut self.scene {
             // (The time and date go over it, as over a photo.)
             scene.draw(c);
@@ -392,11 +393,10 @@ pub struct FrameApp {
 
 const INK: u32 = rgb(28, 32, 40);
 const DIM: u32 = rgb(106, 112, 124);
-const ON: u32 = rgb(46, 134, 222);
 const OFF: u32 = rgb(230, 233, 238);
 
 fn choice(c: &mut Canvas, b: Rect, label: &str, on: bool) {
-    c.round_rect(b.x, b.y, b.w, b.h, 8, if on { ON } else { OFF });
+    c.round_rect(b.x, b.y, b.w, b.h, 8, if on { crate::gfx::accent() } else { OFF });
     c.text_centered(b.x + b.w / 2, b.y + b.h / 2 - 9, label, Size::Small, true, if on { rgb(255, 255, 255) } else { INK });
 }
 
@@ -449,7 +449,7 @@ impl FrameApp {
         };
         c.text(r.x + 24, r.y + 68, &crate::photos::ellipsize(&about, r.w - 48, Size::Small, false), Size::Small, false, DIM);
         let b = Self::start_btn(r);
-        c.round_rect(b.x, b.y, b.w, b.h, 10, ON);
+        c.round_rect(b.x, b.y, b.w, b.h, 10, crate::gfx::accent());
         c.text_centered(b.x + b.w / 2, b.y + 14, "Start the photo frame", Size::Small, true, rgb(255, 255, 255));
         c.text(b.x + b.w + 18, b.y + 14, "Move the mouse or press a key to stop it.", Size::Small, false, DIM);
         c.fill_rect(r.x + 24, r.y + 184, r.w - 48, 1, rgb(224, 228, 234));

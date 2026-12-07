@@ -703,6 +703,16 @@ pub struct Desktop {
     /// screen (kept, so arranging the screens differently doesn't draw them again).
     wallpaper: Option<Wall>,
     screen_walls: Vec<Wall>,
+    /// The highlight colour was last worked out for this background and choice.
+    accent_for: Option<(usize, usize)>,
+    /// Scrolling by the wheel gliding to its place: the app, where it's going, the spring
+    /// carrying it, and when it was last moved.
+    glide: Option<(App, i32, crate::math::motion::Spring, u64)>,
+    /// Night light: how far on it is (0 to 1, easing towards where the hour and the setting
+    /// say), when last stepped, and whether the screens need everything sent again.
+    night: crate::math::motion::Spring,
+    night_at: u64,
+    screen_refresh: bool,
     /// The user's own desktop picture (file bytes), once looked for in Solon storage.
     custom_wallpaper: Option<Vec<u8>>,
     custom_checked: bool,
@@ -996,6 +1006,11 @@ impl Desktop {
             title_icons: Vec::new(),
             wallpaper: None,
             screen_walls: Vec::new(),
+            accent_for: None,
+            glide: None,
+            night: crate::math::motion::Spring::new(0.0, 2.0),
+            night_at: 0,
+            screen_refresh: false,
             custom_wallpaper: None,
             custom_checked: false,
             games: crate::games::Games::new(),
@@ -1442,8 +1457,8 @@ impl Desktop {
             c.circle(cx - 50, iy + 8, 3, rgb(250, 210, 90));
         } else {
             // A cup of something warm.
-            c.round_rect(cx - 30, iy - 22, 60, 50, 12, rgb(46, 134, 222));
-            c.circle(cx + 34, iy, 14, rgb(46, 134, 222));
+            c.round_rect(cx - 30, iy - 22, 60, 50, 12, crate::gfx::accent());
+            c.circle(cx + 34, iy, 14, crate::gfx::accent());
             c.circle(cx + 34, iy, 8, WIN_BG);
             for k in 0..3 {
                 c.round_rect(cx - 16 + k * 14, iy - 46, 4, 16, 2, rgb(170, 178, 190));
@@ -1464,7 +1479,7 @@ impl Desktop {
             _ => 0,
         } / HZ;
         let clock = format!("{}:{:02}", left / 60, left % 60);
-        c.text_centered(cx, b.y + 250, &clock, Size::Large, true, rgb(46, 134, 222));
+        c.text_centered(cx, b.y + 250, &clock, Size::Large, true, crate::gfx::accent());
         let bt = self.screen_time_button();
         c.round_rect(bt.x, bt.y, bt.w, bt.h, 12, rgb(236, 239, 244));
         c.text_centered(bt.x + bt.w / 2, bt.y + 15, if bed { "Grown-ups: not tonight" } else { "Grown-ups: skip the break" }, Size::Small, true, rgb(32, 36, 44));
@@ -1582,7 +1597,7 @@ impl Desktop {
         for k in 0..4 {
             let (cx, cy) = (b.x + b.w / 2 - 75 + k * 50, b.y + 118);
             if (k as usize) < p.digits.len() {
-                c.circle(cx, cy, 12, rgb(46, 134, 222));
+                c.circle(cx, cy, 12, crate::gfx::accent());
             } else {
                 c.circle(cx, cy, 12, rgb(200, 206, 216));
                 c.circle(cx, cy, 9, WIN_BG);
@@ -1780,7 +1795,7 @@ impl Desktop {
         c.elevation(b.x, b.y, b.w, b.h, 16, 2);
         c.glass(b.x, b.y, b.w, b.h, 16, GLASS, 170);
         let ink = rgb(32, 36, 44);
-        let accent = rgb(46, 134, 222);
+        let accent = crate::gfx::accent();
         let btns = Self::reading_buttons(m);
         for (k, r) in btns.iter().enumerate() {
             let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
@@ -2269,6 +2284,20 @@ impl Desktop {
     /// Periodic work: USB plug/unplug and input, loading the next photo. Returns true to redraw.
     pub fn tick(&mut self, now: u64) -> bool {
         let mut redraw = self.tick_power(now);
+        redraw |= self.tick_night(now);
+        // A list gliding to where the wheel sent it: a frame's step of the spring.
+        if let Some((app, to, mut s, at)) = self.glide.take() {
+            if let Some(i) = self.index_of(app) {
+                let body = self.windows[i].body();
+                s.step(to as f32, (now.saturating_sub(at)) as f32 / HZ as f32);
+                let done = s.settled(to as f32, 0.5);
+                self.set_scroll(app, body, if done { to } else { libm::roundf(s.value) as i32 });
+                redraw = true;
+                if !done {
+                    self.glide = Some((app, to, s, now));
+                }
+            }
+        }
         // Something fading in: drawn again until it's all there.
         redraw |= !self.appear.is_empty();
         // The local network, if it's on: what has arrived, what's due; printers that
@@ -4479,7 +4508,7 @@ impl Desktop {
         let left = end.saturating_sub(Self::now()).div_ceil(HZ);
         c.text(x + 24, y + 62, &format!("{} x {}. Going back in {} seconds.", self.screen.0, self.screen.1, left), Size::Small, false, rgb(90, 96, 106));
         let (keep, back) = self.trial_buttons();
-        c.round_rect(keep.x, keep.y, keep.w, keep.h, 8, rgb(46, 134, 222));
+        c.round_rect(keep.x, keep.y, keep.w, keep.h, 8, crate::gfx::accent());
         c.text_centered(keep.x + keep.w / 2, keep.y + 12, "Keep it", Size::Small, true, rgb(255, 255, 255));
         c.round_rect(back.x, back.y, back.w, back.h, 8, rgb(226, 230, 236));
         c.text_centered(back.x + back.w / 2, back.y + 12, "Go back", Size::Small, true, rgb(40, 44, 52));
@@ -4500,7 +4529,7 @@ impl Desktop {
             c.text(b.x + 24, b.y + 62 + i as i32 * 24, l, Size::Small, false, rgb(110, 116, 126));
         }
         let o = self.notice_open();
-        c.round_rect(o.x, o.y, o.w, o.h, 8, rgb(46, 134, 222));
+        c.round_rect(o.x, o.y, o.w, o.h, 8, crate::gfx::accent());
         c.text_centered(o.x + o.w / 2, o.y + 10, "Open Disks", Size::Small, true, rgb(255, 255, 255));
         let l = self.notice_later();
         c.round_rect(l.x, l.y, l.w, l.h, 8, rgb(230, 233, 238));
@@ -4565,7 +4594,7 @@ impl Desktop {
                 c.fill_rect(b.x + 12, r.y - 5, b.w - 24, 1, rgb(226, 229, 234));
             }
             if hover == Some(i) {
-                c.round_rect(r.x, r.y, r.w, r.h, 8, rgb(46, 134, 222));
+                c.round_rect(r.x, r.y, r.w, r.h, 8, crate::gfx::accent());
             }
             let col = if hover == Some(i) { rgb(255, 255, 255) } else { rgb(32, 36, 44) };
             c.text(r.x + 14, r.y + 10, label, Size::Small, i + 1 == Self::DESK_MENU.len(), col);
@@ -4636,7 +4665,7 @@ impl Desktop {
             }
             let lit = hover == Some(i);
             if lit {
-                c.round_rect(r.x, r.y, r.w, r.h, 8, rgb(46, 134, 222));
+                c.round_rect(r.x, r.y, r.w, r.h, 8, crate::gfx::accent());
             }
             let col = if lit { rgb(255, 255, 255) } else { rgb(32, 36, 44) };
             c.text(r.x + 14, r.y + 10, label, Size::Small, false, col);
@@ -4645,14 +4674,14 @@ impl Desktop {
                 let (sw, sh) = (36, 20);
                 let (sx, sy) = (r.x + r.w - 12 - sw, r.y + (r.h - sh) / 2);
                 let track = match (on, lit) {
-                    (true, false) => rgb(46, 134, 222),
+                    (true, false) => crate::gfx::accent(),
                     (true, true) => rgb(255, 255, 255),
                     (false, _) => rgb(204, 208, 214),
                 };
                 c.round_rect(sx, sy, sw, sh, sh / 2, track);
                 let k = sh - 6;
                 let kx = if on { sx + sw - 3 - k } else { sx + 3 };
-                c.circle(kx + k / 2, sy + sh / 2, k / 2, if on && lit { rgb(46, 134, 222) } else { rgb(255, 255, 255) });
+                c.circle(kx + k / 2, sy + sh / 2, k / 2, if on && lit { crate::gfx::accent() } else { rgb(255, 255, 255) });
             }
         }
     }
@@ -4677,7 +4706,7 @@ impl Desktop {
         c.glass(b.x, b.y, b.w, b.h, 14, GLASS, 170);
         // A page with a phone corner.
         let (ix, iy) = (b.x + 20, b.y + 20);
-        c.round_rect(ix, iy, 34, 42, 5, rgb(46, 134, 222));
+        c.round_rect(ix, iy, 34, 42, 5, crate::gfx::accent());
         for k in 0..3 {
             c.fill_rect(ix + 7, iy + 12 + k * 8, if k == 2 { 12 } else { 20 }, 3, rgb(255, 255, 255));
         }
@@ -4693,7 +4722,7 @@ impl Desktop {
         let (later, open) = self.handoff_buttons();
         c.round_rect(later.x, later.y, later.w, later.h, 8, rgb(232, 235, 240));
         c.text_centered(later.x + later.w / 2, later.y + 10, "Not now", Size::Small, true, rgb(32, 36, 44));
-        c.round_rect(open.x, open.y, open.w, open.h, 8, rgb(46, 134, 222));
+        c.round_rect(open.x, open.y, open.w, open.h, 8, crate::gfx::accent());
         c.text_centered(open.x + open.w / 2, open.y + 10, "Open", Size::Small, true, rgb(255, 255, 255));
     }
 
@@ -5277,9 +5306,8 @@ impl Desktop {
     /// How far `f` has faded in (0 to 255), if it's still fading.
     fn fade(&self, f: Fade, now: u64) -> Option<u32> {
         let &(_, t) = self.appear.iter().find(|e| e.0 == f)?;
-        let k = ((now.saturating_sub(t)) * 255 / FADE).min(255) as u32;
-        // (Quick at first, settling gently.)
-        Some(255 - (255 - k) * (255 - k) / 255)
+        // (Quick at first, settling gently: `math::motion`'s decelerating curve.)
+        Some((crate::math::motion::DECELERATE.at_time(now.saturating_sub(t), FADE) * 255.0 + 0.5) as u32)
     }
 
     fn menu_box(&self) -> Rect {
@@ -5504,7 +5532,7 @@ impl Desktop {
             match item {
                 DockItem::Apps => {
                     let open = self.apps_menu.is_some() && in_use;
-                    c.round_rect(r.x, r.y, r.w, r.h, 12, if open { rgb(30, 100, 210) } else { rgb(46, 124, 232) });
+                    c.round_rect(r.x, r.y, r.w, r.h, 12, if open { crate::gfx::accent_deep() } else { crate::gfx::accent() });
                     for row in 0..3 {
                         for k in 0..3 {
                             c.round_rect(r.x + 10 + k * 8, r.y + 10 + row * 8, 6, 6, 2, rgb(255, 255, 255));
@@ -5519,7 +5547,7 @@ impl Desktop {
                         if self.is_open(app) {
                             let focused = focus == Some(app);
                             let w = if focused { 16 } else { 6 };
-                            c.round_rect(r.x + r.w / 2 - w / 2, dock.y + dock.h - 6, w, 4, 2, if focused { rgb(46, 124, 232) } else { INK_DIM });
+                            c.round_rect(r.x + r.w / 2 - w / 2, dock.y + dock.h - 6, w, 4, 2, if focused { crate::gfx::accent() } else { INK_DIM });
                         }
                     }
                 }
@@ -5530,7 +5558,7 @@ impl Desktop {
                 }
                 DockItem::Keyboard => {
                     // A keyboard: its outline and three rows of keys.
-                    let bg = if self.osk.open { rgb(214, 226, 248) } else { rgb(234, 237, 242) };
+                    let bg = if self.osk.open { crate::gfx::accent_pale() } else { rgb(234, 237, 242) };
                     c.round_rect(r.x + 2, r.y + 8, r.w - 4, r.h - 16, 10, bg);
                     c.round_rect(r.x + 7, r.y + 12, r.w - 14, r.h - 24, 4, INK_DIM);
                     for row in 0..2 {
@@ -5618,7 +5646,7 @@ impl Desktop {
                 c.text(f.x + 38, f.y + 9, "Type to find anything", Size::Small, false, INK_DIM);
             } else {
                 let tw = c.text(f.x + 38, f.y + 9, &self.menu_find, Size::Small, true, INK);
-                c.fill_rect(f.x + 38 + tw + 2, f.y + 9, 2, 18, rgb(46, 124, 232));
+                c.fill_rect(f.x + 38 + tw + 2, f.y + 9, 2, 18, crate::gfx::accent());
             }
         }
         let entries = self.menu_entries();
@@ -5630,7 +5658,7 @@ impl Desktop {
         for (i, &e) in entries.iter().enumerate() {
             let r = self.menu_item(i);
             if i == sel {
-                c.round_rect_alpha(r.x, r.y, r.w, r.h, 16, rgb(214, 228, 255), 200);
+                c.round_rect_alpha(r.x, r.y, r.w, r.h, 16, crate::gfx::accent_pale(), 200);
             }
             let compact = r.h < MENU_ROW - 4;
             let top = if compact { 3 } else { 8 };
@@ -5658,7 +5686,7 @@ impl Desktop {
             let r = self.find_item(k);
             let on = sel == entries.len() + k;
             if on {
-                c.round_rect(r.x, r.y, r.w, r.h, 12, rgb(222, 232, 250));
+                c.round_rect(r.x, r.y, r.w, r.h, 12, crate::gfx::accent_pale());
             }
             if let Some(img) = Self::icon_img(&self.title_icons, icons::Icon::App(h.app)) {
                 c.draw_image(img, r.x + 12, r.y + (r.h - img.h as i32) / 2);
@@ -5731,6 +5759,15 @@ impl Desktop {
             self.wallpaper = Some(self.make_layout_wallpaper(bg, w, h));
         }
         let (ink, shadow, hint_ink) = self.wallpaper.as_ref().map_or((INK, false, INK), |wp| (wp.ink.0, wp.ink.1, wp.hint.0));
+        // The highlight colour: Solon's blue, or picked out of this background.
+        if self.accent_for != Some((bg, self.settings.accent)) {
+            self.accent_for = Some((bg, self.settings.accent));
+            let pick = if self.settings.accent == 1 { self.wallpaper.as_ref().and_then(|wp| crate::gfx::accent_from(&wp.px)) } else { None };
+            if crate::gfx::set_accent(pick) {
+                let c = crate::gfx::accent();
+                kprintln!("solon: highlight colour {:06x} ({})", c & 0xFF_FFFF, if pick.is_some() { "from the background" } else { "Solon's blue" });
+            }
+        }
         if let Some(Wall { px, .. }) = &self.wallpaper {
             if c.w == w as usize && c.px.len() == px.len() {
                 c.px.copy_from_slice(px);
@@ -6607,11 +6644,31 @@ impl Desktop {
         if pressed && self.apps_menu.is_none() && !self.power_menu && self.reading_click(x, y) {
             return true;
         }
-        // The wheel scrolls whichever window is under the pointer.
+        // A click stops a glide where it is.
+        if pressed {
+            self.glide = None;
+        }
+        // The wheel scrolls whichever window is under the pointer: the app moves its list as
+        // it always has, then the list is put back where it was shown and glides there (a
+        // spring: a second turn of the wheel before it arrives carries on from where it is,
+        // going faster).
         if wheel != 0 && self.apps_menu.is_none() {
             if let Some(i) = self.windows.iter().rposition(|w| !w.minimized && w.rect().contains(x, y)) {
                 let (app, body) = (self.windows[i].app, self.windows[i].body());
+                let before = self.scroll_info(app, body).map(|s| s.2);
                 redraw |= self.app_wheel(app, wheel, x, y, body);
+                if let (Some(old), Some((_, max, new))) = (before, self.scroll_info(app, body)) {
+                    if new != old {
+                        let (from, speed, to) = match self.glide {
+                            Some((a, t, s, _)) if a == app => (s.value, s.velocity, t + (new - old)),
+                            _ => (old as f32, 0.0, new),
+                        };
+                        let mut s = crate::math::motion::Spring::new(from, 0.22);
+                        s.velocity = speed;
+                        self.set_scroll(app, body, libm::roundf(from) as i32);
+                        self.glide = Some((app, to.clamp(0, max.max(0)), s, now));
+                    }
+                }
             }
         }
 
@@ -7546,6 +7603,47 @@ impl Desktop {
             }
         }
         changed
+    }
+
+    /// Night light: how far on it should be now (the setting, and for "Evenings" the hour:
+    /// on from 9 in the evening to 7 in the morning, easing in over the half hour before
+    /// and out over the half hour after), eased towards by a spring (a change in Settings
+    /// fades over a couple of seconds), as gains for the screens. True if they changed.
+    fn tick_night(&mut self, now: u64) -> bool {
+        let (h, m) = self.clock;
+        let minute = h as f32 * 60.0 + m as f32;
+        let target = match self.settings.night {
+            1 if minute >= 720.0 => ((minute - 1230.0) / 30.0).clamp(0.0, 1.0),
+            1 => 1.0 - ((minute - 420.0) / 30.0).clamp(0.0, 1.0),
+            2 => 1.0,
+            _ => 0.0,
+        };
+        let dt = (now.saturating_sub(self.night_at)) as f32 / HZ as f32;
+        self.night_at = now;
+        if self.night.settled(target, 0.002) {
+            self.night.value = target;
+            self.night.velocity = 0.0;
+        } else {
+            self.night.step(target, dt.min(0.25));
+        }
+        let k = self.night.value.clamp(0.0, 1.0);
+        let warm = crate::settings::WARMTH[self.settings.warmth.min(crate::settings::WARMTH.len() - 1)].1;
+        // Even steps in mireds (as the eye judges a light's colour) from daylight to the lamp.
+        let mired = 1e6 / 6504.0 + k * (1e6 / warm - 1e6 / 6504.0);
+        let g = crate::math::colour::screen_gains(6504.0, 1e6 / mired);
+        // The gains are for light; a pixel's value is sRGB, which scaling by the gain to the
+        // power 1/2.2 scales the light it gives by about the gain.
+        let q = g.map(|v| (libm::powf(v, 1.0 / 2.2) * 256.0 + 0.5) as u32);
+        if crate::screen::set_tint(q) {
+            self.screen_refresh = true;
+            return true;
+        }
+        false
+    }
+
+    /// Whether everything on the screens needs sending again (the night light changed).
+    pub fn take_screen_refresh(&mut self) -> bool {
+        core::mem::take(&mut self.screen_refresh)
     }
 
     /// Daylight saving time: move the clock an hour when the US changes it (or at the next

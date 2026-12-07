@@ -40,6 +40,16 @@
 //!   pace.
 //! - `restore`: an old record's clicks found by prediction and filled in (Burg's method,
 //!   least-squares autoregressive interpolation).
+//! - `colour`: sRGB and linear light, OKLab (colour as people judge it), the colour of a
+//!   light by its temperature and tint (white balance, a warmer screen at night), a
+//!   picture's main colours, contrast for text.
+//! - `blur`: a Gaussian blur of any size for the same cost per pixel (three box blurs), and
+//!   a blurred edge's profile for soft shadows.
+//! - `resize`: resizing with linear, cubic or Lanczos filters, sampling between pixels,
+//!   perspective (homographies) and warping, and finding a page in a photo.
+//! - `curve`: Bézier curves as straight pieces, strokes with mitred, round or bevelled joins
+//!   and their ends, dashes, smooth lines through points.
+//! - `motion`: easing curves and a critically damped spring, for things that move on screen.
 //!
 //! Not here: what belongs to one part (the codecs' transforms, the 3D core's matrices with
 //! Vulkan's conventions).
@@ -48,12 +58,16 @@
 #![allow(dead_code)]
 
 pub mod audio;
+pub mod blur;
+pub mod colour;
+pub mod curve;
 pub mod dct;
 pub mod f4;
 pub mod fft;
 pub mod fluid;
 pub mod fractal;
 pub mod grid;
+pub mod motion;
 pub mod orbit;
 pub mod par;
 pub mod patch;
@@ -61,6 +75,7 @@ pub mod pbd;
 pub mod pbf;
 pub mod poisson;
 pub mod rd;
+pub mod resize;
 pub mod restore;
 pub mod seq;
 pub mod sh;

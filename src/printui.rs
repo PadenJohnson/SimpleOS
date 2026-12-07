@@ -10,7 +10,6 @@ use crate::print::{self, Layout, Page, Paper, PrinterInfo};
 
 const INK: u32 = rgb(40, 44, 52);
 const DIM: u32 = rgb(110, 116, 126);
-const ON: u32 = rgb(46, 134, 222);
 const OFF: u32 = rgb(230, 233, 238);
 const ROW_H: i32 = 48;
 const LABEL_W: i32 = 110;
@@ -40,7 +39,7 @@ struct Row {
 
 fn button(c: &mut Canvas, b: Rect, label: &str, on: bool, enabled: bool) {
     let (bg, fg) = match (on, enabled) {
-        (true, _) => (ON, rgb(255, 255, 255)),
+        (true, _) => (crate::gfx::accent(), rgb(255, 255, 255)),
         (false, true) => (OFF, INK),
         (false, false) => (rgb(244, 245, 247), rgb(190, 194, 200)),
     };

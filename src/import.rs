@@ -21,8 +21,6 @@ const WHEEL_STEP: i32 = 3 * ROW_H;
 const INK: u32 = rgb(40, 44, 52);
 const INK_DIM: u32 = rgb(110, 116, 126);
 const INK_FAINT: u32 = rgb(160, 166, 176);
-const ACCENT: u32 = rgb(46, 134, 222);
-const BUTTON: u32 = rgb(46, 134, 222);
 const BUTTON_2: u32 = rgb(226, 230, 236);
 const GREEN: u32 = rgb(39, 174, 96);
 
@@ -232,7 +230,7 @@ impl Import {
     }
 
     fn button(c: &mut Canvas, b: Rect, label: &str, primary: bool) {
-        c.round_rect(b.x, b.y, b.w, b.h, 8, if primary { BUTTON } else { BUTTON_2 });
+        c.round_rect(b.x, b.y, b.w, b.h, 8, if primary { crate::gfx::accent() } else { BUTTON_2 });
         let col = if primary { rgb(255, 255, 255) } else { INK };
         c.text_centered(b.x + b.w / 2, b.y + b.h / 2 - 9, label, Size::Small, true, col);
     }
@@ -254,7 +252,7 @@ impl Import {
         for (i, row) in rows.iter().enumerate() {
             let rr = self.row_rect(i, r, usb);
             if self.selected == Some(i) {
-                c.round_rect_alpha(rr.x, rr.y, rr.w, rr.h, 8, ACCENT, 40);
+                c.round_rect_alpha(rr.x, rr.y, rr.w, rr.h, 8, crate::gfx::accent(), 40);
             }
             let (gx, gy) = (rr.x + 12, rr.y + 8);
             if row.phone {
@@ -279,7 +277,7 @@ impl Import {
         c.text(r.x + PAD, title_y + 20, "This computer", Size::Small, true, INK_DIM);
         let rr = self.row_rect(n, r, usb);
         if self.selected == Some(n) {
-            c.round_rect_alpha(rr.x, rr.y, rr.w, rr.h, 8, ACCENT, 40);
+            c.round_rect_alpha(rr.x, rr.y, rr.w, rr.h, 8, crate::gfx::accent(), 40);
         }
         let (gx, gy) = (rr.x + 12, rr.y + 8);
         c.round_rect(gx, gy, 28, 28, 7, GREEN);
@@ -368,7 +366,7 @@ impl Import {
                 continue;
             }
             if self.selected == Some(i) {
-                c.round_rect_alpha(rr.x, rr.y, rr.w, rr.h, 8, ACCENT, 40);
+                c.round_rect_alpha(rr.x, rr.y, rr.w, rr.h, 8, crate::gfx::accent(), 40);
             }
             let (gx, gy) = (rr.x + 12, rr.y + 9);
             let photo = !e.is_dir && is_photo(&e.name);

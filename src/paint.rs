@@ -363,17 +363,49 @@ fn shape(tool: Tool, a: (i32, i32), b: (i32, i32), d: f32) -> Vec<(f32, f32)> {
 }
 
 fn line_poly(a: (i32, i32), b: (i32, i32), w: f32) -> Vec<Vec<(f32, f32)>> {
-    let (ax, ay, bx, by) = (a.0 as f32 + 0.5, a.1 as f32 + 0.5, b.0 as f32 + 0.5, b.1 as f32 + 0.5);
-    let (dx, dy) = (bx - ax, by - ay);
-    let len = libm::sqrtf(dx * dx + dy * dy).max(0.001);
-    let hw = (w / 2.0).max(0.5);
-    let (nx, ny) = (-dy / len * hw, dx / len * hw);
-    let mut out = vec![vec![(ax + nx, ay + ny), (bx + nx, by + ny), (bx - nx, by - ny), (ax - nx, ay - ny)]];
+    let (pa, pb) = ((a.0 as f32 + 0.5, a.1 as f32 + 0.5), (b.0 as f32 + 0.5, b.1 as f32 + 0.5));
+    let mut style = crate::math::curve::Style::new(w.max(1.0));
     if w > 2.0 {
-        out.push(ellipse_poly(ax - hw, ay - hw, ax + hw, ay + hw));
-        out.push(ellipse_poly(bx - hw, by - hw, bx + hw, by + hw));
+        style.cap = crate::math::curve::Cap::Round;
     }
-    out
+    crate::math::curve::stroke(&[pa, pb], false, &style, 0.25)
+}
+
+/// How much of each pixel of a picture `w` by `h` polygons cover (nonzero rule), each
+/// covered pixel given to `f` (x, y, 1 to 255).
+fn cover(w: usize, h: usize, polys: &[Vec<(f32, f32)>], mut f: impl FnMut(usize, usize, u8)) {
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for &(x, y) in polys.iter().flatten() {
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+    }
+    if x0 > x1 {
+        return;
+    }
+    let (ox, oy) = ((x0 as i32 - 1).max(0), (y0 as i32 - 1).max(0));
+    let (ex, ey) = ((x1 as i32 + 2).min(w as i32), (y1 as i32 + 2).min(h as i32));
+    if ex <= ox || ey <= oy {
+        return;
+    }
+    let mut r = Raster::new((ex - ox) as usize, (ey - oy) as usize);
+    for p in polys {
+        if let Some(&(x, y)) = p.first() {
+            r.move_to(x - ox as f32, y - oy as f32);
+            for &(x, y) in &p[1..] {
+                r.line_to(x - ox as f32, y - oy as f32);
+            }
+            r.close();
+        }
+    }
+    r.rows(false, |yy, xx, cov| {
+        for (k, &a) in cov.iter().enumerate() {
+            if a > 0 {
+                f(ox as usize + xx + k, oy as usize + yy, a);
+            }
+        }
+    });
 }
 
 /// Copied pictures (shared with the next picture you open).
@@ -447,6 +479,16 @@ pub struct PaintEd {
     seed: u32,
     /// The stamp chosen (STAMPS).
     stamp: usize,
+    /// The brush stroke being drawn: the picture before it, how much of each pixel it
+    /// covers so far (each new piece adds only where it covers more, so pieces overlapping
+    /// don't darken their edges), and the points the pointer passed.
+    ink: Option<Ink>,
+}
+
+struct Ink {
+    base: Vec<u32>,
+    mask: Vec<u8>,
+    pts: Vec<(f32, f32)>,
 }
 
 pub fn new_doc() -> PaintEd {
@@ -493,6 +535,7 @@ impl PaintEd {
             resize_dialog: false,
             seed: 0x1234_5678,
             stamp: 0,
+            ink: None,
         }
     }
 
@@ -656,7 +699,11 @@ impl PaintEd {
         let d = self.brush_d();
         match self.tool {
             Tool::Pencil => self.pic.set(x, y, self.color),
-            Tool::Brush => self.pic.disc(x, y, d.max(2), self.color),
+            Tool::Brush => {
+                // A smooth stroke starts: a round dot where pressed.
+                self.ink = Some(Ink { base: self.pic.px.clone(), mask: vec![0; self.pic.px.len()], pts: vec![(x as f32 + 0.5, y as f32 + 0.5)] });
+                self.ink_piece(&[(x as f32 + 0.5, y as f32 + 0.5)]);
+            }
             Tool::Eraser => {
                 let s = (d * 2).max(6);
                 self.pic.fill_rect(x - s / 2, y - s / 2, s, s, self.color2);
@@ -700,8 +747,51 @@ impl PaintEd {
         Rect::new(r.x + 10 + (k % 2) as i32 * 34, base + (k / 2) as i32 * 36, 30, 32)
     }
 
+    /// Part of a brush stroke (a line of points, or one point: a dot) laid on the picture:
+    /// round ends and joins, its edges smooth (`math::curve` and the shared rasteriser).
+    fn ink_piece(&mut self, line: &[(f32, f32)]) {
+        let d = self.size_px() as f32;
+        let Some(ink) = self.ink.as_mut() else { return };
+        let polys = crate::math::curve::stroke(line, false, &crate::math::curve::Style::round(d), 0.25);
+        let (w, h) = (self.pic.w, self.pic.h);
+        let c = self.color;
+        let px = &mut self.pic.px;
+        cover(w, h, &polys, |x, y, a| {
+            let i = y * w + x;
+            if a > ink.mask[i] {
+                ink.mask[i] = a;
+                px[i] = if a >= 255 { c } else { crate::gfx::mix(ink.base[i], c, a as u32) };
+            }
+        });
+    }
+
+    /// The brush's width in pixels.
+    fn size_px(&self) -> i32 {
+        self.brush_d().max(2)
+    }
+
     fn stroke_to(&mut self, p: (i32, i32)) {
         let a = self.last;
+        if self.tool == Tool::Brush && self.ink.is_some() {
+            // A smooth line through the last few places the pointer was (Catmull-Rom),
+            // laid from two points back to the newest (each piece then curves into the next).
+            let q = (p.0 as f32 + 0.5, p.1 as f32 + 0.5);
+            let ink = self.ink.as_mut().unwrap();
+            if ink.pts.last() == Some(&q) {
+                return;
+            }
+            ink.pts.push(q);
+            let n = ink.pts.len();
+            let from = n.saturating_sub(4);
+            let tail: Vec<(f32, f32)> = ink.pts[from..].to_vec();
+            let start = tail[(n - from).saturating_sub(3)];
+            let sm = crate::math::curve::smooth(&tail, 0.3);
+            let k = sm.iter().position(|&s| s == start).unwrap_or(0);
+            let piece: Vec<(f32, f32)> = sm[k..].to_vec();
+            self.ink_piece(&piece);
+            self.last = p;
+            return;
+        }
         if self.tool == Tool::Spray {
             self.dab(p.0, p.1);
         } else {
@@ -1450,7 +1540,10 @@ impl DocEditor for PaintEd {
                 self.base = None;
                 true
             }
-            Some(_) => true,
+            Some(_) => {
+                self.ink = None;
+                true
+            }
             None => false,
         }
     }

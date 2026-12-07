@@ -16,7 +16,6 @@ use crate::usb::Usb;
 
 const INK: u32 = rgb(40, 44, 52);
 const DIM: u32 = rgb(110, 116, 126);
-const ACCENT: u32 = rgb(46, 134, 222);
 const DANGER: u32 = rgb(210, 70, 60);
 const SOLON: u32 = rgb(39, 174, 96);
 const FREE: u32 = rgb(226, 229, 234);
@@ -361,12 +360,12 @@ impl DiskMgr {
             c.text(k.x + PAD, k.y + 38, &kind, Size::Small, worry, if worry { DANGER } else { DIM });
             for ((b, label), br) in btns.iter().zip(rects.iter()) {
                 let (bg, fg) = match b {
-                    Btn::Setup => (ACCENT, rgb(255, 255, 255)),
+                    Btn::Setup => (crate::gfx::accent(), rgb(255, 255, 255)),
                     Btn::Check => (rgb(230, 233, 238), INK),
                     Btn::Erase => (rgb(252, 232, 230), DANGER),
                     Btn::Recover | Btn::Size => (rgb(230, 233, 238), INK),
                     Btn::Install => (rgb(39, 174, 96), rgb(255, 255, 255)),
-                    Btn::Update => (ACCENT, rgb(255, 255, 255)),
+                    Btn::Update => (crate::gfx::accent(), rgb(255, 255, 255)),
                 };
                 c.round_rect(br.x, br.y, br.w, br.h, 8, bg);
                 c.text_centered(br.x + br.w / 2, br.y + 9, label, Size::Small, true, fg);
@@ -622,7 +621,7 @@ impl DiskMgr {
         for (k, ((label, danger), b)) in btns.iter().zip(Self::dialog_buttons(d, &btns)).enumerate() {
             let (bg, fg) = match (k, danger) {
                 (_, true) => (DANGER, rgb(255, 255, 255)),
-                (0, false) => (ACCENT, rgb(255, 255, 255)),
+                (0, false) => (crate::gfx::accent(), rgb(255, 255, 255)),
                 _ => (rgb(230, 233, 238), INK),
             };
             c.round_rect(b.x, b.y, b.w, b.h, 8, bg);

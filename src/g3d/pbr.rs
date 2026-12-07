@@ -71,13 +71,7 @@ pub fn from_srgb(c: u32) -> V3 {
     [srgb_to_linear(((c >> 16) & 255) as f32 / 255.0), srgb_to_linear(((c >> 8) & 255) as f32 / 255.0), srgb_to_linear((c & 255) as f32 / 255.0)]
 }
 
-pub fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.04045 { c / 12.92 } else { libm::powf((c + 0.055) / 1.055, 2.4) }
-}
-
-pub fn linear_to_srgb(c: f32) -> f32 {
-    if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * libm::powf(c, 1.0 / 2.4) - 0.055 }
-}
+pub use crate::math::colour::{linear_to_srgb, srgb_to_linear};
 
 pub fn luminance(c: V3) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]

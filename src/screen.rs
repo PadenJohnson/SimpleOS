@@ -9,10 +9,46 @@
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::ptr;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use limine::framebuffer::Framebuffer;
 
 #[derive(Clone, Copy)]
 pub struct Rgb(pub u8, pub u8, pub u8);
+
+/// Night light: each channel's gain (of 256) as pixels go to the screen; all 256 is off. (The
+/// desktop works out the gains from the light's temperature: `math::colour::screen_gains`.)
+static TINT: [AtomicU32; 3] = [AtomicU32::new(256), AtomicU32::new(256), AtomicU32::new(256)];
+
+/// Set the night light's gains; true if they changed (everything on the screen then needs
+/// sending again).
+pub fn set_tint(g: [u32; 3]) -> bool {
+    let mut changed = false;
+    for (t, v) in TINT.iter().zip(g) {
+        changed |= t.swap(v.min(256), Relaxed) != v.min(256);
+    }
+    changed
+}
+
+#[inline]
+fn tint() -> Option<[u32; 3]> {
+    let g = [TINT[0].load(Relaxed), TINT[1].load(Relaxed), TINT[2].load(Relaxed)];
+    if g == [256; 3] { None } else { Some(g) }
+}
+
+/// A row of desktop pixels as the night light shows them.
+#[inline]
+fn tinted(src: &[u32], g: [u32; 3], out: &mut Vec<u32>) {
+    out.clear();
+    out.extend(src.iter().map(|&p| ((((p >> 16) & 255) * g[0]) >> 8) << 16 | ((((p >> 8) & 255) * g[1]) >> 8) << 8 | ((p & 255) * g[2]) >> 8));
+}
+
+/// A colour as the night light shows it (for what's drawn straight to the screen: the pointer).
+pub fn shown(c: Rgb) -> Rgb {
+    match tint() {
+        None => c,
+        Some(g) => Rgb(((c.0 as u32 * g[0]) >> 8) as u8, ((c.1 as u32 * g[1]) >> 8) as u8, ((c.2 as u32 * g[2]) >> 8) as u8),
+    }
+}
 
 /// What was sent last: how it was laid out, and the desktop picture itself.
 struct Last {
@@ -232,6 +268,16 @@ impl Screen {
         if y >= self.height || n == 0 {
             return;
         }
+        let warm;
+        let src = match tint() {
+            Some(g) => {
+                let mut v = Vec::with_capacity(n);
+                tinted(&src[..n], g, &mut v);
+                warm = v;
+                &warm[..]
+            }
+            None => src,
+        };
         let dst = unsafe { self.base.add(y * self.pitch + x * 4) as *mut u32 };
         if self.native() {
             unsafe { ptr::copy_nonoverlapping(src.as_ptr(), dst, n) };
@@ -425,6 +471,16 @@ impl Rows {
         if y >= self.height || n == 0 {
             return;
         }
+        let warm;
+        let src = match tint() {
+            Some(g) => {
+                let mut v = Vec::with_capacity(n);
+                tinted(&src[..n], g, &mut v);
+                warm = v;
+                &warm[..]
+            }
+            None => src,
+        };
         let dst = (self.base + y * self.pitch + x * 4) as *mut u32;
         if self.shifts == (16, 8, 0) {
             unsafe { ptr::copy_nonoverlapping(src.as_ptr(), dst, n) };

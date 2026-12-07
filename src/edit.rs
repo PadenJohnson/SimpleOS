@@ -3,10 +3,10 @@
 //! to the full-resolution original when saving.
 //!
 //! Order: dust and hairs, spots painted over, noise (`retouch.rs`, on the photo as it was) ->
-//! rotate/flip -> straighten -> crop -> faded colours -> exposure & white balance (in linear
-//! light) -> tone curve (contrast, highlights, shadows, whites, blacks, fade) -> clarity and
-//! sharpening (local contrast on brightness) -> vibrance & saturation -> black & white
-//! -> vignette.
+//! rotate/flip -> a page flattened (perspective) -> straighten -> crop -> glow and background
+//! blur -> faded colours -> exposure & white balance (in linear light) -> tone curve
+//! (contrast, highlights, shadows, whites, blacks, fade) -> clarity and sharpening (local
+//! contrast on brightness) -> vibrance & saturation -> black & white -> vignette.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -67,6 +67,16 @@ pub struct Edits {
     pub faded: bool,
     /// Noise taken out, 0..=100.
     pub noise: i32,
+    /// A soft glow from the light parts, 0..=100.
+    pub glow: i32,
+    /// The background blurred, 0..=100, away from `focus` (parts of FULL across and down the
+    /// edited picture), which stays sharp.
+    pub blur: i32,
+    pub focus: (u16, u16),
+    /// A page (or a painting, a sign, a screen) photographed at an angle, flattened: its
+    /// corners in the turned picture (parts of FULL: top-left, top-right, bottom-right,
+    /// bottom-left, each across then down).
+    pub page: Option<[u16; 8]>,
     /// The preset last picked (0 = none), to show it as chosen.
     pub preset: u8,
 }
@@ -96,6 +106,10 @@ impl Default for Edits {
             dust: false,
             faded: false,
             noise: 0,
+            glow: 0,
+            blur: 0,
+            focus: (FULL as u16 / 2, FULL as u16 / 2),
+            page: None,
             preset: 0,
         }
     }
@@ -109,7 +123,7 @@ impl Edits {
     /// The same look with no rotation, straightening or crop (nor dust or noise taken out,
     /// which is done before them).
     pub fn look(&self) -> Edits {
-        Edits { turns: 0, flip: false, straighten: 0, crop: Crop::ALL, dust: false, noise: 0, ..*self }
+        Edits { turns: 0, flip: false, straighten: 0, crop: Crop::ALL, page: None, dust: false, noise: 0, ..*self }
     }
 
     fn has_tone(&self) -> bool {
@@ -127,13 +141,26 @@ impl Edits {
         // Mirroring then rotating clockwise equals rotating counter-clockwise then mirroring.
         let cw = clockwise != self.flip;
         self.turns = (self.turns + if cw { 1 } else { 3 }) % 4;
+        // The page's corners turn with the picture.
+        self.page = self.page.map(|q| page_moved(q, |x, y| if clockwise { (FULL - y, x) } else { (y, FULL - x) }));
     }
 
     pub fn mirror(&mut self) {
         self.flip = !self.flip;
         self.crop.x = FULL - self.crop.x - self.crop.w;
         self.straighten = -self.straighten;
+        self.page = self.page.map(|q| page_moved(q, |x, y| (FULL - x, y)));
     }
+}
+
+/// A page's corners moved (turned or mirrored with the picture), put back in order round it.
+fn page_moved(q: [u16; 8], f: impl Fn(u32, u32) -> (u32, u32)) -> [u16; 8] {
+    let pts: [(f32, f32); 4] = core::array::from_fn(|k| {
+        let (x, y) = f(q[2 * k] as u32, q[2 * k + 1] as u32);
+        (x as f32, y as f32)
+    });
+    let o = crate::math::resize::order_corners(pts);
+    core::array::from_fn(|i| if i % 2 == 0 { o[i / 2].0 as u16 } else { o[i / 2].1 as u16 })
 }
 
 // ---- presets ---------------------------------------------------------------------------
@@ -146,7 +173,7 @@ pub struct Preset {
 /// Set the look (keeping the framing, and an old print's fixes) to defaults, then the
 /// preset's values.
 fn base(e: &mut Edits) {
-    *e = Edits { turns: e.turns, flip: e.flip, straighten: e.straighten, crop: e.crop, dust: e.dust, faded: e.faded, noise: e.noise, ..Edits::default() };
+    *e = Edits { turns: e.turns, flip: e.flip, straighten: e.straighten, crop: e.crop, page: e.page, dust: e.dust, faded: e.faded, noise: e.noise, blur: e.blur, focus: e.focus, ..Edits::default() };
 }
 
 pub const PRESETS: [Preset; 12] = [
@@ -213,38 +240,117 @@ fn straighten_parts(tenths: i32, w: usize, h: usize) -> (f32, f32, f32) {
     (s, c, (w / (w * ca + h * sa)).min(h / (w * sa + h * ca)))
 }
 
-/// Where a point of the edited picture (parts of its width and height, after turning,
-/// straightening and cropping) is in the photo as it was, `w` by `h` (parts of those).
-pub fn to_source(e: &Edits, w: usize, h: usize, u: f32, v: f32) -> (f32, f32) {
-    let full = FULL as f32;
-    let (u, v) = ((e.crop.x as f32 + u * e.crop.w as f32) / full, (e.crop.y as f32 + v * e.crop.h as f32) / full);
-    let (tw, th) = turned_size(w, h, e.turns);
-    let (u, v) = if e.straighten != 0 {
-        let (s, c, scale) = straighten_parts(e.straighten, tw, th);
-        let (dx, dy) = ((u - 0.5) * tw as f32 * scale, (v - 0.5) * th as f32 * scale);
-        ((c * dx + s * dy) / tw as f32 + 0.5, (-s * dx + c * dy) / th as f32 + 0.5)
-    } else {
-        (u, v)
+/// A page's corners in pixels of a picture `w` by `h`.
+fn page_corners(q: [u16; 8], w: usize, h: usize) -> [(f32, f32); 4] {
+    core::array::from_fn(|k| (q[2 * k] as f32 / FULL as f32 * w as f32, q[2 * k + 1] as f32 / FULL as f32 * h as f32))
+}
+
+/// How big the page with these corners in a picture `w` by `h` is, flattened (pixels): its
+/// true shape as the camera saw it (`math::resize::page_aspect`), as big as its longer sides.
+fn page_pixels(q: [u16; 8], w: usize, h: usize) -> (usize, usize) {
+    use crate::math::resize::{page_aspect, page_size};
+    let c = page_corners(q, w, h);
+    let (sw, sh) = page_size(c);
+    let (pw, ph) = match page_aspect(c, w as f32, h as f32) {
+        Some(a) => {
+            let ph = sh.max(sw / a);
+            (ph * a, ph)
+        }
+        None => (sw, sh),
     };
-    let u = if e.flip { 1.0 - u } else { u };
-    match e.turns % 4 {
-        0 => (u, v),
-        1 => (v, 1.0 - u),
-        2 => (1.0 - u, 1.0 - v),
-        _ => (1.0 - v, u),
+    ((libm::roundf(pw) as usize).max(2), (libm::roundf(ph) as usize).max(2))
+}
+
+/// The map from the flattened page (parts of it across and down) to the turned picture
+/// (parts of it): the homography taking the unit square to the corners.
+fn page_map(q: [u16; 8]) -> Option<crate::math::resize::Homography> {
+    let c = page_corners(q, 1, 1);
+    crate::math::resize::Homography::from_points([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], c.map(|p| (p.0 as f64, p.1 as f64)))
+}
+
+/// Size of the picture after turning and flattening a page (before straightening and
+/// cropping), for a photo `w` by `h`.
+pub fn framed_size(e: &Edits, w: usize, h: usize) -> (usize, usize) {
+    let (tw, th) = turned_size(w, h, e.turns);
+    match e.page {
+        Some(q) => page_pixels(q, tw, th),
+        None => (tw, th),
     }
+}
+
+/// The edits' framing worked out once, to take many points of the edited picture back to
+/// the photo as it was.
+pub struct Frame {
+    crop: Crop,
+    straighten: Option<(f32, f32, f32, f32, f32)>,
+    page: Option<crate::math::resize::Homography>,
+    flip: bool,
+    turns: u8,
+}
+
+impl Frame {
+    pub fn new(e: &Edits, w: usize, h: usize) -> Frame {
+        let (fw, fh) = framed_size(e, w, h);
+        let straighten = (e.straighten != 0).then(|| {
+            let (s, c, scale) = straighten_parts(e.straighten, fw, fh);
+            (s, c, scale, fw as f32, fh as f32)
+        });
+        Frame { crop: e.crop, straighten, page: e.page.and_then(page_map), flip: e.flip, turns: e.turns }
+    }
+
+    /// Where a point of the edited picture (parts of its width and height) is in the photo
+    /// as it was (parts of its width and height).
+    pub fn to_source(&self, u: f32, v: f32) -> (f32, f32) {
+        let full = FULL as f32;
+        let (u, v) = ((self.crop.x as f32 + u * self.crop.w as f32) / full, (self.crop.y as f32 + v * self.crop.h as f32) / full);
+        let (u, v) = match self.straighten {
+            Some((s, c, scale, fw, fh)) => {
+                let (dx, dy) = ((u - 0.5) * fw * scale, (v - 0.5) * fh * scale);
+                ((c * dx + s * dy) / fw + 0.5, (-s * dx + c * dy) / fh + 0.5)
+            }
+            None => (u, v),
+        };
+        let (u, v) = match &self.page {
+            Some(h) => {
+                let (x, y) = h.map(u as f64, v as f64);
+                (x as f32, y as f32)
+            }
+            None => (u, v),
+        };
+        let u = if self.flip { 1.0 - u } else { u };
+        match self.turns % 4 {
+            0 => (u, v),
+            1 => (v, 1.0 - u),
+            2 => (1.0 - u, 1.0 - v),
+            _ => (1.0 - v, u),
+        }
+    }
+
+    /// Whether the map is the same shape everywhere (no perspective): three points then
+    /// give every other.
+    pub fn affine(&self) -> bool {
+        self.page.is_none()
+    }
+}
+
+/// Where a point of the edited picture (parts of its width and height, after turning,
+/// flattening, straightening and cropping) is in the photo as it was, `w` by `h` (parts of
+/// those).
+pub fn to_source(e: &Edits, w: usize, h: usize, u: f32, v: f32) -> (f32, f32) {
+    Frame::new(e, w, h).to_source(u, v)
 }
 
 /// How many of the photo's own pixels one pixel of the edited picture is, across, when the
 /// edited picture is shown `shown_w` wide.
 pub fn source_per_shown(e: &Edits, w: usize, h: usize, shown_w: usize) -> f32 {
-    let (tw, th) = turned_size(w, h, e.turns);
-    let scale = if e.straighten != 0 { straighten_parts(e.straighten, tw, th).2 } else { 1.0 };
-    e.crop.w as f32 / FULL as f32 * tw as f32 * scale / shown_w.max(1) as f32
+    let (fw, fh) = framed_size(e, w, h);
+    let scale = if e.straighten != 0 { straighten_parts(e.straighten, fw, fh).2 } else { 1.0 };
+    e.crop.w as f32 / FULL as f32 * fw as f32 * scale / shown_w.max(1) as f32
 }
 
 /// Rotate by a small angle (tenths of a degree) and zoom in just enough that no empty
-/// corners show. The size stays the same.
+/// corners show. The size stays the same. (Sampled with the cubic: sharper than blending
+/// the four nearest pixels.)
 pub fn straighten(src: &Image, tenths: i32) -> Image {
     if tenths == 0 || src.w < 2 || src.h < 2 {
         return Image { w: src.w, h: src.h, px: src.px.clone(), opaque: src.opaque };
@@ -252,37 +358,27 @@ pub fn straighten(src: &Image, tenths: i32) -> Image {
     let (s, c, scale) = straighten_parts(tenths, src.w, src.h);
     let (w, h) = (src.w as f32, src.h as f32);
     let (cx, cy) = ((w - 1.0) / 2.0, (h - 1.0) / 2.0);
-    let mut px = vec![0u32; src.w * src.h];
-    for y in 0..src.h {
-        let dy = (y as f32 - cy) * scale;
-        for x in 0..src.w {
-            let dx = (x as f32 - cx) * scale;
-            // Turn back into source coordinates.
-            let sx = c * dx + s * dy + cx;
-            let sy = -s * dx + c * dy + cy;
-            px[y * src.w + x] = bilinear(src, sx, sy);
-        }
-    }
+    let px = crate::math::resize::warp(&src.px, src.w, src.h, src.w, src.h, &|x, y| {
+        let (dx, dy) = ((x - cx) * scale, (y - cy) * scale);
+        (c * dx + s * dy + cx, -s * dx + c * dy + cy)
+    });
     Image { w: src.w, h: src.h, px, opaque: src.opaque }
 }
 
-fn bilinear(img: &Image, x: f32, y: f32) -> u32 {
-    let x = x.clamp(0.0, (img.w - 1) as f32);
-    let y = y.clamp(0.0, (img.h - 1) as f32);
-    let (x0, y0) = (x as usize, y as usize);
-    let (x1, y1) = ((x0 + 1).min(img.w - 1), (y0 + 1).min(img.h - 1));
-    let (fx, fy) = (((x - x0 as f32) * 256.0) as u32, ((y - y0 as f32) * 256.0) as u32);
-    let p = |xx: usize, yy: usize| img.px[yy * img.w + xx];
-    let (a, b, cc, d) = (p(x0, y0), p(x1, y0), p(x0, y1), p(x1, y1));
-    let mut out = 0u32;
-    for shift in [0u32, 8, 16, 24] {
-        let ch = |v: u32| (v >> shift) & 0xFF;
-        let top = ch(a) * (256 - fx) + ch(b) * fx;
-        let bot = ch(cc) * (256 - fx) + ch(d) * fx;
-        let v = (top * (256 - fy) + bot * fy) >> 16;
-        out |= v.min(255) << shift;
-    }
-    out
+/// A page photographed at an angle, seen square on: the part of the (turned) picture inside
+/// its corners, warped to a rectangle as big as its longer sides.
+pub fn flatten(src: &Image, q: [u16; 8]) -> Image {
+    let (pw, ph) = page_pixels(q, src.w, src.h);
+    let c = page_corners(q, src.w, src.h);
+    let rect = [(0.0, 0.0), (pw as f64, 0.0), (pw as f64, ph as f64), (0.0, ph as f64)];
+    let Some(h) = crate::math::resize::Homography::from_points(rect, c.map(|p| (p.0 as f64, p.1 as f64))) else {
+        return Image { w: src.w, h: src.h, px: src.px.clone(), opaque: src.opaque };
+    };
+    let px = crate::math::resize::warp(&src.px, src.w, src.h, pw, ph, &|x, y| {
+        let (u, v) = h.map(x as f64 + 0.5, y as f64 + 0.5);
+        (u as f32 - 0.5, v as f32 - 0.5)
+    });
+    Image { w: pw, h: ph, px, opaque: src.opaque }
 }
 
 /// Crop rectangle in pixels for an image of size (w, h).
@@ -306,9 +402,14 @@ pub fn crop(src: Image, c: Crop) -> Image {
     Image { w, h, px, opaque: src.opaque }
 }
 
-/// Rotate, mirror, straighten and (unless `with_crop` is false) crop.
+/// Rotate, mirror, flatten a page, straighten and (unless `with_crop` is false) crop.
 pub fn geometry(src: &Image, e: &Edits, with_crop: bool) -> Image {
-    let img = straighten(&orient(src, e.turns, e.flip), e.straighten);
+    let turned = orient(src, e.turns, e.flip);
+    let flat = match e.page {
+        Some(q) => flatten(&turned, q),
+        None => turned,
+    };
+    let img = straighten(&flat, e.straighten);
     if with_crop {
         crop(img, e.crop)
     } else {
@@ -318,36 +419,51 @@ pub fn geometry(src: &Image, e: &Edits, with_crop: bool) -> Image {
 
 // ---- light and color ------------------------------------------------------------------------
 
-/// sRGB value -> linear light (0..=4095).
-static TO_LINEAR: Lazy<[u16; 256]> = Lazy::new(|| {
-    let mut t = [0u16; 256];
-    for (v, o) in t.iter_mut().enumerate() {
-        let c = v as f32 / 255.0;
-        let l = if c <= 0.04045 { c / 12.92 } else { libm::powf((c + 0.055) / 1.055, 2.4) };
-        *o = (l * 4095.0 + 0.5) as u16;
-    }
-    t
-});
+/// sRGB value -> linear light (0..=4095), and back (`math::colour`'s tables).
+static TO_LINEAR: Lazy<[u16; 256]> = Lazy::new(crate::math::colour::linear_table_12);
+static TO_SRGB: Lazy<[u8; 4096]> = Lazy::new(crate::math::colour::srgb_table_12);
 
-/// Linear light (0..=4095) -> sRGB value.
-static TO_SRGB: Lazy<[u8; 4096]> = Lazy::new(|| {
-    let mut t = [0u8; 4096];
-    for (v, o) in t.iter_mut().enumerate() {
-        let l = v as f32 / 4095.0;
-        let c = if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * libm::powf(l, 1.0 / 2.4) - 0.055 };
-        *o = (c * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
-    }
-    t
-});
+/// The temperature slider's reach: 160 mireds (even steps of mireds, as the eye judges a
+/// light's colour) each way from daylight, 6504 K: a photo made to look lit by 3190 K at
+/// +100, and one taken in 3190 K light (a lamp's) put right at -100.
+const MIREDS: f32 = 160.0;
+
+/// White balance: each channel's gain (linear light) for the temperature and tint sliders.
+/// Warmer makes the photo look lit by a warmer light; cooler takes a warmer light's colour
+/// out (the one undoes the other exactly). Positive tint goes towards magenta.
+pub fn wb_gains(temperature: i32, tint: i32) -> [f32; 3] {
+    use crate::math::colour::{gains, luminance};
+    let t = temperature as f32 / 100.0;
+    let k = 1e6 / (1e6 / 6504.0 + t.abs() * MIREDS);
+    let gt = if t >= 0.0 { gains((6504.0, 0.0), (k, 0.0)) } else { gains((k, 0.0), (6504.0, 0.0)) };
+    let gm = gains((6504.0, 0.0), (6504.0, -(tint as f32) / 100.0 * 0.02));
+    let g = [gt[0] * gm[0], gt[1] * gm[1], gt[2] * gm[2]];
+    let y = luminance(g).max(1e-6);
+    g.map(|v| v / y)
+}
+
+/// White balance worked out from the photo: the temperature and tint that make the light it
+/// was taken in look white (`math::colour::light_in`, the "shades of grey" estimate).
+pub fn auto_white(img: &Image) -> (i32, i32) {
+    use crate::math::colour::{light_in, temperature_of, white};
+    let e = light_in(&img.px);
+    // The light's colour, and the sliders that take it out.
+    let base = white(6504.0, 0.0);
+    let (k, duv) = temperature_of([e[0] * base[0], e[1] * base[1], e[2] * base[2]]);
+    let t = libm::roundf((1e6 / 6504.0 - 1e6 / k) / MIREDS * 100.0).clamp(-100.0, 100.0) as i32;
+    let m = libm::roundf(duv / 0.02 * 100.0).clamp(-100.0, 100.0) as i32;
+    kprintln!("editor: auto white balance: the light looks {:.0} K, Duv {:+.4} -> temperature {} tint {}", k, duv, t, m);
+    (t, m)
+}
 
 /// Three 256-entry tables (red, green, blue) doing exposure, white balance, the tone curve
 /// and fade in one lookup per channel.
 fn tone_tables(e: &Edits) -> [[u8; 256]; 3] {
     let ev = e.exposure as f32 / 100.0 * 2.0; // up to ±2 stops
     let gain = libm::powf(2.0, ev);
-    let t = e.temperature as f32 / 100.0;
-    let m = e.tint as f32 / 100.0;
-    let gains = [gain * (1.0 + 0.42 * t + 0.10 * m), gain * (1.0 - 0.24 * m), gain * (1.0 - 0.42 * t + 0.10 * m)];
+    // White balance: each channel scaled so the photo looks lit by the sliders' light.
+    let wb = wb_gains(e.temperature, e.tint);
+    let gains = [gain * wb[0], gain * wb[1], gain * wb[2]];
     // Tone curve on 0..1 values.
     let (c, hi, sh, wh, bl, fade) = (
         e.contrast as f32 / 100.0,
@@ -403,46 +519,11 @@ fn luminance(img: &Image) -> Vec<u8> {
     img.px.iter().map(|&p| luma(((p >> 16) & 0xFF) as i32, ((p >> 8) & 0xFF) as i32, (p & 0xFF) as i32) as u8).collect()
 }
 
-/// Box blur (two passes horizontally and vertically: close to a Gaussian).
-fn blur(src: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
-    let mut a = src.to_vec();
-    if w < 2 || h < 2 {
-        return a;
-    }
-    let mut b = vec![0u8; src.len()];
-    let r = r.min(w - 1).min(h - 1).max(1);
-    for _ in 0..2 {
-        // Horizontal: a -> b
-        for y in 0..h {
-            let row = &a[y * w..(y + 1) * w];
-            let mut sum: u32 = 0;
-            for x in 0..=r.min(w - 1) {
-                sum += row[x] as u32;
-            }
-            sum += row[0] as u32 * r as u32;
-            for x in 0..w {
-                b[y * w + x] = (sum / (2 * r as u32 + 1)) as u8;
-                let add = row[(x + r + 1).min(w - 1)] as u32;
-                let sub = row[x.saturating_sub(r)] as u32;
-                sum = sum + add - sub;
-            }
-        }
-        // Vertical: b -> a
-        for x in 0..w {
-            let mut sum: u32 = 0;
-            for y in 0..=r.min(h - 1) {
-                sum += b[y * w + x] as u32;
-            }
-            sum += b[x] as u32 * r as u32;
-            for y in 0..h {
-                a[y * w + x] = (sum / (2 * r as u32 + 1)) as u8;
-                let add = b[(y + r + 1).min(h - 1) * w + x] as u32;
-                let sub = b[y.saturating_sub(r) * w + x] as u32;
-                sum = sum + add - sub;
-            }
-        }
-    }
-    a
+/// The Gaussian a box blur of radius `r` done twice each way comes to (what clarity and
+/// sharpening were tuned with).
+fn twice_box(r: usize) -> f32 {
+    let w = (2 * r + 1) as f32;
+    libm::sqrtf((w * w - 1.0) / 6.0)
 }
 
 /// What clarity and sharpening need from a picture: its brightness, and blurred versions
@@ -463,9 +544,74 @@ impl Detail {
     pub fn with_reach(img: &Image, reach: usize) -> Detail {
         let lum = luminance(img);
         let r = reach.clamp(3, 120);
-        let wide = blur(&lum, img.w, img.h, r);
-        let fine = blur(&lum, img.w, img.h, 1);
+        let wide = crate::math::blur::gauss_u8(&lum, img.w, img.h, twice_box(r));
+        let fine = crate::math::blur::gauss_u8(&lum, img.w, img.h, twice_box(1));
         Detail { lum, wide, fine }
+    }
+}
+
+/// Where a picture being edited lies in the whole edited picture: its pixel (x, y) is
+/// (x + ox) / w across the whole and (y + oy) / h down (the whole `w` by `h` of its pixels).
+/// For a part zoomed in on, effects that spread (glow, background blur) spread as far as on
+/// the whole, and the focus stays where it was put.
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    pub w: f32,
+    pub h: f32,
+    pub ox: f32,
+    pub oy: f32,
+}
+
+impl View {
+    pub fn whole(img: &Image) -> View {
+        View { w: img.w as f32, h: img.h as f32, ox: 0.0, oy: 0.0 }
+    }
+}
+
+/// Glow and background blur, in place (before light and colour: they're light spreading, as
+/// in a lens). The background blur grows from nothing a sixth of the picture's length from
+/// the focus to all of it at five twelfths; the glow is what's lighter than the middle,
+/// blurred and screened over (as light blooms in a soft lens).
+pub fn soften(img: &mut Image, e: &Edits, view: View) {
+    if (e.glow == 0 && e.blur == 0) || img.w < 2 || img.h < 2 {
+        return;
+    }
+    use crate::math::blur::gauss_argb;
+    let long = view.w.max(view.h);
+    let (w, h) = (img.w, img.h);
+    if e.blur > 0 {
+        let mut soft = img.px.clone();
+        gauss_argb(&mut soft, w, h, e.blur as f32 / 100.0 * 0.012 * long);
+        let (fx, fy) = (e.focus.0 as f32 / FULL as f32 * view.w - view.ox, e.focus.1 as f32 / FULL as f32 * view.h - view.oy);
+        let (r0, r1) = (long / 6.0, long * 5.0 / 12.0);
+        for y in 0..h {
+            let dy = y as f32 + 0.5 - fy;
+            for x in 0..w {
+                let dx = x as f32 + 0.5 - fx;
+                let t = ((libm::sqrtf(dx * dx + dy * dy) - r0) / (r1 - r0)).clamp(0.0, 1.0);
+                let m = (t * t * (3.0 - 2.0 * t) * 255.0) as u32;
+                if m > 0 {
+                    let i = y * w + x;
+                    img.px[i] = crate::gfx::mix(img.px[i], soft[i], m) | (img.px[i] & 0xFF00_0000);
+                }
+            }
+        }
+    }
+    if e.glow > 0 {
+        // Only what's lighter than the middle glows: that light, blurred, screened over.
+        let bright = |v: u32| (v.saturating_sub(128) * 2).min(255);
+        let mut g: Vec<u32> = img.px.iter().map(|&p| 0xFF00_0000 | bright((p >> 16) & 255) << 16 | bright((p >> 8) & 255) << 8 | bright(p & 255)).collect();
+        gauss_argb(&mut g, w, h, 0.015 * long);
+        let k = (e.glow * 205 / 100) as u32; // up to 0.8 (of 256)
+        for (p, &q) in img.px.iter_mut().zip(&g) {
+            let mut out = *p & 0xFF00_0000;
+            for sh in [16u32, 8, 0] {
+                let (a, b) = ((*p >> sh) & 255, (q >> sh) & 255);
+                let lift = b * k / 256;
+                out |= (a + (255 - a) * lift / 255).min(255) << sh;
+            }
+            *p = out;
+        }
     }
 }
 
@@ -584,7 +730,9 @@ pub fn retouch(img: &mut Image, e: &Edits, spots: &[Spot]) {
 pub fn apply(mut src: Image, e: &Edits, spots: &[Spot]) -> Image {
     retouch(&mut src, e, spots);
     // (Turned, mirrored or straightened onto a new picture; only cropped, the same one.)
-    let mut img = if e.turns == 0 && !e.flip && e.straighten == 0 { crop(src, e.crop) } else { geometry(&src, e, true) };
+    let mut img = if e.turns == 0 && !e.flip && e.straighten == 0 && e.page.is_none() { crop(src, e.crop) } else { geometry(&src, e, true) };
+    let view = View::whole(&img);
+    soften(&mut img, e, view);
     let detail = if e.clarity != 0 || e.sharpen != 0 { Some(Detail::of(&img)) } else { None };
     render(&mut img, e, detail.as_ref());
     img

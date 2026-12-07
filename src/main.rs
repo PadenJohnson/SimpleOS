@@ -79,6 +79,7 @@ mod editor;
 mod edit;
 mod retouch;
 mod soundfx;
+mod graphicstest;
 mod ehci;
 mod files;
 mod font;
@@ -874,6 +875,13 @@ extern "C" fn kernel_main() -> ! {
             Err(e) => kprintln!("selftest: experiments FAILED: {}", e),
         }
     }
+    // Boot option "selftest=graphics": the graphics mathematics and where Solon uses it.
+    if cmdline.split_whitespace().any(|w| w == "selftest=graphics") {
+        match graphicstest::run() {
+            Ok(what) => kprintln!("selftest: graphics PASSED ({})", what),
+            Err(e) => kprintln!("selftest: graphics FAILED: {}", e),
+        }
+    }
     // Boot option "selftest=sound": the sound mathematics and the stage everything plays
     // through.
     if cmdline.split_whitespace().any(|w| w == "selftest=sound") {
@@ -955,6 +963,14 @@ extern "C" fn kernel_main() -> ! {
         }
 
         redraw |= desktop.tick(now);
+        if desktop.take_screen_refresh() {
+            // The night light changed: everything goes to the screens again, warmer or not.
+            screen.invalidate();
+            if let Some(s2) = &second {
+                s2.invalidate();
+            }
+            redraw = true;
+        }
         aml::poll(now);
         // Touchpads and touch screens on I2C: started once the firmware's tables are read,
         // then asked for reports every tick.

@@ -303,7 +303,7 @@ impl Cursor {
         self.y = y;
         self.w = w;
         self.h = h;
-        let (mut edge, mut fill) = (s.pack(Rgb(0, 0, 0)), s.pack(Rgb(255, 255, 255)));
+        let (mut edge, mut fill) = (s.pack(crate::screen::shown(Rgb(0, 0, 0))), s.pack(crate::screen::shown(Rgb(255, 255, 255))));
         if self.look.dark {
             core::mem::swap(&mut edge, &mut fill);
         }
@@ -344,7 +344,7 @@ impl Cursor {
         let (hx, hy) = if self.shape == Shape::Arrow { (z / 2, z / 2) } else { (8 * z, 8 * z) };
         let (x, y) = (px.saturating_sub(hx), py.saturating_sub(hy));
         (self.x, self.y, self.w, self.h) = (x, y, size, size);
-        let (mut ec, mut fc) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
+        let (mut ec, mut fc) = (crate::screen::shown(Rgb(0, 0, 0)), crate::screen::shown(Rgb(255, 255, 255)));
         if self.look.dark {
             core::mem::swap(&mut ec, &mut fc);
         }

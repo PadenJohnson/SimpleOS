@@ -164,35 +164,14 @@ pub struct Page {
     pub px: Vec<u32>,
 }
 
-/// Scale `img` to exactly (w, h) (bilinear; good for enlarging small photos for print).
+/// Scale `img` to exactly (w, h) (sharp: good for enlarging small photos for print).
 fn resize_exact(img: &Image, w: usize, h: usize) -> Image {
     if w <= img.w && h <= img.h && img.w * h == img.h * w {
         return img.shrink_to_fit(w, h);
     }
-    let mut px = vec![0u32; w * h];
-    let (sw, sh) = (img.w as u64, img.h as u64);
-    for y in 0..h {
-        let fy = ((y as u64 * 2 + 1) * sh * 128 / (2 * h as u64)).saturating_sub(64);
-        let y0 = (fy / 128).min(sh - 1) as usize;
-        let y1 = (y0 + 1).min(img.h - 1);
-        let wy = (fy % 128) as u32;
-        for x in 0..w {
-            let fx = ((x as u64 * 2 + 1) * sw * 128 / (2 * w as u64)).saturating_sub(64);
-            let x0 = (fx / 128).min(sw - 1) as usize;
-            let x1 = (x0 + 1).min(img.w - 1);
-            let wx = (fx % 128) as u32;
-            let p = |xx: usize, yy: usize| img.px[yy * img.w + xx];
-            let mut out = 0u32;
-            for s in [16u32, 8, 0] {
-                let c = |q: u32| (q >> s) & 0xFF;
-                let top = c(p(x0, y0)) * (128 - wx) + c(p(x1, y0)) * wx;
-                let bot = c(p(x0, y1)) * (128 - wx) + c(p(x1, y1)) * wx;
-                let v = (top * (128 - wy) + bot * wy) / (128 * 128);
-                out |= v << s;
-            }
-            px[y * w + x] = out | (img.px[y0 * img.w + x0] & 0xFF00_0000);
-        }
-    }
+    // Enlarged with Catmull-Rom's cubic (sharp, no blockiness); made smaller with Lanczos.
+    let f = if w >= img.w && h >= img.h { crate::math::resize::Filter::Cubic } else { crate::math::resize::Filter::Lanczos };
+    let px = crate::math::resize::resize(&img.px, img.w, img.h, w, h, f);
     Image { w, h, px, opaque: img.opaque }
 }
 

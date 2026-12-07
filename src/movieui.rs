@@ -23,7 +23,6 @@ const PANEL: u32 = rgb(47, 51, 57);
 const PANEL2: u32 = rgb(58, 63, 70);
 const TEXT: u32 = rgb(232, 235, 239);
 const DIM: u32 = rgb(160, 168, 178);
-const ACCENT: u32 = rgb(46, 134, 222);
 const RED: u32 = rgb(231, 76, 60);
 const SEL: u32 = rgb(255, 214, 10);
 const PROJECT_FILE: &str = "Movie project.txt";
@@ -81,7 +80,7 @@ impl Io for LibIo<'_> {
 }
 
 fn button(c: &mut Canvas, b: Rect, label: &str, on: bool, enabled: bool) {
-    let bg = if !enabled { rgb(52, 56, 62) } else if on { ACCENT } else { PANEL2 };
+    let bg = if !enabled { rgb(52, 56, 62) } else if on { crate::gfx::accent() } else { PANEL2 };
     c.round_rect(b.x, b.y, b.w, b.h, 7, bg);
     let fg = if enabled { TEXT } else { rgb(110, 116, 124) };
     c.text_centered(b.x + b.w / 2, b.y + (b.h - 16) / 2, label, Size::Small, true, fg);
@@ -776,7 +775,7 @@ impl MovieApp {
             }
             let m = &self.bin[i];
             let selected = self.bin_sel == Some(i);
-            c.round_rect(t.x, t.y, t.w, t.h, 6, if selected { ACCENT } else { PANEL2 });
+            c.round_rect(t.x, t.y, t.w, t.h, 6, if selected { crate::gfx::accent() } else { PANEL2 });
             if m.kind == Kind::Music {
                 note_icon(c, t.x + 10, t.y + 8);
                 let name = ellipsize(&m.name, t.w - 50, Size::Small, false);
@@ -1099,7 +1098,7 @@ impl MovieApp {
             let bar = Rect::new(d.x + 20, d.y + 100, d.w - 40, 22);
             c.round_rect(bar.x, bar.y, bar.w, bar.h, 8, BG);
             let fill = bar.w * job.percent() as i32 / 100;
-            c.round_rect(bar.x, bar.y, fill.max(10), bar.h, 8, ACCENT);
+            c.round_rect(bar.x, bar.y, fill.max(10), bar.h, 8, crate::gfx::accent());
             c.text_centered(d.x + d.w / 2, d.y + 136, &format!("{}%   ({} of {})", job.percent(), short_time(job.frame * 1000 / movie::FPS), short_time(job.frames * 1000 / movie::FPS)), Size::Small, false, TEXT);
             button(c, Self::dialog_buttons(r)[1], "Cancel", false, true);
             return;

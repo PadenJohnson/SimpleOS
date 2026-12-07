@@ -12,7 +12,6 @@ use crate::gfx::{rgb, text_width, Canvas, Rect, Size};
 
 const INK: u32 = rgb(32, 36, 44);
 const DIM: u32 = rgb(108, 114, 126);
-const ACCENT: u32 = rgb(46, 134, 222);
 const PAGE: u32 = rgb(246, 247, 249);
 const CARD: u32 = rgb(255, 255, 255);
 const LINE: u32 = rgb(226, 229, 234);
@@ -241,11 +240,11 @@ impl GuideApp {
         let dx = r.x + r.w / 2 - (n * 22) / 2;
         for k in 0..n {
             let on = k as usize == self.step;
-            c.circle(dx + k * 22 + 11, r.y + 78, if on { 7 } else { 5 }, if on { ACCENT } else { rgb(200, 206, 216) });
+            c.circle(dx + k * 22 + 11, r.y + 78, if on { 7 } else { 5 }, if on { crate::gfx::accent() } else { rgb(200, 206, 216) });
         }
         // The step, in big words.
         let head = alloc::format!("Step {} of {}", self.step + 1, n);
-        c.text(r.x + 40, r.y + 100, &head, Size::Small, true, ACCENT);
+        c.text(r.x + 40, r.y + 100, &head, Size::Small, true, crate::gfx::accent());
         let mut y = r.y + 126;
         for line in wrap(st.text, r.w - 80, Size::Large) {
             c.text(r.x + 40, y, &line, Size::Large, false, INK);
@@ -333,7 +332,7 @@ fn wrap(text: &str, w: i32, size: Size) -> Vec<String> {
 }
 
 fn button(c: &mut Canvas, b: Rect, label: &str, primary: bool) {
-    c.round_rect(b.x, b.y, b.w, b.h, 10, if primary { ACCENT } else { rgb(230, 233, 238) });
+    c.round_rect(b.x, b.y, b.w, b.h, 10, if primary { crate::gfx::accent() } else { rgb(230, 233, 238) });
     let size = if b.h >= 50 { Size::Medium } else { Size::Small };
     c.text_centered(b.x + b.w / 2, b.y + (b.h - if b.h >= 50 { 20 } else { 16 }) / 2, label, size, true, if primary { rgb(255, 255, 255) } else { INK });
 }
@@ -401,7 +400,7 @@ fn draw_pic(c: &mut Canvas, a: Rect, pic: Pic) {
             if matches!(pic, Pic::PhoneAllow) {
                 c.round_rect(px + 10, py + 50, 76, 72, 8, rgb(255, 255, 255));
                 c.text_centered(px + 48, py + 58, "Trust?", Size::Small, true, INK);
-                c.round_rect(px + 16, py + 86, 64, 26, 6, ACCENT);
+                c.round_rect(px + 16, py + 86, 64, 26, 6, crate::gfx::accent());
                 c.text_centered(px + 48, py + 91, "Allow", Size::Small, true, rgb(255, 255, 255));
             }
         }
@@ -412,7 +411,7 @@ fn draw_pic(c: &mut Canvas, a: Rect, pic: Pic) {
             c.round_rect(bx, by, 300, 130, 14, rgb(250, 251, 253));
             crate::icons::draw(c, app, cx - 32, by + 18);
             c.text_centered(cx, by + 92, app.name(), Size::Small, true, INK);
-            c.round_rect_alpha(cx - 60, by + 10, 120, 108, 12, ACCENT, 40);
+            c.round_rect_alpha(cx - 60, by + 10, 120, 108, 12, crate::gfx::accent(), 40);
             mini_dock(c, cx, (a.y + a.h - 60).max(by + 150), None, true);
         }
         Pic::Button(label) => {
@@ -454,7 +453,7 @@ fn draw_pic(c: &mut Canvas, a: Rect, pic: Pic) {
             // Back, play/pause, next.
             c.triangle([(x + 120, y + 26), (x + 120, y + 54), (x + 100, y + 40)], ink);
             c.fill_rect(x + 96, y + 26, 4, 28, ink);
-            c.circle(x + 200, y + 40, 28, ACCENT);
+            c.circle(x + 200, y + 40, 28, crate::gfx::accent());
             c.fill_rect(x + 189, y + 27, 8, 26, rgb(255, 255, 255));
             c.fill_rect(x + 203, y + 27, 8, 26, rgb(255, 255, 255));
             c.triangle([(x + 280, y + 26), (x + 280, y + 54), (x + 300, y + 40)], ink);
@@ -466,7 +465,7 @@ fn draw_pic(c: &mut Canvas, a: Rect, pic: Pic) {
             c.round_rect(x, y, w, 100, 16, CARD);
             for k in 0..4 {
                 let (bx, by) = (x + 40 + k * 56, y + 50);
-                c.circle(bx, by, 22, if k == 1 { ACCENT } else { rgb(236, 239, 244) });
+                c.circle(bx, by, 22, if k == 1 { crate::gfx::accent() } else { rgb(236, 239, 244) });
                 let col = if k == 1 { rgb(255, 255, 255) } else { INK };
                 match k {
                     0 => {
@@ -493,7 +492,7 @@ fn draw_pic(c: &mut Canvas, a: Rect, pic: Pic) {
             let mut x = cx - total / 2;
             for (k, (o, w)) in opts.iter().zip(&widths).enumerate() {
                 let on = k == sel;
-                c.round_rect(x, cy - 26, *w, 52, 10, if on { ACCENT } else { rgb(232, 235, 240) });
+                c.round_rect(x, cy - 26, *w, 52, 10, if on { crate::gfx::accent() } else { rgb(232, 235, 240) });
                 c.text_centered(x + w / 2, cy - 10, o, Size::Medium, true, if on { rgb(255, 255, 255) } else { INK });
                 x += w + 4;
             }
@@ -527,7 +526,7 @@ fn draw_pic(c: &mut Canvas, a: Rect, pic: Pic) {
             for (k, l) in ["Sleep", "Restart", "Shut down"].iter().enumerate() {
                 let iy = y + 8 + k as i32 * 44;
                 if k == 2 {
-                    c.round_rect(x - 154, iy, 188, 40, 8, ACCENT);
+                    c.round_rect(x - 154, iy, 188, 40, 8, crate::gfx::accent());
                 }
                 c.text(x - 136, iy + 12, l, Size::Small, true, if k == 2 { rgb(255, 255, 255) } else { INK });
             }
