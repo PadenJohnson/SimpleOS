@@ -743,6 +743,14 @@ the list down the left; each has its own buttons along the top:
 - **Falling sand** (new): paint with sand, water or stone (or rub them out); sand piles up in
   slopes and sinks through water, water spreads out flat. Sand pours in by itself until you
   turn it off.
+- **Blocks and balls** (new, on Solon's own physics engine: rigid bodies): a tower of blocks
+  to knock down with a ball, a pyramid of 55, a row of dominoes, a rope bridge that sags
+  under falling crates, Newton's cradle and a shower of shapes. Pick anything up and throw
+  it; a click on space drops a new shape there. Things slide, tip, stack, bounce and come to
+  rest as they would: a box on a slope steeper than its friction allows slides at the speed
+  the textbook gives, a pendulum keeps its period, the cradle's last ball swings out as high
+  as the first fell (all checked by `tools/mathtest`). Still things fall asleep (shown a
+  little paler) and cost nothing till they're touched.
 - The line at the bottom says how big the sum is and how long it takes on this computer.
   What the mathematics is, for the curious: [development.md](development.md#the-mathematics-core).
 - Kids mode can show it (Settings > Kids), and it's on for a new child's desktop.
