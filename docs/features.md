@@ -90,6 +90,11 @@ hardware, but haven't been confirmed on a real PC yet.
   camera saw it: a letter-size page photographed at an angle came out within 0.6% of its
   real proportions), as big as its longer sides; crop and straighten still work on it, and
   "Adjust the page" or "Undo the page" later.
+- **Level horizon** (new, in Crop): one click turns a photo so its horizon is level, or its
+  walls, doors and lamp posts upright, as Straighten would by hand: its strongest straight
+  lines near level or upright are found (a sloping field or a diagonal roof doesn't count) and
+  measured. Photos turned by known angles came back level within a quarter of a degree; a
+  photo with nothing straight in it (a forest, snow) is left alone, and it says so.
 - **Glow and background blur** (new, in Effects): Glow lets the light parts of a photo bloom
   softly; Background blur keeps what you click sharp and blurs more and more away from it,
   as a portrait lens does (click the photo where it should stay sharp).
@@ -184,8 +189,10 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   between cells), undo, printing and Save as PDF. **Find** (Ctrl+F) selects the next place a
   word is; with "Replace with" filled in (Ctrl+H), Replace changes that one and All every one
   (one Undo puts them all back). Text boxes and drawings made in Word aren't shown yet.
+  Justified paragraphs (new) have their lines chosen for the whole paragraph, so the spaces
+  come out even, squeezed a little where that saves a loose line.
 - **Spreadsheets**: opens and saves Excel (.xlsx) and CSV files from Solon storage or USB
-  drives. Formulas recalculated as you type, 127 functions: sums and counts (SUM,
+  drives. Formulas recalculated as you type, 174 functions: sums and counts (SUM,
   AVERAGE, SUMIF, SUMIFS, COUNTIFS, SUMPRODUCT), looking things up (VLOOKUP, XLOOKUP, INDEX,
   MATCH), dates (YEAR, WEEKDAY, EDATE, DATEDIF), text (TEXT, FIND, SUBSTITUTE, TEXTJOIN),
   statistics (MEDIAN, RANK, STDEV), tests (IF, IFS, IFERROR, ISBLANK) and loans (PMT, FV, PV);
@@ -200,7 +207,15 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   **Find** (Ctrl+F) jumps to the next cell with what you type. The right mouse button (or
   "Rows") cuts, copies, pastes, and puts rows and columns in or takes them out, with every
   formula following the cells it pointed at. Cells joined in Excel stay joined. Charts and
-  pictures in Excel files aren't kept when saving.
+  pictures in Excel files aren't kept when saving. **Loans, investments and chances** (new):
+  NPV, IRR, XNPV, XIRR, RATE, NPER, IPMT and PPMT (the rate worked out backwards), and
+  NORM.DIST, NORM.INV, T.DIST, T.INV, CHISQ.DIST, BINOM.DIST, POISSON.DIST, EXPON.DIST,
+  CONFIDENCE, PERCENTILE, QUARTILE, ERF and GAMMALN with their older names: 174 functions in
+  all, each checked against Excel's examples or SciPy's and numpy-financial's answers.
+  **Goal Seek** (new): click a cell with a formula, then Goal Seek, type what it should come
+  to and which cell may change ("make the payment 200 by changing the rate"): Solon finds the
+  number (a loan of 8,000 over 48 months at 200 a month: 9.24% a year) and puts it in; Undo
+  takes it back.
 - **PDF**: view any PDF, add text, draw, highlight, sign with the mouse, turn/move/delete
   pages, add pages from other PDFs or photos, save and print; "PDF from photos" makes new PDFs.
   Thick lines (new) have the corners the PDF asks for (mitred to a point, round or bevelled)
@@ -398,6 +413,12 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   Looking-Glass with Tenniel's pictures, Peter and Wendy, Winnie-the-Pooh, Beatrix Potter's
   tales, The Jungle Book, Just So Stories, Black Beauty, The Railway Children, Five Children
   and It, A Little Princess, Doctor Dolittle, Pinocchio, Heidi, Ozma of Oz).
+- **Set as a printed book** (new): paragraphs are justified, each paragraph's lines chosen
+  all at once so the spaces come out even (Knuth and Plass's method, as TeX sets books), with
+  words hyphenated where that helps (TeX's American English patterns: "un-dertaker",
+  "ironmon-gery"), and no word's last letters left alone on a paragraph's last line. Bigger
+  text, with fewer words to a line, gains most. Reading aloud puts hyphenated words back
+  together.
 - A shelf of covers with titles and authors, and a bar under each book showing how far
   through it you are.
 - Reading a page at a time in Noto Serif, in a column about 70 letters wide: click the right
@@ -564,12 +585,17 @@ click.
 
 ## Calendar, Clock, Contacts, Notes, Paint and Calculator
 
-- **Calendar**: month view with today marked, US holidays, and events (times, every
+- **Calendar**: month view with today marked, holidays, and events (times, every
   week/month/year for birthdays) kept in Solon storage; today's appear under the desktop clock,
   and clicking the dock clock opens the Calendar. Birthdays from Contacts show on their day.
   With a town chosen (Settings > Date & time), the new and full moons and the quarters show on
   their days, and the day picked shows its sunrise, sunset and moon ("Waning crescent, 2%
-  lit"), worked out offline (within a minute of the almanac's times).
+  lit"), worked out offline (within a minute of the almanac's times). **Holidays for your
+  country** (new): the town chosen gives its country's public holidays and the days most
+  people mark (the US, Canada, Mexico, the UK, Ireland, France, Germany, the Netherlands,
+  Spain, Italy, Portugal, Sweden, Finland, Poland, Greece, Australia and New Zealand): Victoria
+  Day, the UK's bank holidays and the day off when Christmas falls at a weekend, King's Day,
+  Midsummer Eve, Orthodox Easter in Greece, Mothering Sunday. With no town chosen, the US's.
 - **Clock**: the time in big numbers and three tabs. **Alarms**: a time (big hours and
   minutes with arrows above and below, minutes in fives, AM/PM), a name ("Pills"),
   just once, every day, weekdays or weekends, each with an on/off switch; an alarm rings with
@@ -618,7 +644,11 @@ click.
   Contacts (by name, number or address), your notes (by anything written in them), and an
   offer to look the words up in the Encyclopedia. The arrow keys go down into the list; Enter
   or a click opens the thing in its app: the photo in Photos, the song playing in Music, the
-  person in Contacts. The everyday apps sit together (Calendar,
+  person in Contacts. **A slip of the fingers is forgiven** (new): "calender" finds the
+  Calendar, "exel" Spreadsheets, "wrighter" Writer, "fotos" Photos and "Jonh" John (a letter
+  missing, added, changed, or two swapped; none in words of three letters or fewer, where a
+  slip makes another word), after everything found as typed; the same in Contacts', Notes',
+  Music's and Photos' own search boxes. The everyday apps sit together (Calendar,
   Clock, Contacts, Notes, Calculator); the menu uses six columns on small screens so
   everything still fits.
 - **Reminders**: each event can remind you at its time (all-day events: that morning), 15
@@ -817,7 +847,9 @@ the list down the left; each has its own buttons along the top:
   PCs' own disks, "BitLocker To Go" USB sticks) shows up as a locked drive. Opening it asks
   for its 48-digit recovery key or its password, and says where the recovery key is (the
   Microsoft account at aka.ms/myrecoverykey, or the printout or USB stick saved when it was
-  turned on), with the key's ID to find the right one. A startup key file (.BEK) on another
+  turned on), with the key's ID to find the right one. On a processor with AES instructions
+  (Intel since 2010, AMD since 2011) the drive is decrypted by them (new), several blocks at
+  once; elsewhere by tables, as before. A startup key file (.BEK) on another
   USB drive opens it by itself, and so does a drive whose protection is suspended. Then it's
   read like any NTFS or FAT drive; nothing is ever written. Every kind Windows has made since
   Vista: XTS-AES, AES-CBC and the old "diffuser". A PC's own disk that Windows opens with its
@@ -1126,7 +1158,8 @@ In sections with a sidebar, saved in Solon storage:
 - **Date & time**: 12/24-hour clock, the date next to the clock, and setting the date on a
   calendar and the time from drop-down lists. **Where you are** (new): a region and a town
   (about 120 of them, each with its time zone and summer time) for the sunrise, sunset and
-  moon in the Clock and Calendar and for Night light at sunset; nothing leaves the computer.
+  moon in the Clock and Calendar, Night light at sunset and the Calendar's holidays (which
+  country's it shows is said there); nothing leaves the computer.
 - **Display**: resolution, the monitor's name and refresh rate, Night light (see above), the
   screens (see above), and the screensaver. **Refresh rate** (new): Automatic, or any rate
   the monitor Solon lights itself offers at its size and its socket carries (from everything
