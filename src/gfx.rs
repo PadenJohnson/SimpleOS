@@ -291,28 +291,14 @@ impl Canvas {
     /// through a multiply and a turn (independent, so the processor runs them side by side:
     /// about a third of a nanosecond a pixel, far less than the steps it saves).
     fn area_hash(&self, areas: &[(i32, i32, i32, i32)]) -> u64 {
-        const K: u64 = 0x9E37_79B9_7F4A_7C15;
-        let mut h = [0xCBF2_9CE4_8422_2325u64, 0x8422_2325_CBF2_9CE4, 0x2545_F491_4F6C_DD1D, 0x9E37_79B9_7F4A_7C15];
+        // (`math::diff`'s fingerprint, the one the Recording Studio and the screen share.)
+        let mut h = crate::math::diff::Hasher::new();
         for &a in areas {
-            if a.0 >= a.2 || a.1 >= a.3 {
-                continue;
-            }
-            for y in a.1..a.3 {
-                let row = &self.px[y as usize * self.w + a.0 as usize..y as usize * self.w + a.2 as usize];
-                let mut it = row.chunks_exact(8);
-                for p in &mut it {
-                    for k in 0..4 {
-                        h[k] = (h[k] ^ (p[2 * k] as u64 | (p[2 * k + 1] as u64) << 32)).wrapping_mul(K).rotate_left(31);
-                    }
-                }
-                for &p in it.remainder() {
-                    h[0] = (h[0] ^ p as u64).wrapping_mul(K).rotate_left(31);
-                }
-                // (Where each row ends counts too.)
-                h[1] ^= y as u64;
+            if a.0 < a.2 && a.1 < a.3 {
+                h.area(&self.px, self.w, a.0 as usize, a.1 as usize, a.2 as usize, a.3 as usize);
             }
         }
-        (h[0] ^ h[1].rotate_left(16) ^ h[2].rotate_left(32) ^ h[3].rotate_left(48)).wrapping_mul(K)
+        h.finish()
     }
 
     /// Run a costly drawing step that reads the pixels in the areas `src` and changes only

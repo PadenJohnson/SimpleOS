@@ -4,7 +4,9 @@
 //!
 //! Writing to the graphics card's memory is far slower than to ordinary memory, so `present`
 //! remembers the last picture and sends only what changed (typing a letter sends a few rows
-//! of a few words, not the whole screen).
+//! of a few words, not the whole screen). What it finds is the frame's change map too
+//! (`Track::Mark`, `math::diff::TileMap`): worked out here once, the second monitor (showing
+//! the same) and the Recording Studio use it rather than look at the whole screen again.
 
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
@@ -84,6 +86,20 @@ struct Last {
     px: Vec<u32>,
 }
 
+/// What `present_tracked` does with the frame's change map (canvas coordinates).
+pub enum Track<'a> {
+    /// Nothing.
+    None,
+    /// Mark in it what changed (the rows compared and found different, or everything when
+    /// it all had to be sent).
+    Mark(&'a mut TileMap),
+    /// Only its tiles can have changed (another screen showing the same compared already):
+    /// look only there, and at areas `forget` asked to send again.
+    Hint(&'a TileMap),
+}
+
+use crate::math::diff::TileMap;
+
 /// A rectangle of a canvas: what one screen shows of the desktop.
 #[derive(Clone, Copy)]
 struct Src<'a> {
@@ -117,6 +133,11 @@ pub struct Screen {
     /// (for the diagnostics log).
     written: Cell<u64>,
     full: Cell<u64>,
+    /// Areas (canvas x, y, w, h) `forget` asked to send again, looked at even with a hint.
+    forgotten: RefCell<Vec<(usize, usize, usize, usize)>>,
+    /// Pictures sent from a hint; every so often the whole part is compared anyway, to catch
+    /// a change the hint missed (said in the log).
+    hinted: Cell<u64>,
 }
 
 /// The real screen and the two frames of "testflip".
@@ -181,6 +202,8 @@ impl Screen {
             flip: RefCell::new(None),
             written: Cell::new(0),
             full: Cell::new(0),
+            forgotten: RefCell::new(Vec::new()),
+            hinted: Cell::new(0),
         })
     }
 
@@ -199,6 +222,8 @@ impl Screen {
             flip: RefCell::new(None),
             written: Cell::new(0),
             full: Cell::new(0),
+            forgotten: RefCell::new(Vec::new()),
+            hinted: Cell::new(0),
         }
     }
 
@@ -382,6 +407,8 @@ impl Screen {
         for y in y0..y1 {
             l.px[y * pw + x0..y * pw + x1].fill(0xFFFF_FFFF);
         }
+        drop(last);
+        self.forgotten.borrow_mut().push(area);
     }
 
     fn write_row(&self, y: usize, x: usize, src: &[u32]) {
@@ -426,6 +453,13 @@ impl Screen {
     /// there is compared with what was sent (a playing video doesn't make the whole desktop
     /// be looked at again).
     pub fn present_area(&self, c: &crate::gfx::Canvas, part: (usize, usize, usize, usize), scale: u32, dst: (usize, usize, usize, usize), area: Option<(usize, usize, usize, usize)>) {
+        self.present_tracked(c, part, scale, dst, area, Track::None);
+    }
+
+    /// `present_area`, with the frame's change map: marked with what this screen found
+    /// changed, or used as the hint of where to look.
+    pub fn present_tracked(&self, c: &crate::gfx::Canvas, part: (usize, usize, usize, usize), scale: u32, dst: (usize, usize, usize, usize), area: Option<(usize, usize, usize, usize)>, mut track: Track) {
+        let forgotten = core::mem::take(&mut *self.forgotten.borrow_mut());
         let (px_, py_) = (part.0.min(c.w), part.1.min(c.h));
         let part = (px_, py_, part.2.min(c.w - px_), part.3.min(c.h - py_));
         if part.2 == 0 || part.3 == 0 {
@@ -462,15 +496,62 @@ impl Screen {
             if c0 >= c1 {
                 return;
             }
+            // Where to look in each row: all of c0..c1, or with a hint only its tiles' columns
+            // (and what `forget` asked for). Every 256th hinted picture is compared whole, to
+            // see that the hint held.
+            let mut look: Vec<Option<(usize, usize)>> = Vec::new();
+            let mut checking = false;
+            if let Track::Hint(map) = &track {
+                let n = self.hinted.get() + 1;
+                self.hinted.set(n);
+                checking = n % 256 == 0;
+                if !checking {
+                    look = alloc::vec![None; src.h];
+                    let mut widen = |y: usize, a: usize, b: usize| {
+                        if y < src.h && a < b {
+                            look[y] = Some(look[y].map_or((a, b), |(p, q)| (p.min(a), q.max(b))));
+                        }
+                    };
+                    for (x, y, w, h) in map.rects().into_iter().chain(forgotten.iter().copied()) {
+                        let (a, b) = (x.saturating_sub(part.0).max(c0), (x + w).saturating_sub(part.0).min(c1));
+                        for yy in y.saturating_sub(part.1)..(y + h).saturating_sub(part.1).min(src.h) {
+                            widen(yy, a, b);
+                        }
+                    }
+                }
+            }
             for y in y0..y1 {
-                let (a, b) = (&src.row(y)[c0..c1], &mut l.px[y * src.w + c0..y * src.w + c1]);
-                if a == b {
+                let (r0, r1) = if look.is_empty() {
+                    (c0, c1)
+                } else {
+                    match look[y] {
+                        Some(r) => r,
+                        None => continue,
+                    }
+                };
+                let (a, b) = (&src.row(y)[r0..r1], &mut l.px[y * src.w + r0..y * src.w + r1]);
+                if crate::math::diff::same(a, b) {
                     continue;
                 }
                 let x0 = a.iter().zip(b.iter()).position(|(p, q)| p != q).unwrap_or(0);
                 let x1 = a.len() - a.iter().rev().zip(b.iter().rev()).position(|(p, q)| p != q).unwrap_or(0);
                 b[x0..x1].copy_from_slice(&a[x0..x1]);
-                rows.push((y, c0 + x0, c0 + x1));
+                rows.push((y, r0 + x0, r0 + x1));
+            }
+            if checking {
+                if let Track::Hint(map) = &track {
+                    let t = crate::math::diff::TILE;
+                    let missed = rows.iter().filter(|&&(y, a, b)| (a..b).all(|x| !map.get((part.0 + x) / t, (part.1 + y) / t))).count();
+                    if missed > 0 && forgotten.is_empty() {
+                        kprintln!("display: the change map missed {} row(s) on a screen showing the same (sent now)", missed);
+                    }
+                }
+            }
+            if let Track::Mark(map) = &mut track {
+                map.resize(c.w, c.h);
+                for &(y, a, b) in &rows {
+                    map.mark_span(part.1 + y, part.0 + a, part.0 + b);
+                }
             }
             if rows.is_empty() {
                 return;
@@ -482,6 +563,10 @@ impl Screen {
             }
             *last = Some(Last { part, scale, dst, px });
             rows = (0..src.h).map(|y| (y, 0, src.w)).collect();
+            if let Track::Mark(map) = &mut track {
+                map.resize(c.w, c.h);
+                map.mark(part.0 as i64, part.1 as i64, part.2 as i64, part.3 as i64);
+            }
         }
         drop(last);
         // Two frames: the rows changed a picture ago go to this one too; then it's shown.

@@ -52,6 +52,9 @@
 //! - `motion`: easing curves and a critically damped spring, for things that move on screen.
 //! - `px`: pixels mixed exactly and quickly: three channels in two multiplies, rows four
 //!   pixels at a time in the vector registers.
+//! - `diff`: what changed between two pictures, in tiles of 16 by 16 (a map of them, read
+//!   back as rectangles), and 64-bit fingerprints of areas: worked out once a frame and
+//!   shared by the screen, the second monitor and the Recording Studio.
 //!
 //! Not here: what belongs to one part (the codecs' transforms, the 3D core's matrices with
 //! Vulkan's conventions).
@@ -64,6 +67,7 @@ pub mod blur;
 pub mod colour;
 pub mod curve;
 pub mod dct;
+pub mod diff;
 pub mod f4;
 pub mod fft;
 pub mod fluid;

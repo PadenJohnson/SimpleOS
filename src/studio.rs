@@ -24,7 +24,8 @@ use crate::hda::{InputInfo, RATE};
 use crate::image::Image;
 use crate::interrupts::HZ;
 use crate::library::Storage;
-use crate::studiorec::{Capture, Engine, Layer, Worker};
+use crate::math::diff::TileMap;
+use crate::studiorec::{Capture, Engine, Layer, Patch, Worker};
 use crate::textfield::{TextEvent, TextField};
 use crate::usb::Usb;
 use crate::video::{flac, mp4};
@@ -269,7 +270,12 @@ pub struct Studio {
     mix: Mix,
     last_sent: Option<u64>,
     last_preview: u64,
-    screen_dirty: bool,
+    /// What changed of the main screen since the last picture sent (from the desktop's
+    /// change map), or all of it; how much of it was sent, in how many pictures.
+    dirty: TileMap,
+    screen_full: bool,
+    screen_bytes: u64,
+    screen_pics: u64,
     main: Rect,
     windows: Vec<(App, Rect)>,
     clicks_seen: Vec<(i32, i32, u64)>,
@@ -331,7 +337,10 @@ impl Studio {
             mix: Mix::new(),
             last_sent: None,
             last_preview: 0,
-            screen_dirty: true,
+            dirty: TileMap::new(0, 0),
+            screen_full: true,
+            screen_bytes: 0,
+            screen_pics: 0,
             main: Rect::new(0, 0, 0, 0),
             windows: Vec::new(),
             clicks_seen: Vec::new(),
@@ -449,14 +458,25 @@ impl Studio {
     }
 
     /// After each turn of the desktop's loop: the screen as drawn (`canvas`; `main`: the main
-    /// screen's part of it), the pointer, whether anything was drawn, the windows open (front
-    /// last). Sends the engine a picture when one is due.
+    /// screen's part of it), the pointer, what changed this turn (the desktop's change map,
+    /// canvas coordinates), the windows open (front last). Sends the engine a picture when one
+    /// is due, with only the tiles of the screen that changed since the last.
     #[allow(clippy::too_many_arguments)]
-    pub fn capture(&mut self, canvas: &Canvas, main: Rect, pointer: Option<(i32, i32)>, redrawn: bool, windows: &[(App, Rect)], visible: bool, now_us: u64) {
+    pub fn capture(&mut self, canvas: &Canvas, main: Rect, pointer: Option<(i32, i32)>, changes: &TileMap, windows: &[(App, Rect)], visible: bool, now_us: u64) {
         self.visible = visible;
-        self.screen_dirty |= redrawn;
         if self.engine.is_none() && !self.busy() && !visible && !self.start_soon {
             return;
+        }
+        // What changed of the main screen: added up until a picture takes it.
+        let (mw, mh) = (main.w.max(0) as usize, main.h.max(0) as usize);
+        if main != self.main || (self.dirty.w, self.dirty.h) != (mw, mh) {
+            self.dirty = TileMap::new(mw, mh);
+            self.screen_full = true;
+        }
+        if changes.any() {
+            for (x, y, cw, ch) in changes.rects() {
+                self.dirty.mark(x as i64 - main.x as i64, y as i64 - main.y as i64, cw as i64, ch as i64);
+            }
         }
         // The engine for this size (made again when the size changes, between recordings).
         let (w, h) = self.out_size(main);
@@ -470,7 +490,7 @@ impl Studio {
                 kprintln!("studio: no core free for the pictures; made between the desktop's turns");
             }
             self.engine = Some(e);
-            self.screen_dirty = true;
+            self.screen_full = true;
             crate::uvc::CAMERA.lock().want = self.uses_camera();
         }
         let Some(eng) = self.engine.clone() else { return };
@@ -514,21 +534,25 @@ impl Studio {
                 }
             }
         }
-        // The main screen, if it changed.
-        let screen = if self.screen_dirty {
-            self.screen_dirty = false;
-            let (mw, mh) = (main.w.max(0) as usize, main.h.max(0) as usize);
-            let mut px = Vec::with_capacity(mw * mh);
-            for y in main.y.max(0) as usize..(main.y.max(0) as usize + mh).min(canvas.h) {
-                let x0 = main.x.max(0) as usize;
-                let x1 = (x0 + mw).min(canvas.w);
-                px.extend_from_slice(&canvas.px[y * canvas.w + x0..y * canvas.w + x1]);
+        // What changed of the main screen (all of it the first time): those pixels only.
+        let screen = if self.screen_full || self.dirty.any() {
+            let rects: Vec<(usize, usize, usize, usize)> = if self.screen_full { vec![(0, 0, mw, mh)] } else { self.dirty.rects() };
+            let mut out = Vec::with_capacity(rects.len());
+            for (x, y, rw, rh) in rects {
+                let (cx, cy) = (main.x.max(0) as usize + x, main.y.max(0) as usize + y);
+                let rw = rw.min(canvas.w.saturating_sub(cx));
+                let rh = rh.min(canvas.h.saturating_sub(cy));
+                let mut px = Vec::with_capacity(rw * rh);
+                for yy in cy..cy + rh {
+                    px.extend_from_slice(&canvas.px[yy * canvas.w + cx..yy * canvas.w + cx + rw]);
+                }
+                out.push((Rect::new(x as i32, y as i32, rw as i32, rh as i32), px));
             }
-            px.resize(mw * mh, 0);
-            Some((Arc::new(px), mw, mh))
+            Some(Patch { w: mw, h: mh, full: self.screen_full, rects: out })
         } else {
             None
         };
+        let bytes: u64 = screen.as_ref().map_or(0, |p| p.rects.iter().map(|r| r.1.len() as u64 * 4).sum());
         let pointer = pointer.filter(|_| self.pointer).map(|(x, y)| (x - main.x, y - main.y));
         self.clicks_seen.retain(|c| now_us - c.2 < 450_000);
         let clicks = self.clicks_seen.iter().map(|&(x, y, t)| (x - main.x, y - main.y, ((now_us - t) / 1000) as u32)).collect();
@@ -540,15 +564,17 @@ impl Studio {
         if fade.is_none() {
             self.fade = None;
         }
-        let sent = eng.send(Capture { index, screen: screen.clone(), pointer, clicks, layers, fade });
+        let sent = eng.send(Capture { index, screen, pointer, clicks, layers, fade });
         if sent {
             if index.is_some() {
                 self.last_sent = index;
+                self.screen_bytes += bytes;
+                self.screen_pics += 1;
             }
-        } else if screen.is_some() {
-            // (Not taken: the screen goes with the next one.)
-            self.screen_dirty = true;
+            self.dirty.clear();
+            self.screen_full = false;
         }
+        // (Not taken: what changed goes with the next one.)
         if let Some(wk) = &mut self.worker {
             wk.step();
         }
@@ -650,7 +676,9 @@ impl Studio {
         self.paused = 0;
         self.paused_at = None;
         self.last_sent = None;
-        self.screen_dirty = true;
+        self.screen_full = true;
+        self.screen_bytes = 0;
+        self.screen_pics = 0;
         let (y, m, d) = crate::rtc::date();
         let (hh, mm, ss) = crate::rtc::time();
         self.rec_name = format!("Recording {:04}-{:02}-{:02} at {:02}.{:02}.{:02}", y, m, d, hh, mm, ss);
@@ -797,6 +825,15 @@ impl Studio {
                     e.repeated.load(SeqCst),
                     e.busy_us.load(SeqCst) / e.coded.load(SeqCst).max(1) / 1000,
                     self.mix.coded / RATE as u64
+                );
+                kprintln!(
+                    "studio: the screen's changes taken: {} KB in all, {} KB a picture (all of it would be {} KB); {}% of the pictures' pixels drawn; the change map missed {} block(s) in {} whole-picture checks",
+                    self.screen_bytes / 1024,
+                    self.screen_bytes / 1024 / self.screen_pics.max(1),
+                    self.main.w.max(0) as u64 * self.main.h.max(0) as u64 * 4 / 1024,
+                    e.drawn.load(SeqCst) * 100 / e.all.load(SeqCst).max(1),
+                    e.missed.load(SeqCst),
+                    e.checks.load(SeqCst)
                 );
                 let name = if self.part > 1 || self.next_part { format!("{} (part {}).mp4", self.rec_name, self.part) } else { format!("{}.mp4", self.rec_name) };
                 self.saving = Some(Saving { name, head: mux.header(), payload: mux.take_payload(), pending: None, off: 0 });
@@ -978,10 +1015,12 @@ impl Studio {
         // The sound.
         let b = l.bar;
         v.push((Btn::MicInput, Rect::new(b.x + 16, b.y + 26, 150, 28)));
-        v.push((Btn::MicVol, Rect::new(b.x + 176, b.y + 34, 220, 12)));
-        v.push((Btn::MicMute, Rect::new(b.x + 406, b.y + 26, 64, 28)));
-        v.push((Btn::DeskVol, Rect::new(b.x + 176, b.y + 82, 220, 12)));
-        v.push((Btn::DeskMute, Rect::new(b.x + 406, b.y + 74, 64, 28)));
+        // (The sliders narrower on a narrow screen, so the record button keeps its room.)
+        let sw = slider_w(b);
+        v.push((Btn::MicVol, Rect::new(b.x + 176, b.y + 34, sw, 12)));
+        v.push((Btn::MicMute, Rect::new(b.x + 186 + sw, b.y + 26, 64, 28)));
+        v.push((Btn::DeskVol, Rect::new(b.x + 176, b.y + 82, sw, 12)));
+        v.push((Btn::DeskMute, Rect::new(b.x + 186 + sw, b.y + 74, 64, 28)));
         // The controls.
         let cx = b.x + b.w - 330;
         v.push((Btn::Record, Rect::new(cx, b.y + 22, 200, 44)));
@@ -1086,7 +1125,7 @@ impl Studio {
             Some(img) if img.w as i32 == l.pv.w && img.h as i32 == l.pv.h => c.draw_image(img, l.pv.x, l.pv.y),
             Some(img) => {
                 let mut px = vec![0u32; (l.pv.w * l.pv.h).max(0) as usize];
-                crate::studiorec::scale(&img.px, img.w, img.h, Rect::new(0, 0, img.w as i32, img.h as i32), &mut px, l.pv.w as usize, l.pv.h as usize, Rect::new(0, 0, l.pv.w, l.pv.h), false);
+                crate::studiorec::scale(&img.px, img.w, img.h, Rect::new(0, 0, img.w as i32, img.h as i32), &mut px, l.pv.w as usize, l.pv.h as usize, Rect::new(0, 0, l.pv.w, l.pv.h), false, Rect::new(0, 0, l.pv.w, l.pv.h));
                 c.draw_image(&Image { w: l.pv.w as usize, h: l.pv.h as usize, px, opaque: true }, l.pv.x, l.pv.y);
             }
             None => {
@@ -1224,10 +1263,11 @@ impl Studio {
         };
         c.text(info_x + 4, b.y + 84, &crate::photos::ellipsize(&info, 200, Size::Small, false), Size::Small, false, DIM);
         // The shortcuts, where there's room for them.
-        let room = info_x - (b.x + 490) - 12;
+        let hx = b.x + 270 + slider_w(b);
+        let room = info_x - hx - 12;
         for (k, hint) in ["Ctrl+Alt+R: start or stop from anywhere", "Ctrl+Alt+P: pause", "Saved in Videos > Recordings"].iter().enumerate() {
             let shown = if text_width(hint, Size::Small, false) <= room { String::from(*hint) } else if k == 0 && text_width("Ctrl+Alt+R: start, stop", Size::Small, false) <= room { String::from("Ctrl+Alt+R: start, stop") } else { continue };
-            c.text(b.x + 490, b.y + 30 + k as i32 * 22, &shown, Size::Small, false, DIM);
+            c.text(hx, b.y + 30 + k as i32 * 22, &shown, Size::Small, false, DIM);
         }
         if let Some((m, _)) = &self.message {
             let w = text_width(m, Size::Small, false) + 32;
@@ -1560,6 +1600,11 @@ impl Studio {
             }
         }
     }
+}
+
+/// The sound sliders' width in the bottom bar `b`: 220, less on a narrow screen.
+fn slider_w(b: Rect) -> i32 {
+    (b.w - 330 - 176 - 84).clamp(70, 220)
 }
 
 struct Lay {

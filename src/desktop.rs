@@ -2276,9 +2276,10 @@ impl Desktop {
     }
 
     /// The Applications menu is open (and not fading in any more).
-    /// After each turn of the main loop: the Recording Studio takes the screen as drawn
-    /// (`main`: the main screen's part of the canvas), when it wants a picture.
-    pub fn after_frame(&mut self, canvas: &Canvas, main: Rect, pointer: (i32, i32), redrawn: bool, now_us: u64) {
+    /// After each turn of the main loop: the Recording Studio takes what changed of the
+    /// screen (`main`: the main screen's part of the canvas; `changes`: the turn's change
+    /// map), when it wants a picture.
+    pub fn after_frame(&mut self, canvas: &Canvas, main: Rect, pointer: (i32, i32), changes: &crate::math::diff::TileMap, now_us: u64) {
         let open = self.is_open(App::Studio);
         if !open && !self.studio.busy() {
             return;
@@ -2286,7 +2287,7 @@ impl Desktop {
         let visible = self.windows.iter().any(|w| w.app == App::Studio && !w.minimized);
         let windows: Vec<(App, Rect)> = self.windows.iter().filter(|w| !w.minimized).map(|w| (w.app, w.rect())).collect();
         let pointer = (!self.hide_pointer()).then_some(pointer);
-        self.studio.capture(canvas, main, pointer, redrawn, &windows, visible, now_us);
+        self.studio.capture(canvas, main, pointer, changes, &windows, visible, now_us);
     }
 
     pub fn menu_open(&self) -> bool {

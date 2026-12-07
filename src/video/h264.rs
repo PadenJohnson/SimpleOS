@@ -499,8 +499,10 @@ pub struct Encoder {
     pub key_interval: u32,
     /// Where this picture starts in a bigger one, in macroblocks (a band of it, for `Live`).
     first_mb: u32,
-    /// For `encode_changes`: the last source picture, and it in YUV.
-    prev: Vec<u32>,
+    /// For `encode_changes`: a fingerprint of each macroblock of the last source picture
+    /// (`math::diff::signature`, 8 bytes a block instead of a copy of the picture), and the
+    /// picture in YUV.
+    sigs: Vec<u64>,
     cur: Option<Yuv>,
 }
 
@@ -545,7 +547,7 @@ impl Encoder {
             since_key: 0,
             key_interval: 60,
             first_mb: 0,
-            prev: Vec::new(),
+            sigs: Vec::new(),
             cur: None,
         }
     }
@@ -640,32 +642,49 @@ impl Encoder {
     }
 
     /// Like `encode`, quicker for a screen being recorded: a macroblock whose pixels are as
-    /// they were in the last picture is skipped without being converted or compared in YUV
-    /// (most of a desktop, most of the time), and only the ones that changed are converted.
-    pub fn encode_changes(&mut self, px: &[u32], force_key: bool) -> (Vec<u8>, bool) {
+    /// they were in the last picture (its fingerprint the same) is skipped without being
+    /// converted or compared in YUV (most of a desktop, most of the time), and only the ones
+    /// that changed are converted. `hint`: a map of the macroblocks that can have changed
+    /// (for the whole picture, this one starting at row `first_mb / width`): the rest aren't
+    /// looked at at all. With `check`, every block is looked at anyway, and the result's last
+    /// number is how many changed that the hint left out (0 when it held).
+    pub fn encode_changes(&mut self, px: &[u32], force_key: bool, hint: Option<&crate::math::diff::TileMap>, check: bool) -> (Vec<u8>, bool, u32) {
+        use crate::math::diff::{signature, tile_signatures};
         let (w, h) = (self.width, self.height);
-        let key = force_key || self.reference.is_none() || self.cur.is_none() || self.since_key >= self.key_interval;
+        let row0 = self.first_mb as usize / self.mbw.max(1);
+        let key = force_key || self.reference.is_none() || self.cur.is_none() || self.since_key >= self.key_interval || self.sigs.len() != self.mbw * self.mbh;
+        let sig_of = |mx: usize, my: usize| {
+            let (x0, y0) = (mx * 16, my * 16);
+            signature(px, w, x0, y0, (x0 + 16).min(w) - x0, (y0 + 16).min(h) - y0)
+        };
+        let mut missed = 0;
         let (nal, recon) = if key {
             let cur = Yuv::from_rgb(px, w, h);
             let r = self.encode_idr(&cur);
             self.cur = Some(cur);
+            tile_signatures(px, w, w, h, &mut self.sigs);
             r
         } else {
             let mut cur = self.cur.take().unwrap();
             let mut changed = alloc::vec![false; self.mbw * self.mbh];
+            // Every block to be looked at: all their fingerprints in one pass.
+            let mut all = Vec::new();
+            if hint.is_none() || check {
+                tile_signatures(px, w, w, h, &mut all);
+            }
             for my in 0..self.mbh {
                 for mx in 0..self.mbw {
-                    let x0 = mx * 16;
-                    let x1 = (x0 + 16).min(w);
-                    let rows = my * 16..(my * 16 + 16).min(h);
-                    // (Every word looked at: quicker than stopping at the first difference.)
-                    let same = rows.clone().all(|y| px[y * w + x0..y * w + x1].iter().zip(&self.prev[y * w + x0..y * w + x1]).fold(0, |a, (p, q)| a | (p ^ q)) == 0);
-                    if !same {
+                    let hinted = hint.is_none_or(|m| m.get(mx, row0 + my));
+                    if !hinted && !check {
+                        continue;
+                    }
+                    let i = my * self.mbw + mx;
+                    let s = if all.is_empty() { sig_of(mx, my) } else { all[i] };
+                    if s != self.sigs[i] {
+                        self.sigs[i] = s;
                         cur.convert_mb(px, w, h, mx, my);
-                        changed[my * self.mbw + mx] = true;
-                        for y in rows {
-                            self.prev[y * w + x0..y * w + x1].copy_from_slice(&px[y * w + x0..y * w + x1]);
-                        }
+                        changed[i] = true;
+                        missed += !hinted as u32;
                     }
                 }
             }
@@ -673,14 +692,10 @@ impl Encoder {
             self.cur = Some(cur);
             r
         };
-        if key {
-            self.prev.clear();
-            self.prev.extend_from_slice(&px[..w * h]);
-        }
         self.reference = Some(recon);
         self.frame_num = (self.frame_num + 1) % 256;
         self.since_key = if key { 1 } else { self.since_key + 1 };
-        (nal, key)
+        (nal, key, missed)
     }
 
     /// The last picture again: a P frame with every macroblock skipped (for a picture the
@@ -1175,28 +1190,31 @@ impl Live {
         self.parts.iter_mut().map(|p| p.0.get_mut().encode_repeat()).collect()
     }
 
-    /// Encode a picture (0xAARRGGBB, width x height): its slices (one NAL each, in order) and
-    /// whether it's a key frame. `run(n, f)` calls f(0)..f(n-1), on several cores if it can.
-    pub fn encode(&mut self, px: &[u32], force_key: bool, run: &dyn Fn(usize, &(dyn Fn(usize) + Sync))) -> (Vec<Vec<u8>>, bool) {
+    /// Encode a picture (0xAARRGGBB, width x height): its slices (one NAL each, in order),
+    /// whether it's a key frame, and (with `check`) how many macroblocks changed that `hint`
+    /// left out (`Encoder::encode_changes`). `run(n, f)` calls f(0)..f(n-1), on several
+    /// cores if it can.
+    pub fn encode(&mut self, px: &[u32], force_key: bool, hint: Option<&crate::math::diff::TileMap>, check: bool, run: &dyn Fn(usize, &(dyn Fn(usize) + Sync))) -> (Vec<Vec<u8>>, bool, u32) {
         let w = self.width;
-        let out: Vec<Shared<(Vec<u8>, bool)>> = (0..self.parts.len()).map(|_| Shared(core::cell::UnsafeCell::new((Vec::new(), false)))).collect();
+        let out: Vec<Shared<(Vec<u8>, bool, u32)>> = (0..self.parts.len()).map(|_| Shared(core::cell::UnsafeCell::new((Vec::new(), false, 0)))).collect();
         let (parts, rows, outr) = (&self.parts, &self.rows, &out);
         run(parts.len(), &|k| {
             let (y0, hh) = rows[k];
             // Safety: band k is only touched here, by one core.
             let e = unsafe { &mut *parts[k].0.get() };
-            let r = e.encode_changes(&px[y0 * w..(y0 + hh) * w], force_key);
+            let r = e.encode_changes(&px[y0 * w..(y0 + hh) * w], force_key, hint, check);
             unsafe { *outr[k].0.get() = r };
         });
-        let mut key = false;
+        let (mut key, mut missed) = (false, 0);
         let nals = out
             .into_iter()
             .map(|o| {
-                let (n, k) = o.0.into_inner();
+                let (n, k, m) = o.0.into_inner();
                 key |= k;
+                missed += m;
                 n
             })
             .collect();
-        (nals, key)
+        (nals, key, missed)
     }
 }

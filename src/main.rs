@@ -705,6 +705,9 @@ extern "C" fn kernel_main() -> ! {
 
     bootscreen::step(&screen, 96, 100, "Almost ready...");
     let mut canvas = Canvas::new(lw, lh);
+    // What changed on the desktop this turn (tiles of 16 by 16), as the screens found it
+    // while sending only that: the second monitor and the Recording Studio use it too.
+    let mut changes = math::diff::TileMap::new(lw, lh);
     let mut desktop = Desktop::new(lw, lh, photos, usb, storage, settings, view.res);
     desktop.main_fb_phys = memory::phys_of(screen.base_addr() as *const u8);
     // The pointer by the graphics chip's own pointer plane where it has one Solon can use
@@ -765,7 +768,7 @@ extern "C" fn kernel_main() -> ! {
     desktop.set_clock(hh, mm);
     desktop.draw(&mut canvas);
     canvas.filter(desktop.settings().filter(), None);
-    present_all(&canvas, &lay, scale, &screen, view.dst, second.as_ref(), None);
+    present_all(&canvas, &lay, scale, &screen, view.dst, second.as_ref(), None, &mut changes);
 
     // The mouse moves in desktop (logical) pixels; each screen draws the pointer when it's on
     // that screen's part of the desktop.
@@ -1215,7 +1218,7 @@ extern "C" fn kernel_main() -> ! {
             if let Some(s2) = &second {
                 cursor2.hide(s2);
             }
-            present_all(&canvas, &lay, scale, &screen, view.dst, second.as_ref(), area);
+            present_all(&canvas, &lay, scale, &screen, view.dst, second.as_ref(), area, &mut changes);
             let t2 = cpu::now_us();
             // Once: how long a redraw takes with the Applications menu's frosted glass open.
             static MENU_TIMED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -1238,10 +1241,11 @@ extern "C" fn kernel_main() -> ! {
                 draw_stats = (0, 0, 0, 0, t2);
             }
         }
-        // The Recording Studio takes the screen as it now is, when it wants a picture.
+        // The Recording Studio takes what changed of the screen, when it wants a picture.
         {
             let (x, y, w, h) = lay.parts[lay.main].unwrap_or((0, 0, lay.w, lay.h));
-            desktop.after_frame(&canvas, gfx::Rect::new(x as i32, y as i32, w as i32, h as i32), (mx, my), redraw, cpu::now_us());
+            desktop.after_frame(&canvas, gfx::Rect::new(x as i32, y as i32, w as i32, h as i32), (mx, my), &changes, cpu::now_us());
+            changes.clear();
         }
         let st = desktop.settings();
         // The magnifier: a lens around the pointer, redrawn when anything under it changes or
@@ -1255,7 +1259,7 @@ extern "C" fn kernel_main() -> ! {
                 }
                 let s: &Screen = if k == 0 { &screen } else { second.as_ref().unwrap_or(&screen) };
                 s.forget(old);
-                present_all(&canvas, &lay, scale, &screen, view.dst, second.as_ref(), Some(gfx::Rect::new(old.0 as i32, old.1 as i32, old.2 as i32, old.3 as i32)));
+                present_all(&canvas, &lay, scale, &screen, view.dst, second.as_ref(), Some(gfx::Rect::new(old.0 as i32, old.1 as i32, old.2 as i32, old.3 as i32)), &mut changes);
                 moved = true;
             }
             if zoom > 1 && !desktop.hide_pointer() {
@@ -1493,13 +1497,20 @@ fn blank_unused(lay: &Layout, screen: &Screen, first_full: (usize, usize, usize,
 
 /// Put each screen's part of the desktop on it (when only `area` of the desktop changed, only
 /// that is looked at).
-fn present_all(canvas: &Canvas, lay: &Layout, scale: u32, screen: &Screen, first_full: (usize, usize, usize, usize), second: Option<&Screen>, area: Option<gfx::Rect>) {
+/// Both screens: each sends what changed of its part. The first marks what it found in
+/// `changes`; the second does too when it shows another part (extended), or, showing the
+/// same (mirrored), looks only where the first found changes.
+#[allow(clippy::too_many_arguments)]
+fn present_all(canvas: &Canvas, lay: &Layout, scale: u32, screen: &Screen, first_full: (usize, usize, usize, usize), second: Option<&Screen>, area: Option<gfx::Rect>, changes: &mut math::diff::TileMap) {
+    use screen::Track;
     let area = area.map(|a| (a.x.max(0) as usize, a.y.max(0) as usize, a.w.max(0) as usize, a.h.max(0) as usize));
-    if let Some(p) = lay.parts[0] {
-        screen.present_area(canvas, p, scale, lay.dst(0, screen, first_full), area);
+    let first = lay.parts[0];
+    if let Some(p) = first {
+        screen.present_tracked(canvas, p, scale, lay.dst(0, screen, first_full), area, Track::Mark(changes));
     }
     if let (Some(s2), Some(p)) = (second, lay.parts[1]) {
-        s2.present_area(canvas, p, scale, lay.dst(1, s2, full_of(s2)), area);
+        let track = if first == Some(p) { Track::Hint(changes) } else { Track::Mark(changes) };
+        s2.present_tracked(canvas, p, scale, lay.dst(1, s2, full_of(s2)), area, track);
     }
 }
 
