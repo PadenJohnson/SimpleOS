@@ -37,7 +37,9 @@ hardware, but haven't been confirmed on a real PC yet.
   be and dark enough for white text on it to read as well as on the blue. Buttons, switches,
   the dock's Applications button, what's chosen in the menu and the apps all take it.
 - **Night light** (new, Settings > Display): warmer colours in the evening (from 9 pm to 7
-  am, easing in over the half hour before and out over the half hour after) or all the time,
+  am, easing in over the half hour before and out over the half hour after), **at sunset**
+  (new: from sunset to sunrise where the computer is, Settings > Date & time, easing in and
+  out the same way; worked out offline from the date and the town) or all the time,
   warm, warmer or warmest (the screen's white as the light of a 4500 K, 3400 K or 2700 K lamp:
   white becomes (255, 200, 132) at Warmer). Turning it on or off fades over a couple of
   seconds; the pointer warms with everything else; screenshots keep their true colours.
@@ -148,6 +150,13 @@ hardware, but haven't been confirmed on a real PC yet.
   shows each album with its first photo; Remove album takes away the album, not its photos.
 - **Search**: a box above the photos finds them by their name or their folder's as you type
   (imports are in dated, named folders, so "2024" or "vacation" works).
+- **Duplicates** (new, photos in Solon storage): once every photo has been read, a
+  Duplicates button shows the same photo stored twice (by its bytes) and photos that look
+  alike: one made smaller, saved again as a lower-quality JPEG or as a PNG, a little
+  brightened (by a 64-bit fingerprint of how it looks, worked out from its thumbnail). Each
+  group has the copy to keep first (the most pixels, then the biggest file), marked Keep, and
+  the others marked Delete; a click swaps them, and "Delete 1 photo" moves those marked to the
+  Recycle bin (Undo brings them back). One of each group is always kept.
 
 ## Photo Frame and screensaver
 
@@ -176,11 +185,14 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   word is; with "Replace with" filled in (Ctrl+H), Replace changes that one and All every one
   (one Undo puts them all back). Text boxes and drawings made in Word aren't shown yet.
 - **Spreadsheets**: opens and saves Excel (.xlsx) and CSV files from Solon storage or USB
-  drives. Formulas recalculated as you type, about 110 functions: sums and counts (SUM,
+  drives. Formulas recalculated as you type, 127 functions: sums and counts (SUM,
   AVERAGE, SUMIF, SUMIFS, COUNTIFS, SUMPRODUCT), looking things up (VLOOKUP, XLOOKUP, INDEX,
   MATCH), dates (YEAR, WEEKDAY, EDATE, DATEDIF), text (TEXT, FIND, SUBSTITUTE, TEXTJOIN),
   statistics (MEDIAN, RANK, STDEV), tests (IF, IFS, IFERROR, ISBLANK) and loans (PMT, FV, PV);
-  whole columns (A:A) work as ranges. Bold, text and fill colours, number formats (money,
+  trend lines (new: SLOPE, INTERCEPT, RSQ, CORREL, FORECAST, STEYX, and LINEST and TREND for
+  one or several x's, with LINEST's statistics) and matrices (new: MMULT, MINVERSE, MDETERM,
+  TRANSPOSE; a whole matrix inside SUM or INDEX, its first number on its own, as Excel before
+  dynamic arrays); whole columns (A:A) work as ranges. Bold, text and fill colours, number formats (money,
   percent, dates as the file wrote them: "9 March 1984", "Fri", "2:05 PM"), column widths,
   several sheets, undo, copy/paste, fill down, and printing. **Sum** adds up the numbers above
   (or a sum under each selected column); **A-Z** and **Z-A** sort the list the cursor is in by
@@ -555,6 +567,9 @@ click.
 - **Calendar**: month view with today marked, US holidays, and events (times, every
   week/month/year for birthdays) kept in Solon storage; today's appear under the desktop clock,
   and clicking the dock clock opens the Calendar. Birthdays from Contacts show on their day.
+  With a town chosen (Settings > Date & time), the new and full moons and the quarters show on
+  their days, and the day picked shows its sunrise, sunset and moon ("Waning crescent, 2%
+  lit"), worked out offline (within a minute of the almanac's times).
 - **Clock**: the time in big numbers and three tabs. **Alarms**: a time (big hours and
   minutes with arrows above and below, minutes in fives, AM/PM), a name ("Pills"),
   just once, every day, weekdays or weekends, each with an on/off switch; an alarm rings with
@@ -563,7 +578,8 @@ click.
   **Timer**: 1, 3, 5, 10, 15, 30 or 60 minutes with one click, or a minute more or less; start,
   pause, reset; a ring empties as it counts down, and it rings the same way when it's done (its
   time shows on its tab while you look at the others). **Stopwatch**: start, stop, laps, reset.
-  Space starts and stops. Alarms are kept in Solon storage ("Clock.txt").
+  Space starts and stops. Alarms are kept in Solon storage ("Clock.txt"). With a town chosen,
+  today's sunrise, sunset and moon show beside the time.
 - **Contacts**: an address book. Everyone in alphabetical order with round initials; type to
   find someone (by name, phone or email). Mobile and home phones, email, address, birthday
   (typed any common way, "June 4, 1945" or "6/4"; shown with the age they turn) and notes; add,
@@ -735,7 +751,9 @@ the list down the left; each has its own buttons along the top:
   Restore copies a chosen backup back into Solon without replacing anything (a changed file
   comes back as "Name (restored)"). The desktop reminds you when the last backup is over 30
   days old, and when a backup drive is plugged in. The drive can be one formatted on Windows
-  (FAT or exFAT), Linux or a Mac (new; not Windows' NTFS, which Solon only reads).
+  (FAT or exFAT), Linux or a Mac (new; not Windows' NTFS, which Solon only reads). While it
+  copies it says about how long is left (new: from its speed over the last 20 seconds or so,
+  so a big video or a folder of small files doesn't throw it).
 
 ## Bluetooth
 
@@ -1014,7 +1032,8 @@ the list down the left; each has its own buttons along the top:
 
 - **Battery**: on a laptop the taskbar shows the battery beside the clock: how full it is, a
   lightning bolt while charging, and the charge in per cent. Click it for Settings > This PC,
-  which shows the charge with the time left (or until full), the battery's health (what it
+  which shows the charge with the time left (or until full: from how fast it's been draining
+  over the last couple of minutes, so a burst of work doesn't swing it by hours), the battery's health (what it
   holds now against what it held new), its charge cycles and its model.
 - Notices when the charger is plugged in or pulled out, and when the battery runs low (10%)
   and very low (5%). At 3% Solon turns the computer off safely a minute later, unless the
@@ -1064,7 +1083,8 @@ the list down the left; each has its own buttons along the top:
   fingers scroll anywhere; a two-finger tap right-clicks. With a second monitor, touches land
   on the screen being touched (the laptop's own), not spread across both. Two fingers pinched
   apart or together zoom (in Photos, PDF and Paint). Drawing tablets and pens point and draw as
-  before.
+  before. A finger dragging is smoothed (new: the 1€ filter): slow lines lose the screen's
+  jitter (a third as wobbly in the checks), quick ones keep up.
 - **On-screen keyboard** (new): once a touch screen has been used, a keyboard button in the
   taskbar opens big keys along the bottom of the screen: letters (Shift once for a capital,
   twice for capitals), a page of numbers and symbols, Delete, Enter, Space, the arrow keys and
@@ -1079,6 +1099,10 @@ the list down the left; each has its own buttons along the top:
   pointing stick in the keyboard working too) and Synaptics touchpads are switched to their
   own mode, where they count fingers, so two fingers scroll and a tap clicks (a two-finger tap
   is a right click). Other PS/2 touchpads work as a mouse.
+- **Steadier touchpads** (new): one finger's movement is smoothed (the 1€ filter, steadier
+  when slow, close behind when quick) inside a small margin a resting finger can wobble in,
+  so the pointer stays put while a finger rests and taps (0 pixels of drift in two seconds of
+  a wobbling finger, in the checks) and a long swipe goes as far as before.
 - The battery is read the way Windows and Linux read it, by running the laptop firmware's own
   ACPI code for it (an AML interpreter, on a core of its own), so it works on laptops of any
   make; checked against 90 laptops' firmware tables. See [hardware.md](hardware.md).
@@ -1100,7 +1124,9 @@ In sections with a sidebar, saved in Solon storage:
   times, smoothly; the Windows key with + or - changes it anywhere, and with Esc turns it
   off).
 - **Date & time**: 12/24-hour clock, the date next to the clock, and setting the date on a
-  calendar and the time from drop-down lists.
+  calendar and the time from drop-down lists. **Where you are** (new): a region and a town
+  (about 120 of them, each with its time zone and summer time) for the sunrise, sunset and
+  moon in the Clock and Calendar and for Night light at sunset; nothing leaves the computer.
 - **Display**: resolution, the monitor's name and refresh rate, Night light (see above), the
   screens (see above), and the screensaver. **Refresh rate** (new): Automatic, or any rate
   the monitor Solon lights itself offers at its size and its socket carries (from everything
