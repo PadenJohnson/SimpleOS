@@ -61,6 +61,13 @@ const BAR1_PD: u64 = 0x0102_0000;
 const BAR1_PT: u64 = 0x0104_0000;
 /// The core channel's command buffer (4 KiB), when it's kept in video memory.
 const PUSH: u64 = 0x0108_0000;
+/// The base channel's (head 0), when it's started.
+const PUSH_BASE: u64 = 0x0108_2000;
+/// The context DMA over the notifier (nouveau NV50_DISP_HANDLE_SYNCBUF), where it is in the
+/// display engine's memory, and the notifier (4 KiB in video memory).
+const SYNC_HANDLE: u32 = 0xf000_0000;
+const SYNC_OBJ: u32 = 0x1020;
+const NTFY: u64 = 0x0109_0000;
 
 /// The monitor lit, as the desktop draws to it: its name, then the picture as the processor
 /// sees it through BAR1 (address, width, height, bytes a row).
@@ -204,6 +211,37 @@ impl Place {
             Place::Vram => "in video memory",
             Place::HostLow => "in the computer's memory below 4 GiB",
             Place::Host => "in the computer's memory",
+        }
+    }
+}
+
+/// What's done before each try of the mode set, in turn (each try keeps what the ones before
+/// it did).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Step {
+    /// The notifier given and the engine's capabilities read (nouveau core507d_caps_init).
+    Caps,
+    /// Both heads' cursor channels started.
+    Cursors,
+    /// Head 0's base channel allowed 32-bit pictures (nouveau head507d_base, as for a
+    /// primary plane), though it shows none.
+    Bounds,
+    /// ...and the base channel started.
+    Base,
+    /// The older nouveau's own value for that (0x311, both heads).
+    OldBounds,
+}
+
+const STEPS: [Step; 5] = [Step::Caps, Step::Cursors, Step::Bounds, Step::Base, Step::OldBounds];
+
+impl Step {
+    fn words(self) -> &'static str {
+        match self {
+            Step::Caps => "the capabilities read",
+            Step::Cursors => "the cursor channels started",
+            Step::Bounds => "the base channel allowed",
+            Step::Base => "the base channel started",
+            Step::OldBounds => "the older nouveau's bounds",
         }
     }
 }
@@ -354,6 +392,12 @@ impl Light<'_, '_> {
         vram_write(r, INST + slot as u64 * 8, &[VRAM_HANDLE, VRAM_OBJ << 10]);
         let check = vram_read(r, INST + slot as u64 * 8, 8);
         kprintln!("nvidia:   display memory at {:#x}: object table slot {:#x} = {:02x?}", INST, slot, &check[..]);
+        // The notifier's context DMA, as nouveau makes it (kmsSyncCtxDma: no arguments, so
+        // "user" privilege and 0x20000 last), for the engine to say what it can do.
+        let nl = NTFY + 0xfff;
+        vram_write(r, INST + SYNC_OBJ as u64, &[0x0019_003d, nl as u32, NTFY as u32, ((nl >> 32) as u32) << 24 | (NTFY >> 32) as u32, 0, 0x0002_0000]);
+        vram_write(r, INST + ramht_hash(SYNC_HANDLE) as u64 * 8, &[SYNC_HANDLE, SYNC_OBJ << 10]);
+        vram_write(r, NTFY, &[0u32; 0x1000 / 4]);
         self.init()?;
         // The core channel, with its command buffer where the engine reads it right.
         let mut core = None;
@@ -371,11 +415,36 @@ impl Light<'_, '_> {
             self.core_stop();
             return Err(String::from("the display engine reads its commands from nowhere Solon can put them"));
         };
-        let from = core.put();
-        self.commands(&mut core, pitch)?;
-        core.kick(r);
-        kprintln!("nvidia:   {} bytes of commands sent to the core channel", core.put() - from);
-        self.supervise(&core)?;
+        // The mode set. Refused as "invalid state" (as the Latitude E6530's engine did on 6
+        // and 7 December, with nouveau's own values), it's tried again with one more of the
+        // things nouveau (and the older nouveau before it) does first, in turn, so that one
+        // try on the laptop tells which the engine wants.
+        let mut bounds = 0;
+        let mut lit = false;
+        let mut codes = Vec::new();
+        for (k, step) in STEPS.iter().enumerate() {
+            match step {
+                Step::Caps => self.caps(&mut core)?,
+                Step::Cursors => self.cursors(),
+                Step::Bounds => bounds = 0x301,
+                Step::Base => self.base(),
+                Step::OldBounds => bounds = 0x311,
+            }
+            let from = core.put();
+            self.commands(&mut core, pitch, bounds)?;
+            core.kick(r);
+            kprintln!("nvidia:   {} bytes of commands sent to the core channel (with {})", core.put() - from, STEPS[..=k].iter().map(|s| s.words()).collect::<Vec<_>>().join(", "));
+            match self.supervise(&core)? {
+                None => {
+                    lit = true;
+                    break;
+                }
+                Some(code) => codes.push(format!("{:#04x}", code)),
+            }
+        }
+        if !lit {
+            return Err(format!("the display engine refused every update as invalid state (codes {}; tried {})", codes.join(", "), STEPS.iter().map(|s| s.words()).collect::<Vec<_>>().join(", then ")));
+        }
         let soff = self.sor * 0x800;
         kprintln!(
             "nvidia:   lit: SOR {} power {:#x}, state {:#x}, control {:#x}; head {} pixel clock {:#x}",
@@ -582,8 +651,84 @@ impl Light<'_, '_> {
         }
     }
 
-    /// The mode set, as nouveau's core507d/head507d/head827d/sor507d send it.
-    fn commands(&self, c: &mut Core, pitch: u32) -> Result<(), String> {
+    /// nouveau core507d_init and core507d_caps_init: the notifier's context DMA, then the
+    /// engine asked what it can do (GET_CAPABILITIES), written into the notifier.
+    fn caps(&self, c: &mut Core) -> Result<(), String> {
+        let r = self.r;
+        vram_write(r, NTFY, &[0u32; 0x200 / 4]);
+        flush(r);
+        c.mthd(0x0088, &[SYNC_HANDLE])?;
+        c.mthd(0x0084, &[1 << 31])?; // write, at the notifier's start, notify
+        c.mthd(0x008c, &[0])?;
+        c.mthd(0x0084, &[0])?;
+        c.kick(r);
+        let t0 = crate::cpu::now_us();
+        let mut refused = Vec::new();
+        let done = loop {
+            if r.rd(0x610020) & 0x0001_0000 != 0 {
+                let (addr, data) = (r.rd(0x610080), r.rd(0x610084));
+                r.wr(0x610020, 0x0001_0000);
+                r.wr(0x610080, 0x9000_0000);
+                refused.push(format!("method {:#06x} value {:#x} type {} code {:#04x}", addr & 0xffc, data, (addr >> 12) & 7, (addr >> 16) & 0xff));
+            }
+            let w = vram_read(r, NTFY + 4, 4);
+            if w[0] & 1 != 0 {
+                break true;
+            }
+            if crate::cpu::now_us() - t0 > 200_000 {
+                break false;
+            }
+            core::hint::spin_loop();
+        };
+        let b = vram_read(r, NTFY, 0x40);
+        let words: Vec<String> = b.chunks_exact(4).map(|c| format!("{:x}", u32::from_le_bytes([c[0], c[1], c[2], c[3]]))).collect();
+        kprintln!(
+            "nvidia:   the engine {} what it can do (notifier: {}){}",
+            if done { "said" } else { "didn't say" },
+            words.join(" "),
+            if refused.is_empty() { String::new() } else { format!("; refused: {}", refused.join("; ")) }
+        );
+        Ok(())
+    }
+
+    /// Both heads' cursor channels started, as nouveau starts them whether a cursor shows
+    /// or not (nv50_disp_pioc_init, channels 7 and 8; the older nouveau did it in its
+    /// display init).
+    fn cursors(&self) {
+        let r = self.r;
+        for ctrl in [7u32, 8] {
+            let a = 0x610200 + ctrl * 0x10;
+            let before = r.rd(a);
+            r.wr(a, 0x2000);
+            super::poll_ms(r, 100_000_000, 200, |r| r.rd(a) & 0x0003_0000 == 0);
+            r.wr(a, 1);
+            let ok = super::poll_ms(r, 100_000_000, 200, |r| r.rd(a) & 0x0003_0000 == 0x0001_0000);
+            kprintln!("nvidia:   cursor channel {} {} ({:#x}, before {:#x})", ctrl - 7, if ok { "started" } else { "didn't start" }, r.rd(a), before);
+        }
+    }
+
+    /// Head 0's base channel started, with an empty command buffer in video memory
+    /// (nouveau nv50_disp_dmac_init, channel 1; the older nouveau started both heads'
+    /// "sync" channels before its first mode set).
+    fn base(&self) {
+        let r = self.r;
+        let ctrl = 1u32;
+        vram_write(r, PUSH_BASE, &[0u32; 0x1000 / 4]);
+        flush(r);
+        let before = r.rd(0x610200 + ctrl * 0x10);
+        r.wr(0x610204 + ctrl * 0x10, (PUSH_BASE >> 8) as u32 | 1);
+        r.wr(0x610208 + ctrl * 0x10, 0x0001_0000);
+        r.wr(0x61020c + ctrl * 0x10, ctrl);
+        r.mask(0x610200 + ctrl * 0x10, 0x10, 0x10);
+        r.wr(0x640000 + ctrl * 0x1000, 0);
+        r.wr(0x610200 + ctrl * 0x10, 0x13);
+        let ok = super::poll_ms(r, 100_000_000, 2000, |r| r.rd(0x610200 + ctrl * 0x10) & 0x8000_0000 == 0);
+        kprintln!("nvidia:   base channel {} ({:#x}, before {:#x})", if ok { "started" } else { "didn't start" }, r.rd(0x610200 + ctrl * 0x10), before);
+    }
+
+    /// The mode set, as nouveau's core507d/head507d/head827d/sor507d send it. `bounds`: what
+    /// head 0's base channel may show (0: nothing).
+    fn commands(&self, c: &mut Core, pitch: u32, bounds: u32) -> Result<(), String> {
         let m = &self.mode;
         let h = self.head * 0x400;
         // The output: owned by the head, one TMDS link, the sync polarities; the pixel depth
@@ -612,8 +757,13 @@ impl Light<'_, '_> {
         c.mthd(0x08a0 + h, &[0, 0, 0x400 << 8])?;
         c.mthd(0x08c8 + h, &[m.hdisplay | m.vdisplay << 16])?;
         c.mthd(0x08d8 + h, &[m.hdisplay | m.vdisplay << 16, m.hdisplay | m.vdisplay << 16])?;
-        // No base channel or overlay: the core channel's own surface is the picture.
-        c.mthd(0x0900 + h, &[0, 1 << 8])?;
+        // No overlay; the core channel's own surface is the picture (the base channel, if
+        // allowed, shows nothing over it).
+        c.mthd(0x0900 + h, &[bounds, 1 << 8])?;
+        if bounds == 0x311 {
+            // (As the older nouveau did, for both heads.)
+            c.mthd(0x0900 + (self.head ^ 1) * 0x400, &[bounds])?;
+        }
         c.mthd(0x0860 + h, &[(FB >> 8) as u32])?;
         // Size; pitch layout and the pitch in 256-byte units; A8R8G8B8; the context DMA.
         c.mthd(0x0868 + h, &[m.hdisplay | m.vdisplay << 16, 1 << 20 | (pitch >> 8) << 8, 0xcf << 8, VRAM_HANDLE])?;
@@ -624,7 +774,9 @@ impl Light<'_, '_> {
 
     /// Answer the engine's supervisor requests until the update is done (nouveau
     /// nv50_disp_intr and nv50_disp_super, polled).
-    fn supervise(&self, c: &Core) -> Result<(), String> {
+    /// Ok(None): done; Ok(Some(code)): the update itself refused as "invalid state" (nothing
+    /// more will happen for it).
+    fn supervise(&self, c: &Core) -> Result<Option<u32>, String> {
         let r = self.r;
         let t0 = crate::cpu::now_us();
         let mut seen = 0u32;
@@ -640,14 +792,18 @@ impl Light<'_, '_> {
                 r.wr(0x610080 + chid * 8, 0x9000_0000);
                 refused += 1;
                 kprintln!(
-                    "nvidia:   the display engine refused a command: channel {}, method {:#06x}, value {:#x}, error type {} (1 command buffer, 3 reserved method, 4 invalid argument, 5 invalid state, 7 unknown object); it had read {} of {} bytes",
+                    "nvidia:   the display engine refused a command: channel {}, method {:#06x}, value {:#x}, error type {} code {:#04x} (1 command buffer, 3 reserved method, 4 invalid argument, 5 invalid state, 7 unknown object); it had read {} of {} bytes",
                     chid,
                     addr & 0xffc,
                     data,
                     (addr >> 12) & 7,
+                    (addr >> 16) & 0xff,
                     r.rd(0x640004),
                     c.put()
                 );
+                if chid == 0 && addr & 0xffc == 0x0080 && (addr >> 12) & 7 == 5 {
+                    return Ok(Some((addr >> 16) & 0xff));
+                }
                 if refused >= 12 {
                     return Err(format!("the display engine refused {} commands", refused));
                 }
@@ -668,7 +824,7 @@ impl Light<'_, '_> {
                 if refused > 0 {
                     kprintln!("nvidia:   the mode change finished, with {} command(s) refused", refused);
                 }
-                return Ok(());
+                return Ok(None);
             }
             if crate::cpu::now_us() - t0 > 3_000_000 {
                 return Err(format!(
