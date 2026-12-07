@@ -40,9 +40,33 @@ mod flac;
 #[path = "../../../src/video/avi.rs"]
 #[allow(dead_code)]
 mod avi;
-#[path = "../../../src/image.rs"]
-#[allow(dead_code)]
-mod image;
+/// JPEG and PNG pictures for the checks (Solon's own `image.rs` brings every photo format,
+/// and the video decoders behind HEIC and WebP, with it).
+mod image {
+    pub struct Image {
+        pub w: usize,
+        pub h: usize,
+        pub px: Vec<u32>,
+    }
+
+    pub fn decode(b: &[u8]) -> Result<Image, &'static str> {
+        let opts = zune_core::options::DecoderOptions::default().jpeg_set_out_colorspace(zune_core::colorspace::ColorSpace::RGB);
+        let (rgb, w, h) = if b.starts_with(&[0x89, b'P', b'N', b'G']) {
+            let mut d = zune_png::PngDecoder::new(zune_core::bytestream::ZCursor::new(b));
+            let px = d.decode_raw().map_err(|_| "png")?;
+            let (w, h) = d.dimensions().ok_or("png")?;
+            (px, w, h)
+        } else {
+            let mut d = zune_jpeg::JpegDecoder::new_with_options(zune_core::bytestream::ZCursor::new(b), opts);
+            let px = d.decode().map_err(|_| "jpeg")?;
+            let (w, h) = d.dimensions().ok_or("jpeg")?;
+            (px, w, h)
+        };
+        let ch = rgb.len() / (w * h).max(1);
+        let px = (0..w * h).map(|i| 0xFF00_0000 | (rgb[i * ch] as u32) << 16 | (rgb[i * ch + 1] as u32) << 8 | rgb[i * ch + 2] as u32).collect();
+        Ok(Image { w, h, px })
+    }
+}
 #[path = "../../../src/video/mp4.rs"]
 #[allow(dead_code)]
 mod mp4;
@@ -135,6 +159,7 @@ fn main() {
     avi_test(out);
     let mut all = aac_test(out);
     all &= decode_own(w, h);
+    all &= decode_live(w, h);
     all &= mp4src_test(out);
     for name in ["win-baseline.mp4", "win-main.mp4", "win-high.mp4", "hw-baseline.mp4", "hw-main.mp4", "hw-high.mp4"] {
         all &= decode_file(&out.join(name), 640, 360);
@@ -483,6 +508,61 @@ fn decode_own(w: usize, h: usize) -> bool {
     }
     println!("own stream {}x{}: {} frames decoded, {}", w, h, frames, if ok { "bit-exact" } else { "MISMATCH" });
     ok && frames == 120
+}
+
+/// The Recording Studio's live encoder (bands of rows as slices, unchanged blocks skipped,
+/// pictures sent again): Solon's own decoder must take every picture, a repeated one
+/// exactly as the one before, the rest close to the source.
+fn decode_live(w: usize, h: usize) -> bool {
+    let seq = |n: usize, f: &(dyn Fn(usize) + Sync)| (0..n).for_each(f);
+    let mut enc = h264::Live::new(w, h, 26, 3, 50);
+    let mut dec = h264d::Decoder::new();
+    let (mut ok, mut frames, mut worst) = (true, 0, f64::MAX);
+    let mut src = Vec::new();
+    let mut prev_y: Vec<u8> = Vec::new();
+    for t in 0..90 {
+        let repeat = t % 4 == 3;
+        let (nals, _) = if repeat {
+            (enc.repeat(), false)
+        } else {
+            src = frame(w, h, t);
+            enc.encode(&src, false, &seq)
+        };
+        let mut sample = Vec::new();
+        if t == 0 {
+            for n in [enc.sps(), enc.pps()] {
+                sample.extend_from_slice(&(n.len() as u32).to_be_bytes());
+                sample.extend_from_slice(&n);
+            }
+        }
+        for n in &nals {
+            sample.extend_from_slice(&(n.len() as u32).to_be_bytes());
+            sample.extend_from_slice(n);
+        }
+        dec.decode_sample(&sample).unwrap();
+        while let Some(f) = dec.pop() {
+            let y: Vec<u8> = (0..f.height).flat_map(|r| f.y[r * f.stride..r * f.stride + f.width].to_vec()).collect();
+            if repeat && y != prev_y {
+                println!("live: repeated picture {} differs from the one before", frames);
+                ok = false;
+            }
+            // Luma against the source.
+            let mut se = 0f64;
+            for (i, &p) in src.iter().enumerate() {
+                let (r, g, b) = (((p >> 16) & 255) as i32, ((p >> 8) & 255) as i32, (p & 255) as i32);
+                let l = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+                let d = l as f64 - y[(i / w) * f.width + i % w] as f64;
+                se += d * d;
+            }
+            let psnr = 10.0 * (255.0f64 * 255.0 / (se / src.len() as f64).max(1e-9)).log10();
+            worst = worst.min(psnr);
+            prev_y = y;
+            frames += 1;
+        }
+    }
+    ok &= frames == 90 && worst > 32.0;
+    println!("live stream {}x{} (3 bands, every 4th picture sent again): {} frames decoded, worst luma PSNR {:.1} dB, {}", w, h, frames, worst, if ok { "good" } else { "BAD" });
+    ok
 }
 
 /// Decode an MP4 made by Windows' encoder from our test clip; compare with the source.

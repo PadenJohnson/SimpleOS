@@ -20,7 +20,7 @@ computer. The Rust tools are separate crates, built for the computer you work on
 | `make-demo-music.sh` | Make the seven public-domain demo songs the USB image carries for Music (downloaded once from Wikimedia Commons, checked, turned into MP3, M4A, Ogg, Opus and FLAC with tags and a cover) |
 | `mkimg/` | Disk images: the USB image, FAT/exFAT/GPT test disks, CD/DVD images (ISO 9660 + Joliet), partition checks, print-job and file extraction, crash-address lookup, the stick's kernel without its symbol table (`strip`); `usbimg <out> <folder> [boot MiB]` makes a USB image with a bigger boot partition (128 MiB unless given) |
 | `mediatest/` | The players' decoders against FFmpeg, frame by frame and sample by sample; song tags; decoding speed |
-| `videotest/` | The Video Editor's H.264 encoder and decoder, AAC, FLAC, MP4 and AVI code against Windows' own codecs |
+| `videotest/` | The Video Editor's H.264 encoder and decoder, AAC, FLAC, MP4 and AVI code against Windows' own codecs, and the Recording Studio's live encoder (bands of rows as slices, unchanged blocks skipped, pictures sent again) decoded by Solon's own decoder |
 | `pdftest/` | Renders PDFs with Solon's PDF reader to PNG files |
 | `doctest/` | The spreadsheet engine: formulas, number formats, dates, .xlsx and .csv round trips |
 | `printtest/` | Each printer language, encoded and decoded again, checking every pixel survives |
