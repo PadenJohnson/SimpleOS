@@ -25,6 +25,7 @@ mod calendar;
 mod clock;
 mod camera;
 mod recorder;
+mod edid;
 mod studio;
 mod studiorec;
 mod contacts;
@@ -630,7 +631,9 @@ extern "C" fn kernel_main() -> ! {
         None => Settings::defaults(w, h),
     };
     kprintln!("settings: {:?}", settings);
-    ps2::set_speed(settings::MOUSE[settings.mouse].1);
+    ps2::set_pointer(settings::pointer_percent(settings.pointer_speed), settings::pointer_percent(settings.pad_speed), settings.pointer_accel, settings::SCROLL_SPEEDS[settings.scroll.min(settings::SCROLL_SPEEDS.len() - 1)].1);
+    display::REFRESH.store(settings.refresh, core::sync::atomic::Ordering::Relaxed);
+    nvidia::evo::REFRESH.store(settings.refresh, core::sync::atomic::Ordering::Relaxed);
     clicks::set(settings::DOUBLE_CLICK[settings.dbl_speed].1, settings.one_click, settings.steady);
     gfx::set_bold_all(settings.bold_text);
     speak::set_voice(settings.speech_voice());

@@ -17,8 +17,19 @@ pub const BACKGROUNDS: [(&str, u32, u32); 5] = [
 /// Text and icon sizes and their scale (in halves: 2 = 1x, 3 = 1.5x, 4 = 2x).
 pub const SIZES: [(&str, u32); 3] = [("Normal", 2), ("Large", 3), ("Extra large", 4)];
 
-/// Mouse speeds (percent of normal).
+/// Mouse speeds (percent of normal): what `mouse` (the old three) meant, kept so a
+/// Settings.txt from before the finer speeds reads the same.
 pub const MOUSE: [(&str, i32); 3] = [("Slow", 50), ("Normal", 100), ("Fast", 180)];
+/// Pointer speeds 1 to 20 (10 is normal): percent of the mouse's (or touchpad's) own move.
+/// 6, 10 and 14 are the old Slow, Normal and Fast.
+pub const POINTER_SPEEDS: [i32; 20] = [20, 25, 30, 35, 40, 50, 60, 70, 85, 100, 115, 130, 150, 180, 210, 240, 270, 300, 340, 400];
+/// How far a notch of the wheel (or a touchpad's two-finger notch) scrolls: percent of one.
+pub const SCROLL_SPEEDS: [(&str, i32); 4] = [("Half", 50), ("Normal", 100), ("Double", 200), ("Triple", 300)];
+
+/// Percent of the move for pointer speed `n` (1..=20).
+pub fn pointer_percent(n: u8) -> i32 {
+    POINTER_SPEEDS[(n.clamp(1, 20) - 1) as usize]
+}
 /// How long a double-click may take (ticks, 100 a second).
 pub const DOUBLE_CLICK: [(&str, u64); 3] = [("Normal", 50), ("Slow", 80), ("Very slow", 120)];
 /// Reading aloud: the voice, and how fast (percent of the normal length: bigger is slower).
@@ -160,6 +171,15 @@ pub struct Settings {
     pub dbl_speed: usize,
     pub one_click: bool,
     pub steady: bool,
+    /// The pointer's speed for a mouse and for a touchpad (1..=20, POINTER_SPEEDS), quicker
+    /// moves of the mouse going further, and how far the wheel scrolls (SCROLL_SPEEDS).
+    pub pointer_speed: u8,
+    pub pad_speed: u8,
+    pub pointer_accel: bool,
+    pub scroll: usize,
+    /// The refresh rate wanted for monitors Solon switches on itself, in hundredths of a
+    /// hertz (0: each monitor's own choice).
+    pub refresh: u32,
     /// Reading aloud: the voice (VOICES), how fast (SPEECH_SPEEDS), and notices read out.
     pub voice: usize,
     pub speech_speed: usize,
@@ -195,6 +215,7 @@ impl Settings {
         self.resolution = from.resolution;
         self.screens = from.screens;
         self.main_screen = from.main_screen;
+        self.refresh = from.refresh;
         self.side = from.side;
         self.align = from.align;
         self.sound_out = from.sound_out;
@@ -262,6 +283,11 @@ impl Settings {
             dbl_speed: 0,
             one_click: false,
             steady: true,
+            pointer_speed: 10,
+            pad_speed: 10,
+            pointer_accel: false,
+            scroll: 1,
+            refresh: 0,
             voice: 0,
             speech_speed: 1,
             read_notices: false,
@@ -341,6 +367,7 @@ impl Settings {
         let mut t = self.to_text_old();
         t += &format!("pointer={}\npointer_dark={}\nshake_find={}\n", self.pointer, self.pointer_dark as u8, self.shake_find as u8);
         t += &format!("dbl_speed={}\none_click={}\nsteady={}\n", self.dbl_speed, self.one_click as u8, self.steady as u8);
+        t += &format!("pointer_speed={}\npad_speed={}\npointer_accel={}\nscroll={}\nrefresh={}\n", self.pointer_speed, self.pad_speed, self.pointer_accel as u8, self.scroll, self.refresh);
         t += &format!("voice={}\nspeech_speed={}\nread_notices={}\nnatural_voice={}\n", self.voice, self.speech_speed, self.read_notices as u8, self.natural_voice as u8);
         t += &format!("colours={}\nbold_text={}\nmagnifier={}\n", self.colours, self.bold_text as u8, self.magnifier);
         t += &format!("kids={}\nkids_pin={}\nkids_apps={}\n", self.kids as u8, self.kids_pin, self.kids_apps);
@@ -374,6 +401,8 @@ impl Settings {
 
     pub fn from_text(text: &str, screen_w: usize, screen_h: usize) -> Settings {
         let mut s = Settings::defaults(screen_w, screen_h);
+        // (A Settings.txt from before the finer pointer speeds: its Slow, Normal or Fast.)
+        let mut finer = false;
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             let n: usize = v.trim().parse().unwrap_or(usize::MAX);
@@ -423,6 +452,14 @@ impl Settings {
                 "dbl_speed" if n < DOUBLE_CLICK.len() => s.dbl_speed = n,
                 "one_click" if n <= 1 => s.one_click = n == 1,
                 "steady" if n <= 1 => s.steady = n == 1,
+                "pointer_speed" if (1..=20).contains(&n) => {
+                    s.pointer_speed = n as u8;
+                    finer = true;
+                }
+                "pad_speed" if (1..=20).contains(&n) => s.pad_speed = n as u8,
+                "pointer_accel" if n <= 1 => s.pointer_accel = n == 1,
+                "scroll" if n < SCROLL_SPEEDS.len() => s.scroll = n,
+                "refresh" if n <= 100_000 => s.refresh = n as u32,
                 "voice" if n < VOICES.len() => s.voice = n,
                 "speech_speed" if n < SPEECH_SPEEDS.len() => s.speech_speed = n,
                 "read_notices" if n <= 1 => s.read_notices = n == 1,
@@ -442,6 +479,10 @@ impl Settings {
         }
         if !s.size_fits(s.size, screen_w, screen_h) {
             s.size = 0;
+        }
+        if !finer {
+            s.pointer_speed = [6, 10, 14][s.mouse.min(2)];
+            s.pad_speed = s.pointer_speed;
         }
         s
     }

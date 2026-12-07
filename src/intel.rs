@@ -739,13 +739,17 @@ pub struct Monitor {
     /// HDMI (DVI too) on port 'B', 'C' or 'D', or VGA ('V').
     pub port: char,
     pub mode: Mode,
+    /// What it said about itself (empty: nothing), and the fastest pixel clock its socket
+    /// sends (kHz): for another refresh rate (Settings > Display).
+    pub edid: Vec<u8>,
+    pub max_khz: u32,
     /// An HDMI monitor that takes sound: its description for the sound card (ELD), and
     /// whether it has speakers (else only a headphone jack).
     pub eld: Option<(Vec<u8>, bool)>,
 }
 
 /// A monitor's picture timing (from its EDID).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mode {
     pub clock_khz: u32,
     pub hact: u32,
@@ -764,6 +768,34 @@ impl Mode {
     pub fn hz(&self) -> u32 {
         (self.clock_khz as u64 * 1000 / (self.htot as u64 * self.vtot as u64).max(1)) as u32
     }
+
+    fn from_timing(t: crate::edid::Timing) -> Mode {
+        Mode { clock_khz: t.clock_khz, hact: t.hact, hss: t.hss, hse: t.hse, htot: t.htot, vact: t.vact, vss: t.vss, vse: t.vse, vtot: t.vtot, hpos: t.hpos, vpos: t.vpos }
+    }
+}
+
+/// What a socket that sends at most `max_khz` can show.
+fn fits_socket(t: &crate::edid::Timing, max_khz: u32) -> bool {
+    t.clock_khz <= max_khz && t.hact <= 4096 && t.vact <= 4096 && t.hact >= 640 && fdi_lanes(t.clock_khz) <= 4
+}
+
+/// The timing to light a monitor with, from everything its EDID offers (`edid::timings`):
+/// at the refresh rate Settings > Display asks for (the biggest picture the socket sends,
+/// at the rate nearest it), or by itself its preferred timing if the socket sends that, else
+/// the biggest picture at the rate nearest 60 Hz (not only its first few timings: a 1440p
+/// monitor on an HDMI socket that stops at 1080p gets 1080p, not 1024 x 768). `size`: only
+/// that size. The old choice if the EDID gives nothing.
+fn monitor_mode(e: &[u8], max_khz: u32, size: Option<(u32, u32)>) -> Option<Mode> {
+    let want = crate::display::REFRESH.load(Relaxed);
+    let fits = |t: &crate::edid::Timing| fits_socket(t, max_khz);
+    let all = crate::edid::timings(e);
+    let pref = all.first().copied().filter(|t| fits(t) && size.is_none_or(|s| (t.hact, t.vact) == s));
+    let chosen = match (want, pref) {
+        (0, Some(p)) => Some(p),
+        (0, None) => crate::edid::pick(e, 6000, size, fits),
+        (hz, _) => crate::edid::pick(e, hz, size, fits),
+    };
+    chosen.map(Mode::from_timing).or_else(|| if size.is_none() { edid_mode(e, max_khz) } else { None })
 }
 
 /// The second monitor's picture: Solon's memory, where the GPU sees it (its address in the
@@ -787,6 +819,116 @@ struct Lit {
     flip: Option<Picture>,
     w: u32,
     h: u32,
+    /// What lighting it turned on (to turn off again for another refresh rate).
+    steps: LitSteps,
+}
+
+/// The steps that lit a monitor, by the graphics' generation.
+#[derive(Clone)]
+enum LitSteps {
+    Ivb(Steps),
+    Hsw(HswSteps),
+    Skl(SklSteps),
+}
+
+/// Light monitor `m` on picture `pic`, by the generation's steps (undone if one fails).
+fn light_on(g: &Gpu, m: &Monitor, pic: &Picture) -> Result<LitSteps, String> {
+    if matches!(g.gen, Gen::Hsw | Gen::Bdw) {
+        let mut st = HswSteps::default();
+        return match hsw_light(g, m, &mut st, pic) {
+            Ok(()) => Ok(LitSteps::Hsw(st)),
+            Err(e) => {
+                hsw_undo(g, &st);
+                Err(e)
+            }
+        };
+    }
+    if g.gen == Gen::Skl {
+        let mut st = SklSteps::default();
+        return match skl_light(g, m, &mut st, pic) {
+            Ok(()) => Ok(LitSteps::Skl(st)),
+            Err(e) => {
+                skl_undo(g, &st);
+                Err(e)
+            }
+        };
+    }
+    let mut st = Steps::default();
+    match light_steps(g, m, &mut st, pic) {
+        Ok(()) => Ok(LitSteps::Ivb(st)),
+        Err(e) => {
+            undo(g, &st);
+            Err(e)
+        }
+    }
+}
+
+fn light_off(g: &Gpu, st: &LitSteps) {
+    match st {
+        LitSteps::Ivb(s) => undo(g, s),
+        LitSteps::Hsw(s) => hsw_undo(g, s),
+        LitSteps::Skl(s) => skl_undo(g, s),
+    }
+}
+
+/// Settings > Display asks for another refresh rate: the monitor Solon lit, lit again at
+/// the rate nearest it that its EDID offers at the same size (the desktop's picture stays as
+/// it is). What happened, or None if Solon lit no monitor here.
+pub fn set_refresh(_want: u32) -> Option<String> {
+    let gl = GPU.lock();
+    let g = gl.as_ref()?;
+    let mut ll = LIT.lock();
+    let lit = ll.as_mut()?;
+    if lit.monitor.edid.is_empty() {
+        return Some(format!("\"{}\" didn't say what it can show: its refresh rate stays", lit.name));
+    }
+    let Some(mode) = monitor_mode(&lit.monitor.edid, lit.monitor.max_khz, Some((lit.w, lit.h))) else {
+        return Some(format!("\"{}\" has no other timing at {}x{}", lit.name, lit.w, lit.h));
+    };
+    if mode == lit.monitor.mode {
+        return Some(format!("\"{}\" stays at {} Hz", lit.name, mode.hz()));
+    }
+    let was = lit.monitor.mode;
+    // (Showing the second of its two pictures: shown again after.)
+    let surf = (lit.flip.is_some() && g.gen != Gen::Skl).then(|| r(g, 0x7119C));
+    light_off(g, &lit.steps);
+    let mut m = lit.monitor.clone();
+    m.mode = mode;
+    let msg = match light_on(g, &m, &lit.pic) {
+        Ok(st) => {
+            lit.steps = st;
+            lit.monitor = m;
+            format!("\"{}\" now at {}x{}, {} Hz (was {} Hz)", lit.name, mode.hact, mode.vact, mode.hz(), was.hz())
+        }
+        Err(e) => {
+            // Back as it was.
+            match light_on(g, &lit.monitor, &lit.pic) {
+                Ok(st) => lit.steps = st,
+                Err(e2) => kprintln!("intel: \"{}\" couldn't be lit again as it was: {}", lit.name, e2),
+            }
+            format!("\"{}\" couldn't change to {} Hz ({}); it stays at {} Hz", lit.name, mode.hz(), e, was.hz())
+        }
+    };
+    if let Some(sf) = surf {
+        w(g, 0x7119C, sf);
+    }
+    Some(msg)
+}
+
+/// The monitor Solon lit: what it said about itself, its size, and its socket's fastest
+/// pixel clock (kHz).
+pub fn lit_edid() -> Option<(Vec<u8>, u32, u32, u32)> {
+    LIT.lock().as_ref().filter(|l| !l.monitor.edid.is_empty()).map(|l| (l.monitor.edid.clone(), l.w, l.h, l.monitor.max_khz))
+}
+
+/// The refresh rate of the monitor Solon lit (whole hertz).
+pub fn lit_hz() -> Option<u32> {
+    LIT.lock().as_ref().map(|l| l.monitor.mode.hz())
+}
+
+/// Whether a timing fits a socket sending at most `max_khz` (for Settings' list).
+pub fn fits(t: &crate::edid::Timing, max_khz: u32) -> bool {
+    fits_socket(t, max_khz)
 }
 
 static FOUND: Mutex<Vec<Monitor>> = Mutex::new(Vec::new());
@@ -901,8 +1043,8 @@ fn find_monitors(g: &Gpu, log: bool) -> Vec<Monitor> {
         if let Some(e) = gmbus_edid(g, pin) {
             let name = edid_name(&e).unwrap_or_else(|| format!("The monitor on HDMI {}", port));
             let eld = crate::nvidia::audio::eld_from_edid(&e);
-            match edid_mode(&e, 225_000) {
-                Some(mode) => found.push(Monitor { name, port, mode, eld }),
+            match monitor_mode(&e, 225_000, None) {
+                Some(mode) => found.push(Monitor { name, port, mode, eld, edid: e.clone(), max_khz: 225_000 }),
                 None => kprintln!("intel: \"{}\" on HDMI {} has no mode Solon can send", name, port),
             }
         }
@@ -913,15 +1055,15 @@ fn find_monitors(g: &Gpu, log: bool) -> Vec<Monitor> {
         let state = if let Some(e) = gmbus_edid(g, 2) {
             VGA_LOADED.store(0, Relaxed);
             let name = edid_name(&e).unwrap_or_else(|| String::from("The monitor on VGA"));
-            if let Some(mode) = edid_mode(&e, 350_000) {
-                found.push(Monitor { name, port: 'V', mode, eld: None });
+            if let Some(mode) = monitor_mode(&e, 350_000, None) {
+                found.push(Monitor { name, port: 'V', mode, eld: None, edid: e.clone(), max_khz: 350_000 });
             }
             2
         } else if sense != 0 {
             // No EDID, but a monitor's load: the mode every monitor shows.
             if VGA_LOADED.fetch_add(1, Relaxed) + 1 >= 3 {
                 let mode = Mode { clock_khz: 65000, hact: 1024, hss: 1048, hse: 1184, htot: 1344, vact: 768, vss: 771, vse: 777, vtot: 806, hpos: false, vpos: false };
-                found.push(Monitor { name: String::from("The monitor on VGA"), port: 'V', mode, eld: None });
+                found.push(Monitor { name: String::from("The monitor on VGA"), port: 'V', mode, eld: None, edid: Vec::new(), max_khz: 350_000 });
             }
             1
         } else {
@@ -1124,7 +1266,7 @@ fn flush_cache(addr: u64, len: usize) {
 }
 
 /// What `light` switched on so far, to switch it off again if a later step fails.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Steps {
     lp_wm: Option<[u32; 3]>,
     fdi_pll: bool,
@@ -1138,28 +1280,8 @@ struct Steps {
 
 fn light(g: &Gpu, m: &Monitor) -> Result<Lit, String> {
     let pic = make_picture(g, &m.mode, 0)?;
-    if matches!(g.gen, Gen::Hsw | Gen::Bdw) {
-        let mut st = HswSteps::default();
-        if let Err(e) = hsw_light(g, m, &mut st, &pic) {
-            hsw_undo(g, &st);
-            return Err(e);
-        }
-        return Ok(Lit { name: m.name.clone(), port: m.port, monitor: m.clone(), w: pic.w, h: pic.h, pic, flip: None });
-    }
-    if g.gen == Gen::Skl {
-        let mut st = SklSteps::default();
-        if let Err(e) = skl_light(g, m, &mut st, &pic) {
-            skl_undo(g, &st);
-            return Err(e);
-        }
-        return Ok(Lit { name: m.name.clone(), port: m.port, monitor: m.clone(), w: pic.w, h: pic.h, pic, flip: None });
-    }
-    let mut st = Steps::default();
-    if let Err(e) = light_steps(g, m, &mut st, &pic) {
-        undo(g, &st);
-        return Err(e);
-    }
-    Ok(Lit { name: m.name.clone(), port: m.port, monitor: m.clone(), w: pic.w, h: pic.h, pic, flip: None })
+    let steps = light_on(g, m, &pic)?;
+    Ok(Lit { name: m.name.clone(), port: m.port, monitor: m.clone(), w: pic.w, h: pic.h, pic, flip: None, steps })
 }
 
 /// After deep sleep (the display engine was reset): pipe B lit again, showing the same picture.
@@ -1703,8 +1825,8 @@ fn skl_find(g: &Gpu, log: bool) -> Vec<Monitor> {
         if let Some(e) = gmbus_edid(g, pin) {
             let name = edid_name(&e).unwrap_or_else(|| format!("The monitor on port {}", port));
             let eld = crate::nvidia::audio::eld_from_edid(&e);
-            if let Some(mode) = edid_mode(&e, 300_000) {
-                found.push(Monitor { name, port, mode, eld });
+            if let Some(mode) = monitor_mode(&e, 300_000, None) {
+                found.push(Monitor { name, port, mode, eld, edid: e.clone(), max_khz: 300_000 });
             }
         }
     }
@@ -1854,7 +1976,7 @@ pub fn hsw_wrpll(clock_khz: u32) -> (u32, u32, u32) {
     (best.2 as u32, best.1 as u32, best.0 as u32)
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct HswSteps {
     lp_wm: Option<[u32; 3]>,
     wrpll: Option<u32>,
@@ -2004,7 +2126,7 @@ fn hsw_light(g: &Gpu, m: &Monitor, st: &mut HswSteps, pic: &Picture) -> Result<(
     Ok(())
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct SklSteps {
     power: bool,
     dpll: Option<u32>,

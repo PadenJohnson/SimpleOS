@@ -183,14 +183,14 @@ impl Decoder {
         self.gestures.feed(list, 0, dt, width(self.kind), &mut moves);
         let mut any = false;
         for m in moves {
-            if let Out::Move { dx, dy, buttons, wheel } = m {
-                out.push(Out::Move { dx, dy, buttons: buttons | self.buttons, wheel });
+            if let Out::Pad { dx, dy, buttons, wheel } | Out::Move { dx, dy, buttons, wheel } = m {
+                out.push(Out::Pad { dx, dy, buttons: buttons | self.buttons, wheel });
                 self.sent = buttons | self.buttons;
                 any = true;
             }
         }
         if !any && self.sent != self.buttons {
-            out.push(Out::Move { dx: 0, dy: 0, buttons: self.buttons, wheel: 0 });
+            out.push(Out::Pad { dx: 0, dy: 0, buttons: self.buttons, wheel: 0 });
             self.sent = self.buttons;
         }
     }

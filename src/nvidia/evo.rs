@@ -135,9 +135,20 @@ fn cta(vic: u8) -> Option<Mode> {
     })
 }
 
-/// The mode to light the monitor in: 1080p or 720p if it lists them (CTA numbers), else
-/// its biggest detailed timing a single TMDS link carries.
+/// The refresh rate Settings > Display asks for (hundredths of a hertz; 0: none).
+pub static REFRESH: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The mode to light the monitor in: at the refresh rate asked for, the biggest picture a
+/// single TMDS link carries at the rate nearest it (from everything the monitor offers);
+/// else 1080p or 720p if it lists them (CTA numbers), else its biggest detailed timing a
+/// single TMDS link carries.
 pub fn pick_mode(e: &[u8]) -> Option<Mode> {
+    let want = REFRESH.load(SeqCst);
+    if want != 0 {
+        if let Some(t) = crate::edid::pick(e, want, None, |t| t.clock_khz <= TMDS_MAX) {
+            return Some(Mode { khz: t.clock_khz, hdisplay: t.hact, hsync_start: t.hss, hsync_end: t.hse, htotal: t.htot, vdisplay: t.vact, vsync_start: t.vss, vsync_end: t.vse, vtotal: t.vtot, nhsync: !t.hpos, nvsync: !t.vpos });
+        }
+    }
     let mut vics = Vec::new();
     if e.len() >= 256 && e[128] == 2 {
         let end = 128 + (e[130] as usize).clamp(4, 127);

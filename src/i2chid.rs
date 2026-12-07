@@ -136,6 +136,7 @@ pub fn poll() {
                 for o in d.hid.report(rep) {
                     match o {
                         Out::Move { dx, dy, buttons, wheel } => crate::ps2::inject_mouse(dx, dy, buttons, wheel),
+                        Out::Pad { dx, dy, buttons, wheel } => crate::ps2::inject_pad(dx, dy, buttons, wheel),
                         Out::Point { x, y, buttons } => crate::ps2::inject_point(x, y, buttons),
                         Out::Touch { n, pts } => crate::ps2::inject_touch(n, pts),
                         Out::Key(sc) => crate::ps2::inject(crate::ps2::Event::Key(sc)),

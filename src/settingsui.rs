@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::gfx::{mix, rgb, text_width, Canvas, Rect, Size};
-use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, MOUSE, POINTER_SIZES, DOUBLE_CLICK, VOICES, SPEECH_SPEEDS, COLOURS, MAGNIFIER, KIDS_CHOICES, NO_PIN, BREAKS, BEDTIMES, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS, TONE_STEPS, NIGHT, WARMTH};
+use crate::settings::{days_in_month, weekday, Settings, ALIGNS_SIDE, ALIGNS_STACKED, BACKGROUNDS, POINTER_SIZES, DOUBLE_CLICK, VOICES, SPEECH_SPEEDS, COLOURS, MAGNIFIER, KIDS_CHOICES, NO_PIN, BREAKS, BEDTIMES, SAVERS, SAVER_WAIT, SCREENS, SIDES, SIZES, SLIDE_TIME, VOLUMES, SLEEP_WAIT, BRIGHTNESS, TONE_STEPS, NIGHT, WARMTH};
 use crate::wallpaper::{CUSTOM, FIRST_PHOTO, PHOTOS};
 
 const INK: u32 = rgb(32, 36, 44);
@@ -122,6 +122,7 @@ enum Drop {
     SlideTime,
     SleepWait,
     Bedtime,
+    Refresh,
 }
 
 /// What a click on an item does.
@@ -144,7 +145,6 @@ enum Act {
     ResetClock,
     FrameApp,
     RecorderApp,
-    Mouse(usize),
     PointerSize(usize),
     PointerDark(bool),
     ShakeFind,
@@ -166,6 +166,13 @@ enum Act {
     TrySpeech,
     OneClick,
     Steady,
+    /// The mouse's or the touchpad's speed set to this (1..=20), or (Slide) where the
+    /// slider was clicked.
+    PointerSpeed(u8),
+    PadSpeed(u8),
+    Slide(bool),
+    PointerAccel,
+    Scroll(usize),
     Spell(usize),
     Remove(usize),
     /// Two screens: how they're used, the main one, where the second is, how they line up.
@@ -218,12 +225,15 @@ enum It {
     Hit { act: Act },
     /// A person's picture.
     Face { person: crate::people::Person },
+    /// A slider of steps 1..=max at `value` (its act says which; a click sets the step under
+    /// the pointer).
+    Slider { value: u8, max: u8, act: Act },
 }
 
 impl It {
     fn act(&self) -> Act {
         match self {
-            It::Button { act, .. } | It::Toggle { act, .. } | It::Drop { act, .. } | It::Day { act, .. } | It::Monitor { act, .. } | It::Radio { act, .. } | It::Hit { act } => *act,
+            It::Button { act, .. } | It::Toggle { act, .. } | It::Drop { act, .. } | It::Day { act, .. } | It::Monitor { act, .. } | It::Radio { act, .. } | It::Hit { act } | It::Slider { act, .. } => *act,
             It::Seg { act, ok: true, .. } => *act,
             It::Side { page, .. } => Act::Page(*page),
             It::BgPreview => Act::BgPicker,
@@ -312,6 +322,21 @@ impl Ui {
     /// A drop-down at the right edge of `row`.
     fn drop_right(&mut self, row: Rect, w: i32, label: &str, act: Act) {
         self.drop(Rect::new(row.x + row.w - w, row.y + (row.h - 38) / 2, w, 38), label, act);
+    }
+    /// A slider of steps 1..=20 at the right edge of `row`, with a step down and a step up
+    /// either side and the step written before it.
+    fn speed_slider(&mut self, row: Rect, value: u8, pad: bool) {
+        let step = |v: u8| if pad { Act::PadSpeed(v) } else { Act::PointerSpeed(v) };
+        let y = row.y + (row.h - 32) / 2;
+        let right = row.x + row.w;
+        self.button(Rect::new(right - 32, y, 32, 32), "+", false, if value < 20 { step(value + 1) } else { Act::None });
+        let track = Rect::new(right - 32 - 10 - 180, y, 180, 32);
+        self.items.push((track, It::Slider { value, max: 20, act: Act::Slide(pad) }));
+        self.button(Rect::new(track.x - 10 - 32, y, 32, 32), "-", false, if value > 1 { step(value - 1) } else { Act::None });
+        // The step (the help line says the percent; the track's bigger mark is normal).
+        let label = alloc::format!("{}", value);
+        let lw = text_width(&label, Size::Small, true);
+        self.text(track.x - 52 - lw, row.y + row.h / 2 - 9, &label, Size::Small, true, INK);
     }
 }
 
@@ -435,9 +460,19 @@ impl SettingsApp {
                 ui.items.push((Rect::new(row.x + row.w - 52, row.y + (row.h - 28) / 2, 52, 28), It::Toggle { on: s.steady, act: Act::Steady }));
                 ui.end_card();
                 ui.card("Mouse");
-                let row = ui.row("Pointer speed", "How far the pointer moves for a move of the mouse", ROW + 8);
-                let opts: Vec<(&str, bool, bool, Act)> = MOUSE.iter().enumerate().map(|(i, m)| (m.0, s.mouse == i, true, Act::Mouse(i))).collect();
+                let help = alloc::format!("{}% of the mouse's move{}", crate::settings::pointer_percent(s.pointer_speed), if s.pointer_speed == 10 { " (normal)" } else { "" });
+                let row = ui.row("Pointer speed", &help, ROW + 8);
+                ui.speed_slider(row, s.pointer_speed, false);
+                let row = ui.row("Quicker moves go further", "A slow move for fine work, a quick one across the screen", ROW + 8);
+                ui.items.push((Rect::new(row.x + row.w - 52, row.y + (row.h - 28) / 2, 52, 28), It::Toggle { on: s.pointer_accel, act: Act::PointerAccel }));
+                let row = ui.row("Scrolling", "How far a notch of the wheel (or two fingers on a touchpad) goes", ROW + 8);
+                let opts: Vec<(&str, bool, bool, Act)> = crate::settings::SCROLL_SPEEDS.iter().enumerate().map(|(i, m)| (m.0, s.scroll == i, true, Act::Scroll(i))).collect();
                 ui.seg(row, &opts);
+                ui.end_card();
+                ui.card("Touchpad");
+                let help = alloc::format!("{}% of a finger's move on a laptop's touchpad{}", crate::settings::pointer_percent(s.pad_speed), if s.pad_speed == 10 { " (normal)" } else { "" });
+                let row = ui.row("Touchpad speed", &help, ROW + 8);
+                ui.speed_slider(row, s.pad_speed, true);
                 ui.end_card();
                 ui.card("Tips");
                 ui.row("Right-click the desktop", "for quick ways to the background, display and other settings", ROW + 8);
@@ -500,7 +535,7 @@ impl SettingsApp {
         let mut items = ui.items;
         let controls: Vec<Rect> = items
             .iter()
-            .filter(|(_, it)| matches!(it, It::Button { .. } | It::Seg { .. } | It::Drop { .. } | It::Toggle { .. } | It::Radio { .. } | It::Monitor { .. }))
+            .filter(|(_, it)| matches!(it, It::Button { .. } | It::Seg { .. } | It::Drop { .. } | It::Toggle { .. } | It::Radio { .. } | It::Monitor { .. } | It::Slider { .. }))
             .map(|(b, _)| *b)
             .collect();
         for (b, it) in items.iter_mut() {
@@ -969,6 +1004,13 @@ impl SettingsApp {
             label += " (best)";
         }
         ui.drop_right(row, 210, &label, if modes.len() > 1 { Act::Open(Drop::Resolution) } else { Act::None });
+        // The refresh rate: for monitors Solon lights itself (the firmware chose the main
+        // screen's, which is shown).
+        let rates = crate::display::refresh_choices();
+        let help = crate::display::refresh_help(s.refresh);
+        let row = ui.row("Refresh rate", &help, ROW + 8);
+        let label = if s.refresh == 0 { String::from("Automatic") } else { crate::edid::hz_text(s.refresh) };
+        ui.drop_right(row, 210, &label, if rates.is_empty() { Act::None } else { Act::Open(Drop::Refresh) });
         // A laptop's screen: how bright (the brightness keys change it too).
         if crate::backlight::available() {
             let now = crate::backlight::get().unwrap_or(100);
@@ -1191,6 +1233,12 @@ impl SettingsApp {
             Drop::SleepWait => (SLEEP_WAIT.iter().map(|x| String::from(x.0)).collect(), 1, Some(s.sleep_wait)),
             Drop::Bedtime => (BEDTIMES.iter().map(|x| String::from(x.0)).collect(), 1, Some(s.bedtime)),
             Drop::SlideTime => (SLIDE_TIME.iter().map(|x| String::from(x.0)).collect(), 1, Some(s.slide_time)),
+            Drop::Refresh => {
+                let rates = crate::display::refresh_choices();
+                let mut v = alloc::vec![String::from("Automatic")];
+                v.extend(rates.iter().map(|&r| crate::edid::hz_text(r)));
+                (v, 1, Some(rates.iter().position(|&r| r == s.refresh).map_or(0, |k| k + 1)))
+            }
         }
     }
 
@@ -1247,7 +1295,9 @@ impl SettingsApp {
             Drop::SleepWait => n.sleep_wait = i,
             Drop::SlideTime => n.slide_time = i,
             Drop::Bedtime => n.bedtime = i,
+            Drop::Refresh => n.refresh = if i == 0 { 0 } else { crate::display::refresh_choices().get(i - 1).copied().unwrap_or(0) },
         }
+        n.mouse = if n.pointer_speed <= 7 { 0 } else if n.pointer_speed <= 11 { 1 } else { 2 };
         if n != *s {
             SettingsAction::Change(n)
         } else {
@@ -1361,6 +1411,21 @@ impl SettingsApp {
                 c.text_centered(b.x + b.w / 2, b.y + b.h / 2 - 9, label, Size::Small, true, fg);
             }
             It::Face { person } => crate::people::draw_person(c, b.x + b.w / 2, b.y + b.h / 2, b.w / 2, person),
+            It::Slider { value, max, .. } => {
+                // The track with a mark at each step (a bigger one at normal), filled up to
+                // the knob.
+                let (max, v) = (*max as i32, *value as i32);
+                let cy = b.y + b.h / 2;
+                let x_of = |k: i32| b.x + 8 + (b.w - 16) * (k - 1) / (max - 1).max(1);
+                c.round_rect(b.x, cy - 3, b.w, 6, 3, rgb(214, 218, 224));
+                c.round_rect(b.x, cy - 3, x_of(v) - b.x, 6, 3, crate::gfx::accent());
+                for k in 1..=max {
+                    let h = if k == 10 { 7 } else { 3 };
+                    c.fill_rect(x_of(k), cy + 6, 1, h, if k == 10 { INK } else { DIM });
+                }
+                c.circle(x_of(v), cy, 10, crate::gfx::accent());
+                c.circle(x_of(v), cy, 7, rgb(255, 255, 255));
+            }
             It::Toggle { on, .. } => {
                 c.round_rect(b.x, b.y, b.w, b.h, b.h / 2, if *on { crate::gfx::accent() } else { rgb(204, 208, 214) });
                 let k = b.h - 6;
@@ -1526,7 +1591,19 @@ impl SettingsApp {
             }
             Act::FrameApp => return SettingsAction::Screensaver,
             Act::RecorderApp => return SettingsAction::Recorder,
-            Act::Mouse(i) => n.mouse = i,
+            Act::PointerSpeed(v) => n.pointer_speed = v.clamp(1, 20),
+            Act::PadSpeed(v) => n.pad_speed = v.clamp(1, 20),
+            Act::Slide(pad) => {
+                // The step under the pointer.
+                let v = (1 + (x - b.x).max(0) * 20 / b.w.max(1)).clamp(1, 20) as u8;
+                if pad {
+                    n.pad_speed = v;
+                } else {
+                    n.pointer_speed = v;
+                }
+            }
+            Act::PointerAccel => n.pointer_accel = !n.pointer_accel,
+            Act::Scroll(i) => n.scroll = i,
             Act::PointerSize(i) => n.pointer = i,
             Act::PointerDark(v) => n.pointer_dark = v,
             Act::ShakeFind => n.shake_find = !n.shake_find,
@@ -1601,6 +1678,7 @@ impl SettingsApp {
             Act::Where(i) => n.side = i,
             Act::Align(i) => n.align = i,
         }
+        n.mouse = if n.pointer_speed <= 7 { 0 } else if n.pointer_speed <= 11 { 1 } else { 2 };
         if n != *s {
             SettingsAction::Change(n)
         } else {

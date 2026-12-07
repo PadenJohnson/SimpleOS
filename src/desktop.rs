@@ -1282,7 +1282,14 @@ impl Desktop {
         if n != old {
             self.settings_rev += 1;
         }
-        crate::ps2::set_speed(settings::MOUSE[n.mouse].1);
+        crate::ps2::set_pointer(settings::pointer_percent(n.pointer_speed), settings::pointer_percent(n.pad_speed), n.pointer_accel, settings::SCROLL_SPEEDS[n.scroll.min(settings::SCROLL_SPEEDS.len() - 1)].1);
+        // The refresh rate wanted: a monitor Solon lit itself changes to it at once where its
+        // driver can (Intel), else when it's next lit.
+        if n.refresh != old.refresh {
+            if let Some(what) = crate::display::set_refresh(n.refresh) {
+                kprintln!("display: {}", what);
+            }
+        }
         crate::clicks::set(settings::DOUBLE_CLICK[n.dbl_speed].1, n.one_click, n.steady);
         crate::speak::set_voice(n.speech_voice());
         crate::speak::set_natural(n.natural_voice);

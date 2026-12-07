@@ -203,6 +203,55 @@ pub fn lit_monitor() -> Option<(u64, u32, u32, u32)> {
     crate::nvidia::light::second_screen().or_else(crate::nvidia::evo::second_screen).or_else(crate::intel::second_screen)
 }
 
+/// The refresh rate Settings > Display asks for, in hundredths of a hertz (0: each monitor's
+/// own choice): the drivers that light monitors themselves (Intel, NVIDIA) light them at
+/// the rate nearest it.
+pub static REFRESH: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The refresh rate asked for changed: the monitor Solon lit changes to it now where its
+/// driver can (Intel), else it's used the next time a monitor is lit. What happened.
+pub fn set_refresh(hz100: u32) -> Option<String> {
+    REFRESH.store(hz100, core::sync::atomic::Ordering::Relaxed);
+    crate::nvidia::evo::REFRESH.store(hz100, core::sync::atomic::Ordering::Relaxed);
+    if let Some(m) = crate::intel::set_refresh(hz100) {
+        return Some(m);
+    }
+    crate::nvidia::light::second_name().map(|n| format!("\"{}\" changes to the new refresh rate when it's next lit (the next start)", n))
+}
+
+/// The refresh rates to choose from (hundredths of a hertz, fastest first): those the
+/// monitor Solon lights itself offers at the size it shows (and its socket carries).
+pub fn refresh_choices() -> Vec<u32> {
+    if let Some((e, w, h, max)) = crate::intel::lit_edid() {
+        let mut v: Vec<u32> = crate::edid::timings(&e).iter().filter(|t| (t.hact, t.vact) == (w, h) && crate::intel::fits(t, max)).map(|t| t.hz100()).collect();
+        v.sort_unstable_by(|a, b| b.cmp(a));
+        v.dedup();
+        return v;
+    }
+    if let Some((e, w, h)) = crate::nvidia::light::second_edid() {
+        return crate::edid::rates_at(&e, w, h);
+    }
+    Vec::new()
+}
+
+/// A line under Settings > Display's refresh rate: what it applies to, and the screens' rates.
+pub fn refresh_help(want: u32) -> String {
+    let info = INFO.lock().clone().unwrap_or_default();
+    let main = info.refresh.map(crate::edid::hz_text);
+    if let Some(hz) = crate::intel::lit_hz() {
+        let name = lit_name().unwrap_or_default();
+        return format!("{}: {} Hz now, changes at once{}", name, hz, main.map(|m| format!("; this screen {} (set by the PC)", m)).unwrap_or_default());
+    }
+    if let Some(n) = crate::nvidia::light::second_name() {
+        let _ = want;
+        return format!("{}: changes when it's next lit (the next start)", n);
+    }
+    match main {
+        Some(m) => format!("This screen: {}, set by the PC's firmware. A second monitor Solon lights uses this", m),
+        None => String::from("Set by the PC's firmware here. A second monitor Solon lights uses this"),
+    }
+}
+
 pub fn lit_name() -> Option<String> {
     crate::nvidia::light::second_name().or_else(crate::nvidia::evo::second_name).or_else(crate::intel::second_name)
 }

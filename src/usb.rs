@@ -1150,6 +1150,7 @@ impl Usb {
                     match o {
                         crate::hid::Out::Key(sc) => ps2::inject(ps2::Event::Key(sc)),
                         crate::hid::Out::Move { dx, dy, buttons, wheel } => ps2::inject_mouse(dx, dy, buttons, wheel),
+                        crate::hid::Out::Pad { dx, dy, buttons, wheel } => ps2::inject_pad(dx, dy, buttons, wheel),
                         crate::hid::Out::Point { x, y, buttons } => ps2::inject_point(x, y, buttons),
                         crate::hid::Out::Touch { n, pts } => ps2::inject_touch(n, pts),
                         crate::hid::Out::Media(m) => ps2::inject(ps2::Event::Media(m)),

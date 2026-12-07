@@ -60,6 +60,8 @@ pub struct Lit {
     /// The picture as the CPU sees it (write-combined, through BAR1).
     pub virt: u64,
     chans: Vec<Chan>,
+    /// What the monitor said about itself (for Settings' refresh rates).
+    edid: Vec<u8>,
 }
 
 pub static LIT: Mutex<Option<Lit>> = Mutex::new(None);
@@ -73,6 +75,11 @@ pub fn second_screen() -> Option<(u64, u32, u32, u32)> {
 /// The lit monitor's name.
 pub fn second_name() -> Option<String> {
     LIT.lock().as_ref().map(|l| l.name.clone())
+}
+
+/// The lit monitor's EDID and size.
+pub fn second_edid() -> Option<(Vec<u8>, u32, u32)> {
+    LIT.lock().as_ref().filter(|l| !l.edid.is_empty()).map(|l| (l.edid.clone(), l.w, l.h))
 }
 
 /// A monitor plugged into the card that nothing shows a picture on yet (more are plugged in
@@ -356,8 +363,9 @@ struct Light<'a, 'b> {
     ef: bool,
     lt: Lt,
     mode: Mode,
-    /// The monitor's name, from its EDID.
+    /// The monitor's name, from its EDID, and the EDID itself.
     name: String,
+    edid: Vec<u8>,
     chans: Vec<Chan>,
     undo: Undo,
 }
@@ -480,12 +488,26 @@ impl<'a, 'b> Light<'a, 'b> {
         for m in &modes {
             kprintln!("nvidia:   mode {}x{} at {}.{:02} Hz ({} kHz)", m.hdisplay, m.vdisplay, m.refresh() / 100, m.refresh() % 100, m.khz);
         }
-        let mode = modes
-            .iter()
-            .filter(|m| m.refresh() <= 6100 && (m.khz as u64 * 24 + 7) / 8 <= capacity)
-            .max_by_key(|m| (m.hdisplay * m.vdisplay, m.refresh()))
-            .or_else(|| modes.iter().min_by_key(|m| m.khz))
-            .copied()
+        let carries = |khz: u32| (khz as u64 * 24 + 7) / 8 <= capacity;
+        let want = crate::display::REFRESH.load(core::sync::atomic::Ordering::Relaxed);
+        // A refresh rate asked for (Settings > Display): the biggest picture the link
+        // carries, at the rate nearest it, from everything the monitor offers.
+        let asked = (want != 0).then(|| crate::edid::pick(&e, want, None, |t| carries(t.clock_khz))).flatten().map(|t| Mode {
+            khz: t.clock_khz,
+            hdisplay: t.hact,
+            hsync_start: t.hss,
+            hsync_end: t.hse,
+            htotal: t.htot,
+            vdisplay: t.vact,
+            vsync_start: t.vss,
+            vsync_end: t.vse,
+            vtotal: t.vtot,
+            nhsync: !t.hpos,
+            nvsync: !t.vpos,
+        });
+        let mode = asked
+            .or_else(|| modes.iter().filter(|m| m.refresh() <= 6100 && carries(m.khz)).max_by_key(|m| (m.hdisplay * m.vdisplay, m.refresh())).copied())
+            .or_else(|| modes.iter().min_by_key(|m| m.khz).copied())
             .ok_or_else(|| String::from("the monitor's EDID lists no usable mode"))?;
         // The output resource, as nouveau chooses one: free (no head), with audio if the
         // monitor takes audio.
@@ -521,6 +543,7 @@ impl<'a, 'b> Light<'a, 'b> {
             lt: Lt::default(),
             mode,
             name: super::parse_edid(&e).0.unwrap_or_else(|| String::from("Second monitor")),
+            edid: e.clone(),
             chans: Vec::new(),
             undo: Undo::default(),
         })
@@ -640,7 +663,7 @@ impl<'a, 'b> Light<'a, 'b> {
             olut, w, h, m.refresh() / 100, m.refresh() % 100, self.head, self.sor, self.nr, self.bw as u32 * 27 / 100, self.bw as u32 * 27 / 10 % 10, vpll
         );
         let chans = core::mem::take(&mut self.chans);
-        Ok((msg, Lit { name: self.name.clone(), head: self.head, sor: self.sor, w, h, pitch, virt, chans }))
+        Ok((msg, Lit { name: self.name.clone(), head: self.head, sor: self.sor, w, h, pitch, virt, chans, edid: self.edid.clone() }))
     }
 
     /// One line about the monitor and link, for the test picture.

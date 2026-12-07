@@ -69,10 +69,23 @@ pub fn inject_point(fx: u32, fy: u32, buttons: u8) {
 /// Relative mouse movement from a USB mouse (dy positive = down, wheel positive = scroll down).
 pub fn inject_mouse(dx: i32, dy: i32, buttons: u8, wheel: i8) {
     without_interrupts(|| {
-        let (x, y) = keep(MOUSE_X.load(Relaxed) + speed(dx, &REM_X), MOUSE_Y.load(Relaxed) + speed(dy, &REM_Y));
+        let pct = mouse_pct(dx, dy);
+        let (x, y) = keep(MOUSE_X.load(Relaxed) + speed(dx, pct, &REM_X), MOUSE_Y.load(Relaxed) + speed(dy, pct, &REM_Y));
         MOUSE_X.store(x, Relaxed);
         MOUSE_Y.store(y, Relaxed);
-        push(Event::Mouse { x, y, buttons, wheel });
+        push(Event::Mouse { x, y, buttons, wheel: notches(wheel) });
+    });
+}
+
+/// Relative movement from a touchpad's fingers (`hid::Out::Pad`): the touchpad's own speed
+/// (its gestures already make a quick finger go further).
+pub fn inject_pad(dx: i32, dy: i32, buttons: u8, wheel: i8) {
+    without_interrupts(|| {
+        let pct = PAD_SPEED.load(Relaxed);
+        let (x, y) = keep(MOUSE_X.load(Relaxed) + speed(dx, pct, &REM_X), MOUSE_Y.load(Relaxed) + speed(dy, pct, &REM_Y));
+        MOUSE_X.store(x, Relaxed);
+        MOUSE_Y.store(y, Relaxed);
+        push(Event::Mouse { x, y, buttons, wheel: notches(wheel) });
     });
 }
 
@@ -94,8 +107,10 @@ pub fn pop() -> Option<Event> {
             Event::Pad { bytes, len, ms } => {
                 let outs = PAD.lock().as_mut().map(|d| d.packet(&bytes[..len as usize], ms)).unwrap_or_default();
                 for o in outs {
-                    if let crate::hid::Out::Move { dx, dy, buttons, wheel } = o {
-                        inject_mouse(dx, dy, buttons, wheel);
+                    match o {
+                        crate::hid::Out::Move { dx, dy, buttons, wheel } => inject_mouse(dx, dy, buttons, wheel),
+                        crate::hid::Out::Pad { dx, dy, buttons, wheel } => inject_pad(dx, dy, buttons, wheel),
+                        _ => {}
                     }
                 }
             }
@@ -275,21 +290,51 @@ pub fn mouse_pos() -> (i32, i32) {
     (MOUSE_X.load(Relaxed), MOUSE_Y.load(Relaxed))
 }
 
-/// Pointer speed in percent (100 = normal), set from Settings.
+/// Settings > Mouse: the mouse's speed and a touchpad's (percent, 100 = normal), whether a
+/// quicker move of the mouse goes further than a slow one, and how far a notch of the wheel
+/// (or a touchpad's two-finger notch) scrolls (percent of one).
 static SPEED: AtomicI32 = AtomicI32::new(100);
+static PAD_SPEED: AtomicI32 = AtomicI32::new(100);
+static ACCEL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static SCROLL: AtomicI32 = AtomicI32::new(100);
 static REM_X: AtomicI32 = AtomicI32::new(0);
 static REM_Y: AtomicI32 = AtomicI32::new(0);
+static REM_WHEEL: AtomicI32 = AtomicI32::new(0);
 
-pub fn set_speed(percent: i32) {
-    SPEED.store(percent.clamp(20, 400), Relaxed);
+/// From Settings > Mouse (see the statics above).
+pub fn set_pointer(mouse: i32, pad: i32, accel: bool, scroll: i32) {
+    SPEED.store(mouse.clamp(10, 500), Relaxed);
+    PAD_SPEED.store(pad.clamp(10, 500), Relaxed);
+    ACCEL.store(accel, Relaxed);
+    SCROLL.store(scroll.clamp(25, 1000), Relaxed);
 }
 
-/// Scale a movement by the pointer speed, keeping the leftover fraction for next time.
-fn speed(d: i32, rem: &AtomicI32) -> i32 {
-    let v = d * SPEED.load(Relaxed) + rem.load(Relaxed);
+/// Scale a movement by `pct` percent, keeping the leftover fraction for next time.
+fn speed(d: i32, pct: i32, rem: &AtomicI32) -> i32 {
+    let v = d * pct + rem.load(Relaxed);
     let out = v / 100;
     rem.store(v - out * 100, Relaxed);
     out
+}
+
+/// The mouse's percent for this report's move: the speed, and with acceleration on, a slow
+/// move (fine work) taken at as little as 60% of it and a quick one (across the screen) at
+/// up to 250%, a move of about five counts a report as it is.
+fn mouse_pct(dx: i32, dy: i32) -> i32 {
+    let s = SPEED.load(Relaxed);
+    if !ACCEL.load(Relaxed) {
+        return s;
+    }
+    let m = dx.abs() + dy.abs();
+    s * (60 + m * 8).clamp(60, 250) / 100
+}
+
+/// A wheel's notches, scaled by the scrolling setting (the fraction kept for next time).
+fn notches(w: i8) -> i8 {
+    if w == 0 {
+        return 0;
+    }
+    speed(w as i32, SCROLL.load(Relaxed), &REM_WHEEL).clamp(-127, 127) as i8
 }
 
 pub fn has_wheel() -> bool {
@@ -508,12 +553,13 @@ pub fn on_mouse_byte(b: u8) {
     }
 
     // PS/2 reports "up" as positive Y; screen Y grows downward.
-    let (x, y) = keep(MOUSE_X.load(Relaxed) + speed(dx, &REM_X), MOUSE_Y.load(Relaxed) - speed(dy, &REM_Y));
+    let pct = mouse_pct(dx, dy);
+    let (x, y) = keep(MOUSE_X.load(Relaxed) + speed(dx, pct, &REM_X), MOUSE_Y.load(Relaxed) - speed(dy, pct, &REM_Y));
     MOUSE_X.store(x, Relaxed);
     MOUSE_Y.store(y, Relaxed);
     // Wheel is the low 4 bits of byte 3, as a signed nibble.
     let wheel = if PKT_LEN.load(Relaxed) == 4 { ((PKT[3].load(Relaxed) << 4) as i8) >> 4 } else { 0 };
-    push(Event::Mouse { x, y, buttons: flags & 0b111, wheel });
+    push(Event::Mouse { x, y, buttons: flags & 0b111, wheel: notches(wheel) });
 }
 
 /// A touchpad's byte (in the interrupt handler): whole packets go into the queue as they are.

@@ -28,6 +28,7 @@ summary of what it does.
 
 | File | What it is |
 |---|---|
+| `edid.rs` | What a monitor says about itself: every timing it offers with its refresh rate (detailed timings, CTA modes, standard ones by DMT or CVT), and the one to light it with at a refresh rate (Settings > Display), for the Intel and NVIDIA drivers; kernel-free so `tools/nvtest` checks it |
 | `screen.rs`, `display.rs` | Putting the desktop on each screen (only what changed, found once a turn as a map of tiles that the second monitor and the Recording Studio share: `math::diff`), resolutions and monitors |
 | `gpu.rs`, `nvidia/` | Graphics cards; the NVIDIA driver that lights a second monitor and sends sound to monitors; a laptop's second, older NVIDIA chip: started from its VBIOS, its sockets read (`optimus.rs`), and its HDMI monitor lit with the older display engine and BAR1 (`evo.rs`; its command buffer kept in video memory) |
 | `gfx.rs`, `font.rs`, `raster.rs` | The drawing surface (with frosted glass and two-layer shadows: `Canvas::glass`, `Canvas::elevation`), Noto text and anti-aliased outlines |

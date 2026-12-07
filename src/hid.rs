@@ -21,6 +21,8 @@ pub enum Out {
     Key(u8),
     /// Relative movement (y down), buttons (bit 0 left, 1 right, 2 middle), wheel (down).
     Move { dx: i32, dy: i32, buttons: u8, wheel: i8 },
+    /// The same from a touchpad's fingers (Settings > Mouse gives touchpads their own speed).
+    Pad { dx: i32, dy: i32, buttons: u8, wheel: i8 },
     /// An absolute position, 0..=65535 across the whole desktop each way.
     Point { x: u32, y: u32, buttons: u8 },
     /// A touch screen's fingers: how many touch it, and where the first two are (0..=65535
@@ -385,7 +387,7 @@ impl Gestures {
             t.clicked = true;
         }
         if dx != 0 || dy != 0 || wheel != 0 || pressed != t.button {
-            out.push(Out::Move { dx, dy, buttons: pressed, wheel: wheel.clamp(-127, 127) as i8 });
+            out.push(Out::Pad { dx, dy, buttons: pressed, wheel: wheel.clamp(-127, 127) as i8 });
             t.button = pressed;
         }
         // All fingers up: a short touch that didn't move is a tap.
@@ -393,8 +395,8 @@ impl Gestures {
             let quick = t.time.wrapping_sub(t.since) < 250;
             if quick && t.moved < xr / 40 && !t.clicked && t.most <= 2 {
                 let b = if t.most == 2 { 2 } else { 1 };
-                out.push(Out::Move { dx: 0, dy: 0, buttons: b, wheel: 0 });
-                out.push(Out::Move { dx: 0, dy: 0, buttons: 0, wheel: 0 });
+                out.push(Out::Pad { dx: 0, dy: 0, buttons: b, wheel: 0 });
+                out.push(Out::Pad { dx: 0, dy: 0, buttons: 0, wheel: 0 });
             }
         }
         t.fingers = fingers;
