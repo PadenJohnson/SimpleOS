@@ -40,22 +40,6 @@ pub fn spread(radii: &[usize]) -> f32 {
     libm::sqrtf(v)
 }
 
-/// One box pass over a line held with `r` copies of its end values either side (`pad`,
-/// `n + 2r` long) into `dst` (`n` values `stride` apart).
-#[inline]
-fn box_line(pad: &[u32], dst: &mut [u16], n: usize, stride: usize, r: usize) {
-    let width = (2 * r + 1) as u64;
-    // (Divide by the width as a multiply and a shift, rounding.)
-    let inv = (1u64 << 32) / width + 1;
-    let mut sum: u32 = pad[..2 * r + 1].iter().sum();
-    for i in 0..n {
-        dst[i * stride] = ((sum as u64 * inv) >> 32) as u16;
-        if i + 1 < n {
-            sum = sum + pad[i + 2 * r + 1] - pad[i];
-        }
-    }
-}
-
 /// A small Gaussian's weights (radius 3σ), in 15-bit fixed point adding up to 32768.
 fn kernel_q15(sigma: f32) -> Vec<u32> {
     let r = libm::ceilf(3.0 * sigma) as i32;
@@ -91,34 +75,54 @@ impl Plan {
 }
 
 /// One line (`n` values `stride` apart in `buf`) blurred in place, `pad` and `tmp` scratch.
-fn blur_line(buf: &mut [u16], n: usize, stride: usize, plan: &Plan, pad: &mut Vec<u32>, tmp: &mut [u16]) {
+/// The line is copied once into `pad` with room either side for the widest pass; each pass
+/// then runs over it (its ends held: the line carries on as its end values) and writes back
+/// into it, and the result goes back into `buf` at the end. (Plain loops with wrapping sums:
+/// no checks inside them.)
+fn blur_line(buf: &mut [u16], n: usize, stride: usize, plan: &Plan, pad: &mut Vec<u32>, tmp: &mut Vec<u32>) {
     let r = plan.reach();
-    let fill = |pad: &mut Vec<u32>, src: &[u16], stride: usize| {
-        pad.clear();
-        let (first, last) = (src[0] as u32, src[(n - 1) * stride] as u32);
-        pad.extend(core::iter::repeat_n(first, r));
-        pad.extend((0..n).map(|i| src[i * stride] as u32));
-        pad.extend(core::iter::repeat_n(last, r));
+    pad.clear();
+    pad.resize(n + 2 * r, 0);
+    for (p, &b) in pad[r..r + n].iter_mut().zip(buf.iter().step_by(stride)) {
+        *p = b as u32;
+    }
+    let ends = |pad: &mut Vec<u32>| {
+        let (first, last) = (pad[r], pad[r + n - 1]);
+        pad[..r].fill(first);
+        pad[r + n..].fill(last);
     };
+    tmp.clear();
+    tmp.resize(n, 0);
     match plan {
         Plan::Kernel(k) => {
-            fill(pad, buf, stride);
-            for i in 0..n {
-                let acc: u32 = k.iter().zip(&pad[i..i + k.len()]).map(|(w, v)| w * v).sum();
-                buf[i * stride] = ((acc + 16384) >> 15) as u16;
+            ends(pad);
+            for (o, win) in tmp.iter_mut().zip(pad.windows(k.len())) {
+                let acc = k.iter().zip(win).fold(0u32, |s, (w, v)| s.wrapping_add(w.wrapping_mul(*v)));
+                *o = acc.wrapping_add(16384) >> 15;
             }
+            pad[r..r + n].copy_from_slice(tmp);
         }
         Plan::Boxes(radii) => {
             for &rr in radii.iter().filter(|&&rr| rr > 0) {
-                fill(pad, buf, stride);
-                // (The pad holds the largest radius' copies; a smaller box starts further in.)
-                let off = r - rr;
-                box_line(&pad[off..], tmp, n, 1, rr);
-                for i in 0..n {
-                    buf[i * stride] = tmp[i];
+                ends(pad);
+                // Divide by the width as a multiply and a shift.
+                let inv = (1u64 << 32) / (2 * rr as u64 + 1) + 1;
+                let (base, width) = (r - rr, 2 * rr + 1);
+                let mut sum = pad[base..base + width].iter().fold(0u32, |s, &v| s.wrapping_add(v));
+                tmp[0] = ((sum as u64).wrapping_mul(inv) >> 32) as u32;
+                // (What comes in and what goes out walked side by side: no sums of places
+                // inside the loop, so nothing there to check.)
+                let (adds, subs) = (&pad[base + width..base + width + n - 1], &pad[base..base + n - 1]);
+                for ((o, &add), &sub) in tmp[1..].iter_mut().zip(adds).zip(subs) {
+                    sum = sum.wrapping_add(add).wrapping_sub(sub);
+                    *o = ((sum as u64).wrapping_mul(inv) >> 32) as u32;
                 }
+                pad[r..r + n].copy_from_slice(tmp);
             }
         }
+    }
+    for (b, &p) in buf.iter_mut().step_by(stride).zip(&pad[r..r + n]) {
+        *b = p as u16;
     }
 }
 
@@ -151,7 +155,7 @@ fn blur_plane(plane: &mut [u16], w: usize, h: usize, plan: &Plan) {
         let p = &p;
         // SAFETY: each band has its own rows.
         let plane = unsafe { core::slice::from_raw_parts_mut(p.0, len) };
-        let (mut pad, mut tmp) = (Vec::with_capacity(w + 2 * plan.reach()), vec![0u16; w]);
+        let (mut pad, mut tmp) = (Vec::with_capacity(w + 2 * plan.reach()), Vec::with_capacity(w));
         for y in b * per..((b + 1) * per).min(h) {
             blur_line(&mut plane[y * w..(y + 1) * w], w, 1, plan, &mut pad, &mut tmp);
         }
@@ -166,7 +170,7 @@ fn blur_plane(plane: &mut [u16], w: usize, h: usize, plan: &Plan) {
       // (The scratch lines, once for all of this core's strips: big buffers come from the
       // slower of the heap's two halves, so not one a strip.)
       let mut lines = vec![0u16; STRIP * h];
-      let (mut pad, mut tmp) = (Vec::with_capacity(h + 2 * plan.reach()), vec![0u16; h]);
+      let (mut pad, mut tmp) = (Vec::with_capacity(h + 2 * plan.reach()), Vec::with_capacity(h));
       for s in g * per_group..((g + 1) * per_group).min(strips) {
         let p = &p;
         // SAFETY: each strip has its own columns.

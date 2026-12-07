@@ -8,16 +8,19 @@
 //! Small blocks (up to 4 KiB: most of what Rust code allocates) come from free lists, one per
 //! size, carved out of 64 KiB pieces: taking or giving one back is a few instructions, each
 //! size has its own lock (so cores rarely wait for each other), and they don't break up the
-//! space big blocks need. Bigger blocks (pictures, sound, files) come from a first-fit list
-//! over the rest.
+//! space big blocks need. Bigger blocks (pictures, sound, files) come from a two-level
+//! segregated fit allocator over the rest (`tlsf.rs`: the same few steps however broken up
+//! the heap is, where the first-fit list it replaced walked every gap; a growing buffer
+//! grows in place when the space after it is free).
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use alloc::alloc::{alloc_zeroed, dealloc};
 use limine::memory_map::{Entry, EntryType};
-use linked_list_allocator::LockedHeap;
 use spin::Mutex;
+
+use crate::tlsf::Tlsf;
 
 #[global_allocator]
 static ALLOCATOR: Heap = Heap::new();
@@ -38,7 +41,7 @@ struct FreeList {
 }
 
 struct Heap {
-    big: LockedHeap,
+    big: Mutex<Tlsf>,
     small: [Mutex<FreeList>; CLASSES.len()],
     /// Bytes handed out (small blocks count their whole size), for Settings > This PC.
     used: AtomicUsize,
@@ -48,7 +51,7 @@ struct Heap {
 impl Heap {
     const fn new() -> Heap {
         Heap {
-            big: LockedHeap::empty(),
+            big: Mutex::new(Tlsf::new()),
             small: [const { Mutex::new(FreeList { head: 0, bump: 0, end: 0 }) }; CLASSES.len()],
             used: AtomicUsize::new(0),
             size: AtomicUsize::new(0),
@@ -79,7 +82,7 @@ fn class_of(layout: Layout) -> Option<usize> {
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let Some(c) = class_of(layout) else {
-            let p = unsafe { self.big.alloc(layout) };
+            let p = self.big.lock().alloc(layout.size(), layout.align());
             if !p.is_null() {
                 self.used.fetch_add(layout.size(), Relaxed);
             }
@@ -94,7 +97,7 @@ unsafe impl GlobalAlloc for Heap {
             return p as *mut u8;
         }
         if fl.bump + size > fl.end {
-            let piece = unsafe { self.big.alloc(Layout::from_size_align_unchecked(PIECE, PIECE)) };
+            let piece = self.big.lock().alloc(PIECE, PIECE);
             if piece.is_null() {
                 return piece;
             }
@@ -111,7 +114,7 @@ unsafe impl GlobalAlloc for Heap {
         match class_of(layout) {
             None => {
                 self.used.fetch_sub(layout.size(), Relaxed);
-                unsafe { self.big.dealloc(ptr, layout) }
+                unsafe { self.big.lock().dealloc(ptr) }
             }
             Some(c) => {
                 let mut fl = self.small[c].lock();
@@ -125,10 +128,18 @@ unsafe impl GlobalAlloc for Heap {
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         // Still the same small size: nothing to move.
         let new = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
-        if let (Some(a), Some(b)) = (class_of(layout), class_of(new)) {
-            if a == b {
-                return ptr;
+        match (class_of(layout), class_of(new)) {
+            (Some(a), Some(b)) if a == b => return ptr,
+            // Big to big: in place when it can (`Tlsf::realloc`).
+            (None, None) => {
+                let p = unsafe { self.big.lock().realloc(ptr, layout.size(), new_size, layout.align()) };
+                if !p.is_null() {
+                    self.used.fetch_add(new_size, Relaxed);
+                    self.used.fetch_sub(layout.size(), Relaxed);
+                }
+                return p;
             }
+            _ => {}
         }
         let p = unsafe { self.alloc(new) };
         if !p.is_null() {
@@ -149,7 +160,7 @@ static HHDM: AtomicU64 = AtomicU64::new(0);
 /// Older devices can only reach the first 4 GiB (32-bit addresses: the IDE disk controller's
 /// bus master). On a PC with lots of memory the heap lies above that, so a little of the
 /// memory below is kept aside for their buffers.
-static LOW: LockedHeap = LockedHeap::empty();
+static LOW: Mutex<Tlsf> = Mutex::new(Tlsf::new());
 /// Whether the whole heap is below 4 GiB anyway (then `LOW` isn't needed).
 static HEAP_LOW: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 const LOW_POOL: u64 = 4 << 20;
@@ -163,7 +174,7 @@ pub fn init(entries: &[&Entry], hhdm_offset: u64) -> (usize, u64) {
     let best = usable.clone().max_by_key(|e| e.length).expect("no usable memory");
     let size = best.length as usize;
     unsafe {
-        ALLOCATOR.big.lock().init((best.base + hhdm_offset) as *mut u8, size);
+        ALLOCATOR.big.lock().add_region((best.base + hhdm_offset) as *mut u8, size);
     }
     ALLOCATOR.size.store(size, Relaxed);
     if best.base + best.length <= FOUR_GIB {
@@ -173,7 +184,7 @@ pub fn init(entries: &[&Entry], hhdm_offset: u64) -> (usize, u64) {
         .max_by_key(|e| e.length)
     {
         let take = low.length.min(LOW_POOL) as usize;
-        unsafe { LOW.lock().init((low.base + hhdm_offset) as *mut u8, take) };
+        unsafe { LOW.lock().add_region((low.base + hhdm_offset) as *mut u8, take) };
     }
     (size, total)
 }
@@ -255,7 +266,10 @@ impl Dma {
         if HEAP_LOW.load(Relaxed) {
             return Some(Dma::new(size, align));
         }
-        let ptr = LOW.lock().allocate_first_fit(layout).ok()?.as_ptr();
+        let ptr = LOW.lock().alloc(layout.size(), layout.align());
+        if ptr.is_null() {
+            return None;
+        }
         unsafe { core::ptr::write_bytes(ptr, 0, layout.size()) };
         let d = Dma { ptr, layout, len: size.max(1), low: true, view: 0 };
         (d.phys() + size as u64 <= FOUR_GIB).then_some(d.uncached())
@@ -285,8 +299,8 @@ impl Drop for Dma {
             crate::mmio::unmap(self.view, self.layout.size() as u64);
         }
         if self.low {
-            if let Some(p) = core::ptr::NonNull::new(self.ptr) {
-                unsafe { LOW.lock().deallocate(p, self.layout) };
+            if !self.ptr.is_null() {
+                unsafe { LOW.lock().dealloc(self.ptr) };
             }
         } else {
             unsafe { dealloc(self.ptr, self.layout) };

@@ -211,6 +211,10 @@ pub struct Cursor {
     drawn_as: (Shape, usize),
     /// The outline's coverage at the last zoom (shape, zoom, size, edge, fill).
     smooth: Option<(Shape, usize, usize, Vec<u8>, Vec<u8>)>,
+    /// Shown by the display engine's own pointer plane instead (`intel::cursor_*`): for which
+    /// screen (0 or 1), and the picture last given it (shape, zoom, dark, night light gains).
+    hw: Option<usize>,
+    hw_as: Option<(Shape, usize, bool, [u8; 3])>,
 }
 
 /// How the pointer looks: how much bigger than normal (1 to 3, more while being found) and
@@ -223,7 +227,71 @@ pub struct Look {
 
 impl Cursor {
     pub const fn new() -> Self {
-        Self { x: 0, y: 0, w: 0, h: 0, base: 1, look: Look { size: 1, dark: false }, shape: Shape::Arrow, under: Vec::new(), drawn: false, drawn_as: (Shape::Arrow, 1), smooth: None }
+        Self { x: 0, y: 0, w: 0, h: 0, base: 1, look: Look { size: 1, dark: false }, shape: Shape::Arrow, under: Vec::new(), drawn: false, drawn_as: (Shape::Arrow, 1), smooth: None, hw: None, hw_as: None }
+    }
+
+    /// Show the pointer with the display engine's own pointer plane (for screen `k`), if it
+    /// has one Solon can use (the drawing never has to step round it, and moving it is one
+    /// register written). True if it does.
+    pub fn use_hardware(&mut self, s: &Screen, k: usize) -> bool {
+        if self.hw.is_none() && crate::intel::cursor_ready(k) {
+            self.hide(s);
+            self.hw = Some(k);
+            self.hw_as = None;
+        }
+        self.hw.is_some()
+    }
+
+    /// The pointer's picture as the pointer plane takes it: 256 by 256, colour weighed by
+    /// how opaque it is (premultiplied), and its hot spot.
+    fn picture(&mut self, z: usize) -> (alloc::vec::Vec<u32>, usize, usize) {
+        let mut img = alloc::vec![0u32; 256 * 256];
+        let (mut ec, mut fc) = (crate::screen::shown(Rgb(0, 0, 0)), crate::screen::shown(Rgb(255, 255, 255)));
+        if self.look.dark {
+            core::mem::swap(&mut ec, &mut fc);
+        }
+        let px = |c: Rgb, a: u32| a << 24 | (c.0 as u32 * a / 255) << 16 | (c.1 as u32 * a / 255) << 8 | c.2 as u32 * a / 255;
+        if z < 2 {
+            let (sprite, hx, hy) = self.shape.sprite();
+            for (row, line) in sprite.iter().enumerate() {
+                for (col, ch) in line.bytes().enumerate() {
+                    match ch {
+                        b'X' => img[row * 256 + col] = px(ec, 255),
+                        b'.' => img[row * 256 + col] = px(fc, 255),
+                        _ => {}
+                    }
+                }
+            }
+            return (img, hx, hy);
+        }
+        let size = 17 * z;
+        if !matches!(&self.smooth, Some((sh, sz, _, _, _)) if *sh == self.shape && *sz == z) {
+            let pts = outline(self.shape);
+            let edge = coverage(&pts, z as f32, size);
+            let fill = coverage(&inset(&pts, 1.15), z as f32, size);
+            self.smooth = Some((self.shape, z, size, edge, fill));
+        }
+        let Some((_, _, size, edge, fill)) = &self.smooth else { return (img, 0, 0) };
+        let size = (*size).min(256);
+        for row in 0..size {
+            for col in 0..size {
+                let (e, f) = (edge[row * size + col] as u32, fill[row * size + col] as u32);
+                // The edge colour where the outline covers, the fill over it.
+                let a = 255 - (255 - e) * (255 - f) / 255;
+                let ch = |c0: u8, c1: u8| (c0 as u32 * e * (255 - f) / 65025 + c1 as u32 * f / 255).min(a);
+                img[row * 256 + col] = a << 24 | ch(ec.0, fc.0) << 16 | ch(ec.1, fc.1) << 8 | ch(ec.2, fc.2);
+            }
+        }
+        let (hx, hy) = if self.shape == Shape::Arrow { (z / 2, z / 2) } else { (8 * z, 8 * z) };
+        (img, hx, hy)
+    }
+
+    /// The pointer off this screen (the pointer plane switched off, or the pixels put back).
+    pub fn away(&mut self, s: &Screen) {
+        match self.hw {
+            Some(k) => crate::intel::cursor_at(k, None),
+            None => self.hide(s),
+        }
     }
 
     /// 1 or 2, for the screen (call while hidden, e.g. right before a full redraw).
@@ -251,9 +319,10 @@ impl Cursor {
         changed
     }
 
-    /// Restore the pixels that were under the cursor.
+    /// Restore the pixels that were under the cursor. (With the pointer plane there are none:
+    /// it isn't in the picture, so drawing needn't step round it.)
     pub fn hide(&mut self, s: &Screen) {
-        if !self.drawn {
+        if !self.drawn || self.hw.is_some() {
             return;
         }
         let (shape, z) = self.drawn_as;
@@ -289,6 +358,19 @@ impl Cursor {
     /// Move the pointer to (px, py): restore the old area, save the new one, draw the sprite
     /// with its hot spot there.
     pub fn show_at(&mut self, s: &Screen, px: usize, py: usize) {
+        if let Some(k) = self.hw {
+            // The pointer plane: a new picture when it looks different, then where.
+            let z = self.zoom();
+            let warm = crate::screen::shown(Rgb(255, 255, 255));
+            let key = (self.shape, z, self.look.dark, [warm.0, warm.1, warm.2]);
+            if self.hw_as != Some(key) {
+                let (img, hx, hy) = self.picture(z);
+                crate::intel::cursor_picture(&img, hx, hy);
+                self.hw_as = Some(key);
+            }
+            crate::intel::cursor_at(k, Some((px as i32, py as i32)));
+            return;
+        }
         self.hide(s);
         let z = self.zoom();
         if z >= 2 {

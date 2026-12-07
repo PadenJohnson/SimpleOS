@@ -50,6 +50,8 @@
 //! - `curve`: Bézier curves as straight pieces, strokes with mitred, round or bevelled joins
 //!   and their ends, dashes, smooth lines through points.
 //! - `motion`: easing curves and a critically damped spring, for things that move on screen.
+//! - `px`: pixels mixed exactly and quickly: three channels in two multiplies, rows four
+//!   pixels at a time in the vector registers.
 //!
 //! Not here: what belongs to one part (the codecs' transforms, the 3D core's matrices with
 //! Vulkan's conventions).
@@ -74,6 +76,7 @@ pub mod patch;
 pub mod pbd;
 pub mod pbf;
 pub mod poisson;
+pub mod px;
 pub mod rd;
 pub mod resize;
 pub mod restore;

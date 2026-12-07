@@ -460,6 +460,7 @@ fn put(g: &Gpu, a: u32) {
 pub fn after_sleep() -> bool {
     let gl = GPU.lock();
     let Some(g) = gl.as_ref() else { return true };
+    cursor_after_sleep(g);
     let Some(p) = g.panel else { return true };
     if g.saved.is_empty() || !restore_supported(g) {
         return true;
@@ -782,6 +783,8 @@ struct Lit {
     port: char,
     monitor: Monitor,
     pic: Picture,
+    /// A second picture, shown in turn with the first (no tearing), once asked for.
+    flip: Option<Picture>,
     w: u32,
     h: u32,
 }
@@ -1134,14 +1137,14 @@ struct Steps {
 }
 
 fn light(g: &Gpu, m: &Monitor) -> Result<Lit, String> {
-    let pic = make_picture(g, &m.mode)?;
+    let pic = make_picture(g, &m.mode, 0)?;
     if matches!(g.gen, Gen::Hsw | Gen::Bdw) {
         let mut st = HswSteps::default();
         if let Err(e) = hsw_light(g, m, &mut st, &pic) {
             hsw_undo(g, &st);
             return Err(e);
         }
-        return Ok(Lit { name: m.name.clone(), port: m.port, monitor: m.clone(), w: pic.w, h: pic.h, pic });
+        return Ok(Lit { name: m.name.clone(), port: m.port, monitor: m.clone(), w: pic.w, h: pic.h, pic, flip: None });
     }
     if g.gen == Gen::Skl {
         let mut st = SklSteps::default();
@@ -1149,19 +1152,22 @@ fn light(g: &Gpu, m: &Monitor) -> Result<Lit, String> {
             skl_undo(g, &st);
             return Err(e);
         }
-        return Ok(Lit { name: m.name.clone(), port: m.port, monitor: m.clone(), w: pic.w, h: pic.h, pic });
+        return Ok(Lit { name: m.name.clone(), port: m.port, monitor: m.clone(), w: pic.w, h: pic.h, pic, flip: None });
     }
     let mut st = Steps::default();
     if let Err(e) = light_steps(g, m, &mut st, &pic) {
         undo(g, &st);
         return Err(e);
     }
-    Ok(Lit { name: m.name.clone(), port: m.port, monitor: m.clone(), w: pic.w, h: pic.h, pic })
+    Ok(Lit { name: m.name.clone(), port: m.port, monitor: m.clone(), w: pic.w, h: pic.h, pic, flip: None })
 }
 
 /// After deep sleep (the display engine was reset): pipe B lit again, showing the same picture.
 fn relight(g: &Gpu, lit: &Lit) {
     map_picture(g, &lit.pic);
+    if let Some(f) = &lit.flip {
+        map_picture(g, f);
+    }
     if matches!(g.gen, Gen::Hsw | Gen::Bdw) {
         let mut st = HswSteps::default();
         match hsw_light(g, &lit.monitor, &mut st, &lit.pic) {
@@ -1195,14 +1201,15 @@ fn relight(g: &Gpu, lit: &Lit) {
 }
 
 /// Memory for the picture, in the GPU's address space after the firmware's own picture.
-fn make_picture(g: &Gpu, md: &Mode) -> Result<Picture, String> {
+fn make_picture(g: &Gpu, md: &Mode, slot: u32) -> Result<Picture, String> {
     let pitch = (md.hact * 4).next_multiple_of(64);
     let bytes = pitch as usize * md.vact as usize;
     // (8 MiB to spare: the firmware's picture may have been set up bigger than it's shown.)
     let fw_pipe = g.panel.map_or(0, |p| p.pipe) * 0x1000;
     let fw_surf = r(g, 0x7019C + fw_pipe) & !0xFFF;
     let fw_size = r(g, 0x70188 + fw_pipe) as u64 * ((r(g, 0x6001C + fw_pipe) & 0xFFF) + 1) as u64;
-    let gtt_off = ((fw_surf as u64 + fw_size).next_multiple_of(0x10_0000) + 0x80_0000) as u32;
+    // (A second picture to show in turn, `slot` 1, right after the first.)
+    let gtt_off = ((fw_surf as u64 + fw_size).next_multiple_of(0x10_0000) + 0x80_0000 + slot as u64 * (bytes as u64).next_multiple_of(0x10_0000)) as u32;
     // The table's size (GGC's GGMS: Sandy/Ivy Bridge bits 9:8 in MiB, 4-byte entries;
     // Broadwell and later bits 7:6, 1 << n MiB, 8-byte entries).
     let ggc = crate::pci::read16(0, 2, 0, 0x50);
@@ -2164,4 +2171,315 @@ fn skl_light(g: &Gpu, m: &Monitor, st: &mut SklSteps, pic: &Picture) -> Result<(
         return Err(String::from("pipe B's frame counter doesn't move"));
     }
     Ok(())
+}
+
+// ---- Night light by the display engine's colour tables ----------------------------------------
+
+/// The pipes whose colour tables carry the night light, and how their planes were set before
+/// (the plane's own gamma switch).
+static NIGHT: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
+
+/// Night light done by the display engine (Sandy Bridge to Broadwell): each lit pipe's
+/// 256-entry colour table set to the gains (of 256) and its plane told to use it, so nothing
+/// is spent on each pixel sent. Only when every screen is this chip's (the firmware's picture
+/// in its aperture, `main_phys`; no second screen on another chip) and each lit pipe's table
+/// is in its ordinary 8-bit mode; and the tables read back as written. True if the engine does
+/// it (else everything is as it was, and Solon warms the pixels itself). All 256s puts the
+/// tables and planes back.
+pub fn set_night(gains: [u32; 3], main_phys: u64, other_second: bool) -> bool {
+    let guard = GPU.lock();
+    let Some(g) = guard.as_ref() else { return false };
+    let mut night = NIGHT.lock();
+    let pipes = match g.gen {
+        Gen::Snb => 2,
+        Gen::Ivb | Gen::Hsw | Gen::Bdw => 3,
+        _ => return false,
+    };
+    let undo = |g: &Gpu, night: &mut Vec<(u32, u32)>| {
+        for &(p, cntr) in night.iter() {
+            for i in 0..256u32 {
+                w(g, 0x4A000 + p * 0x800 + i * 4, i << 16 | i << 8 | i);
+            }
+            w(g, 0x70180 + p * 0x1000, cntr);
+            let surf = r(g, 0x7019C + p * 0x1000);
+            w(g, 0x7019C + p * 0x1000, surf);
+        }
+        night.clear();
+    };
+    let ours = g.aperture.is_some_and(|(ap, size)| main_phys >= ap && main_phys < ap + size);
+    if gains == [256; 3] || !ours || other_second {
+        undo(g, &mut night);
+        return false;
+    }
+    // The lit pipes, each with its table in the ordinary mode.
+    let mut lit = Vec::new();
+    for p in 0..pipes {
+        let (conf, cntr) = (r(g, 0x70008 + p * 0x1000), r(g, 0x70180 + p * 0x1000));
+        if conf & 1 << 31 == 0 || cntr & 1 << 31 == 0 {
+            continue;
+        }
+        let mode = if matches!(g.gen, Gen::Hsw | Gen::Bdw) { r(g, 0x4A480 + p * 0x800) & 3 } else { (conf >> 24) & 3 };
+        if mode != 0 {
+            kprintln!("intel: pipe {}'s colour table isn't in its ordinary mode ({}): the night light warms the pixels", (b'A' + p as u8) as char, mode);
+            undo(g, &mut night);
+            return false;
+        }
+        lit.push(p);
+    }
+    if lit.is_empty() {
+        undo(g, &mut night);
+        return false;
+    }
+    let first = night.is_empty();
+    for &p in &lit {
+        for i in 0..256u32 {
+            let c = |k: usize| (i * gains[k].min(256) / 256).min(255);
+            w(g, 0x4A000 + p * 0x800 + i * 4, c(0) << 16 | c(1) << 8 | c(2));
+        }
+        if !night.iter().any(|n| n.0 == p) {
+            let cntr = r(g, 0x70180 + p * 0x1000);
+            night.push((p, cntr));
+            // The plane through the table (bit 30), armed by writing its surface again.
+            w(g, 0x70180 + p * 0x1000, cntr | 1 << 30);
+            let surf = r(g, 0x7019C + p * 0x1000);
+            w(g, 0x7019C + p * 0x1000, surf);
+        }
+    }
+    // Read back: the brightest entry as written, the plane through the table.
+    let want = |k: usize| (255 * gains[k].min(256) / 256).min(255);
+    let ok = lit.iter().all(|&p| r(g, 0x4A000 + p * 0x800 + 255 * 4) & 0xFF_FFFF == want(0) << 16 | want(1) << 8 | want(2) && r(g, 0x70180 + p * 0x1000) & 1 << 30 != 0);
+    if !ok {
+        kprintln!("intel: the colour tables didn't read back as written: the night light warms the pixels");
+        undo(g, &mut night);
+        return false;
+    }
+    if first {
+        kprintln!("intel: the night light by the display engine's colour tables (pipes {:?})", lit.iter().map(|&p| (b'A' + p as u8) as char).collect::<Vec<_>>());
+    }
+    true
+}
+
+
+// ---- the pointer by the display engine's pointer plane ----------------------------------------
+
+/// The pointer's picture in graphics memory (256 by 256, 32-bit with opacity), where it is in
+/// the graphics translation table, and the processor's write-combined view of it; which pipe
+/// shows each screen (0 the firmware's, 1 the second Solon lit), its hot spot.
+struct HwCursor {
+    mem: crate::memory::Dma,
+    gtt_off: u32,
+    virt: u64,
+    pipes: [Option<u32>; 2],
+    hot: (i32, i32),
+}
+
+static CURSOR: Mutex<Option<HwCursor>> = Mutex::new(None);
+/// The pointer plane was tried and didn't work (or isn't allowed: boot option
+/// "cursor=software"): not again.
+static CURSOR_OFF: AtomicU32 = AtomicU32::new(0);
+/// Where the firmware's picture is (physical), to find the pipe that shows it.
+static MAIN_FB: Mutex<u64> = Mutex::new(0);
+
+/// Boot option "cursor=software": the pointer drawn in the picture, never by the plane.
+pub fn cursor_software_only() {
+    CURSOR_OFF.store(1, Relaxed);
+}
+
+pub fn set_main_fb(phys: u64) {
+    *MAIN_FB.lock() = phys;
+}
+
+/// A pipe's pointer registers (Sandy Bridge: pipe B's 0x40 on; later, each pipe 0x1000 on):
+/// control, base, position, and the base it's showing now ("live").
+fn cur_reg(g: &Gpu, pipe: u32, off: u32) -> u32 {
+    if g.gen == Gen::Snb { 0x70080 + pipe * 0x40 + off } else { 0x70080 + pipe * 0x1000 + off }
+}
+const CUR_CNTR: u32 = 0;
+const CUR_BASE: u32 = 4;
+const CUR_POS: u32 = 8;
+const CUR_LIVE: u32 = 0x2C;
+/// 256 by 256, 32 bits with opacity, through the pipe's colour table (as i915 sets it).
+const CUR_MODE: u32 = 0x23 | 1 << 26;
+
+/// Pages of memory in the graphics translation table from `gtt_off` on (uncached: the
+/// display engine doesn't look in the processor's caches).
+fn map_pages(g: &Gpu, phys: u64, gtt_off: u32, pages: usize) {
+    let first = gtt_off as u64 / 4096;
+    if g.gen.gtt64() {
+        let gtt = crate::memory::map_mmio(g.bar0.0 + g.bar0.1 / 2, (first + pages as u64) * 8 + 0x1000);
+        for k in 0..pages as u64 {
+            let pa = phys + k * 4096;
+            unsafe { write_volatile((gtt + (first + k) * 8) as *mut u64, pa | 1 << 4 | 1 << 3 | 1 << 1 | 1) };
+        }
+        let _ = unsafe { read_volatile((gtt + (first + pages as u64 - 1) * 8) as *const u64) };
+    } else {
+        let gtt = crate::memory::map_mmio(g.bar0.0 + g.bar0.1 / 2, (first + pages as u64) * 4 + 0x1000);
+        for k in 0..pages as u64 {
+            let pa = phys + k * 4096;
+            let pte = if g.gen == Gen::Hsw { (pa as u32 & 0xFFFF_F000) | ((pa >> 28) as u32 & 0x7F0) | 1 } else { (pa as u32 & 0xFFFF_F000) | ((pa >> 28) as u32 & 0xFF0) | 1 << 1 | 1 };
+            unsafe { write_volatile((gtt + (first + k) * 4) as *mut u32, pte) };
+        }
+        let _ = unsafe { read_volatile((gtt + (first + pages as u64 - 1) * 4) as *const u32) };
+    }
+    w(g, 0x101008, 1); // GFX_FLSH_CNTL: the GPU forgets old translations
+    let _ = r(g, 0x101008);
+}
+
+/// Whether screen `k`'s pointer can be the pipe's pointer plane (Sandy Bridge to Broadwell):
+/// set up the first time (its picture's memory mapped for the engine, a fresh place in the
+/// translation table after the firmware's picture), then tried: the plane switched on with
+/// nothing to show, and only trusted if the engine says it's showing it within 50 ms.
+pub fn cursor_ready(k: usize) -> bool {
+    if CURSOR_OFF.load(Relaxed) != 0 || k > 1 {
+        return false;
+    }
+    let guard = GPU.lock();
+    let Some(g) = guard.as_ref() else { return false };
+    if !matches!(g.gen, Gen::Snb | Gen::Ivb | Gen::Hsw | Gen::Bdw) {
+        return false;
+    }
+    // Which pipe shows this screen: the firmware's picture's pipe (its plane's surface is
+    // where the picture is in the aperture), or the second monitor Solon lit (pipe B).
+    let pipe = if k == 0 {
+        let main = *MAIN_FB.lock();
+        let Some((ap, size)) = g.aperture else { return false };
+        if main < ap || main >= ap + size {
+            return false;
+        }
+        let off = (main - ap) as u32 & !0xFFF;
+        let pipes = if g.gen == Gen::Snb { 2 } else { 3 };
+        match (0..pipes).find(|&p| r(g, 0x70180 + p * 0x1000) & 1 << 31 != 0 && r(g, 0x7019C + p * 0x1000) & !0xFFF == off) {
+            Some(p) => p,
+            None => return false,
+        }
+    } else if LIT.lock().is_some() {
+        1
+    } else {
+        return false;
+    };
+    let mut cur = CURSOR.lock();
+    if cur.is_none() {
+        let fw_pipe = g.panel.map_or(0, |p| p.pipe) * 0x1000;
+        let fw_surf = r(g, 0x7019C + fw_pipe) & !0xFFF;
+        let fw_size = r(g, 0x70188 + fw_pipe) as u64 * ((r(g, 0x6001C + fw_pipe) & 0xFFF) + 1) as u64;
+        // (2 MiB after the firmware's picture: the second monitor's picture goes 8 MiB after.)
+        let gtt_off = ((fw_surf as u64 + fw_size).next_multiple_of(0x10_0000) + 0x20_0000) as u32;
+        let bytes = 256 * 256 * 4;
+        let mem = crate::memory::Dma::new(bytes, 0x1_0000);
+        flush_cache(mem.ptr::<u8>() as u64, bytes);
+        map_pages(g, mem.phys(), gtt_off, bytes / 4096);
+        let virt = match g.aperture {
+            Some((ap, size)) if gtt_off as u64 + bytes as u64 <= size => crate::memory::map_wc(ap + gtt_off as u64, bytes as u64),
+            _ => crate::memory::map_wc(mem.phys(), bytes as u64),
+        };
+        unsafe { core::ptr::write_bytes(virt as *mut u8, 0, bytes) };
+        *cur = Some(HwCursor { mem, gtt_off, virt, pipes: [None, None], hot: (0, 0) });
+    }
+    let c = cur.as_mut().unwrap();
+    if c.pipes[k] == Some(pipe) {
+        return true;
+    }
+    // Tried: off the screen's corner, nothing drawn yet.
+    w(g, cur_reg(g, pipe, CUR_POS), 1 << 31 | 300 << 16 | 1 << 15 | 300);
+    w(g, cur_reg(g, pipe, CUR_CNTR), CUR_MODE);
+    w(g, cur_reg(g, pipe, CUR_BASE), c.gtt_off);
+    let shown = wait_for(g, cur_reg(g, pipe, CUR_LIVE), 0xFFFF_F000, c.gtt_off & 0xFFFF_F000, 50);
+    if !shown {
+        w(g, cur_reg(g, pipe, CUR_CNTR), 0);
+        w(g, cur_reg(g, pipe, CUR_BASE), 0);
+        kprintln!("intel: pipe {}'s pointer plane didn't take its picture (live {:#x}, wanted {:#x}): the pointer is drawn", (b'A' + pipe as u8) as char, r(g, cur_reg(g, pipe, CUR_LIVE)), c.gtt_off);
+        CURSOR_OFF.store(1, Relaxed);
+        return false;
+    }
+    c.pipes[k] = Some(pipe);
+    kprintln!("intel: the pointer on screen {} by pipe {}'s pointer plane (picture at GPU address {:#x})", k + 1, (b'A' + pipe as u8) as char, c.gtt_off);
+    true
+}
+
+/// A new picture for the pointer plane (256 by 256, premultiplied) and its hot spot.
+pub fn cursor_picture(img: &[u32], hx: usize, hy: usize) {
+    let mut cur = CURSOR.lock();
+    let Some(c) = cur.as_mut() else { return };
+    let n = img.len().min(256 * 256);
+    // SAFETY: the view is 256 * 256 * 4 bytes, write-combined.
+    unsafe { core::ptr::copy_nonoverlapping(img.as_ptr(), c.virt as *mut u32, n) };
+    crate::cpu::write_fence();
+    c.hot = (hx as i32, hy as i32);
+}
+
+/// Screen `k`'s pointer at (x, y) (its tip, in the screen's pixels), or off.
+pub fn cursor_at(k: usize, at: Option<(i32, i32)>) {
+    let guard = GPU.lock();
+    let Some(g) = guard.as_ref() else { return };
+    let cur = CURSOR.lock();
+    let Some(c) = cur.as_ref() else { return };
+    let Some(pipe) = c.pipes.get(k).copied().flatten() else { return };
+    match at {
+        None => w(g, cur_reg(g, pipe, CUR_CNTR), 0),
+        Some((x, y)) => {
+            let (x, y) = (x - c.hot.0, y - c.hot.1);
+            let pos = if y < 0 { 1 << 31 } else { 0 } | (y.unsigned_abs() & 0xFFF) << 16 | if x < 0 { 1 << 15 } else { 0 } | (x.unsigned_abs() & 0xFFF);
+            w(g, cur_reg(g, pipe, CUR_POS), pos);
+            // (Written each time: after deep sleep the plane's registers are gone.)
+            w(g, cur_reg(g, pipe, CUR_CNTR), CUR_MODE);
+        }
+    }
+    // Writing the base makes the others take effect.
+    w(g, cur_reg(g, pipe, CUR_BASE), c.gtt_off);
+}
+
+/// After deep sleep: the pointer's picture back in the translation table.
+fn cursor_after_sleep(g: &Gpu) {
+    if let Some(c) = CURSOR.lock().as_ref() {
+        map_pages(g, c.mem.phys(), c.gtt_off, 256 * 256 * 4 / 4096);
+    }
+}
+
+// ---- the second monitor shown from two pictures in turn ------------------------------------------
+
+/// The two pictures' places in the translation table (the first, then the second).
+static FLIP_GTT: Mutex<[u32; 2]> = Mutex::new([0; 2]);
+
+/// The second monitor Solon lit, shown from two pictures in turn (Sandy Bridge to Broadwell):
+/// a second picture made beside the first; (the one to draw into, the one shown now), the
+/// processor's views of them.
+pub fn second_flip() -> Option<(u64, u64)> {
+    let gl = GPU.lock();
+    let g = gl.as_ref()?;
+    if !matches!(g.gen, Gen::Snb | Gen::Ivb | Gen::Hsw | Gen::Bdw) {
+        return None;
+    }
+    let mut lit = LIT.lock();
+    let l = lit.as_mut()?;
+    if l.flip.is_none() {
+        let md = l.monitor.mode;
+        match make_picture(g, &md, 1) {
+            Ok(p) => l.flip = Some(p),
+            Err(e) => {
+                kprintln!("intel: no second picture for the second monitor ({}): one frame", e);
+                return None;
+            }
+        }
+    }
+    let f = l.flip.as_ref()?;
+    *FLIP_GTT.lock() = [l.pic.gtt_off, f.gtt_off];
+    kprintln!("intel: the second monitor shown from two pictures in turn (GPU addresses {:#x} and {:#x})", l.pic.gtt_off, f.gtt_off);
+    Some((f.virt, l.pic.virt))
+}
+
+/// Show picture `i` on the second monitor from its next refresh (pipe B's plane surface,
+/// which the engine takes at the start of a frame).
+pub fn flip_show(i: usize) -> bool {
+    let gl = GPU.lock();
+    let Some(g) = gl.as_ref() else { return false };
+    w(g, 0x7119C, FLIP_GTT.lock()[i & 1]);
+    true
+}
+
+/// Until picture `i` is what the second monitor shows (its "live" surface), up to 50 ms.
+pub fn flip_wait(i: usize) -> bool {
+    let gl = GPU.lock();
+    let Some(g) = gl.as_ref() else { return false };
+    let want = FLIP_GTT.lock()[i & 1] & 0xFFFF_F000;
+    wait_for(g, 0x711AC, 0xFFFF_F000, want, 50)
 }

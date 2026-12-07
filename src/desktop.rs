@@ -678,6 +678,12 @@ pub struct Desktop {
     find_hits: Vec<crate::search::Hit>,
     /// Alt is held (Alt+Print Screen takes the window in front).
     alt_held: bool,
+    /// Ctrl held (the window in front alone can't be drawn again after a shortcut).
+    ctrl_held: bool,
+    /// Counts changes to the settings (for `frame_key`).
+    settings_rev: u64,
+    /// The last tick's only redraw was the window in front's list gliding.
+    glide_only: bool,
     /// Boot option "testtouch": when to make its swipe.
     touch_test_at: Option<u64>,
     /// When the internal disks are next asked about their health, and whether a warning
@@ -713,6 +719,8 @@ pub struct Desktop {
     night: crate::math::motion::Spring,
     night_at: u64,
     screen_refresh: bool,
+    /// Where the firmware's picture is (physical), to tell whose display engine shows it.
+    pub main_fb_phys: u64,
     /// The user's own desktop picture (file bytes), once looked for in Solon storage.
     custom_wallpaper: Option<Vec<u8>>,
     custom_checked: bool,
@@ -993,6 +1001,9 @@ impl Desktop {
             find_index: None,
             find_hits: Vec::new(),
             alt_held: false,
+            ctrl_held: false,
+            settings_rev: 0,
+            glide_only: false,
             touch_test_at: None,
             next_health: Self::now() + 20 * HZ,
             health_told: false,
@@ -1011,6 +1022,7 @@ impl Desktop {
             night: crate::math::motion::Spring::new(0.0, 2.0),
             night_at: 0,
             screen_refresh: false,
+            main_fb_phys: 0,
             custom_wallpaper: None,
             custom_checked: false,
             games: crate::games::Games::new(),
@@ -1261,6 +1273,9 @@ impl Desktop {
     fn apply_settings(&mut self, n: Settings) {
         let old = self.settings;
         self.settings = n;
+        if n != old {
+            self.settings_rev += 1;
+        }
         crate::ps2::set_speed(settings::MOUSE[n.mouse].1);
         crate::clicks::set(settings::DOUBLE_CLICK[n.dbl_speed].1, n.one_click, n.steady);
         crate::speak::set_voice(n.speech_voice());
@@ -2062,22 +2077,152 @@ impl Desktop {
         Some(if x1 > x0 && y1 > y0 { Rect::new(x0, y0, x1 - x0, y1 - y0) } else { area })
     }
 
+    /// An app's inside: what the app draws, and the scroll bar the desktop puts over it (the
+    /// clip already set to `body`).
+    fn draw_body(&mut self, c: &mut Canvas, app: App, body: Rect) {
+        match app {
+            App::Photos => self.photos.draw(c, body),
+            App::Import => self.import.draw(c, body, &self.usb, &self.storage_view),
+            App::Settings => self.settings_app.draw(c, body, &self.settings, self.screen, self.storage.library.is_some()),
+            App::Files => self.files.draw(c, body, &self.storage, &self.usb),
+            App::Disks => self.disks.draw(c, body, &self.storage),
+            App::Documents => self.docs.draw(c, body),
+            app if self.doc_index(app).is_some() => {
+                let k = self.doc_index(app).unwrap();
+                self.doc_apps[k].1.draw(c, body)
+            }
+            App::Movie => self.movie.draw(c, body),
+            App::Videos => self.videos.draw(c, body),
+            App::Music => self.music.draw(c, body),
+            App::Books => self.books.draw(c, body),
+            App::Mail => self.mail.draw(c, body),
+            App::Encyclopedia => self.wiki.draw(c, body, &mut self.storage, &mut self.usb),
+            App::Guide => self.guide.draw(c, body),
+            App::SoundEditor => self.sound_edit.draw(c, body),
+            App::Calculator => self.calculator.draw(c, body),
+            App::Viewer3d => self.viewer3d.draw(c, body),
+            App::Lab => self.lab.draw(c, body),
+            App::Editor3d => self.editor3d.draw(c, body),
+            App::Printers => {
+                let v = self.printer_views();
+                let s = self.scan_view();
+                let n = self.net_view();
+                self.printers_app.draw(c, body, &v, s.as_ref(), &n)
+            }
+            App::Calendar => {
+                self.calendar.set_today(self.date);
+                self.calendar.draw(c, body, &self.settings)
+            }
+            App::Clock => self.clock_app.draw(c, body, &self.settings, Self::now()),
+            App::Notes => self.notes.draw(c, body, &self.settings),
+            App::Contacts => self.contacts.draw(c, body),
+            App::Recorder => self.recorder.draw(c, body),
+            App::Camera => self.camera.draw(c, body),
+            App::Backup => self.backup.draw(c, body, &self.settings, self.date),
+            App::PhotoFrame => self.frame_app.draw(c, body, &self.settings),
+            app if app.game().is_some() => self.games.draw(app.game().unwrap(), c, body),
+            app => draw_placeholder(c, app, body),
+        }
+        if let Some((area, max, scroll)) = self.scroll_info(app, body) {
+            crate::scrollbar::draw(c, area, max, scroll);
+        }
+    }
+
+    /// A fingerprint of everything on the screens but the inside of the window in front:
+    /// the windows (where, which way round, their titles), menus, messages and what's
+    /// fading, the settings, the clock. While it stays the same and only that window was
+    /// typed into or pointed at, only its inside needs drawing again.
+    pub fn frame_key(&self) -> u64 {
+        let mut h = 0xCBF2_9CE4_8422_2325u64;
+        let mut eat = |v: u64| h = (h ^ v).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(23);
+        for w in &self.windows {
+            eat(w.app as u64);
+            eat((w.x as u64) << 32 | w.y as u32 as u64);
+            eat((w.w as u64) << 32 | w.h as u32 as u64);
+            eat(w.minimized as u64 | (w.restore.is_some() as u64) << 1);
+        }
+        if let Some(i) = self.focused() {
+            let app = self.windows[i].app;
+            let title = match app {
+                App::Documents => self.docs.title(),
+                App::Music => self.music.title(),
+                App::SoundEditor => self.sound_edit.title(),
+                app => self.doc_index(app).and_then(|k| self.doc_apps[k].1.title()),
+            };
+            for b in title.unwrap_or_default().bytes() {
+                eat(b as u64);
+            }
+        }
+        eat(self.settings_rev);
+        eat(self.clock.0 as u64 | (self.clock.1 as u64) << 8 | (self.date.2 as u64) << 16);
+        eat(self.apps_menu.map_or(u64::MAX, |m| m as u64));
+        eat(self.appear.len() as u64 | (self.toast.is_some() as u64) << 16 | (self.reminders.len() as u64) << 32);
+        if let Some((msg, until)) = &self.toast {
+            eat(*until);
+            for b in msg.bytes() {
+                eat(b as u64);
+            }
+        }
+        h
+    }
+
+    /// The inside of the window in front, when it alone can be drawn again: nothing over it
+    /// (no menu, message, keyboard on the screen, reading bar, guide's ring or anything fading
+    /// in), and not reaching under a taskbar (frosted glass needs what's behind it drawn).
+    fn top_body(&self) -> Option<(App, Rect)> {
+        if self.overlays_but_toast() || !self.appear.is_empty() || self.osk.open || self.who.is_some() || self.person_form.is_some() || self.pin_pad.is_some() || self.hint.is_some() || crate::speak::state().is_some() || self.asleep || self.screen_time_shown() || !self.reminders.is_empty() || self.shot_req.is_some() {
+            return None;
+        }
+        let top = self.windows.iter().rposition(|w| !w.minimized)?;
+        let w = &self.windows[top];
+        let body = w.body();
+        let meets = |r: Rect, m: i32| r.x - m < body.x + body.w && body.x < r.x + r.w + m && r.y - m < body.y + body.h && body.y < r.y + r.h + m;
+        // A message showing: only if it's clear of the window (with room for its shadow).
+        if self.toast.is_some() && self.toast_rects().is_none_or(|(t, _)| meets(t, 40)) {
+            return None;
+        }
+        for k in 0..self.screens.len() {
+            if self.has_dock(k) {
+                let (d, _) = self.dock_layout_on(self.screens[k]);
+                let (dx0, dy0, dx1, dy1) = (d.x - 30, d.y - 30, d.x + d.w + 30, d.y + d.h + 30);
+                if dx0 < body.x + body.w && body.x < dx1 && dy0 < body.y + body.h && body.y < dy1 {
+                    return None;
+                }
+            }
+        }
+        Some((w.app, body))
+    }
+
+    /// Whether a key, pressed or let go, is plain typing or moving about (no Ctrl, Alt or
+    /// Windows key with it: those can change more than the window in front).
+    pub fn plain_key(&self, sc: u8) -> bool {
+        !self.ctrl_held && !self.alt_held && !self.win_down && !matches!(sc, 0x1D | 0x9D | 0x38 | 0xB8 | 0x5B | 0x5C | 0xDB | 0xDC | 0x54 | 0xE0)
+    }
+
+    /// Whether the pointer is over the inside of the window in front.
+    pub fn over_top_body(&self, x: i32, y: i32) -> bool {
+        self.top_body().is_some_and(|(_, b)| b.contains(x, y))
+    }
+
+    /// Draw only the inside of the window in front (see `top_body`); where, to send to the
+    /// screen, or None if everything must be drawn.
+    pub fn draw_top_body(&mut self, c: &mut Canvas) -> Option<Rect> {
+        let (app, body) = self.top_body()?;
+        c.set_clip(body);
+        self.draw_body(c, app, body);
+        c.reset_clip();
+        Some(body)
+    }
+
+    /// Whether the last tick's redraw was only the window in front's list gliding.
+    pub fn tick_was_glide(&self) -> bool {
+        self.glide_only
+    }
+
     /// Where the Videos window is when it alone can be drawn again: the top window (or full
     /// screen), with no menu, message or other window over it. None: draw everything.
     pub fn fast_area(&self) -> Option<Rect> {
-        let overlays = self.screen_off
-            || self.slideshow.is_some()
-            || self.apps_menu.is_some()
-            || self.power_menu
-            || self.confirm.is_some()
-            || self.desk_menu.is_some()
-            || self.dock_menu.is_some()
-            || self.toast.is_some()
-            || self.install_notice
-            || self.display_trial.is_some()
-            || self.show_log
-            || self.handoff.is_some();
-        if overlays {
+        if self.fast_area_blocked() {
             return None;
         }
         if self.videos.fullscreen() {
@@ -2086,6 +2231,27 @@ impl Desktop {
         let top = self.windows.iter().rposition(|w| !w.minimized)?;
         let w = &self.windows[top];
         (w.app == App::Videos).then(|| w.body())
+    }
+
+    /// Something over the windows (a menu, a message, a notice) that drawing just one
+    /// window's inside would leave out.
+    fn fast_area_blocked(&self) -> bool {
+        self.toast.is_some() || self.overlays_but_toast()
+    }
+
+    /// The same, but for a message along the bottom, which may be clear of a window.
+    fn overlays_but_toast(&self) -> bool {
+        self.screen_off
+            || self.slideshow.is_some()
+            || self.apps_menu.is_some()
+            || self.power_menu
+            || self.confirm.is_some()
+            || self.desk_menu.is_some()
+            || self.dock_menu.is_some()
+            || self.install_notice
+            || self.display_trial.is_some()
+            || self.show_log
+            || self.handoff.is_some()
     }
 
     /// Draw just what's inside the Videos window (see `fast_area`; its frame doesn't change
@@ -2285,19 +2451,6 @@ impl Desktop {
     pub fn tick(&mut self, now: u64) -> bool {
         let mut redraw = self.tick_power(now);
         redraw |= self.tick_night(now);
-        // A list gliding to where the wheel sent it: a frame's step of the spring.
-        if let Some((app, to, mut s, at)) = self.glide.take() {
-            if let Some(i) = self.index_of(app) {
-                let body = self.windows[i].body();
-                s.step(to as f32, (now.saturating_sub(at)) as f32 / HZ as f32);
-                let done = s.settled(to as f32, 0.5);
-                self.set_scroll(app, body, if done { to } else { libm::roundf(s.value) as i32 });
-                redraw = true;
-                if !done {
-                    self.glide = Some((app, to, s, now));
-                }
-            }
-        }
         // Something fading in: drawn again until it's all there.
         redraw |= !self.appear.is_empty();
         // The local network, if it's on: what has arrived, what's due; printers that
@@ -2720,6 +2873,24 @@ impl Desktop {
                 Source::Boot { entry } => crate::display::boot_read_part(storage, usb, entry, 0, entry.size as usize).map(Bytes::Owned).ok_or("can't read the boot drive"),
             });
         }
+        // A list gliding to where the wheel sent it: a frame's step of the spring. (If nothing
+        // else wants drawing and it's the window in front, only its inside is drawn.)
+        let before_glide = redraw;
+        let mut glided_top = false;
+        if let Some((app, to, mut s, at)) = self.glide.take() {
+            if let Some(i) = self.index_of(app) {
+                let body = self.windows[i].body();
+                s.step(to as f32, (now.saturating_sub(at)) as f32 / HZ as f32);
+                let done = s.settled(to as f32, 0.5);
+                self.set_scroll(app, body, if done { to } else { libm::roundf(s.value) as i32 });
+                redraw = true;
+                glided_top = self.top_body().is_some_and(|(a, _)| a == app);
+                if !done {
+                    self.glide = Some((app, to, s, now));
+                }
+            }
+        }
+        self.glide_only = glided_top && !before_glide;
         redraw
     }
 
@@ -5866,52 +6037,7 @@ impl Desktop {
             let body = win.body();
             let app = win.app;
             c.set_clip(body);
-            match app {
-                App::Photos => self.photos.draw(c, body),
-                App::Import => self.import.draw(c, body, &self.usb, &self.storage_view),
-                App::Settings => self.settings_app.draw(c, body, &self.settings, self.screen, self.storage.library.is_some()),
-                App::Files => self.files.draw(c, body, &self.storage, &self.usb),
-                App::Disks => self.disks.draw(c, body, &self.storage),
-                App::Documents => self.docs.draw(c, body),
-                app if self.doc_index(app).is_some() => {
-                    let k = self.doc_index(app).unwrap();
-                    self.doc_apps[k].1.draw(c, body)
-                }
-                App::Movie => self.movie.draw(c, body),
-                App::Videos => self.videos.draw(c, body),
-                App::Music => self.music.draw(c, body),
-                App::Books => self.books.draw(c, body),
-                App::Mail => self.mail.draw(c, body),
-                App::Encyclopedia => self.wiki.draw(c, body, &mut self.storage, &mut self.usb),
-                App::Guide => self.guide.draw(c, body),
-                App::SoundEditor => self.sound_edit.draw(c, body),
-                App::Calculator => self.calculator.draw(c, body),
-                App::Viewer3d => self.viewer3d.draw(c, body),
-                App::Lab => self.lab.draw(c, body),
-                App::Editor3d => self.editor3d.draw(c, body),
-                App::Printers => {
-                    let v = self.printer_views();
-                    let s = self.scan_view();
-                    let n = self.net_view();
-                    self.printers_app.draw(c, body, &v, s.as_ref(), &n)
-                }
-                App::Calendar => {
-                    self.calendar.set_today(self.date);
-                    self.calendar.draw(c, body, &self.settings)
-                }
-                App::Clock => self.clock_app.draw(c, body, &self.settings, Self::now()),
-                App::Notes => self.notes.draw(c, body, &self.settings),
-                App::Contacts => self.contacts.draw(c, body),
-                App::Recorder => self.recorder.draw(c, body),
-                App::Camera => self.camera.draw(c, body),
-                App::Backup => self.backup.draw(c, body, &self.settings, self.date),
-                App::PhotoFrame => self.frame_app.draw(c, body, &self.settings),
-                app if app.game().is_some() => self.games.draw(app.game().unwrap(), c, body),
-                app => draw_placeholder(c, app, body),
-            }
-            if let Some((area, max, scroll)) = self.scroll_info(app, body) {
-                crate::scrollbar::draw(c, area, max, scroll);
-            }
+            self.draw_body(c, app, body);
             c.reset_clip();
             if let Some((a, saved)) = fading {
                 saved.fade_in(c, a);
@@ -7085,6 +7211,8 @@ impl Desktop {
         match sc {
             0x38 => self.alt_held = true,
             0xB8 => self.alt_held = false,
+            0x1D => self.ctrl_held = true,
+            0x9D => self.ctrl_held = false,
             // Print Screen: a picture of the whole desktop; with Alt, of the window in front.
             0x54 if !self.asleep && !self.screen_off => {
                 let front = self.focused().map(|i| self.windows[i].rect()).filter(|_| self.alt_held);
@@ -7634,7 +7762,15 @@ impl Desktop {
         // The gains are for light; a pixel's value is sRGB, which scaling by the gain to the
         // power 1/2.2 scales the light it gives by about the gain.
         let q = g.map(|v| (libm::powf(v, 1.0 / 2.2) * 256.0 + 0.5) as u32);
-        if crate::screen::set_tint(q) {
+        let changed = crate::screen::set_tint(q);
+        // The display engine's colour tables do it where they can (nothing spent on each
+        // pixel); else the pixels are warmed on their way to the screen.
+        let mut refresh = changed;
+        if changed {
+            let engine = crate::intel::set_night(q, self.main_fb_phys, crate::nvidia::light::second_screen().or_else(crate::nvidia::evo::second_screen).is_some());
+            refresh |= crate::screen::set_tint_by_engine(engine);
+        }
+        if refresh {
             self.screen_refresh = true;
             return true;
         }

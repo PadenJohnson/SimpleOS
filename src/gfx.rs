@@ -9,15 +9,11 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) << 16 | (g as u32) << 8 | b as u32
 }
 
-/// Linear mix: t = 0 gives `a`, t = 255 gives `b`.
+/// Linear mix: t = 0 gives `a`, t = 255 gives `b` (each channel rounded down, as always;
+/// `math::px` works the three out side by side).
 #[inline]
 pub fn mix(a: u32, b: u32, t: u32) -> u32 {
-    let ch = |s: u32| {
-        let x = (a >> s) & 0xFF;
-        let y = (b >> s) & 0xFF;
-        ((x * (255 - t) + y * t) / 255) << s
-    };
-    ch(16) | ch(8) | ch(0)
+    crate::math::px::mix(a, b, t)
 }
 
 #[derive(Clone, Copy)]
@@ -249,11 +245,121 @@ pub struct Canvas {
     pub px: Vec<u32>,
     /// Drawing is restricted to this rectangle (x0, y0, x1, y1).
     clip_box: (i32, i32, i32, i32),
+    /// Costly steps remembered (frosted glass, soft shadows): what each left, for the same
+    /// step over the same pixels again (`remembered`).
+    memo: Vec<Memo>,
+    memo_clock: u64,
+}
+
+#[derive(Clone)]
+/// A drawing step remembered: `key` names the step (what and where), `sig` is a hash of the
+/// pixels it read (the areas `src`), and `px` what it left in the areas `out` (x0, y0, x1, y1).
+struct Memo {
+    key: u64,
+    src: Vec<(i32, i32, i32, i32)>,
+    sig: u64,
+    out: Vec<(i32, i32, i32, i32)>,
+    px: Vec<u32>,
+    used: u64,
+}
+
+/// At most this many steps and this many pixels remembered (the least lately used go).
+const MEMO_STEPS: usize = 24;
+const MEMO_PIXELS: usize = 6 << 20;
+
+/// A hash of numbers naming a drawing step.
+fn step_key(parts: &[i64]) -> u64 {
+    let mut h = 0x9E37_79B9_7F4A_7C15u64;
+    for &p in parts {
+        h = (h ^ p as u64).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(29);
+    }
+    h
 }
 
 impl Canvas {
     pub fn new(w: usize, h: usize) -> Self {
-        Self { w, h, px: vec![0; w * h], clip_box: (0, 0, w as i32, h as i32) }
+        Self { w, h, px: vec![0; w * h], clip_box: (0, 0, w as i32, h as i32), memo: Vec::new(), memo_clock: 0 }
+    }
+
+    /// A rectangle (x, y, w, h) cut to the canvas and the clip, as (x0, y0, x1, y1).
+    fn cut(&self, r: (i32, i32, i32, i32), clip: bool) -> (i32, i32, i32, i32) {
+        let (cx0, cy0, cx1, cy1) = if clip { self.clip_box } else { (0, 0, self.w as i32, self.h as i32) };
+        (r.0.max(cx0), r.1.max(cy0), (r.0 + r.2).min(cx1), (r.1 + r.3).min(cy1))
+    }
+
+    /// A hash of the pixels in areas (x0, y0, x1, y1): four chains, each two pixels at a time
+    /// through a multiply and a turn (independent, so the processor runs them side by side:
+    /// about a third of a nanosecond a pixel, far less than the steps it saves).
+    fn area_hash(&self, areas: &[(i32, i32, i32, i32)]) -> u64 {
+        const K: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut h = [0xCBF2_9CE4_8422_2325u64, 0x8422_2325_CBF2_9CE4, 0x2545_F491_4F6C_DD1D, 0x9E37_79B9_7F4A_7C15];
+        for &a in areas {
+            if a.0 >= a.2 || a.1 >= a.3 {
+                continue;
+            }
+            for y in a.1..a.3 {
+                let row = &self.px[y as usize * self.w + a.0 as usize..y as usize * self.w + a.2 as usize];
+                let mut it = row.chunks_exact(8);
+                for p in &mut it {
+                    for k in 0..4 {
+                        h[k] = (h[k] ^ (p[2 * k] as u64 | (p[2 * k + 1] as u64) << 32)).wrapping_mul(K).rotate_left(31);
+                    }
+                }
+                for &p in it.remainder() {
+                    h[0] = (h[0] ^ p as u64).wrapping_mul(K).rotate_left(31);
+                }
+                // (Where each row ends counts too.)
+                h[1] ^= y as u64;
+            }
+        }
+        (h[0] ^ h[1].rotate_left(16) ^ h[2].rotate_left(32) ^ h[3].rotate_left(48)).wrapping_mul(K)
+    }
+
+    /// Run a costly drawing step that reads the pixels in the areas `src` and changes only
+    /// those in the areas `out` (each x, y, w, h); or, if the same step (`key`) ran before over
+    /// the very same pixels, put back what it left instead. The frosted glass behind a menu,
+    /// the dock and the title bars, and the soft shadows, are drawn again only when what's
+    /// behind them changes.
+    pub fn remembered(&mut self, key: u64, src: &[(i32, i32, i32, i32)], out: &[(i32, i32, i32, i32)], draw: impl FnOnce(&mut Canvas)) {
+        let src: Vec<(i32, i32, i32, i32)> = src.iter().map(|&r| self.cut(r, false)).filter(|a| a.0 < a.2 && a.1 < a.3).collect();
+        let out: Vec<(i32, i32, i32, i32)> = out.iter().map(|&r| self.cut(r, true)).filter(|a| a.0 < a.2 && a.1 < a.3).collect();
+        if out.is_empty() {
+            return;
+        }
+        let key = key ^ step_key(&[self.clip_box.0 as i64, self.clip_box.1 as i64, self.clip_box.2 as i64, self.clip_box.3 as i64]);
+        let sig = self.area_hash(&src);
+        self.memo_clock += 1;
+        let clock = self.memo_clock;
+        if let Some(i) = self.memo.iter().position(|m| m.key == key && m.sig == sig && m.src == src && m.out == out) {
+            let m = &mut self.memo[i];
+            m.used = clock;
+            let mut at = 0;
+            for a in &out {
+                let w = (a.2 - a.0) as usize;
+                for y in a.1..a.3 {
+                    let o = y as usize * self.w + a.0 as usize;
+                    self.px[o..o + w].copy_from_slice(&m.px[at..at + w]);
+                    at += w;
+                }
+            }
+            return;
+        }
+        draw(self);
+        let mut px = Vec::with_capacity(out.iter().map(|a| ((a.2 - a.0) * (a.3 - a.1)) as usize).sum());
+        for a in &out {
+            for y in a.1..a.3 {
+                let o = y as usize * self.w + a.0 as usize;
+                px.extend_from_slice(&self.px[o..o + (a.2 - a.0) as usize]);
+            }
+        }
+        // The same step somewhere else, or over other pixels, is replaced; then the least
+        // lately used go until there's room.
+        self.memo.retain(|m| m.key != key);
+        self.memo.push(Memo { key, src, sig, out, px, used: clock });
+        while self.memo.len() > MEMO_STEPS || self.memo.iter().map(|m| m.px.len()).sum::<usize>() > MEMO_PIXELS {
+            let Some(i) = (0..self.memo.len()).min_by_key(|&i| self.memo[i].used) else { break };
+            self.memo.swap_remove(i);
+        }
     }
 
     /// Restrict all drawing to `r` (intersected with the canvas).
@@ -374,10 +480,9 @@ impl Canvas {
 
     pub fn fill_rect_alpha(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32, alpha: u32) {
         if let Some((x0, y0, x1, y1)) = self.clip(x, y, w, h) {
+            let keep = crate::math::px::Keep::BelowHalf(KEEP);
             for row in y0..y1 {
-                for p in &mut self.px[row * self.w + x0..row * self.w + x1] {
-                    *p = lay(*p, c, alpha);
-                }
+                crate::math::px::mix_row_even(&mut self.px[row * self.w + x0..row * self.w + x1], c, alpha, keep);
             }
         }
     }
@@ -437,6 +542,13 @@ impl Canvas {
     /// light (or taken down, for dark glass), its colours a little richer, a sheet of `tint`
     /// over it at `alpha` (of 255), a fine darker edge and a fine light line along its top.
     pub fn glass(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, tint: u32, alpha: u32) {
+        // (It reads what's behind it and a margin round it; it changes only its rectangle.)
+        let pad = 36;
+        let key = step_key(&[1, x as i64, y as i64, w as i64, h as i64, r as i64, tint as i64, alpha as i64]);
+        self.remembered(key, &[(x - pad, y - pad, w + 2 * pad, h + 2 * pad)], &[(x, y, w, h)], |c| c.glass_now(x, y, w, h, r, tint, alpha));
+    }
+
+    fn glass_now(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, tint: u32, alpha: u32) {
         const S: usize = 4;
         const R: usize = 3;
         let pad = (3 * R * S) as i32;
@@ -452,20 +564,21 @@ impl Canvas {
         let mut a: Vec<u16> = vec![0; lw * lh * 3];
         for ly in 0..lh {
             for lx in 0..lw {
-                let (mut sr, mut sg, mut sb, mut n) = (0u32, 0u32, 0u32, 0u32);
+                // (Red and blue added side by side in one number, green in another: sixteen
+                // pixels' worth of each fits in its 16 bits. Wrapping sums: no checks.)
+                let (mut rb, mut sg, mut n) = (0u32, 0u32, 0u32);
                 for yy in ly * S..((ly + 1) * S).min(ah) {
                     let row = &self.px[(ay0 as usize + yy) * self.w + ax0 as usize..][..aw];
                     for &p in &row[lx * S..((lx + 1) * S).min(aw)] {
-                        sr += (p >> 16) & 255;
-                        sg += (p >> 8) & 255;
-                        sb += p & 255;
+                        rb = rb.wrapping_add(p & 0xFF_00FF);
+                        sg = sg.wrapping_add((p >> 8) & 255);
                         n += 1;
                     }
                 }
                 let i = ly * lw + lx;
-                a[i] = ((sr << 6) / n) as u16;
+                a[i] = (((rb >> 16) << 6) / n) as u16;
                 a[lw * lh + i] = ((sg << 6) / n) as u16;
-                a[2 * lw * lh + i] = ((sb << 6) / n) as u16;
+                a[2 * lw * lh + i] = (((rb & 0xFFFF) << 6) / n) as u16;
             }
         }
         // Three box blurs each way (`math::blur`), each colour on its own.
@@ -507,27 +620,53 @@ impl Canvas {
                 (x0 as u16, (x0 + 1).min(lw - 1) as u16, (fx & 255) as u16)
             })
             .collect();
-        let mut vrow = vec![0u32; lw * 3];
+        // Each row of the small picture stretched across once, as pixels; then each screen row
+        // is a blend of two of those (four pixels at a time: `math::px`).
+        let cw = (rx1 - rx0) as usize;
+        let mut wide = vec![0u32; lh * cw];
+        for ly in 0..lh {
+            let (pr, pg, pb) = (&a[ly * lw..(ly + 1) * lw], &a[plane + ly * lw..plane + (ly + 1) * lw], &a[2 * plane + ly * lw..2 * plane + (ly + 1) * lw]);
+            for (o, &(x0, x1, tx)) in wide[ly * cw..(ly + 1) * cw].iter_mut().zip(&cols) {
+                let (x0, x1, tx) = (x0 as usize, x1 as usize, tx as u32);
+                // (8.6 fixed point in; wrapping sums: no checks.)
+                let ch = |p: &[u16]| ((p[x0] as u32).wrapping_mul(256 - tx).wrapping_add((p[x1] as u32).wrapping_mul(tx)) >> 14).min(255);
+                *o = ch(pr) << 16 | ch(pg) << 8 | ch(pb);
+            }
+        }
+        let mut line = vec![0u32; cw];
         for py in y.max(cy0)..(y + h).min(cy1) {
             let iy = py - y;
             let fy = (((py - ay0) * 2 + 1) * 128 / S as i32 - 128).max(0);
             let (y0, ty) = (((fy >> 8) as usize).min(lh - 1), (fy & 255) as u32);
             let y1 = (y0 + 1).min(lh - 1);
-            for k in 0..3 {
-                for xx in 0..lw {
-                    let (p0, p1) = (a[k * plane + y0 * lw + xx] as u32, a[k * plane + y1 * lw + xx] as u32);
-                    // (8.6 fixed point in, 8.8 out.)
-                    vrow[k * lw + xx] = (p0 * (256 - ty) + p1 * ty) >> 6;
-                }
+            line.copy_from_slice(&wide[y0 * cw..(y0 + 1) * cw]);
+            if ty > 0 {
+                crate::math::px::mix_rows(&mut line, &wide[y1 * cw..(y1 + 1) * cw], (ty * 255 + 128) / 256, crate::math::px::Keep::Always(0));
             }
             let corner_row = iy < r || iy >= h - r;
             let edge_row = r > 0 && (iy == 0 || iy == h - 1);
             let row = py as usize * self.w;
+            if edge_row {
+                crate::math::px::mix_row_even(&mut line, 0, 30, crate::math::px::Keep::Always(0));
+            }
+            if !corner_row {
+                // The middle of the panel: the row as it is, a fine darker line at each side.
+                self.px[row + rx0 as usize..row + rx1 as usize].copy_from_slice(&line);
+                if r > 0 {
+                    for ix in [0, w - 1] {
+                        let px = x + ix;
+                        if px >= rx0 && px < rx1 && !edge_row {
+                            self.px[row + px as usize] = mix(line[(px - rx0) as usize], 0, 30);
+                        }
+                    }
+                }
+                continue;
+            }
             for (ci, px) in (rx0..rx1).enumerate() {
                 let ix = px - x;
                 let mut cov = 16u32;
-                let mut rim = r > 0 && (edge_row || ix == 0 || ix == w - 1);
-                if corner_row && (ix < r || ix >= w - r) {
+                let mut rim = r > 0 && !edge_row && (ix == 0 || ix == w - 1);
+                if ix < r || ix >= w - r {
                     let (qx, qy) = (if ix < r { r - 1 - ix } else { ix - (w - r) }, if iy < r { r - 1 - iy } else { iy - (h - r) });
                     let (dx, dy) = (qx * 16 + 8, qy * 16 + 8);
                     let d = isqrt(dx * dx + dy * dy);
@@ -535,13 +674,9 @@ impl Canvas {
                     if cov == 0 {
                         continue;
                     }
-                    rim |= r * 16 - d < 24;
+                    rim |= !edge_row && r * 16 - d < 24;
                 }
-                let (x0, x1, tx) = cols[ci];
-                let (x0, x1, tx) = (x0 as usize, x1 as usize, tx as u32);
-                let ch = |k: usize| ((vrow[k * lw + x0] * (256 - tx) + vrow[k * lw + x1] * tx) >> 16).min(255);
-                let col = ch(0) << 16 | ch(1) << 8 | ch(2);
-                let col = if rim { mix(col, 0, 30) } else { col };
+                let col = if rim { mix(line[ci], 0, 30) } else { line[ci] };
                 let o = row + px as usize;
                 self.px[o] = if cov == 16 { col } else { lay(self.px[o], col, cov * 255 / 16) };
             }
@@ -730,14 +865,9 @@ impl Canvas {
             let sy = (row as i32 - y) as usize;
             let src = &cov[sy * w + (x0 as i32 - x) as usize..sy * w + (x1 as i32 - x) as usize];
             let dst = &mut self.px[row * self.w + x0..row * self.w + x1];
-            // (Words over a picture stay part of it: their colour was chosen for it.)
-            for (d, &a) in dst.iter_mut().zip(src) {
-                if a == 255 {
-                    *d = c | (*d & KEEP);
-                } else if a > 0 {
-                    *d = mix(*d, c, a as u32) | (*d & KEEP);
-                }
-            }
+            // (Words over a picture stay part of it: their colour was chosen for it. Four
+            // pixels at a time: `math::px`.)
+            crate::math::px::mix_row(dst, c, src, crate::math::px::Keep::Always(KEEP));
         }
     }
     pub fn text_centered(&mut self, cx: i32, y: i32, s: &str, size: Size, bold: bool, c: u32) {
@@ -762,6 +892,22 @@ impl Canvas {
     /// `blur` pixels as light does round a real thing, never with a visible end). Only the
     /// band round the edge is drawn (the inside will be covered anyway).
     pub fn shadow(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, blur: i32, alpha: u32) {
+        // (It reads and changes only a band round the shape: the rows at the top and bottom,
+        // and the sides between; the middle is left alone.)
+        let ext = (blur.max(1) * 5 + 2) / 4;
+        let rr = r.min(w / 2).min(h / 2).max(0);
+        let (x0, y0, x1, y1) = (x - ext, y - ext, x + w + ext, y + h + ext);
+        let (m0, m1) = (y + rr + ext, y + h - rr - ext);
+        let band: alloc::vec::Vec<(i32, i32, i32, i32)> = if m0 < m1 {
+            alloc::vec![(x0, y0, x1 - x0, m0 - y0), (x0, m1, x1 - x0, y1 - m1), (x0, m0, x + rr + ext + 1 - x0, m1 - m0), (x + w - rr - ext - 1, m0, x1 - (x + w - rr - ext - 1), m1 - m0)]
+        } else {
+            alloc::vec![(x0, y0, x1 - x0, y1 - y0)]
+        };
+        let key = step_key(&[2, x as i64, y as i64, w as i64, h as i64, r as i64, blur as i64, alpha as i64]);
+        self.remembered(key, &band, &band, |c| c.shadow_now(x, y, w, h, r, blur, alpha));
+    }
+
+    fn shadow_now(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, blur: i32, alpha: u32) {
         let r = r.min(w / 2).min(h / 2).max(0);
         let blur = blur.max(1);
         // A blur of `blur` spreads two standard deviations; drawn out to two and a half
@@ -769,32 +915,46 @@ impl Canvas {
         let sigma = blur as f32 / 2.0;
         let ext = (blur * 5 + 2) / 4;
         // The profile every half pixel from 2·ext inside to 2·ext outside, worked out once.
-        let table: Vec<u32> = (-2 * ext..=2 * ext).map(|d| (alpha as f32 * crate::math::blur::edge(d as f32 / 2.0, sigma) + 0.5) as u32).collect();
+        let table: Vec<u8> = (-2 * ext..=2 * ext).map(|d| (alpha as f32 * crate::math::blur::edge(d as f32 / 2.0, sigma) + 0.5).min(255.0) as u8).collect();
         let (cx2, cy2) = (2 * x + w, 2 * y + h);
         let (x0, y0, x1, y1) = (x - ext, y - ext, x + w + ext, y + h + ext);
-        let seg = |c: &mut Canvas, py: i32, xa: i32, xb: i32| {
-            for px in xa..xb {
-                let qx = (2 * px + 1 - cx2).abs() - (w - 2 * r);
-                let qy = (2 * py + 1 - cy2).abs() - (h - 2 * r);
-                let (ox, oy) = (qx.max(0), qy.max(0));
-                // (Along the straight sides the distance is one of them: no square root.)
-                let out = if ox == 0 { oy } else if oy == 0 { ox } else { isqrt(ox * ox + oy * oy) };
-                let d = out + qx.max(qy).min(0) - 2 * r; // half pixels
-                if d >= 2 * ext {
-                    continue;
+        // The weight for a distance (half pixels, + outside): the profile, nothing far out.
+        let weight = |d: i32| -> u8 { if d >= 2 * ext { 0 } else { table[(d.max(-2 * ext) + 2 * ext) as usize] } };
+        // Each column's weight from its distance across alone (what the middle rows are), and
+        // each row's from its distance down alone: away from the corners a pixel is the
+        // smaller of the two, so only the corners need a distance worked out pixel by pixel.
+        let qx_of = |px: i32| (2 * px + 1 - cx2).abs() - (w - 2 * r);
+        let cols: Vec<u8> = (x0..x1).map(|px| weight(qx_of(px) - 2 * r)).collect();
+        let mut weights: Vec<u8> = vec![0; (x1 - x0).max(0) as usize];
+        let (cx0, cy0, cx1, cy1) = self.clip_box;
+        let keep = crate::math::px::Keep::BelowHalf(KEEP);
+        for py in y0.max(cy0)..y1.min(cy1) {
+            let qy = (2 * py + 1 - cy2).abs() - (h - 2 * r);
+            let middle = py >= y + r + ext && py < y + h - r - ext;
+            if qy > 0 {
+                // Above or below the shape's straight sides: one weight along the row's middle,
+                // the corners by their distance.
+                let (l, rr) = ((x + r - x0).clamp(0, x1 - x0) as usize, (x + w - r - x0).clamp(0, x1 - x0) as usize);
+                weights[l..rr.max(l)].fill(weight(qy - 2 * r));
+                for i in (0..l).chain(rr.max(l)..weights.len()) {
+                    let qx = qx_of(x0 + i as i32);
+                    weights[i] = weight(isqrt(qx * qx + qy * qy) - 2 * r);
                 }
-                let a = table[(d.max(-2 * ext) + 2 * ext) as usize];
-                if a > 0 {
-                    c.blend(px, py, 0, a);
+            } else {
+                let down = weight(qy - 2 * r);
+                for (o, &c) in weights.iter_mut().zip(&cols) {
+                    *o = c.min(down);
                 }
             }
-        };
-        for py in y0..y1 {
-            if py >= y + r + ext && py < y + h - r - ext {
-                seg(self, py, x0, x + r + ext + 1);
-                seg(self, py, x + w - r - ext - 1, x1);
-            } else {
-                seg(self, py, x0, x1);
+            let row = py as usize * self.w;
+            // (The middle rows only at their sides: the shape covers the rest.)
+            let runs: [(i32, i32); 2] = if middle { [(x0, x + r + ext + 1), (x + w - r - ext - 1, x1)] } else { [(x0, x1), (x1, x1)] };
+            for (ra, rb) in runs {
+                let (ra, rb) = (ra.max(cx0).max(x0), rb.min(cx1).min(x1));
+                if ra < rb {
+                    let (i0, i1) = ((ra - x0) as usize, (rb - x0) as usize);
+                    crate::math::px::mix_row(&mut self.px[row + ra as usize..row + rb as usize], 0, &weights[i0..i1], keep);
+                }
             }
         }
     }

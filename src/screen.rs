@@ -29,8 +29,19 @@ pub fn set_tint(g: [u32; 3]) -> bool {
     changed
 }
 
+/// The display engine does the night light itself (`intel::set_night`): nothing to do here.
+static TINT_BY_ENGINE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Whether the display engine does the night light; true if that changed.
+pub fn set_tint_by_engine(on: bool) -> bool {
+    TINT_BY_ENGINE.swap(on, Relaxed) != on
+}
+
 #[inline]
 fn tint() -> Option<[u32; 3]> {
+    if TINT_BY_ENGINE.load(Relaxed) {
+        return None;
+    }
     let g = [TINT[0].load(Relaxed), TINT[1].load(Relaxed), TINT[2].load(Relaxed)];
     if g == [256; 3] { None } else { Some(g) }
 }
@@ -92,7 +103,7 @@ impl<'a> Src<'a> {
 }
 
 pub struct Screen {
-    base: *mut u8,
+    base: Cell<*mut u8>,
     pub width: usize,
     pub height: usize,
     pitch: usize, // bytes per row
@@ -100,10 +111,48 @@ pub struct Screen {
     g_shift: u8,
     b_shift: u8,
     last: RefCell<Option<Last>>,
+    /// Two frames shown in turn (`set_flip`), or one.
+    flip: RefCell<Option<Flip>>,
     /// Pixels written to the card, and how many a full-screen copy each time would have taken
     /// (for the diagnostics log).
     written: Cell<u64>,
     full: Cell<u64>,
+}
+
+/// The real screen and the two frames of "testflip".
+static mut TEST_FLIP: (*mut u8, [*mut u8; 2], usize) = (core::ptr::null_mut(), [core::ptr::null_mut(); 2], 0);
+
+/// Two frames the display engine shows in turn: each picture is sent to the one not being
+/// shown (`base`), then the engine is told to show it from the next refresh, so a picture is
+/// never seen half sent (no tearing). The frame it was showing is then a picture behind: the
+/// rows that changed are sent to it too the next time.
+struct Flip {
+    /// The frame being shown, and which of the engine's two `base` is.
+    other: *mut u8,
+    which: usize,
+    /// Show frame `i` from the next refresh; wait until it is (false: it wasn't, in time).
+    show: fn(usize) -> bool,
+    wait: fn(usize) -> bool,
+    /// Rows (of the canvas part) the frame being drawn hasn't had yet; a flip under way.
+    pending: Vec<(usize, usize, usize)>,
+    flipping: bool,
+}
+
+/// Rows of changes (y, x0, x1) put together: each row once, from the first change to the last.
+fn merge_rows(a: &mut Vec<(usize, usize, usize)>, b: &[(usize, usize, usize)]) {
+    a.extend_from_slice(b);
+    a.sort_unstable();
+    let mut out: Vec<(usize, usize, usize)> = Vec::with_capacity(a.len());
+    for &(y, x0, x1) in a.iter() {
+        match out.last_mut() {
+            Some(l) if l.0 == y => {
+                l.1 = l.1.min(x0);
+                l.2 = l.2.max(x1);
+            }
+            _ => out.push((y, x0, x1)),
+        }
+    }
+    *a = out;
 }
 
 /// Columns x0..x1 of rows y0..y1 (end exclusive).
@@ -121,7 +170,7 @@ impl Screen {
             return None;
         }
         Some(Self {
-            base: fb.addr() as *mut u8,
+            base: Cell::new(fb.addr() as *mut u8),
             width: fb.width() as usize,
             height: fb.height() as usize,
             pitch: fb.pitch() as usize,
@@ -129,6 +178,7 @@ impl Screen {
             g_shift: fb.green_mask_shift(),
             b_shift: fb.blue_mask_shift(),
             last: RefCell::new(None),
+            flip: RefCell::new(None),
             written: Cell::new(0),
             full: Cell::new(0),
         })
@@ -138,7 +188,7 @@ impl Screen {
     /// red, green and blue at these bit positions.
     pub fn raw(base: *mut u8, width: usize, height: usize, pitch: usize, shifts: (u8, u8, u8)) -> Self {
         Self {
-            base,
+            base: Cell::new(base),
             width,
             height,
             pitch,
@@ -146,6 +196,7 @@ impl Screen {
             g_shift: shifts.1,
             b_shift: shifts.2,
             last: RefCell::new(None),
+            flip: RefCell::new(None),
             written: Cell::new(0),
             full: Cell::new(0),
         }
@@ -168,7 +219,7 @@ impl Screen {
 
     /// The graphics card switched to another mode (Bochs VBE): new address, size and row length.
     pub fn set_mode(&mut self, base: *mut u8, width: usize, height: usize, pitch: usize) {
-        self.base = base;
+        self.base.set(base);
         self.width = width;
         self.height = height;
         self.pitch = pitch;
@@ -176,7 +227,7 @@ impl Screen {
     }
 
     pub fn base_addr(&self) -> u64 {
-        self.base as u64
+        self.base.get() as u64
     }
 
     /// Bytes per row.
@@ -201,18 +252,41 @@ impl Screen {
 
     /// Paint the whole screen black (around a scaled desktop).
     pub fn clear(&self) {
-        for row in 0..self.height {
-            let dst = unsafe { self.base.add(row * self.pitch) as *mut u32 };
-            for i in 0..self.width {
-                unsafe { ptr::write_volatile(dst.add(i), 0) };
+        self.on_both(|| {
+            for row in 0..self.height {
+                let dst = unsafe { self.base.get().add(row * self.pitch) as *mut u32 };
+                for i in 0..self.width {
+                    unsafe { ptr::write_volatile(dst.add(i), 0) };
+                }
             }
-        }
+        });
         self.invalidate();
+    }
+
+    /// Boot option "testflip": two frames in ordinary memory, "shown" by copying the one to
+    /// show onto the real screen, to check that flipping between two frames sends every
+    /// change to both (what a display engine that flips needs, tried where there's none).
+    pub fn test_flip(&self) {
+        let bytes = self.pitch * self.height;
+        let a = alloc::vec![0u8; bytes].leak().as_mut_ptr();
+        let b = alloc::vec![0u8; bytes].leak().as_mut_ptr();
+        unsafe {
+            TEST_FLIP = (self.base.get(), [a, b], bytes);
+        }
+        self.set_flip(a, 0, b, |i| {
+            // SAFETY: set once, before any present.
+            unsafe {
+                let (real, bufs, n) = TEST_FLIP;
+                ptr::copy_nonoverlapping(bufs[i], real, n);
+            }
+            true
+        }, |_| true);
+        kprintln!("display: testing two frames shown in turn");
     }
 
     /// Let the crash screen draw here too.
     pub fn register_for_crashes(&self) {
-        crate::crash::set_framebuffer(self.base, self.width, self.height, self.pitch, self.r_shift, self.g_shift, self.b_shift);
+        crate::crash::set_framebuffer(self.base.get(), self.width, self.height, self.pitch, self.r_shift, self.g_shift, self.b_shift);
     }
 
     /// Convert an RGB colour into the framebuffer's native pixel format.
@@ -238,19 +312,51 @@ impl Screen {
         }
     }
 
+    /// Show two frames in turn: `back` (frame `which`) drawn into, `front` the frame being
+    /// shown now. Everything is sent again next time.
+    pub fn set_flip(&self, back: *mut u8, which: usize, front: *mut u8, show: fn(usize) -> bool, wait: fn(usize) -> bool) {
+        self.base.set(back);
+        *self.flip.borrow_mut() = Some(Flip { other: front, which, show, wait, pending: Vec::new(), flipping: false });
+        self.invalidate();
+    }
+
+    /// `f` done on the frame being shown (when there are two), as well as on the other: what's
+    /// drawn straight to the screen (the pointer, the magnifier's lens) shows at once and is in
+    /// both.
+    fn on_both(&self, f: impl Fn()) {
+        f();
+        let front = self.flip.borrow().as_ref().map(|fl| fl.other);
+        if let Some(front) = front {
+            let back = self.base.get();
+            self.base.set(front);
+            f();
+            self.base.set(back);
+        }
+    }
+
     #[inline]
     pub fn put(&self, x: usize, y: usize, px: u32) {
+        if self.flip.borrow().is_some() {
+            return self.on_both(|| self.put_one(x, y, px));
+        }
+        self.put_one(x, y, px);
+    }
+
+    #[inline]
+    fn put_one(&self, x: usize, y: usize, px: u32) {
         if x < self.width && y < self.height {
             unsafe {
-                ptr::write_volatile(self.base.add(y * self.pitch + x * 4) as *mut u32, px);
+                ptr::write_volatile(self.base.get().add(y * self.pitch + x * 4) as *mut u32, px);
             }
         }
     }
 
     #[inline]
     pub fn get(&self, x: usize, y: usize) -> u32 {
+        // (What's shown: the frame being shown, when there are two.)
+        let base = self.flip.borrow().as_ref().map_or(self.base.get(), |f| f.other);
         if x < self.width && y < self.height {
-            unsafe { ptr::read_volatile(self.base.add(y * self.pitch + x * 4) as *const u32) }
+            unsafe { ptr::read_volatile(base.add(y * self.pitch + x * 4) as *const u32) }
         } else {
             0
         }
@@ -260,7 +366,7 @@ impl Screen {
     /// Write pixels (desktop colours) straight to row `y` from column `x`, past what `present`
     /// keeps track of (the magnifier's lens; `forget` the area afterwards).
     pub fn put_row(&self, y: usize, x: usize, src: &[u32]) {
-        self.write_row(y, x, src);
+        self.on_both(|| self.write_row(y, x, src));
     }
 
     /// Forget what was sent for `area` (x, y, w, h of the canvas), so the next `present_area`
@@ -293,7 +399,7 @@ impl Screen {
     /// Pixels to row `y` from column `x` (already clipped to the screen).
     #[inline]
     fn put_span(&self, y: usize, x: usize, src: &[u32]) {
-        let dst = unsafe { self.base.add(y * self.pitch + x * 4) as *mut u32 };
+        let dst = unsafe { self.base.get().add(y * self.pitch + x * 4) as *mut u32 };
         if self.native() {
             unsafe { ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len()) };
         } else {
@@ -329,6 +435,15 @@ impl Screen {
         self.full.set(self.full.get() + (dst.2 * dst.3) as u64);
         let direct = dst == (0, 0, self.width, self.height) && src.w * scale as usize / 2 == self.width && src.h * scale as usize / 2 == self.height;
         // Which rows changed, and where in them (in the part).
+        // Two frames: the one to draw must not still be shown (the last flip finished).
+        if let Some(fl) = self.flip.borrow_mut().as_mut() {
+            if fl.flipping {
+                fl.flipping = false;
+                if !(fl.wait)(fl.which ^ 1) {
+                    kprintln!("display: a frame wasn't shown in time; one frame from now on");
+                }
+            }
+        }
         let mut last = self.last.borrow_mut();
         let same_layout = last.as_ref().is_some_and(|l| l.part == part && l.scale == scale && l.dst == dst);
         let mut rows: Vec<(usize, usize, usize)> = Vec::new();
@@ -369,9 +484,42 @@ impl Screen {
             rows = (0..src.h).map(|y| (y, 0, src.w)).collect();
         }
         drop(last);
+        // Two frames: the rows changed a picture ago go to this one too; then it's shown.
+        let fresh = rows.clone();
+        let flipping = self.flip.borrow().is_some();
+        if flipping {
+            let pending = core::mem::take(&mut self.flip.borrow_mut().as_mut().unwrap().pending);
+            merge_rows(&mut rows, &pending);
+        }
+        self.send_rows(src, scale, dst, direct, &rows);
+        if flipping {
+            let mut fb = self.flip.borrow_mut();
+            let fl = fb.as_mut().unwrap();
+            crate::cpu::write_fence();
+            if (fl.show)(fl.which) {
+                let shown = self.base.get();
+                self.base.set(fl.other);
+                fl.other = shown;
+                fl.which ^= 1;
+                fl.pending = fresh;
+                fl.flipping = true;
+            } else {
+                // The engine wouldn't: one frame from now on (the one just drawn shown by
+                // copying it over the other).
+                kprintln!("display: the frame couldn't be shown; one frame from now on");
+                let (back, front) = (self.base.get(), fl.other);
+                unsafe { ptr::copy_nonoverlapping(back, front, self.pitch * self.height) };
+                drop(fb);
+                *self.flip.borrow_mut() = None;
+            }
+        }
+    }
+
+    /// Changed rows of the part sent: as they are, or scaled.
+    fn send_rows(&self, src: Src, scale: u32, dst: (usize, usize, usize, usize), direct: bool, rows: &[(usize, usize, usize)]) {
         if direct && scale <= 2 {
             // Same size: just the changed part of each changed row.
-            for &(y, x0, x1) in &rows {
+            for &(y, x0, x1) in rows {
                 self.write_row(y, x0, &src.row(y)[x0..x1]);
             }
             return;
@@ -379,7 +527,7 @@ impl Screen {
         // Scaled: the screen area covering the changed rows, a band at a time (a run of
         // changed rows close together makes one band).
         let mut bands: Vec<Area> = Vec::new();
-        for &(y, x0, x1) in &rows {
+        for &(y, x0, x1) in rows {
             match bands.last_mut() {
                 Some(b) if y <= b.y1 + 2 => {
                     b.y1 = y + 1;
@@ -449,7 +597,7 @@ impl Screen {
                 (((f >> 8) as usize).min(c.w - 1), (f & 255) as u32)
             })
             .collect();
-        let out = Rows { base: self.base as usize, pitch: self.pitch, width: self.width, height: self.height, shifts: (self.r_shift, self.g_shift, self.b_shift) };
+        let out = Rows { base: self.base.get() as usize, pitch: self.pitch, width: self.width, height: self.height, shifts: (self.r_shift, self.g_shift, self.b_shift) };
         let rows = oy1 - oy0;
         // Bands of at least 32 rows, about two per core.
         let bands = (crate::smp::threads() * 2).min(rows.div_ceil(32)).max(1);

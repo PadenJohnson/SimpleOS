@@ -79,6 +79,7 @@ mod editor;
 mod edit;
 mod retouch;
 mod soundfx;
+mod tlsf;
 mod graphicstest;
 mod ehci;
 mod files;
@@ -703,6 +704,18 @@ extern "C" fn kernel_main() -> ! {
     bootscreen::step(&screen, 96, 100, "Almost ready...");
     let mut canvas = Canvas::new(lw, lh);
     let mut desktop = Desktop::new(lw, lh, photos, usb, storage, settings, view.res);
+    desktop.main_fb_phys = memory::phys_of(screen.base_addr() as *const u8);
+    // The pointer by the graphics chip's own pointer plane where it has one Solon can use
+    // (boot option "cursor=software": always drawn in the picture).
+    intel::set_main_fb(desktop.main_fb_phys);
+    let boot_words = EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).unwrap_or("");
+    if boot_words.split_whitespace().any(|w| w == "cursor=software") {
+        intel::cursor_software_only();
+    }
+    // Boot option "testflip": two frames shown in turn, tried on the first screen.
+    if boot_words.split_whitespace().any(|w| w == "testflip") {
+        screen.test_flip();
+    }
     // Deep sleep: the firmware must be able to, and Solon must be able to light the screen
     // again afterwards (its own driver for QEMU's graphics, or for Intel's).
     let screen_back = display::vbe_present() || intel::can_restore();
@@ -763,6 +776,7 @@ extern "C" fn kernel_main() -> ! {
     let mut lens: Option<(usize, (usize, usize, usize, usize))> = None;
     let mut lens_zoom = 1usize;
     cursor.set_zoom(lay.cursor_zoom(0, &screen, view.dst));
+    cursor.use_hardware(&screen, 0);
     let (mut mx, mut my) = ps2::mouse_pos();
     place_pointer(&mut cursor, &screen, &lay, 0, mx, my, view.dst);
     if let Some(s2) = &second {
@@ -942,6 +956,11 @@ extern "C" fn kernel_main() -> ! {
         let now = TICKS.load(Relaxed);
         let mut redraw = false;
         let mut moved = false;
+        // Only the window in front's inside needs drawing again if all that happened was plain
+        // typing into it or the pointer moving or the wheel turning over it, and nothing else
+        // on the screens changed (its fingerprint, `frame_key`, the same after as before).
+        let frame_before = desktop.frame_key();
+        let mut body_only = true;
         ps2::touch_tick();
         while let Some(ev) = ps2::pop() {
             match ev {
@@ -950,26 +969,35 @@ extern "C" fn kernel_main() -> ! {
                     if b == 0 && shake.feed(x, y, now) && desktop.settings().shake_find {
                         kprintln!("solon: the mouse was shaken (pointer shown big)");
                     }
+                    body_only &= b == 0 && buttons == 0 && desktop.over_top_body(x, y) && desktop.over_top_body(mx, my);
                     redraw |= desktop.on_mouse(x, y, b, buttons, wheel, now);
                     buttons = b;
                     moved |= (x, y) != (mx, my);
                     mx = x;
                     my = y;
                 }
-                Event::Key(sc) => redraw |= desktop.on_key(sc),
-                Event::Media(m) => redraw |= desktop.on_media(m),
-                Event::Pad { .. } | Event::Touch { .. } => {} // (turned into other events by pop)
+                Event::Key(sc) => {
+                    body_only &= desktop.plain_key(sc);
+                    redraw |= desktop.on_key(sc);
+                }
+                Event::Media(m) => {
+                    body_only = false;
+                    redraw |= desktop.on_media(m);
+                }
+                Event::Pad { .. } | Event::Touch { .. } => body_only = false, // (turned into other events by pop)
             }
         }
 
-        redraw |= desktop.tick(now);
+        let ticked = desktop.tick(now);
+        redraw |= ticked;
+        body_only &= !ticked || desktop.tick_was_glide();
         if desktop.take_screen_refresh() {
             // The night light changed: everything goes to the screens again, warmer or not.
             screen.invalidate();
             if let Some(s2) = &second {
                 s2.invalidate();
             }
-            redraw = true;
+            { redraw = true; body_only = false; }
         }
         aml::poll(now);
         // Touchpads and touch screens on I2C: started once the firmware's tables are read,
@@ -982,14 +1010,14 @@ extern "C" fn kernel_main() -> ! {
         let pressed = power::buttons(acpi.as_ref());
         if pressed & 1 != 0 {
             kprintln!("power: the power button was pressed");
-            redraw |= desktop.on_power_button();
+            { let r = desktop.on_power_button(); redraw |= r; body_only &= !r; }
         }
         if pressed & 2 != 0 {
-            redraw |= desktop.on_media(hid::Media::Sleep);
+            { let r = desktop.on_media(hid::Media::Sleep); redraw |= r; body_only &= !r; }
         }
         if aml::version() != power_seen {
             power_seen = aml::version();
-            redraw |= desktop.set_power(aml::latest(), now);
+            { let r = desktop.set_power(aml::latest(), now); redraw |= r; body_only &= !r; }
         }
         if crash_test && now >= crash_at {
             // Boot option "crashtest": show the crash screen on purpose (for checking it works).
@@ -1013,8 +1041,8 @@ extern "C" fn kernel_main() -> ! {
         if now >= next_clock_check {
             next_clock_check = now + HZ;
             let (hh, mm, _) = rtc::time();
-            redraw |= desktop.set_clock(hh, mm);
-            redraw |= desktop.set_date(rtc::date());
+            { let r = desktop.set_clock(hh, mm); redraw |= r; body_only &= !r; }
+            { let r = desktop.set_date(rtc::date()); redraw |= r; body_only &= !r; }
             // A monitor lit after the desktop started, on another core (a laptop's second
             // NVIDIA chip is started from its VBIOS then): the desktop spreads onto it.
             if nvidia::evo::take_fresh() && second.is_none() && !no_light && desktop.settings().screens != 2 {
@@ -1030,7 +1058,7 @@ extern "C" fn kernel_main() -> ! {
                     if let Some(s2) = &second {
                         cursor2.set_zoom(lay.cursor_zoom(1, s2, full_of(s2)));
                     }
-                    redraw = true;
+                    { redraw = true; body_only = false; }
                 }
             }
         }
@@ -1065,7 +1093,7 @@ extern "C" fn kernel_main() -> ! {
                     cursor2.set_zoom(lay.cursor_zoom(1, s2, full_of(s2)));
                 }
                 kprintln!("solon: display {}x{}, desktop {}x{} (scale {}%)", view.res.0, view.res.1, lay.w, lay.h, scale * 50);
-                redraw = true;
+                { redraw = true; body_only = false; }
             }
             Some(PowerRequest::DeepSleep) => {
                 cursor.hide(&screen);
@@ -1095,7 +1123,7 @@ extern "C" fn kernel_main() -> ! {
                     }
                     desktop.wake(if slept { "deep sleep ended" } else { "deep sleep didn't happen" });
                 }
-                redraw = true;
+                { redraw = true; body_only = false; }
             }
             Some(req @ (PowerRequest::ShutDown | PowerRequest::Restart)) => {
                 // Switched off in the ordinary way while deep idle was still on trial: that
@@ -1150,8 +1178,15 @@ extern "C" fn kernel_main() -> ! {
                     (mx, my) = ps2::mouse_pos();
                     cursor.set_zoom(lay.cursor_zoom(0, &screen, view.dst));
                     cursor2.set_zoom(lay.cursor_zoom(1, &s2, full_of(&s2)));
+                    // With the pointer on its own plane, the second monitor Solon lit can be
+                    // shown from two pictures in turn (nothing drawn straight to it then).
+                    if cursor2.use_hardware(&s2, 1) {
+                        if let Some((back, front)) = intel::second_flip() {
+                            s2.set_flip(back as *mut u8, 1, front as *mut u8, intel::flip_show, intel::flip_wait);
+                        }
+                    }
                     second = Some(s2);
-                    redraw = true;
+                    { redraw = true; body_only = false; }
                 }
             }
         }
@@ -1159,13 +1194,18 @@ extern "C" fn kernel_main() -> ! {
         // just that area is drawn and sent.
         let video = desktop.tick_videos(now);
         let area = if video && !redraw { desktop.video_dirty() } else { None };
-        redraw |= video;
+        { let r = video; redraw |= r; body_only &= !r; }
+        // (Only the window in front's inside: drawn and sent alone.)
+        let t_body = cpu::now_us();
+        let area = if area.is_none() && redraw && body_only && desktop.frame_key() == frame_before { desktop.draw_top_body(&mut canvas).map(|r| (r, true)) } else { area.map(|r| (r, false)) };
         if redraw {
-            let t0 = cpu::now_us();
+            let t0 = if matches!(area, Some((_, true))) { t_body } else { cpu::now_us() };
             match area {
+                Some((_, true)) => {}
                 Some(_) => desktop.draw_fast(&mut canvas),
                 None => desktop.draw(&mut canvas),
             }
+            let area = area.map(|(r, _)| r);
             // Settings > Appearance > Colours: the whole picture (or the part redrawn).
             canvas.filter(desktop.settings().filter(), area);
             let t1 = cpu::now_us();
@@ -1514,7 +1554,7 @@ fn draw_lens(canvas: &Canvas, lay: &Layout, screen: &Screen, first_full: (usize,
 fn place_pointer(cursor: &mut Cursor, s: &Screen, lay: &Layout, k: usize, x: i32, y: i32, full: (usize, usize, usize, usize)) {
     match lay.pointer_on(k, x, y, lay.dst(k, s, full)) {
         Some((sx, sy)) => cursor.show_at(s, sx, sy),
-        None => cursor.hide(s),
+        None => cursor.away(s),
     }
 }
 
