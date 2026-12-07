@@ -114,10 +114,12 @@ measured, not estimated.
   blended in so no edge shows; an old print's dust, hairs and faded colours fixed; noise
   reduction for photos taken in poor light; and zooming in to the photo's own pixels. Newer
   still: a page photographed at an angle found and flattened to its true shape, glow and a
-  portrait-style background blur, and white balance worked out from the photo.
+  portrait-style background blur, and white balance worked out from the photo. Newest:
+  Duplicates finds the same photo stored twice and photos that look alike (made smaller,
+  saved again, brightened) and moves the extra copies to the Recycle bin.
 - **Everyday documents.** Writer opens and saves Word files, with find and replace;
-  Spreadsheets opens and saves Excel files and works out over 110 functions itself (VLOOKUP,
-  SUMIFS, dates, loans), sorts lists and adds rows without breaking formulas; PDFs can be
+  Spreadsheets opens and saves Excel files and works out 127 functions itself (VLOOKUP,
+  SUMIFS, dates, loans, and new: trend lines and matrices such as LINEST, TREND and MINVERSE), sorts lists and adds rows without breaking formulas; PDFs can be
   filled in, signed and combined; and spelling works everywhere you type.
 - **Find anything.** Type a word in the Applications menu: apps, documents, photos, songs by
   title or artist, people, notes and books all answer, and a "Carry on" card on the desktop
@@ -159,12 +161,13 @@ measured, not estimated.
 - **CDs, too.** Audio CDs play in Music and copy into it as FLAC with their titles; photo and
   data discs open in Files.
 - **Laptops looked after.** Battery, brightness keys, deep sleep when the lid closes, touchpads with
-  tap and two-finger scrolling, Bluetooth keyboards, mice, headphones and speakers, and a safe shutdown before the
+  tap and two-finger scrolling (new: the pointer holds still under a resting finger), Bluetooth keyboards, mice, headphones and speakers, and a safe shutdown before the
   battery runs out.
 - **A modern look that stays familiar** (new). The same windows, dock and menus, drawn
   with light: frosted glass that lets the desktop's colours glow through, soft shadows from
   a light above, icons lit like cushions, and windows and menus that fade in rather than
-  pop up. New: lists glide when you scroll, a Night light warms the screen in the evening,
+  pop up. New: lists glide when you scroll, a Night light warms the screen in the evening
+  (or from sunset to sunrise in your town, worked out offline, like the Clock's and the Calendar's sunrise, sunset and moon),
   and the highlight colour can come from your background picture.
 - **Easy at any age.** A bigger pointer that grows when you shake the mouse, one click to open
   things and slower double-clicks, bold text, stronger or dark colours (with photos left in
