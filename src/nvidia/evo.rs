@@ -339,11 +339,15 @@ impl Light<'_, '_> {
         }
         kprintln!("nvidia:   test picture written to video memory ({} KiB in {} ms)", fb_bytes / 1024, (crate::cpu::now_us() - t0) / 1000);
         // The display engine's memory: the object table, and the context DMA over all of
-        // video memory (nouveau gf100_dmaobj_bind: DMA_IN_MEMORY, video memory, read and
-        // write, pitch, user; then limit, start, their high bits, 0, flags).
+        // video memory, as nouveau makes the one a picture is shown from on these chips
+        // (nv50_wndw_ctxdma_new with gf100 arguments: kind 0, a plain picture; privilege 0,
+        // not "user"; gf100_dmaobj_bind: DMA_IN_MEMORY, video memory, read and write; then
+        // limit, start, their high bits, 0, and the last word 0). (The laptop's engine refused
+        // the update as "invalid state" with privilege 1 and 0x20000 last, the defaults for an
+        // object made without arguments.)
         vram_write(r, INST, &[0u32; 0x2000 / 4]);
         let limit = (mib << 20) - 1;
-        vram_write(r, INST + VRAM_OBJ as u64, &[0x0019_003d, limit as u32, 0, ((limit >> 32) as u32) << 24, 0, 0x0002_0000]);
+        vram_write(r, INST + VRAM_OBJ as u64, &[0x0009_003d, limit as u32, 0, ((limit >> 32) as u32) << 24, 0, 0]);
         let slot = ramht_hash(VRAM_HANDLE);
         // (The entry: the name, then where the object is, in 16-byte units from bit 14:
         // nouveau nv50_disp_dmac_bind, channel 0.)
