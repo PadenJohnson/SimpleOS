@@ -20,11 +20,19 @@ pub mod math_check;
 #[path = "../../../src/math/linalg.rs"]
 #[allow(dead_code)]
 pub mod math_linalg;
+#[path = "../../../src/math/solve.rs"]
+#[allow(dead_code)]
+pub mod math_solve;
+#[path = "../../../src/math/stats.rs"]
+#[allow(dead_code)]
+pub mod math_stats;
 /// (What the shared files reach as `crate::math::rand` and `crate::math::check`.)
 mod math {
     pub use super::math_check as check;
     pub use super::math_linalg as linalg;
     pub use super::math_rand as rand;
+    pub use super::math_solve as solve;
+    pub use super::math_stats as stats;
 }
 #[path = "../../../src/doc/mod.rs"]
 #[allow(dead_code)]
@@ -281,6 +289,81 @@ fn trend_and_matrices() {
     check("TREND price of a building", &e("ROUND(TREND(K1:K11,G1:J11,G1:J1),0)"), "141651");
 }
 
+/// Loans, investments and probability (math::solve, math::stats): Excel's own examples and
+/// SciPy's and numpy-financial's answers.
+fn money_and_chances() {
+    let mut wb = Workbook::new();
+    // A1:A6 an investment and five years' returns; B1:B5 and C1:C5 money on dates (XIRR's
+    // example); D1:D4 and E1:E8 numbers for percentiles.
+    for (i, v) in [-70000, 12000, 15000, 18000, 21000, 26000].iter().enumerate() {
+        wb.set_input(0, i as u32, 0, &v.to_string());
+    }
+    for (i, (v, d)) in [(-10000, 39448), (2750, 39508), (4250, 39751), (3250, 39859), (2750, 39904)].iter().enumerate() {
+        wb.set_input(0, i as u32, 1, &v.to_string());
+        wb.set_input(0, i as u32, 2, &d.to_string());
+    }
+    for (i, v) in [1, 3, 2, 4].iter().enumerate() {
+        wb.set_input(0, i as u32, 3, &v.to_string());
+    }
+    for (i, v) in [1, 2, 4, 7, 8, 9, 10, 12].iter().enumerate() {
+        wb.set_input(0, i as u32, 4, &v.to_string());
+    }
+    wb.recalc();
+    let e = |f: &str| eval_text(&wb, 0, f);
+    check("NPV", &e("ROUND(NPV(10%,-10000,3000,4200,6800),2)"), "1188.44");
+    check("IRR five years", &e("ROUND(IRR(A1:A6),9)"), "0.086630948");
+    check("IRR four years (below zero)", &e("ROUND(IRR(A1:A5),9)"), "-0.021244848");
+    check("IRR no answer", &e("IRR(D1:D4)"), "#NUM!");
+    check("XNPV", &e("ROUND(XNPV(9%,B1:B5,C1:C5),4)"), "2086.6476");
+    check("XIRR", &e("ROUND(XIRR(B1:B5,C1:C5),9)"), "0.373362534");
+    check("RATE", &e("ROUND(RATE(48,-200,8000)*100,9)"), "0.770147249");
+    check("NPER", &e("ROUND(NPER(1%,-100,-1000,10000,1),6)"), "59.673866");
+    check("IPMT", &e("ROUND(IPMT(10%/12,1,36,8000),6)&\" \"&ROUND(IPMT(10%,3,3,8000),6)"), "-66.666667 -292.44713");
+    check("PPMT", &e("ROUND(PPMT(10%/12,1,24,2000),6)&\" \"&ROUND(PPMT(8%,10,10,200000),5)"), "-75.623186 -27598.05346");
+    check("IPMT at the start", &e("ROUND(IPMT(10%/12,2,36,8000,0,1),6)&\" \"&IPMT(10%/12,1,36,8000,0,1)"), "-64.533299 0");
+    check("PPMT at the start, a balloon", &e("ROUND(PPMT(10%/12,5,36,8000,1000,1),6)"), "-220.834802");
+    check("NORM.DIST", &e("ROUND(NORM.DIST(42,40,1.5,TRUE),9)&\" \"&ROUND(NORM.DIST(42,40,1.5,FALSE),9)"), "0.90878878 0.10934005");
+    check("NORM.INV", &e("ROUND(NORM.INV(0.908789,40,1.5),6)"), "42.000002");
+    check("NORM.S.INV far out", &e("ROUND(NORM.S.INV(1E-10),9)&\" \"&ROUND(NORMSINV(0.975),9)"), "-6.361340902 1.959963985");
+    check("T.DIST", &e("ROUND(T.DIST(60,1,TRUE),9)&\" \"&ROUND(T.DIST(8,3,FALSE)*1000,9)"), "0.994695326 0.736906521");
+    check("T.DIST.2T and TDIST", &e("ROUND(T.DIST.2T(1.959999998,60),9)&\" \"&ROUND(TDIST(1.959999998,60,1),9)"), "0.05464493 0.027322465");
+    check("T.INV", &e("ROUND(T.INV(0.75,2),9)&\" \"&ROUND(T.INV.2T(0.546449,60),9)"), "0.816496581 0.606533076");
+    check("CONFIDENCE", &e("ROUND(CONFIDENCE.NORM(0.05,2.5,50),9)&\" \"&ROUND(CONFIDENCE.T(0.05,1,50),9)"), "0.692951912 0.284196855");
+    check("BINOM.DIST", &e("ROUND(BINOM.DIST(6,10,0.5,FALSE),9)&\" \"&ROUND(BINOM.DIST(6,10,0.5,TRUE),9)&\" \"&ROUND(BINOM.DIST(450,1000,0.47,TRUE),9)"), "0.205078125 0.828125 0.108247212");
+    check("POISSON.DIST", &e("ROUND(POISSON.DIST(2,5,TRUE),9)&\" \"&ROUND(POISSON.DIST(2,5,FALSE),9)&\" \"&ROUND(POISSON(120,100,TRUE),9)"), "0.124652019 0.084224337 0.977330671");
+    check("EXPON.DIST", &e("ROUND(EXPON.DIST(0.2,10,TRUE),9)&\" \"&ROUND(EXPON.DIST(0.2,10,FALSE),9)"), "0.864664717 1.353352832");
+    check("CHISQ.DIST", &e("ROUND(CHISQ.DIST(0.5,1,TRUE),9)&\" \"&ROUND(CHISQ.DIST(2,3,FALSE),9)&\" \"&ROUND(CHISQ.DIST.RT(18.307,10),9)&\" \"&ROUND(CHISQ.DIST(250,200,TRUE),9)"), "0.520499878 0.207553749 0.050000589 0.990620868");
+    check("CHISQ.INV", &e("ROUND(CHISQ.INV.RT(0.050001,10),6)&\" \"&ROUND(CHISQ.INV(0.93,1),9)"), "18.306973 3.283020287");
+    check("GAMMALN, ERF, ERFC", &e("ROUND(GAMMALN(4.5),9)&\" \"&ROUND(ERF(0.745),9)&\" \"&ROUND(ERF(0.2,0.5),9)&\" \"&ROUND(ERFC(1),9)"), "2.453736571 0.70792892 0.297797289 0.157299207");
+    check("PERCENTILE and QUARTILE", &e("PERCENTILE(D1:D4,0.3)&\" \"&QUARTILE(E1:E8,1)"), "1.9 3.5");
+}
+
+/// Goal Seek (doc::goal): a loan's payment aimed at 200 a month by changing its rate.
+fn goal_seek() {
+    let mut wb = Workbook::new();
+    for (cell, input) in [("B1", "5%"), ("B2", "48"), ("B3", "8000"), ("B4", "=PMT(B1/12,B2,B3)"), ("C1", "=B1*2"), ("C2", "=B1^2+1")] {
+        let (r, c) = doc::sheet::parse_cell(cell).unwrap();
+        wb.set_input(0, r, c, input);
+    }
+    wb.recalc();
+    let refs = doc::goal::refs("PMT(B1/12,B2,$B$3)");
+    check("goal seek: the cells a formula uses", &format!("{:?}", refs), "[(0, 1), (1, 1), (2, 1)]");
+    let found = doc::goal::seek(&mut wb, 0, (3, 1), (0, 1), -200.0);
+    let shown = match &found {
+        Ok(f) => format!("{:.9} {:.6}", f.value, f.result),
+        Err(e) => e.clone(),
+    };
+    // (RATE(48,-200,8000) is 0.00770147249 a month: 12 times that a year.)
+    check("goal seek: the rate for a payment of 200", &shown, "0.092417670 -200.000000");
+    check("goal seek: the cell keeps its percent", &wb.display(0, 0, 1), "9%");
+    check("goal seek: what uses it worked out again", &eval_text(&wb, 0, "ROUND(C1,6)"), "0.184835");
+    let before = wb.value(0, 0, 1);
+    let none = doc::goal::seek(&mut wb, 0, (1, 2), (0, 1), 0.0);
+    check("goal seek: nothing squared and one more comes to 0, workbook as it was", &format!("{} {:?}", none.is_err(), wb.value(0, 0, 1) == before), "true true");
+    check("goal seek: the aim must be a formula", &doc::goal::seek(&mut wb, 0, (1, 1), (0, 1), 5.0).err().unwrap_or_default(), "B2 should hold a formula");
+    check("goal seek: the cell changed mustn't be one", &doc::goal::seek(&mut wb, 0, (3, 1), (0, 2), 5.0).err().unwrap_or_default(), "C1 holds a formula: pick a cell with a number in it");
+}
+
 fn check(what: &str, got: &str, want: &str) {
     if got == want {
         println!("ok   {:<40} {}", what, got);
@@ -436,6 +519,8 @@ fn main() {
     }
     more_functions();
     trend_and_matrices();
+    money_and_chances();
+    goal_seek();
     rows_and_sorting();
     let fails = unsafe { FAILS };
     println!("{}", if fails == 0 { "ALL PASSED".to_string() } else { format!("{} FAILED", fails) });

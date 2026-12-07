@@ -6,6 +6,13 @@
 
 extern crate alloc;
 
+#[path = "../../../src/math/aes.rs"]
+#[allow(dead_code)]
+pub mod math_aes;
+/// (What btle.rs reaches as `crate::math::aes`.)
+mod math {
+    pub use super::math_aes as aes;
+}
 #[path = "../../../src/bt.rs"]
 #[allow(dead_code)]
 mod bt;

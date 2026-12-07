@@ -13,6 +13,13 @@
 
 extern crate alloc;
 
+#[path = "../../../src/math/aes.rs"]
+#[allow(dead_code)]
+pub mod math_aes;
+/// (What the Wi-Fi code reaches as `crate::math::aes`.)
+mod math {
+    pub use super::math_aes as aes;
+}
 #[path = "../../../src/net/mod.rs"]
 #[allow(dead_code)]
 mod net;
@@ -56,7 +63,7 @@ fn vectors() {
     check("WPA key from \"password\" on \"IEEE\" (802.11i)", crypto::wpa_psk("password", b"IEEE").to_vec() == hex("f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"), ());
     check("WPA key from \"ThisIsAPassword\" on \"ThisIsASSID\" (802.11i)", crypto::wpa_psk("ThisIsAPassword", b"ThisIsASSID").to_vec() == hex("0dc0d6eb90555ed6419756b9a15ec3e3209b63df707dd508d14581f8982721af"), ());
     check("802.11's PRF-512 (802.11i)", crypto::prf(&[0x0b; 20], b"prefix", b"Hi There", 64) == hex("bcd4c650b30b9684951829e0d75f9d54b862175ed9f00606e17d8da35402ffee75df78c3d31e0f889f012120c0862beb67753e7439ae242edb8373698356cf5a"), ());
-    let aes = crypto::Aes::new(&hex("000102030405060708090a0b0c0d0e0f").try_into().unwrap());
+    let aes = crypto::Aes::new(&hex("000102030405060708090a0b0c0d0e0f"));
     let mut b: [u8; 16] = hex("00112233445566778899aabbccddeeff").try_into().unwrap();
     aes.encrypt(&mut b);
     let enc = b;
@@ -69,7 +76,7 @@ fn vectors() {
     bad[10] ^= 1;
     check("a damaged wrapping is refused", crypto::aes_unwrap(&kek, &bad).is_none(), ());
     // CCMP (IEEE 802.11-2012, M.6.4).
-    let tk = crypto::Aes::new(&hex("c97c1f67ce371185514a8a19f2bdd52f").try_into().unwrap());
+    let tk = crypto::Aes::new(&hex("c97c1f67ce371185514a8a19f2bdd52f"));
     let hdr = hex("0848c32c0fd2e128a57c5030f1844408abaea5b8fcba8033");
     let plain = hex("f8ba1a55d02f85ae967bb62fb6cda8eb7e78a050");
     let out = crypto::ccmp_encrypt(&tk, &hdr, &plain, 0xB5039776E70C, 0);

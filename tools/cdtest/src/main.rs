@@ -125,8 +125,12 @@ mod bitlocker;
 #[path = "../../../src/math/check.rs"]
 #[allow(dead_code)]
 pub mod math_check;
-/// (What the shared files reach as `crate::math::check`.)
+#[path = "../../../src/math/aes.rs"]
+#[allow(dead_code)]
+pub mod math_aes;
+/// (What the shared files reach as `crate::math::check` and `crate::math::aes`.)
 mod math {
+    pub use super::math_aes as aes;
     pub use super::math_check as check;
 }
 /// What recover.rs uses of Solon's fs module.

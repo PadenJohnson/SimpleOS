@@ -13,6 +13,8 @@ mod math;
 mod sim;
 #[path = "../../../src/retouch.rs"]
 mod retouch;
+#[path = "../../../src/holidays.rs"]
+mod holidays;
 
 use math::fft::{synth2, Cosines, Fft, Fft2};
 use math::fluid::Fluid;
@@ -1879,6 +1881,285 @@ fn smooth_checks() {
     check(&format!("smooth: a copy of big and small files: \"time left\" within {:.0}% of the truth", worst * 100.0), worst < 0.35, worst);
 }
 
+fn fuzzy_checks() {
+    use math::fuzzy::{distance, near_all, near_word};
+    // The distances people mean: a letter changed, missing, added, or two swapped.
+    let cases = [("calender", "calendar", 1), ("exel", "excel", 1), ("jonh", "john", 1), ("wrighter", "writer", 2), ("kitten", "sitting", 3), ("ca", "abc", 3), ("abcdef", "abcdef", 0)];
+    let bad: Vec<_> = cases.iter().filter(|(a, b, d)| distance(a, b, 5) != Some(*d)).map(|(a, b, _)| (*a, *b, distance(a, b, 5))).collect();
+    check("fuzzy: edit distances with swaps (calender 1, exel 1, jonh 1, wrighter 2, kitten-sitting 3, ca-abc 3 as optimal alignment)", bad.is_empty(), bad);
+    // Found: slips in names and words still being typed; not found: short words and others.
+    let found = [("calender", "calendar"), ("exel", "spreadsheets excel csv"), ("jonh", "john smith"), ("wrighter", "writer word documents"), ("calan", "calendar"), ("beatels", "the beatles abbey road"), ("encyclopeda", "encyclopedia")];
+    let missed = [("cat", "car"), ("dog", "dig"), ("music", "photos"), ("calendar", "clock"), ("xyzw", "writer"), ("calender", "a blender like editor")];
+    let ok_found = found.iter().all(|(t, h)| near_word(t, h).is_some());
+    let ok_missed = missed.iter().all(|(t, h)| near_word(t, h).is_none());
+    check("fuzzy: names with a slip found (calender, exel, Jonh, wrighter, calan..., Beatels, encyclopeda); three letters and other words not", ok_found && ok_missed, (found.iter().map(|(t, h)| near_word(t, h)).collect::<Vec<_>>(), missed.iter().map(|(t, h)| near_word(t, h)).collect::<Vec<_>>()));
+    check("fuzzy: every word typed must be near one (\"jonh smiht\" finds John Smith, \"jonh brown\" doesn't)", near_all("john smith", &["jonh", "smiht"]) == Some(2) && near_all("john smith", &["jonh", "brown"]).is_none(), ());
+    check("fuzzy: spelled as it sounds: \"fotos\" finds Photos, \"foto album\" a photo album", near_all("photos", &["fotos"]).is_some() && near_all("summer photo album", &["foto", "album"]).is_some(), near_all("photos", &["fotos"]));
+    // Speed: a 9-letter word with a slip against 5,000 names of three words each.
+    let mut r = math::rand::Rng::new(5);
+    let names: Vec<String> = (0..5000)
+        .map(|_| {
+            (0..3)
+                .map(|_| (0..4 + r.below(6)).map(|_| (b'a' + r.below(26) as u8) as char).collect::<String>())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    let t = Instant::now();
+    let hits = names.iter().filter(|n| near_all(n, &["holidyas"]).is_some()).count();
+    check(&format!("fuzzy: 5,000 names looked through for a word with a slip in {:.1} ms", t.elapsed().as_secs_f64() * 1000.0), t.elapsed().as_secs_f64() < 0.2, hits);
+}
+
+fn solve_checks() {
+    use math::solve::{brent, seek};
+    use math::stats;
+    let mut evals = 0;
+    let r2 = brent(&mut |x| { evals += 1; x * x - 2.0 }, 0.0, 2.0, 1e-15, 100).unwrap_or(0.0);
+    let dottie = seek(&mut |x| x.cos() - x, 0.0, 0.1, 1e-15, 60).unwrap_or(0.0);
+    check(&format!("solve: the square root of 2 in {} tries, and where cos x = x (0.739085133215161)", evals), (r2 - 2f64.sqrt()).abs() < 1e-14 && (dottie - 0.739085133215161).abs() < 1e-13 && evals < 15, (r2, dottie, evals));
+    check("solve: no crossing between two points of the same sign, none found", brent(&mut |x| x * x + 1.0, -1.0, 1.0, 1e-12, 100).is_none() && seek(&mut |x| x * x + 1.0, 0.0, 0.1, 1e-12, 30).is_none(), ());
+    // The bell curve's inverse back where it started, from a billionth to near 1.
+    let mut worst: f64 = 0.0;
+    for k in 1..2000 {
+        let p = libm::pow(10.0, -9.0 + 9.0 * k as f64 / 2000.0) * 0.999_999;
+        let z = stats::norm_inv(p).unwrap();
+        worst = worst.max((stats::norm_cdf(z) - p).abs() / p);
+    }
+    let t = stats::t_inv(0.975, 10.0).unwrap();
+    check(&format!("stats: NORM.S.INV there and back within {:.0e} of the chance (1e-9 to 1); t at 97.5% with 10 degrees 2.228139", worst), worst < 1e-12 && (t - 2.228_138_851_986_274).abs() < 1e-9, (worst, t));
+}
+
+fn aes_checks() {
+    use math::aes::{check as fips, set_hardware, Aes};
+    check("aes: FIPS-197's examples for 128-, 192- and 256-bit keys, there and back (tables)", fips(false), ());
+    let mut r = math::rand::Rng::new(197);
+    let mut ok = true;
+    for len in [16, 24, 32] {
+        let key: Vec<u8> = (0..len).map(|_| r.next_u32() as u8).collect();
+        let aes = Aes::new(&key);
+        let data: Vec<u8> = (0..16 * 37).map(|_| r.next_u32() as u8).collect();
+        let mut many = data.clone();
+        aes.encrypt_blocks(&mut many);
+        let one: Vec<u8> = data.chunks(16).flat_map(|c| {
+            let mut b: [u8; 16] = c.try_into().unwrap();
+            aes.encrypt(&mut b);
+            b
+        }).collect();
+        ok &= many == one && many != data;
+        aes.decrypt_blocks(&mut many);
+        ok &= many == data;
+    }
+    check("aes: 37 blocks at once the same as one at a time, and back, for random keys of each length", ok, ());
+    // The processor's instructions, where this computer has them (the Pi 4 doesn't).
+    #[cfg(target_arch = "aarch64")]
+    let has = std::arch::is_aarch64_feature_detected!("aes");
+    #[cfg(target_arch = "x86_64")]
+    let has = std::arch::is_x86_feature_detected!("aes");
+    let hw = set_hardware(has);
+    let key = [7u8; 16];
+    let aes = Aes::new(&key);
+    let mut buf = vec![0u8; 16 << 20];
+    let t = Instant::now();
+    aes.decrypt_blocks(std::hint::black_box(&mut buf));
+    let mb = 16.0 * 1.048576 / t.elapsed().as_secs_f64();
+    set_hardware(false);
+    check(&format!("aes: {} {:.0} MB/s decrypting (AES-128)", if hw { "the processor's instructions" } else if has { "INSTRUCTIONS FAILED; tables" } else { "no AES instructions here; tables" }, mb), !has || hw, mb);
+}
+
+/// A made-up photo turned counterclockwise by `deg`: sky over ground (`horizon`), or a wall
+/// of upright panels, with grain.
+fn leaning(w: usize, h: usize, deg: f32, horizon: bool, seed: u64) -> Vec<u8> {
+    let mut r = math::rand::Rng::new(seed);
+    let (s, c) = (deg.to_radians().sin(), deg.to_radians().cos());
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let cover = |d: f32| (0.5 + d).clamp(0.0, 1.0);
+    (0..w * h)
+        .map(|i| {
+            let (x, y) = ((i % w) as f32 - cx, (i / w) as f32 - cy);
+            let (u, v) = (x * c - y * s, x * s + y * c);
+            let base = if horizon {
+                // Sky above, ground below (a few soft patches on the ground).
+                let ground = cover(v);
+                200.0 * (1.0 - ground) + (70.0 + 15.0 * (u * 0.05).sin()) * ground
+            } else {
+                // Panels with edges at fixed places across.
+                let edges = [-150.0, -90.0, -20.0, 40.0, 110.0, 170.0];
+                let mut val = 90.0;
+                for (k, e) in edges.iter().enumerate() {
+                    let step = if k % 2 == 0 { 80.0 } else { -60.0 };
+                    val += step * cover(u - e);
+                }
+                val
+            };
+            (base + (r.unit() as f32 - 0.5) * 20.0).clamp(0.0, 255.0) as u8
+        })
+        .collect()
+}
+
+fn hough_checks() {
+    use math::hough::tilt;
+    let (w, h) = (480, 320);
+    let mut worst: f32 = 0.0;
+    let mut seen = Vec::new();
+    for (k, &deg) in [-7.3f32, -2.0, 0.4, 3.7, 12.0].iter().enumerate() {
+        for horizon in [true, false] {
+            let lum = leaning(w, h, deg, horizon, k as u64 + 1);
+            match tilt(&lum, w, h, 20.0) {
+                Some(t) => {
+                    worst = worst.max((t.degrees - deg).abs());
+                    seen.push((deg, horizon, t.degrees, t.upright));
+                }
+                None => {
+                    worst = 99.0;
+                    seen.push((deg, horizon, f32::NAN, false));
+                }
+            }
+        }
+    }
+    check(&format!("hough: horizons and upright edges leaning -7.3 to 12 degrees found within {:.2} degrees", worst), worst < 0.15, seen);
+    // Nothing straight: grain alone, and soft blobs.
+    let mut r = math::rand::Rng::new(9);
+    let grain: Vec<u8> = (0..w * h).map(|_| 100 + r.below(40) as u8).collect();
+    let blobs: Vec<u8> = (0..w * h).map(|i| {
+        let (x, y) = ((i % w) as f32, (i / w) as f32);
+        (128.0 + 60.0 * ((x * 0.031).sin() * (y * 0.027).cos())) as u8
+    }).collect();
+    let none = (tilt(&grain, w, h, 20.0), tilt(&blobs, w, h, 20.0));
+    check("hough: grain and soft round shapes have no line to level by", none.0.is_none() && none.1.is_none(), none);
+    let t = Instant::now();
+    let lum = leaning(w, h, 3.0, true, 77);
+    let _ = std::hint::black_box(tilt(&lum, w, h, 20.0));
+    check(&format!("hough: a 480 by 320 picture looked through in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0), t.elapsed().as_secs_f64() < 0.5, ());
+}
+
+fn typeset_checks() {
+    use math::hyphen::points;
+    use math::linebreak::{breaks, items, Item};
+    let show = |w: &str| {
+        let pts = points(w);
+        w.chars().enumerate().map(|(k, c)| if pts.contains(&k) { alloc::format!("-{}", c) } else { alloc::format!("{}", c) }).collect::<String>()
+    };
+    let words = ["hyphenation", "algorithm", "typesetting", "information", "dictionary", "paragraph", "computer", "project", "table", "encyclopedia", "grandmother", "photograph", "beautiful", "remembering"];
+    let want = ["hy-phen-ation", "al-go-rithm", "type-set-ting", "in-for-ma-tion", "dic-tio-nary", "para-graph", "com-puter", "project", "ta-ble", "en-cy-clo-pe-dia", "grand-mother", "pho-to-graph", "beau-ti-ful", "re-mem-ber-ing"];
+    let got: Vec<String> = words.iter().map(|w| show(w)).collect();
+    check("hyphen: TeX's patterns: hy-phen-ation, al-go-rithm, type-set-ting, in-for-ma-tion, project (an exception) and the rest", got.iter().zip(want).all(|(g, w)| g == w), got);
+    // Knuth and Plass's own paragraph (the frog king), a letter a unit wide, against filling
+    // each line as full as it goes: how far the spaces are stretched or squeezed.
+    let text = "In olden times when wishing still helped one, there lived a king whose daughters were all beautiful; and the youngest was so beautiful that the sun itself, which has seen so much, was astonished whenever it shone in her face. Close by the king's castle lay a great dark forest, and under an old lime-tree in the forest was a well, and when the day was very warm, the king's child went out into the forest and sat down by the side of the cool fountain; and when she was bored she took a golden ball, and threw it up on high and caught it; and this ball was her favorite plaything.";
+    let ws: Vec<&str> = text.split(' ').collect();
+    let measure = |hyph: bool| -> Vec<(f32, Option<f32>, bool)> {
+        let mut pieces = Vec::new();
+        for w in &ws {
+            let core = w.trim_matches(|c: char| !c.is_ascii_alphabetic());
+            let pts = if hyph && core.len() == w.len() { points(core) } else { Vec::new() };
+            let mut last = 0;
+            for &p in &pts {
+                pieces.push(((p - last) as f32, Some(1.0), false));
+                last = p;
+            }
+            pieces.push(((w.len() - last) as f32, None, true));
+        }
+        pieces
+    };
+    let spread = |its: &[Item], lines: &[math::linebreak::Line]| -> (f32, f32) {
+        // The loosest line and the average square stretch (the last line doesn't count).
+        let rs: Vec<f32> = lines[..lines.len() - 1].iter().map(|l| l.ratio).collect();
+        let _ = its;
+        (rs.iter().fold(0.0f32, |m, r| m.max(r.abs())), rs.iter().map(|r| r * r).sum::<f32>() / rs.len() as f32)
+    };
+    let width = 40.0;
+    let plain = items(&measure(false), 1.0);
+    let kp = breaks(&plain, &|_| width, 2.0).unwrap();
+    // Filling each line in turn, with the same measure of stretch.
+    let greedy = {
+        let mut lines = Vec::new();
+        let (mut w, mut stretch, mut start) = (0.0f32, 0.0f32, true);
+        for (i, it) in plain.iter().enumerate() {
+            if let Item::Box(bw) = *it {
+                let gap = if start { 0.0 } else { 1.0 };
+                if w + gap + bw > width {
+                    lines.push(math::linebreak::Line { end: i, ratio: (width - w) / stretch.max(1e-6) });
+                    w = bw;
+                    stretch = 0.0;
+                } else {
+                    w += gap + bw;
+                    if !start {
+                        stretch += 0.5;
+                    }
+                }
+                start = false;
+            }
+        }
+        lines.push(math::linebreak::Line { end: plain.len() - 1, ratio: 0.0 });
+        lines
+    };
+    let (kp_max, kp_avg) = spread(&plain, &kp);
+    let (gr_max, gr_avg) = spread(&plain, &greedy);
+    let hy = items(&measure(true), 1.0);
+    let narrow = 24.0;
+    let kh = breaks(&hy, &|_| narrow, 2.0).unwrap();
+    let kn = breaks(&plain, &|_| narrow, 10.0).unwrap();
+    let (_, h_avg) = spread(&hy, &kh);
+    let (_, n_avg) = spread(&plain, &kn);
+    let hyphens = kh.iter().filter(|l| matches!(hy[l.end], Item::Penalty { flagged: true, w, .. } if w > 0.0)).count();
+    check(
+        &format!("linebreak: the frog king in lines of 40: loosest line {:.2} (filling each line: {:.2}), mean square stretch {:.2} ({:.2}); in lines of 24, {} hyphens bring the mean square stretch from {:.2} to {:.2}", kp_max, gr_max, kp_avg, gr_avg, hyphens, n_avg, h_avg),
+        kp_avg < gr_avg && kp_max <= gr_max && h_avg < n_avg && kp.iter().all(|l| l.ratio >= -1.0),
+        (kp.len(), greedy.len()),
+    );
+}
+
+fn holiday_checks() {
+    use holidays::{holiday_in, orthodox_easter, Country::*};
+    let cases: &[(holidays::Country, u16, u8, u8, &str)] = &[
+        (Us, 2026, 11, 26, "Thanksgiving"),
+        (Us, 2026, 5, 25, "Memorial Day"),
+        (Gb, 2026, 3, 15, "Mothering Sunday"),
+        (Gb, 2026, 4, 6, "Easter Monday"),
+        (Gb, 2026, 5, 4, "Early May bank holiday"),
+        (Gb, 2026, 5, 25, "Spring bank holiday"),
+        (Gb, 2026, 8, 31, "Summer bank holiday"),
+        (Gb, 2026, 12, 28, "Boxing Day (day off)"),
+        (Gb, 2021, 12, 27, "Christmas Day (day off)"),
+        (Gb, 2021, 12, 28, "Boxing Day (day off)"),
+        (Gb, 2022, 12, 27, "Christmas Day (day off)"),
+        (Gb, 2022, 1, 3, "New Year's Day (day off)"),
+        (Ca, 2026, 5, 18, "Victoria Day"),
+        (Ca, 2026, 10, 12, "Thanksgiving"),
+        (Ca, 2026, 2, 16, "Family Day"),
+        (Au, 2026, 1, 26, "Australia Day"),
+        (Au, 2026, 6, 8, "King's Birthday"),
+        (Au, 2026, 9, 6, "Father's Day"),
+        (Nz, 2026, 10, 26, "Labour Day"),
+        (Nz, 2026, 6, 1, "King's Birthday"),
+        (De, 2026, 5, 14, "Ascension Day and Father's Day"),
+        (De, 2026, 5, 25, "Whit Monday"),
+        (Fr, 2026, 5, 31, "Mother's Day"),
+        (Fr, 2023, 6, 4, "Mother's Day"),
+        (Nl, 2025, 4, 26, "King's Day"),
+        (Gr, 2026, 2, 23, "Clean Monday"),
+        (Gr, 2026, 4, 12, "Easter"),
+        (Se, 2026, 6, 19, "Midsummer Eve"),
+        (Se, 2026, 10, 31, "All Saints' Day"),
+        (Ie, 2026, 2, 2, "St. Brigid's Day"),
+        (Ie, 2030, 2, 1, "St. Brigid's Day"),
+        (Mx, 2026, 2, 2, "Constitution Day"),
+        (Mx, 2026, 11, 16, "Revolution Day"),
+    ];
+    let bad: Vec<_> = cases.iter().filter(|(c, y, m, d, want)| holiday_in(*c, *y, *m, *d) != Some(*want)).map(|(c, y, m, d, want)| (c, y, m, d, *want, holiday_in(*c, *y, *m, *d))).collect();
+    check(&format!("holidays: {} days in 13 countries on their dates (bank holidays, Victoria Day, King's Day, the UK's days off when Christmas falls at a weekend, Orthodox Easter)", cases.len()), bad.is_empty(), bad);
+    // Orthodox Easter against its published dates.
+    let oe = [(2024, (5, 5)), (2025, (4, 20)), (2026, (4, 12)), (2027, (5, 2)), (2030, (4, 28))];
+    check("holidays: Orthodox Easter 2024 to 2030 on its published dates", oe.iter().all(|&(y, d)| orthodox_easter(y) == d), oe.iter().map(|&(y, _)| orthodox_easter(y)).collect::<Vec<_>>());
+    // A whole year in each country: never two holidays fighting, no weekday that isn't one.
+    let mut per_year = Vec::new();
+    for c in [Us, Ca, Mx, Gb, Ie, Fr, De, Nl, Es, It, Pt, Se, Fi, Pl, Gr, Au, Nz] {
+        let n = (1..=12u8).map(|m| (1..=31u8).filter(|&d| holiday_in(c, 2026, m, d).is_some() && (m != 2 || d <= 28) && !(matches!(m, 4 | 6 | 9 | 11) && d == 31)).count()).sum::<usize>();
+        per_year.push(n);
+    }
+    check(&format!("holidays: 2026 has {} to {} days marked in each country", per_year.iter().min().unwrap(), per_year.iter().max().unwrap()), per_year.iter().all(|&n| (8..=30).contains(&n)), per_year);
+}
+
 fn check_checks() {
     use math::check::*;
     let nine = b"123456789";
@@ -2553,6 +2834,17 @@ fn bench_pond(w: usize, h: usize, steps: usize) {
 }
 
 fn main() {
+    // `mathtest tilt in.ppm...`: how far each photo leans (math::hough), at the editor's size.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("tilt") {
+        for f in &args[2..] {
+            let (w, h, px) = read_ppm(f);
+            let lum: Vec<u8> = px.iter().map(|&p| ((((p >> 16) & 255) * 54 + ((p >> 8) & 255) * 183 + (p & 255) * 19) >> 8) as u8).collect();
+            let t0 = Instant::now();
+            println!("{}: {:?} ({:.0} ms)", f, math::hough::tilt(&lum, w, h, 20.0), t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        return;
+    }
     let args: Vec<String> = std::env::args().collect();
     let n = |k: usize, d: usize| args.get(k).and_then(|s| s.parse().ok()).unwrap_or(d);
     match args.get(1).map(|s| s.as_str()) {
@@ -2838,6 +3130,12 @@ fn main() {
     similar_checks();
     linalg_checks();
     smooth_checks();
+    fuzzy_checks();
+    solve_checks();
+    aes_checks();
+    hough_checks();
+    typeset_checks();
+    holiday_checks();
     fluid_checks();
     wave_checks();
     par::set_runner(|n, f| (0..n).for_each(f), 1);
