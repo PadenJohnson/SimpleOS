@@ -22,6 +22,13 @@ hardware, but haven't been confirmed on a real PC yet.
   Shadows (new) fall off as a real shadow does (the shape blurred: half dark at its edge,
   fading with no visible end), and the fades follow one easing curve (quick at first,
   settling gently).
+- **Quicker drawing** (new): frosted glass and shadows are drawn again only when what's
+  behind them changes, pixels are mixed four at a time, and typing or scrolling in the window
+  in front draws only that window (a menu open: about 6 ms a redraw instead of 41 in the
+  test emulator; a key typed in Notes 3.4 ms instead of 11.8). On Intel graphics (Sandy
+  Bridge to Broadwell; not yet tried on hardware) the graphics chip does more itself: the
+  night light by its colour tables, the pointer on its own plane, and the second monitor
+  shown without tearing.
 - **Scrolling glides** (new): the mouse wheel moves a list smoothly to its place instead of
   jumping (a spring: another turn of the wheel before it gets there carries on from where it
   is, a little faster), in every app with a scroll bar.

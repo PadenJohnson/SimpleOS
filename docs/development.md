@@ -59,7 +59,8 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 | `tools/pdftest`, `tools/doctest`, `tools/printtest` | PDF reading and writing, Word/Excel files, printer languages |
 | `tools/g3dtest` | The 3D graphics core against Vulkan's rasterization rules, pixel by pixel (triangles, lines, points), its ray tracing, materials, path tracer (lamps aimed at and the two ways to a light weighed, against sums worked out by hand) and picture developing against what can be worked out by hand, simplifying meshes, and the 3D Editor's mesh operations and files; with a file name, a picture and how long it takes; `traced out.ppm` path traces a scene and says how many rays a second |
 | `tools/nvtest` | A laptop's second NVIDIA chip: its VBIOS scripts walked and run, and an HDMI monitor lit, against a pretend chip and display engine (needs the chip's VBIOS, which Solon saves on its stick) |
-| `tools/mathtest` | The mathematics core (`src/math`), 111 checks: sRGB there and back, OKLab against Ottosson's figures, sRGB's white found to be D65 and every light's temperature and tint found again, the light in a picture, a picture's main colours, contrast and a colour brought into range; a Gaussian made of three boxes (its spread, its light kept, its shape; small blurs exact), bytes as floats, no dark fringe round a shape on nothing, a blurred edge's profile; resizing (the same size exactly, fine stripes averaged away, enlarging against the true picture), sampling between pixels, homographies, turning and back sharper than linear, a page's corners found and its true shape from a camera's photo, the largest quadrilateral; Béziers flattened within tolerance, strokes' ends and joins by their area, mitre limits, dashes, smooth lines through points; easing curves and a spring; sound's filters as their formulas, BS.1770's loudness check, the limiter and leveller, rate change, hiss taken out, slower and faster at the same pitch, higher and lower at the same pace, clicks mended and clean music left alone; neighbours found in cells, a rope, a cloth and jelly held together by their links (and a cloth torn), water let go settling unsqueezed, leopard's spots and zebra's stripes growing, Mandelbrot points told apart and four-at-once agreeing with one at a time, the Earth's year and a century of its energy, three bodies round the figure of eight; the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
+| `tools/heaptest` | The heap's allocator for big blocks (`src/tlsf.rs`): 1.5 million random allocations, frees and resizes checked block by block and the whole heap walked every 25,000 steps; then timed against the list allocator it replaced, on a heap in pieces |
+| `tools/mathtest` | The mathematics core (`src/math`), 114 checks: pixels mixed side by side and four at a time exactly as one at a time; sRGB there and back, OKLab against Ottosson's figures, sRGB's white found to be D65 and every light's temperature and tint found again, the light in a picture, a picture's main colours, contrast and a colour brought into range; a Gaussian made of three boxes (its spread, its light kept, its shape; small blurs exact), bytes as floats, no dark fringe round a shape on nothing, a blurred edge's profile; resizing (the same size exactly, fine stripes averaged away, enlarging against the true picture), sampling between pixels, homographies, turning and back sharper than linear, a page's corners found and its true shape from a camera's photo, the largest quadrilateral; Béziers flattened within tolerance, strokes' ends and joins by their area, mitre limits, dashes, smooth lines through points; easing curves and a spring; sound's filters as their formulas, BS.1770's loudness check, the limiter and leveller, rate change, hiss taken out, slower and faster at the same pitch, higher and lower at the same pace, clicks mended and clean music left alone; neighbours found in cells, a rope, a cloth and jelly held together by their links (and a cloth torn), water let go settling unsqueezed, leopard's spots and zebra's stripes growing, Mandelbrot points told apart and four-at-once agreeing with one at a time, the Earth's year and a century of its energy, three bodies round the figure of eight; the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
 | `tools/nettest` | The local network (`src/net`) against a pretend house: addresses, finding printers, TCP through a cable that loses frames, and that nothing can be sent or heard beyond the link. `house.py` is a real router and IPP printer-scanner in a virtual machine for Solon's emulator to plug into |
 | `tools/wifitest` | The Wi-Fi station (`src/wifi`): the standards' test vectors for its cryptography, beacons and frames (19 checks); `wifitest house 9200` joins a real WPA2 router, hostapd on Linux's simulated radio in `house.py wifi`, and prints over it (26 checks). Start the house first with `QEMU_AARCH64=... python3 tools/nettest/house.py wifi 900`, stop it with `touch ~/.cache/solon-net/stop` |
 | `tools/spell` | Builds the spelling dictionary from SCOWL's word lists |
@@ -304,6 +305,60 @@ a Λ's apex, a page found and flattened by the editor, glow beside a light and n
 off, background blur at the corners and not at the focus, auto white balance on 4000 K
 (-60), a highlight from an orange picture.
 
+## Drawing quickly, memory and the graphics card
+
+Measured in the ARM build under QEMU at 1024x768 (the debug kernel `test.sh` boots, which is
+several times slower at pixel work than the release kernel on the stick: the menu's first
+frame took 32 ms in the one and 6 ms in the other):
+
+- **Costly steps remembered** (`Canvas::remembered`): frosted glass and soft shadows are
+  drawn again only when the pixels they read change (a hash of them, four chains at a time,
+  about a third of a nanosecond a pixel), else what they left is copied back. A redraw with
+  the Applications menu open: 41 ms before, about 6 ms while what's behind it stays the same.
+  A shadow remembers only the band it changes.
+- **Pixels mixed four at a time** (`math::px`): exactly as one at a time (every weight checked
+  in mathtest), three channels in two multiplies one at a time, or 16-bit lanes of SSE2 and
+  NEON for rows: text, sheets laid over, shadows, glass. A row of glyph coverage 3.1 times
+  quicker than the loop it replaced. Glass built afresh: its rows blended from rows of the
+  small picture stretched once (15 ms to 2), 27 ms to 16.5 in all; shadows' weights from a
+  column and a row weight except at the corners (9 ms to 5).
+- **Overflow checks** stay on in the release kernel, so a plain sum in a pixel loop pays a
+  check each time and can't use the vector registers: hot loops walk slices side by side
+  (no sums of places) with wrapping arithmetic. The blur's lines this way: 2.9 ms to 1.9 on
+  the host for the glass's three planes.
+- **Only the window in front drawn again** (`Desktop::draw_top_body`): when all that happened
+  is plain typing into it (no Ctrl, Alt or Windows key) or the pointer moving or the wheel
+  turning over it (and its list gliding), and a fingerprint of everything else on the
+  screens (`frame_key`: the windows, their titles, menus, messages, settings, the clock) is
+  the same after as before, and nothing is over it (no menu, message, keyboard on the screen,
+  reading bar, a taskbar's glass within reach). Typing in Notes: 11.8 ms drawing and 5.3
+  sending a key before, 3.4 and 3.4 now; the screen pixel for pixel what drawing everything
+  gives (checked against it).
+- **The heap's big blocks** (`tlsf.rs`, a two-level segregated fit allocator) in place of a
+  first-fit list: the same few steps however broken up the heap is (the list walked every
+  gap), growing a buffer in place when the space after it is free. `tools/heaptest`: 1.5
+  million random allocations, frees and resizes (16 bytes to 8 MB, lined up to 64 KiB, the
+  heap run out of room 220,000 times), every block's contents checked, the heap walked and
+  checked every 25,000 steps, one free block again at the end; on a heap in pieces 0.74 us a
+  step against the list's 196 us. The small pool below 4 GiB for older devices uses it too.
+- **Video pictures to the screen** (`videos.rs`): each output row's two source rows blended
+  at the source's width, each column's samples gathered, then the colour worked out over the
+  row at once (the same pixels): 480x360 to 798x598, 4.1 ms to 3.4 in the release kernel; on
+  one host core 7.5 to 4.45.
+- **The natural voice's exp, tanh and erf**: measured at 2.3% of its time (the convolutions
+  77%), so they're left exact: a quicker version couldn't be heard to help, and would change
+  the voice.
+- **The graphics card's own help** (Intel, Sandy Bridge to Broadwell; not tried on hardware:
+  QEMU has none): the night light by each pipe's colour table (`intel::set_night`: only if
+  every screen is the chip's and each table is in its ordinary 8-bit mode, read back as
+  written; else the pixels are warmed as before); the pointer by the pipe's pointer plane
+  (`intel::cursor_*`: a 256 by 256 picture from the same shapes, trusted only once the engine
+  says it's showing it; boot option `cursor=software` keeps it drawn); and the second monitor
+  Solon lights shown from two pictures in turn (`Screen::set_flip`, `intel::second_flip`: each
+  frame drawn into the one not shown, the rows changed a frame ago sent to it too, shown from
+  the next refresh: no tearing). Boot option `testflip` tries the two pictures in ordinary
+  memory on the first screen: the same pixels as one picture in every screenshot compared.
+
 ## The look: glass, light and motion
 
 How the desktop's surfaces are drawn (`src/gfx.rs`, `src/icons.rs`, `src/desktop.rs`):
@@ -421,6 +476,8 @@ Boot options (`--cmdline`):
 | `selftest=drivecheck` | The real size of every USB drive and card but Solon's stick checked, as Disks' "Check real size" does, in one go at start-up ("selftest: drivecheck <name>: <verdict>"). `tools/fakedrive.py <image> --keeps 160M` (or `--wraps 128M`) serves an image to QEMU the way a fake stick would: give it as `--usb rwdisk:nbd://127.0.0.1:10809`; when QEMU ends it says whether the part that's really there is as it was |
 | `network` | The local network switched on, as "Find network printers" in Printers does. With `./test.sh --net user` Solon gets an address from QEMU's own little network; with `--net socket,connect=127.0.0.1:9100` it's cabled to `tools/nettest/house.py run` (a router and a network printer-scanner in a virtual machine); `--nic e1000e` for the other Intel card |
 | `selftest=raid`, `selftest=raidwrite` | Every file on the internal disks' other partitions (RAID volumes' too) read, with its size and CRC-32 in the log ("selftest: raid file ..."), for `tools/raidtest/run.py` to compare; `raidwrite` then sets up Solon storage on a RAID volume Solon may write to, writes a 3 MB file and reads it back ("selftest: raidwrite PASSED") |
+| `testflip` | The first screen drawn into two pictures shown in turn (in ordinary memory, "shown" by copying), to check every change reaches both (as the second monitor Solon lights on Intel graphics now works) |
+| `cursor=software` | The pointer drawn in the picture, never by the graphics chip's pointer plane |
 | `selftest=graphics` | Graphics: OKLab and D65, a blur's spread, resizing, a mitred L through the rasteriser, a PDF's three kinds of join, a page found and flattened, glow, background blur, auto white balance, a highlight colour (logs "selftest: graphics PASSED (...)") |
 | `selftest=sound` | Sound: a filter as its formula, BS.1770's loudness check, a tone resampled cleanly, slower at the same pitch, a click mended, everything turned up never past full (logs "selftest: sound PASSED (...)") |
 | `selftest=retouch` | The Photos editor's Fix tab and noise reduction: a spot's cover found lined up with a pattern and blended in, a cover from brighter light meeting its edge, twenty specks of dust filled, a big spot built up from patches, noise taken out (logs "selftest: retouch PASSED (...)") |
