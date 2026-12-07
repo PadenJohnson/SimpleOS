@@ -112,7 +112,9 @@ measured, not estimated.
   5x7, Letter and A4. New: paint over a spot, a wire or a stranger and it's covered with a
   matching part of the photo (or, for something big, built up from small pieces that fit),
   blended in so no edge shows; an old print's dust, hairs and faded colours fixed; noise
-  reduction for photos taken in poor light; and zooming in to the photo's own pixels.
+  reduction for photos taken in poor light; and zooming in to the photo's own pixels. Newer
+  still: a page photographed at an angle found and flattened to its true shape, glow and a
+  portrait-style background blur, and white balance worked out from the photo.
 - **Everyday documents.** Writer opens and saves Word files, with find and replace;
   Spreadsheets opens and saves Excel files and works out over 110 functions itself (VLOOKUP,
   SUMIFS, dates, loans), sorts lists and adds rows without breaking formulas; PDFs can be
@@ -159,7 +161,8 @@ measured, not estimated.
 - **A modern look that stays familiar** (new). The same windows, dock and menus, drawn
   with light: frosted glass that lets the desktop's colours glow through, soft shadows from
   a light above, icons lit like cushions, and windows and menus that fade in rather than
-  pop up.
+  pop up. New: lists glide when you scroll, a Night light warms the screen in the evening,
+  and the highlight colour can come from your background picture.
 - **Easy at any age.** A bigger pointer that grows when you shake the mouse, one click to open
   things and slower double-clicks, bold text, stronger or dark colours (with photos left in
   their own) and a magnifier, a Bring all windows back button, Undo after deleting, and Show
