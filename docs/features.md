@@ -490,6 +490,43 @@ middle, at the bottom or on black; volume and fades. The project saves itself. "
 makes an MP4 (H.264 picture, FLAC sound, 480p / 720p / 1080p) in the Videos folder, written by
 Solon's own encoders.
 
+## Recording Studio (new)
+
+Record the screen, the camera and your voice into a video, laid out the way OBS Studio is
+(simplified) and kept on this computer: recordings go into Videos > Recordings as MP4 files
+(H.264 picture, FLAC sound) that Videos plays; nothing is ever streamed or sent.
+
+- **Scenes** on the right (to start: Screen, Screen and camera, Camera, Back in a moment): add,
+  remove, rename, and switch between them while recording, with a short fade.
+- **What's in a scene**: the whole screen, one window (as the screen shows it), the camera
+  (mirrored or not, square or round), a title (its words, three sizes, six colours) and plain
+  colours. Each can be hidden, moved up or down, and moved and sized in the preview by
+  dragging it or its corner (edges snap; the screen and camera keep their shape); "Fill" and
+  "Corner" put it full size or in the bottom-right corner.
+- **The preview** shows the scene as it will be recorded, ten times a second.
+- **Sound**: the microphone (Automatic or the one you pick) and everything the computer plays,
+  each with a level meter, a volume slider (to 200%) and a mute button. The computer's sound
+  is taken as one unbroken stream, lined up with the picture by when it's heard (not when an
+  app handed it over, up to a third of a second earlier). "Background noise: Quietened"
+  fades the microphone out between words.
+- **The pointer and clicks** are drawn into the recording (a ring where you click), or not.
+- **Settings**: size (as the screen, 1280 x 720 or 1920 x 1080), quality (smaller file,
+  balanced, best), 30, 24 or 15 pictures a second.
+- Recording goes on with the window minimized, or closed (it only goes out of the way).
+  **Ctrl+Alt+R** (or Windows+Alt+R) starts and stops it from anywhere, even with the studio
+  closed; **Ctrl+Alt+P** pauses. While it records, the studio's dock icon has a red dot.
+- The pictures are made and coded on a core of their own, so the desktop doesn't wait: the
+  picture is cut into bands of rows, one per core, each its own slice, and a block of the
+  screen that hasn't changed since the last picture is skipped without being converted (a
+  still desktop costs 4.7 ms a picture at 1600 x 900 on a Raspberry Pi 4's four cores, a whole
+  screen changing 45 ms; the Video Editor's encoder took 97 ms for a still picture). When the
+  coder falls behind, the pictures it missed are sent as "the same again", so the video keeps
+  time with the sound. In QEMU on the Pi (four cores, 1024 x 768, 30 a second) 15 seconds
+  made 465 pictures, 391 of them coded (33 ms each, with the scene drawn) and 73 sent again;
+  the 1.6 MB file plays in ffmpeg with all 465 pictures and 15.5 s of sound.
+- A recording is kept in memory and saved when it stops, a piece at a time so the desktop
+  keeps going. One that reaches 2 GB is saved as a part and the next part begins by itself.
+
 ## Games
 
 A folder in the Applications menu. Best times, wins and the pinball high score are saved;

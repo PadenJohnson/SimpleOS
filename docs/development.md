@@ -452,7 +452,7 @@ Boot options (`--cmdline`):
 | `testphone` | A pretend phone with photos, a video and a document |
 | `testcd` | A pretend CD drive with an audio CD in it (three short tracks, with CD-Text) |
 | `secondtest` | The right part of the screen plays a second monitor (for the extended desktop) |
-| `testcamera` | A pretend USB camera (moving colour bars, as uncompressed YUY2 pictures) for the Camera app |
+| `testcamera` | A pretend USB camera (moving colour bars, as uncompressed YUY2 pictures) for the Camera app and the Recording Studio |
 | `testtouch` | Pretend touch-screen touches: a tap on the Applications button, a tap on Settings, then (4 seconds later) a swipe up in it, which scrolls it |
 | `nodeepidle` | Idle cores only halt (no deep idle states; see hardware.md) |
 | `testhealth` | Every internal disk says it is failing: Disks shows it in red and the desktop gives its warning 20 seconds after start |
@@ -484,6 +484,22 @@ Boot options (`--cmdline`):
 | `selftest=experiments` | The Experiments' mathematics with this processor's vector instructions: no ink made or lost, nothing squeezed, the waves' energy kept, a pebble's rings even, a rope's links their length, water unsqueezed, a leopard's spots growing, Mandelbrot four at once as one at a time, the Earth's energy kept (logs "selftest: experiments PASSED (...)") |
 | `selftest=people` | With a library: two people, each with notes of their own in their own file, a photo kept as a person's picture and read back, the PIN asked for after sleep (logs "selftest: people PASSED"; leaves the two people, so a reboot shows "Who's using the computer?") |
 | `selftest=originals`, `selftest=kids` | With a library: edited photos' hidden originals survive renaming, moving and the bin; kids mode's lock stops family files being renamed, deleted or saved over (logs "selftest: ... PASSED") |
+
+### The Recording Studio
+
+The quickest is the ARM build under KVM on a Pi (near the Pi's own speed; the PC build in
+QEMU on a Pi is too slow to code pictures as they come): build `target/pi` release, copy
+`target/pi/aarch64-unknown-none/release/solon` over `target/aarch64-unknown-none/debug/solon`,
+then `./test.sh --arm --no-build --smp 4 --resolution 1024x768 --no-boot-photos --cmdline
+"testcamera open=Recording_Studio" --internal nvme:<library image>`. The studio opens full
+size; at 1024 x 768 "Start recording" is at (793, 612) and the scenes' list starts at
+(836, 92), 30 pixels a row. `--usb kbd mouse audio` adds a USB sound device (the ARM machine
+has no HD Audio): play a song in Music (`open=Music`, a library with a Music folder; double-
+click it at (102, 146)) and press `key:ctrl+alt+r` to record the computer's sound with the
+studio closed. The log says what was recorded ("studio: 465 pictures (391 coded, 73 again
+...)"); `mkimg exfat-get <image> "Recording ....mp4" out.mp4` takes the file out for ffprobe
+and ffmpeg. `tools/videotest` checks the live encoder (bands, skipped blocks, pictures sent
+again) against Solon's own decoder.
 
 ## The pre-push hook
 
