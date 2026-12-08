@@ -1,6 +1,7 @@
-//! Smooth, proportional text: the Noto Sans and Noto Serif families (SIL Open Font License,
-//! see fonts/OFL.txt). Outlines are read on demand with ttf-parser and filled by our own
-//! rasteriser; every glyph is drawn once per pixel size and kept.
+//! Smooth, proportional text: the Noto Sans and Noto Serif families, and Noto Sans Math for
+//! the symbols they lack (SIL Open Font License, see fonts/OFL.txt). Outlines are read on
+//! demand with ttf-parser and filled by our own rasteriser; every glyph is drawn once per
+//! pixel size and kept.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -19,6 +20,8 @@ pub enum Face {
     SerifBold,
     SerifItalic,
     SerifBoldItalic,
+    /// Maths and arrows (∑ ∫ √ ≤ → ...): what the others lack is drawn from this one.
+    Math,
 }
 
 impl Face {
@@ -27,7 +30,7 @@ impl Face {
         Self::ALL[(serif as usize) * 4 + (italic as usize) * 2 + bold as usize]
     }
     pub fn serif(self) -> bool {
-        self as usize >= 4
+        (4..8).contains(&(self as usize))
     }
     pub fn bold(self) -> bool {
         self as usize & 1 != 0
@@ -41,11 +44,11 @@ impl Face {
     }
     /// The font's PostScript name, for PDFs.
     pub fn ps_name(self) -> &'static str {
-        ["NotoSans-Regular", "NotoSans-Bold", "NotoSans-Italic", "NotoSans-BoldItalic", "NotoSerif-Regular", "NotoSerif-Bold", "NotoSerif-Italic", "NotoSerif-BoldItalic"][self as usize]
+        ["NotoSans-Regular", "NotoSans-Bold", "NotoSans-Italic", "NotoSans-BoldItalic", "NotoSerif-Regular", "NotoSerif-Bold", "NotoSerif-Italic", "NotoSerif-BoldItalic", "NotoSansMath-Regular"][self as usize]
     }
 }
 
-static DATA: [&[u8]; 8] = [
+static DATA: [&[u8]; 9] = [
     include_bytes!("../fonts/NotoSans-Regular.ttf"),
     include_bytes!("../fonts/NotoSans-Bold.ttf"),
     include_bytes!("../fonts/NotoSans-Italic.ttf"),
@@ -54,6 +57,7 @@ static DATA: [&[u8]; 8] = [
     include_bytes!("../fonts/NotoSerif-Bold.ttf"),
     include_bytes!("../fonts/NotoSerif-Italic.ttf"),
     include_bytes!("../fonts/NotoSerif-BoldItalic.ttf"),
+    include_bytes!("../fonts/NotoSansMath-Symbols.ttf"),
 ];
 
 /// One rasterised glyph: coverage rows, top to bottom. Its top-left sits at
@@ -69,12 +73,12 @@ pub struct Glyph {
 }
 
 pub struct Fonts {
-    faces: [Option<ttf_parser::Face<'static>>; 8],
+    faces: [Option<ttf_parser::Face<'static>>; 9],
     glyphs: BTreeMap<(u8, u32, u16), Glyph>,
     units: BTreeMap<(u8, u32), u16>,
 }
 
-pub static FONTS: Mutex<Fonts> = Mutex::new(Fonts { faces: [None, None, None, None, None, None, None, None], glyphs: BTreeMap::new(), units: BTreeMap::new() });
+pub static FONTS: Mutex<Fonts> = Mutex::new(Fonts { faces: [None, None, None, None, None, None, None, None, None], glyphs: BTreeMap::new(), units: BTreeMap::new() });
 
 /// Feeds an outline into a raster, scaling font units to pixels (y flipped).
 pub struct ToRaster<'a> {
@@ -124,9 +128,20 @@ impl Fonts {
         self.faces[i].as_ref().unwrap()
     }
 
+    /// The face a character is drawn from: this one, or the maths face for a symbol this one
+    /// lacks.
+    pub fn face_for(&mut self, face: Face, ch: char) -> Face {
+        if face != Face::Math && !ch.is_whitespace() && self.face(face).glyph_index(ch).is_none() && self.face(Face::Math).glyph_index(ch).is_some() {
+            Face::Math
+        } else {
+            face
+        }
+    }
+
     pub fn glyph(&mut self, face: Face, ch: char, px: u16) -> &Glyph {
         let key = (face as u8, ch as u32, px);
         if !self.glyphs.contains_key(&key) {
+            let face = self.face_for(face, ch);
             let g = {
                 let f = self.face(face);
                 let gid = f.glyph_index(ch).or_else(|| if ch.is_whitespace() { f.glyph_index(' ') } else { f.glyph_index('?') }).unwrap_or(GlyphId(0));
@@ -158,9 +173,12 @@ impl Fonts {
         if let Some(&u) = self.units.get(&key) {
             return u as i32;
         }
-        let f = self.face(face);
+        // A symbol from the maths face, in this face's units.
+        let from = self.face_for(face, ch);
+        let upem = self.face(face).units_per_em() as u32;
+        let f = self.face(from);
         let gid = f.glyph_index(ch).or_else(|| f.glyph_index('?')).unwrap_or(GlyphId(0));
-        let u = f.glyph_hor_advance(gid).unwrap_or(0);
+        let u = (f.glyph_hor_advance(gid).unwrap_or(0) as u32 * upem / f.units_per_em().max(1) as u32) as u16;
         self.units.insert(key, u);
         u as i32
     }

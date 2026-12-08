@@ -227,7 +227,25 @@ pub struct Style {
     pub fmt: NumFmt,
     /// -1 left, 0 automatic, 1 centre, 2 right.
     pub align: i8,
+    pub underline: bool,
+    pub strike: bool,
+    /// Text size in points; 0 is the normal 11.
+    pub size: u8,
+    /// Lines round the cell: 1 left, 2 top, 4 right, 8 bottom.
+    pub border: u8,
+    /// Long text goes onto more lines inside the cell (the row grows to show them).
+    pub wrap: bool,
 }
+
+impl Style {
+    /// The text size in points.
+    pub fn points(&self) -> f32 {
+        if self.size == 0 { 11.0 } else { self.size as f32 }
+    }
+}
+
+/// A row's normal height, in points (Excel's, for 11 point text).
+pub const ROW_POINTS: f32 = 15.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cell {
@@ -246,6 +264,13 @@ pub struct Sheet {
     pub styles: BTreeMap<(u32, u32), Style>,
     /// Cells joined into one, as (first row, first column, last row, last column).
     pub merges: Vec<(u32, u32, u32, u32)>,
+    /// Heights in points of rows set by hand (or kept from a file); other rows are as tall as
+    /// their biggest text needs.
+    pub heights: BTreeMap<u32, f32>,
+    /// Rows at the top and columns at the left that stay in view (0, 0: none).
+    pub freeze: (u32, u32),
+    /// Charts over the cells.
+    pub charts: Vec<super::chart::Chart>,
 }
 
 impl Sheet {
@@ -439,6 +464,21 @@ impl Workbook {
         sh.styles = core::mem::take(&mut sh.styles).into_iter().filter_map(|(k, v)| mv(k).map(|k| (k, v))).collect();
         if !rows {
             sh.widths = core::mem::take(&mut sh.widths).into_iter().filter_map(|(c, w)| place(c).map(|c| (c, w))).collect();
+        } else {
+            sh.heights = core::mem::take(&mut sh.heights).into_iter().filter_map(|(r, h)| place(r).map(|r| (r, h))).collect();
+        }
+        // Charts move with the cells they sit over (and shrink when rows under them go).
+        for ch in sh.charts.iter_mut() {
+            let (a0, a1) = if rows { (ch.from.0, ch.to.0) } else { (ch.from.1, ch.to.1) };
+            let b0 = super::xlsx::moved(a0, at, n, Some(false)).unwrap_or(at.min(limit - 1));
+            let b1 = super::xlsx::moved(a1, at, n, Some(true)).unwrap_or(b0).max(b0 + 1).min(limit - 1);
+            if rows {
+                ch.from.0 = b0;
+                ch.to.0 = b1;
+            } else {
+                ch.from.1 = b0;
+                ch.to.1 = b1;
+            }
         }
         sh.merges = core::mem::take(&mut sh.merges)
             .into_iter()
@@ -456,6 +496,16 @@ impl Workbook {
                     if nf != *f {
                         *f = nf;
                         *cached = None;
+                    }
+                }
+            }
+            // A chart's data follows its cells as formulas do.
+            for ch in sh.charts.iter_mut() {
+                for ser in ch.series.iter_mut() {
+                    for f in [&mut ser.name, &mut ser.cats, &mut ser.vals] {
+                        if !f.is_empty() {
+                            *f = super::xlsx::restructure_formula(f, i == s, &target, rows, at, n);
+                        }
                     }
                 }
             }
@@ -555,7 +605,7 @@ impl Workbook {
     pub fn needs_xlsx(&self) -> bool {
         self.sheets.len() > 1
             || self.sheets.iter().any(|s| {
-                !s.widths.is_empty() || !s.styles.is_empty() || s.cells.values().any(|c| c.style != Style::default() || matches!(c.content, Content::Formula(..)))
+                !s.widths.is_empty() || !s.heights.is_empty() || !s.charts.is_empty() || s.freeze != (0, 0) || !s.styles.is_empty() || s.cells.values().any(|c| c.style != Style::default() || matches!(c.content, Content::Formula(..)))
             })
     }
 }

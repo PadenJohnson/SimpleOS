@@ -1,7 +1,9 @@
 //! Writer's document: paragraphs of characters, each character with its own style, and
-//! paragraph settings (alignment, lists, headings). Layout breaks it into lines and pages in
-//! 1/64-point units using the fonts' own measurements, so the screen, printing and PDFs all
-//! break lines in exactly the same places.
+//! paragraph settings (alignment, lists, headings, contents entries); pictures, equations
+//! and fields (the page number, the number of pages, today's date, a sum in a table) held
+//! in the text as single characters; a header and a footer. Layout breaks it into lines and
+//! pages in 1/64-point units using the fonts' own measurements, so the screen, printing and
+//! PDFs all break lines in exactly the same places.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -26,14 +28,45 @@ pub struct Style {
     pub highlight: Option<u32>,
     /// A picture (image number + 1) shown in place of this character (U+FFFC), or 0.
     pub img: u16,
+    /// Raised (1, superscript) or lowered (-1, subscript), smaller.
+    pub vert: i8,
+    /// A field (number + 1 in `Doc::fields`) shown in place of this character (FIELD), or 0.
+    pub field: u16,
+    /// An equation (number + 1 in `Doc::equations`) shown in place of this character
+    /// (EQUATION), or 0.
+    pub eq: u16,
 }
 
 impl Style {
-    pub const NORMAL: Style = Style { serif: false, bold: false, italic: false, underline: false, strike: false, size: 22, color: 0, highlight: None, img: 0 };
+    pub const NORMAL: Style = Style { serif: false, bold: false, italic: false, underline: false, strike: false, size: 22, color: 0, highlight: None, img: 0, vert: 0, field: 0, eq: 0 };
     pub fn face(&self) -> Face {
         Face::new(self.serif, self.bold, self.italic)
     }
+    /// The size letters are drawn at, in half points (smaller when raised or lowered).
+    pub fn drawn_size(&self) -> u16 {
+        if self.vert != 0 { (self.size * 13 / 20).max(2) } else { self.size }
+    }
+    /// How far the baseline moves up for superscript (down: negative), 1/64 pt.
+    pub fn rise64(&self) -> i32 {
+        match self.vert {
+            1 => self.size as i32 * 32 * 33 / 100,
+            -1 => -(self.size as i32 * 32 * 14 / 100),
+            _ => 0,
+        }
+    }
+    /// The same style for plain text after an object (picture, field, equation).
+    pub fn plain(mut self) -> Style {
+        self.img = 0;
+        self.field = 0;
+        self.eq = 0;
+        self
+    }
 }
+
+/// The character a field stands in for (its result is shown).
+pub const FIELD: char = '\u{E000}';
+/// The character an equation stands in for.
+pub const EQUATION: char = '\u{E001}';
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Align {
@@ -104,10 +137,12 @@ pub struct PStyle {
     pub after: u16,
     /// Line spacing in percent.
     pub line: u16,
+    /// An entry of the table of contents (made from the headings; `indent` is its level).
+    pub toc: bool,
 }
 
 impl PStyle {
-    pub const NORMAL: PStyle = PStyle { align: Align::Left, list: List::None, block: Block::Normal, indent: 0, after: 8, line: 100 };
+    pub const NORMAL: PStyle = PStyle { align: Align::Left, list: List::None, block: Block::Normal, indent: 0, after: 8, line: 100, toc: false };
 }
 
 #[derive(Clone, Debug)]
@@ -149,11 +184,19 @@ pub struct Doc {
     pub margin: [i32; 4], // left, top, right, bottom
     /// Pictures, referred to by Style::img.
     pub images: Vec<DocImage>,
+    /// Fields' codes, referred to by Style::field: "PAGE", "NUMPAGES", "DATE", or a formula
+    /// for a table ("=SUM(ABOVE)", "=B2*C2").
+    pub fields: Vec<alloc::string::String>,
+    /// Equations as typed (`eq`), referred to by Style::eq.
+    pub equations: Vec<alloc::string::String>,
+    /// The line at the top and at the bottom of every page (fields in them: page numbers).
+    pub header: Option<Para>,
+    pub footer: Option<Para>,
 }
 
 impl Doc {
     pub fn new() -> Doc {
-        Doc { paras: vec![Para::new(PStyle::NORMAL, Style::NORMAL)], page_w: 612, page_h: 792, margin: [72, 72, 72, 72], images: Vec::new() }
+        Doc { paras: vec![Para::new(PStyle::NORMAL, Style::NORMAL)], page_w: 612, page_h: 792, margin: [72, 72, 72, 72], images: Vec::new(), fields: Vec::new(), equations: Vec::new(), header: None, footer: None }
     }
 
     pub fn plain_text(&self) -> alloc::string::String {
@@ -162,9 +205,174 @@ impl Doc {
             if i > 0 {
                 s.push('\n');
             }
-            s.extend(p.text.iter().filter(|&&c| c != PAGE_BREAK));
+            for (k, &c) in p.text.iter().enumerate() {
+                match c {
+                    PAGE_BREAK => {}
+                    FIELD => s.push_str(&self.field_text(p.st[k].field, 0, 1, i, k)),
+                    EQUATION => s.push_str(self.equations.get(p.st[k].eq as usize - 1).map(|e| e.as_str()).unwrap_or("")),
+                    c => s.push(c),
+                }
+            }
         }
         s
+    }
+
+    /// What a field shows: on page `page` (from 0) of `pages`; `para` and `at` say where it is
+    /// (a table formula works on its table).
+    pub fn field_text(&self, field: u16, page: usize, pages: usize, para: usize, at: usize) -> alloc::string::String {
+        let Some(code) = self.fields.get((field as usize).wrapping_sub(1)) else { return alloc::string::String::new() };
+        let c = code.trim();
+        let word = c.split_whitespace().next().unwrap_or("").to_ascii_uppercase();
+        match word.as_str() {
+            "PAGE" => alloc::format!("{}", page + 1),
+            "NUMPAGES" | "SECTIONPAGES" => alloc::format!("{}", pages.max(1)),
+            "DATE" | "CREATEDATE" | "SAVEDATE" | "PRINTDATE" | "TIME" => {
+                let (y, m, d) = crate::rtc::date();
+                const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+                alloc::format!("{} {} {}", d, MONTHS[(m as usize).clamp(1, 12) - 1], y)
+            }
+            _ if c.starts_with('=') => self.table_formula(&c[1..], para, at, 0),
+            _ => alloc::string::String::new(),
+        }
+    }
+
+    /// A formula in a table cell, as Word's: cells named as in a spreadsheet (A1 is the top
+    /// left), ABOVE, BELOW, LEFT and RIGHT for the numbers in a line from this cell, and any
+    /// function the spreadsheet knows. Worked out by the spreadsheet's own engine.
+    fn table_formula(&self, f: &str, para: usize, at: usize, depth: u32) -> alloc::string::String {
+        let Some(table) = self.paras.get(para).and_then(|p| p.row.as_ref()).map(|r| r.table) else {
+            // Outside a table: just the sum itself (=2*21).
+            let wb = crate::doc::sheet::Workbook::new();
+            return crate::doc::formula::eval_text(&wb, 0, f);
+        };
+        if depth > 4 {
+            return alloc::string::String::from("#CYCLE!");
+        }
+        let mut first = para;
+        while first > 0 && self.paras[first - 1].row.as_ref().map(|r| r.table) == Some(table) {
+            first -= 1;
+        }
+        let mut last = para;
+        while self.paras.get(last + 1).and_then(|p| p.row.as_ref()).map(|r| r.table) == Some(table) {
+            last += 1;
+        }
+        // Each cell's text (a cell's own formula worked out first), and this cell's place.
+        let mut wb = crate::doc::sheet::Workbook::new();
+        let (mut here_r, mut here_c) = (0u32, 0u32);
+        for (ri, pi) in (first..=last).enumerate() {
+            let p = &self.paras[pi];
+            let (mut col, mut cell) = (0u32, alloc::string::String::new());
+            for k in 0..=p.text.len() {
+                if pi == para && k == at {
+                    here_r = ri as u32;
+                    here_c = col;
+                }
+                let ch = p.text.get(k).copied();
+                match ch {
+                    Some('\t') | None => {
+                        let t = cell.trim().replace(',', "");
+                        if !t.is_empty() {
+                            wb.set_input(0, ri as u32, col, &t);
+                        }
+                        cell.clear();
+                        col += 1;
+                    }
+                    Some(FIELD) if !(pi == para && k == at) => {
+                        let st = p.st[k];
+                        let code = self.fields.get((st.field as usize).wrapping_sub(1)).cloned().unwrap_or_default();
+                        if let Some(inner) = code.trim().strip_prefix('=') {
+                            cell.push_str(&self.table_formula(inner, pi, k, depth + 1));
+                        }
+                    }
+                    Some(FIELD) => {}
+                    Some(c) if c != EQUATION && c != PICTURE => cell.push(c),
+                    _ => {}
+                }
+            }
+        }
+        wb.recalc();
+        // ABOVE and the like: the numbers in a line from this cell up to the first cell that
+        // isn't one.
+        let num = |r: u32, c: u32| matches!(wb.value(0, r, c), crate::doc::sheet::Value::Num(_));
+        let run = |dr: i64, dc: i64| -> alloc::string::String {
+            let (mut r, mut c) = (here_r as i64 + dr, here_c as i64 + dc);
+            let (mut r1, mut c1) = (-1i64, -1i64);
+            let (mut r0, mut c0) = (r, c);
+            while r >= 0 && c >= 0 && r < 64 && c < 64 && num(r as u32, c as u32) {
+                if r1 < 0 {
+                    r1 = r;
+                    c1 = c;
+                }
+                r0 = r;
+                c0 = c;
+                r += dr;
+                c += dc;
+            }
+            if r1 < 0 {
+                // Nothing there: an empty cell far away (adds up to 0).
+                return alloc::string::String::from("Z999");
+            }
+            let a = crate::doc::sheet::cell_name(r0.min(r1) as u32, c0.min(c1) as u32);
+            let b = crate::doc::sheet::cell_name(r0.max(r1) as u32, c0.max(c1) as u32);
+            alloc::format!("{}:{}", a, b)
+        };
+        let mut g = alloc::string::String::new();
+        let up = f.to_ascii_uppercase();
+        let mut i = 0;
+        let chars: Vec<char> = up.chars().collect();
+        let orig: Vec<char> = f.chars().collect();
+        while i < chars.len() {
+            let rest: alloc::string::String = chars[i..].iter().collect();
+            let word_start = i == 0 || !chars[i - 1].is_ascii_alphanumeric();
+            let mut hit = false;
+            for (w, dr, dc) in [("ABOVE", -1i64, 0i64), ("BELOW", 1, 0), ("LEFT", 0, -1), ("RIGHT", 0, 1)] {
+                if word_start && rest.starts_with(w) && !chars.get(i + w.len()).is_some_and(|c| c.is_ascii_alphanumeric()) {
+                    g.push_str(&run(dr, dc));
+                    i += w.len();
+                    hit = true;
+                    break;
+                }
+            }
+            if !hit {
+                g.push(orig[i]);
+                i += 1;
+            }
+        }
+        let v = crate::doc::formula::eval_text(&wb, 0, &g);
+        // Whole numbers with thousands commas, as Word shows a sum.
+        match v.parse::<f64>() {
+            Ok(n) if n == libm::trunc(n) && n.abs() < 1e15 => {
+                let digits = alloc::format!("{}", n.abs() as i64);
+                let mut out = alloc::string::String::new();
+                for (k, ch) in digits.chars().enumerate() {
+                    if k > 0 && (digits.len() - k) % 3 == 0 {
+                        out.push(',');
+                    }
+                    out.push(ch);
+                }
+                if n < 0.0 { alloc::format!("-{}", out) } else { out }
+            }
+            _ => v,
+        }
+    }
+
+    /// The headings a table of contents lists: (paragraph, level from 0, text).
+    pub fn headings(&self) -> Vec<(usize, u8, alloc::string::String)> {
+        self.paras
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.p.toc && p.row.is_none())
+            .filter_map(|(i, p)| {
+                let level = match p.p.block {
+                    Block::H1 => 0,
+                    Block::H2 => 1,
+                    Block::H3 => 2,
+                    _ => return None,
+                };
+                let t: alloc::string::String = p.text.iter().filter(|c| !matches!(**c, FIELD | EQUATION | PICTURE | PAGE_BREAK)).collect::<alloc::string::String>().trim().into();
+                (!t.is_empty()).then_some((i, level, t))
+            })
+            .collect()
     }
 }
 
@@ -194,6 +402,14 @@ pub struct Layout {
     pub pages: usize,
     /// Table cell borders: (page, x, y, w, h) in 1/64 pt from the margins.
     pub boxes: Vec<(usize, i32, i32, i32, i32)>,
+    /// Equations laid out, by (equation, size in half points).
+    pub eqs: alloc::collections::BTreeMap<(u16, u16), super::eq::Boxed>,
+}
+
+impl Layout {
+    pub fn eq(&self, st: &Style) -> Option<&super::eq::Boxed> {
+        self.eqs.get(&(st.eq, st.size))
+    }
 }
 
 /// Width of a character in 1/64 pt.
@@ -202,7 +418,44 @@ pub fn adv64(f: &mut crate::font::Fonts, st: &Style, ch: char) -> i32 {
     let (upem, ..) = f.vmetrics(face);
     let ch = if ch == '\t' { ' ' } else { ch };
     let u = f.char_units(face, ch);
-    (u as i64 * st.size as i64 * 32 / upem as i64) as i32
+    (u as i64 * st.drawn_size() as i64 * 32 / upem as i64) as i32
+}
+
+/// Width of a string in 1/64 pt.
+pub fn str64(f: &mut crate::font::Fonts, st: &Style, s: &str) -> i32 {
+    s.chars().map(|c| adv64(f, st, c)).sum()
+}
+
+/// The pieces of a header or footer line on a page: (x from the left margin, text, style),
+/// fields worked out for that page, placed for the line's alignment within `width`.
+pub fn band(doc: &Doc, p: &Para, page: usize, pages: usize, width: i32) -> Vec<(i32, alloc::string::String, Style)> {
+    let mut f = FONTS.lock();
+    let mut out = Vec::new();
+    let mut x = 0;
+    for (k, &ch) in p.text.iter().enumerate() {
+        let st = p.st[k];
+        let t = match ch {
+            FIELD => doc.field_text(st.field, page, pages, usize::MAX, k),
+            '\t' => {
+                x += TAB64 - x % TAB64;
+                continue;
+            }
+            '\n' | PAGE_BREAK | PICTURE | EQUATION => continue,
+            c => alloc::string::String::from(c),
+        };
+        let w = str64(&mut f, &st, &t);
+        out.push((x, t, st));
+        x += w;
+    }
+    let shift = match p.p.align {
+        Align::Center => (width - x) / 2,
+        Align::Right => width - x,
+        _ => 0,
+    };
+    for o in out.iter_mut() {
+        o.0 += shift;
+    }
+    out
 }
 
 /// Ascent and descent (positive) of a style, 1/64 pt.
@@ -325,12 +578,19 @@ fn break_justified(p: &Para, adv: &[i32], s: usize, e: usize, width: i32) -> Opt
 }
 
 /// Height, baseline and character positions of one line (before alignment).
-fn line_metrics(f: &mut crate::font::Fonts, doc: &Doc, p: &Para, adv: &[i32], s: usize, e: usize, cells: bool) -> (i32, i32, Vec<i32>) {
+fn line_metrics(f: &mut crate::font::Fonts, doc: &Doc, eqs: &alloc::collections::BTreeMap<(u16, u16), super::eq::Boxed>, p: &Para, adv: &[i32], s: usize, e: usize, cells: bool, width: i32) -> (i32, i32, Vec<i32>) {
     let (mut asc, mut desc) = vert64(f, &p.style_at(s));
     for i in s..e {
-        let (a, d) = match doc.image_of(&p.st[i]) {
-            Some(im) => (im.h * 64, 0),
-            None => vert64(f, &p.st[i]),
+        let st = &p.st[i];
+        let (a, d) = match (doc.image_of(st), eqs.get(&(st.eq, st.size))) {
+            (Some(im), _) => (im.h * 64, 0),
+            (_, Some(b)) if p.text[i] == EQUATION => ((b.asc * 64.0) as i32, (b.desc * 64.0) as i32),
+            _ => {
+                let (a, d) = vert64(f, st);
+                // Raised letters reach higher, lowered ones lower.
+                let r = st.rise64();
+                (a.max(a * 13 / 20 + r), d.max(d * 13 / 20 - r))
+            }
         };
         asc = asc.max(a);
         desc = desc.max(d);
@@ -344,6 +604,10 @@ fn line_metrics(f: &mut crate::font::Fonts, doc: &Doc, p: &Para, adv: &[i32], s:
         x += if ch == '\t' {
             if cells {
                 0
+            } else if p.p.toc {
+                // A contents line: what follows the tab (the page number) ends at the margin.
+                let rest: i32 = (i + 1..e).filter(|&k| !matches!(p.text[k], '\n' | ' ')).map(|k| adv[k]).sum();
+                (width - x - rest).max(TAB64 / 4)
             } else {
                 TAB64 - (x % TAB64)
             }
@@ -431,6 +695,18 @@ pub fn row_cells(p: &Para, content_w: i32) -> Vec<((usize, usize), (i32, i32))> 
 const CELL_PAD: i32 = 5 * 64;
 
 pub fn layout(doc: &Doc) -> Layout {
+    // Equations first (laying them out measures text: the fonts are free until then).
+    let mut eqs = alloc::collections::BTreeMap::new();
+    for p in doc.paras.iter() {
+        for (k, &ch) in p.text.iter().enumerate() {
+            let st = p.st[k];
+            if ch == EQUATION && st.eq > 0 {
+                if let Some(src) = doc.equations.get(st.eq as usize - 1) {
+                    eqs.entry((st.eq, st.size)).or_insert_with(|| super::eq::typeset(src, st.size as f32 / 2.0));
+                }
+            }
+        }
+    }
     let mut f = FONTS.lock();
     let content_w = (doc.page_w - doc.margin[0] - doc.margin[2]) * 64;
     let content_h = (doc.page_h - doc.margin[1] - doc.margin[3]) * 64;
@@ -447,13 +723,16 @@ pub fn layout(doc: &Doc) -> Layout {
             y = 0;
             continue;
         }
-        // Character advances.
+        // Character advances (a field as wide as what it shows, an equation as its box).
         let n = p.text.len();
         let mut adv: Vec<i32> = Vec::with_capacity(n);
         for i in 0..n {
-            adv.push(match doc.image_of(&p.st[i]) {
-                Some(im) => im.w * 64,
-                None => adv64(&mut f, &p.st[i], p.text[i]),
+            let st = &p.st[i];
+            adv.push(match (doc.image_of(st), p.text[i]) {
+                (Some(im), _) => im.w * 64,
+                (_, FIELD) => str64(&mut f, st, &doc.field_text(st.field, page, page + 1, pi, i)),
+                (_, EQUATION) => eqs.get(&(st.eq, st.size)).map_or(0, |b: &super::eq::Boxed| (b.w * 64.0) as i32),
+                (_, ch) => adv64(&mut f, st, ch),
             });
         }
         if p.row.is_some() {
@@ -469,7 +748,7 @@ pub fn layout(doc: &Doc) -> Layout {
                 let nb = br.len();
                 let mut cy = 0;
                 for (k, &(ls, le)) in br.iter().enumerate() {
-                    let (h, base, mut xs) = line_metrics(&mut f, doc, p, &adv, ls, le, true);
+                    let (h, base, mut xs) = line_metrics(&mut f, doc, &eqs, p, &adv, ls, le, true, inner);
                     let last = k + 1 == nb || (le > ls && p.text[le - 1] == '\n');
                     let shift = align_line(p, ls, le, &mut xs, inner, last);
                     cell_lines.push((ls, le, cx + CELL_PAD + shift, cy, h, base, xs, (cx, cx + cw)));
@@ -497,7 +776,7 @@ pub fn layout(doc: &Doc) -> Layout {
             continue;
         }
         number = if p.p.list == List::Number { number + 1 } else { 0 };
-        let indent = p.p.indent as i32 * 36 * 64 + if p.p.list != List::None { 18 * 64 } else { 0 };
+        let indent = if p.p.toc { p.p.indent as i32 * 14 * 64 } else { p.p.indent as i32 * 36 * 64 + if p.p.list != List::None { 18 * 64 } else { 0 } };
         let width = (content_w - indent).max(72 * 64);
         let before = p.p.block.space_before() * 64;
         if y > 0 {
@@ -511,7 +790,7 @@ pub fn layout(doc: &Doc) -> Layout {
         };
         let nb = breaks.len();
         for (k, &(s, e)) in breaks.iter().enumerate() {
-            let (h, base, mut xs) = line_metrics(&mut f, doc, p, &adv, s, e, false);
+            let (h, base, mut xs) = line_metrics(&mut f, doc, &eqs, p, &adv, s, e, false, width);
             if y + h > content_h && y > 0 {
                 page += 1;
                 y = 0;
@@ -524,7 +803,7 @@ pub fn layout(doc: &Doc) -> Layout {
         }
         y += p.p.after as i32 * 64;
     }
-    Layout { lines, pages: page + 1, boxes }
+    Layout { lines, pages: page + 1, boxes, eqs }
 }
 
 impl Layout {

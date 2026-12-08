@@ -404,9 +404,18 @@ const KNOWN: &[&str] = &[
     "LOWER", "TRIM", "LEFT", "RIGHT", "MID", "TODAY", "SUMIF", "COUNTIF", "PRODUCT", "INT", "MOD", "SQRT", "POWER", "NOW",
 ];
 
+#[path = "formula_more.rs"]
+mod more;
+
+/// Every function Solon can calculate (for the checks that the help covers them all).
+#[allow(dead_code)]
+pub fn known() -> impl Iterator<Item = &'static str> {
+    KNOWN.iter().chain(more::KNOWN_MORE.iter()).copied()
+}
+
 fn uses_unknown(e: &Expr) -> bool {
     match e {
-        Expr::Call(n, args) => !KNOWN.contains(&n.as_str()) || args.iter().any(uses_unknown),
+        Expr::Call(n, args) => !(KNOWN.contains(&n.as_str()) || more::KNOWN_MORE.contains(&n.as_str())) || args.iter().any(uses_unknown),
         Expr::Neg(x) | Expr::Pct(x) => uses_unknown(x),
         Expr::Bin(_, a, b) => uses_unknown(a) || uses_unknown(b),
         _ => false,
@@ -857,9 +866,9 @@ impl<'a> Eval<'a> {
                 }
                 Ok(Value::Num(if name == "SUMIF" { sum } else { count }))
             }
-            _ => match self.more(s, name, args) {
+            _ => match self.more(s, name, args).or_else(|| self.extra(s, name, args)) {
                 Some(r) => r,
-                None if KNOWN.contains(&name) => Err(ERR_VALUE), // wrong number of arguments
+                None if KNOWN.contains(&name) || more::KNOWN_MORE.contains(&name) => Err(ERR_VALUE), // wrong number of arguments
                 None => Err(ERR_NAME),
             },
         })();

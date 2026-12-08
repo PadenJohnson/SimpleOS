@@ -76,6 +76,7 @@ mod recover;
 mod drivecheck;
 mod display;
 mod doc;
+mod chartdraw;
 mod diskmgr;
 mod documents;
 mod docapps;

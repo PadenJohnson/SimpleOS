@@ -1,10 +1,15 @@
 //! Writer: a word processor in the spirit of Word. Pages on screen as they'll print, fonts
-//! (Sans and Serif) in any size, bold/italic/underline/strike, colours and highlighting,
-//! headings, alignment, bullets and numbering, indents, page breaks, undo, find and replace.
+//! (Sans and Serif) in any size, bold/italic/underline/strike, superscript and subscript,
+//! colours and highlighting, headings, alignment, bullets and numbering, indents, line
+//! spacing, page breaks, undo, find and replace (the Home tab); pictures, tables, equations,
+//! page numbers, dates and a table of contents that keeps itself up to date (Insert); paper
+//! size, turning the page sideways, margins, a header and a footer (Page); rows and columns
+//! put in and taken out, and sums in tables worked out by the spreadsheet's engine (Table).
 //! Opens and saves Word files (.docx), opens plain text, prints and saves as PDF.
 
 pub mod doc;
 pub mod docx;
+pub mod eq;
 
 use alloc::format;
 use alloc::string::String;
@@ -16,10 +21,9 @@ use crate::docshell::{DocEditor, EdAction, Kind, DIM, INK};
 use crate::gfx::{rgb, text_width, Canvas, Rect, Size};
 use crate::keys::{self, Key, Keys};
 use crate::print::Paper;
-use doc::{Align, Block, Doc, Layout, List, PStyle, Para, Style, PAGE_BREAK};
+use doc::{Align, Block, Doc, Layout, List, PStyle, Para, Style, EQUATION, FIELD, PAGE_BREAK};
 
 const ACCENT: u32 = rgb(43, 87, 184);
-const TOOL_H: i32 = 100;
 const STATUS_H: i32 = 28;
 const GAP: i32 = 24;
 
@@ -83,6 +87,37 @@ enum Tool {
     PageBreak,
     Picture,
     Table,
+    Tab(WTab),
+    Super,
+    Sub,
+    Spacing,
+    Equation,
+    PageNum,
+    DateField,
+    Contents,
+    Paper,
+    Turn,
+    Margins,
+    Header,
+    Footer,
+    PageNumbers,
+    RowAbove,
+    RowBelow,
+    ColLeft,
+    ColRight,
+    DelRow,
+    DelCol,
+    DelTable,
+    Formula,
+}
+
+/// The toolbar's tabs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WTab {
+    Home,
+    Insert,
+    Page,
+    Table,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,6 +126,31 @@ enum Menu {
     Font,
     Color,
     Highlight,
+    Spacing,
+    Paper,
+    Margins,
+    PageNumbers,
+}
+
+/// The lines of the menus that are lists of words.
+const SPACINGS: [(&str, u16); 4] = [("Single", 100), ("1.15", 115), ("1.5 lines", 150), ("Double", 200)];
+const PAPERS: [(&str, i32, i32); 3] = [("Letter (8.5 x 11 in)", 612, 792), ("A4 (210 x 297 mm)", 595, 842), ("Legal (8.5 x 14 in)", 612, 1008)];
+const MARGINS: [(&str, i32); 4] = [("Normal (1 inch)", 72), ("Narrow (0.5 inch)", 36), ("Moderate (0.75 inch)", 54), ("Wide (1.25 inch)", 90)];
+const PAGE_NUMBERS: [&str; 5] = ["Bottom, in the middle", "Bottom right", "Top right", "Page 1 of 2, bottom", "No page numbers"];
+
+/// A one-line question: a header's or footer's words, an equation, a table formula.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AskKind {
+    Header,
+    Footer,
+    /// None: a new equation; Some(k): equation k changed.
+    Equation(Option<u16>),
+    Formula,
+}
+
+struct Ask {
+    kind: AskKind,
+    field: crate::textfield::TextField,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -101,6 +161,16 @@ enum EditKind {
 }
 
 type Pos = (usize, usize);
+
+/// The page's size, margins, header and footer (kept with each undo step).
+#[derive(Clone)]
+struct PageSetup {
+    w: i32,
+    h: i32,
+    margin: [i32; 4],
+    header: Option<Para>,
+    footer: Option<Para>,
+}
 
 /// The Find and Replace bar.
 struct Find {
@@ -126,8 +196,8 @@ pub struct WriterEd {
     zoom: i32,
     scroll: i32,
     keys: Keys,
-    undo: Vec<(Vec<Para>, Pos)>,
-    redo: Vec<(Vec<Para>, Pos)>,
+    undo: Vec<(Vec<Para>, Pos, PageSetup)>,
+    redo: Vec<(Vec<Para>, Pos, PageSetup)>,
     last_edit: EditKind,
     dirty: bool,
     menu: Option<Menu>,
@@ -143,6 +213,8 @@ pub struct WriterEd {
     spell: Option<(crate::spell::Popup, (usize, usize, usize))>,
     /// The Find and Replace bar, while it's open.
     find: Option<Find>,
+    pub tab: WTab,
+    ask: Option<Ask>,
 }
 
 pub fn new_doc() -> WriterEd {
@@ -168,6 +240,8 @@ pub fn new_doc() -> WriterEd {
         note: None,
         spell: None,
         find: None,
+        tab: WTab::Home,
+        ask: None,
     }
 }
 
@@ -194,34 +268,35 @@ pub fn load(name: &str, b: &[u8]) -> Result<WriterEd, String> {
     Ok(ed)
 }
 
-fn toolbar_row1() -> &'static [(Tool, &'static str)] {
-    &[(Tool::Back, "< Documents"), (Tool::Save, "Save"), (Tool::SaveAs, "Save as"), (Tool::Print, "Print"), (Tool::Pdf, "Save as PDF"), (Tool::Read, "Read aloud"), (Tool::Undo, "Undo"), (Tool::Redo, "Redo"), (Tool::Find, "Find"), (Tool::ZoomOut, "-"), (Tool::ZoomIn, "+")]
-}
-
-fn toolbar_row2() -> &'static [(Tool, &'static str)] {
-    &[
-        (Tool::Style, ""),
-        (Tool::Font, ""),
-        (Tool::SizeDown, "-"),
-        (Tool::SizeUp, "+"),
-        (Tool::Bold, "B"),
-        (Tool::Italic, "I"),
-        (Tool::Underline, "U"),
-        (Tool::Strike, "S"),
-        (Tool::Color, "A"),
-        (Tool::Highlight, ""),
-        (Tool::Left, ""),
-        (Tool::Center, ""),
-        (Tool::Right, ""),
-        (Tool::Justify, ""),
-        (Tool::Bullets, ""),
-        (Tool::Numbers, ""),
-        (Tool::Outdent, ""),
-        (Tool::Indent, ""),
-        (Tool::PageBreak, "Page break"),
-        (Tool::Picture, "Picture"),
-        (Tool::Table, "Table"),
-    ]
+/// What a tool is called (for buttons drawn as pictures, and for reading the screen aloud).
+#[allow(dead_code)] // (for the editor checks: tools/edittest)
+fn tool_name(t: Tool) -> &'static str {
+    match t {
+        Tool::Style => "Paragraph style",
+        Tool::Font => "Font",
+        Tool::SizeDown => "Smaller",
+        Tool::SizeUp => "Bigger",
+        Tool::Bold => "Bold",
+        Tool::Italic => "Italic",
+        Tool::Underline => "Underline",
+        Tool::Strike => "Strikethrough",
+        Tool::Super => "Superscript",
+        Tool::Sub => "Subscript",
+        Tool::Color => "Text colour",
+        Tool::Highlight => "Highlight",
+        Tool::Left => "Align left",
+        Tool::Center => "Centre",
+        Tool::Right => "Align right",
+        Tool::Justify => "Justify",
+        Tool::Bullets => "Bullets",
+        Tool::Numbers => "Numbering",
+        Tool::Outdent => "Less indent",
+        Tool::Indent => "More indent",
+        Tool::Spacing => "Line spacing",
+        Tool::ZoomOut => "Zoom out",
+        Tool::ZoomIn => "Zoom in",
+        _ => "",
+    }
 }
 
 impl WriterEd {
@@ -241,6 +316,9 @@ impl WriterEd {
     fn changed(&mut self) {
         *self.lay.borrow_mut() = None;
         self.dirty = true;
+        if self.doc.paras.iter().any(|p| p.p.toc) {
+            self.refresh_toc();
+        }
     }
 
     /// Screen pixels per point x1000.
@@ -250,12 +328,13 @@ impl WriterEd {
     fn page_px(&self) -> (i32, i32) {
         (self.doc.page_w * self.mpp() / 1000, self.doc.page_h * self.mpp() / 1000)
     }
-    fn area(r: Rect) -> Rect {
-        Rect::new(r.x, r.y + TOOL_H, r.w, r.h - TOOL_H - STATUS_H)
+    fn area(&self, r: Rect) -> Rect {
+        let th = self.toolbar_h(r);
+        Rect::new(r.x, r.y + th, r.w, (r.h - th - STATUS_H).max(40))
     }
     /// Top-left of a page on screen.
     fn page_origin(&self, r: Rect, page: usize) -> (i32, i32) {
-        let a = Self::area(r);
+        let a = self.area(r);
         let (pw, ph) = self.page_px();
         (a.x + ((a.w - pw) / 2).max(GAP), a.y + GAP + page as i32 * (ph + GAP) - self.scroll)
     }
@@ -284,7 +363,7 @@ impl WriterEd {
     fn pos_at(&self, r: Rect, x: i32, y: i32) -> Pos {
         self.with_lay(|lay| {
             let (_, ph) = self.page_px();
-            let a = Self::area(r);
+            let a = self.area(r);
             let page = ((y - a.y - GAP + self.scroll) / (ph + GAP)).clamp(0, lay.pages as i32 - 1) as usize;
             let (ox, oy) = self.page_origin(r, page);
             let m = &self.doc.margin;
@@ -363,9 +442,22 @@ impl WriterEd {
 
     // ---- editing ---------------------------------------------------------------------
 
+    fn setup(&self) -> PageSetup {
+        PageSetup { w: self.doc.page_w, h: self.doc.page_h, margin: self.doc.margin, header: self.doc.header.clone(), footer: self.doc.footer.clone() }
+    }
+
+    fn put_setup(&mut self, p: PageSetup) {
+        self.doc.page_w = p.w;
+        self.doc.page_h = p.h;
+        self.doc.margin = p.margin;
+        self.doc.header = p.header;
+        self.doc.footer = p.footer;
+    }
+
     fn snapshot(&mut self, kind: EditKind) {
         if kind == EditKind::None || kind != self.last_edit {
-            self.undo.push((self.doc.paras.clone(), self.cur));
+            let setup = self.setup();
+            self.undo.push((self.doc.paras.clone(), self.cur, setup));
             if self.undo.len() > 60 {
                 self.undo.remove(0);
             }
@@ -418,9 +510,15 @@ impl WriterEd {
 
     fn insert_char(&mut self, ch: char) {
         let mut st = self.cur_style();
+        // Text typed next to a picture, a field or an equation is text.
         if ch != doc::PICTURE {
-            // Text typed next to a picture is text.
             st.img = 0;
+        }
+        if ch != FIELD {
+            st.field = 0;
+        }
+        if ch != EQUATION {
+            st.eq = 0;
         }
         self.delete_selection();
         let (pi, i) = self.cur;
@@ -436,8 +534,7 @@ impl WriterEd {
     }
 
     fn split_para(&mut self) {
-        let mut st = self.cur_style();
-        st.img = 0;
+        let st = self.cur_style().plain();
         self.delete_selection();
         let (pi, i) = self.cur;
         let p = &mut self.doc.paras[pi];
@@ -628,8 +725,10 @@ impl WriterEd {
     }
 
     fn do_undo(&mut self) {
-        if let Some((paras, cur)) = self.undo.pop() {
-            self.redo.push((core::mem::replace(&mut self.doc.paras, paras), self.cur));
+        if let Some((paras, cur, setup)) = self.undo.pop() {
+            let now = self.setup();
+            self.put_setup(setup);
+            self.redo.push((core::mem::replace(&mut self.doc.paras, paras), self.cur, now));
             self.cur = cur;
             self.fix_cursor();
             self.anchor = None;
@@ -639,8 +738,10 @@ impl WriterEd {
     }
 
     fn do_redo(&mut self) {
-        if let Some((paras, cur)) = self.redo.pop() {
-            self.undo.push((core::mem::replace(&mut self.doc.paras, paras), self.cur));
+        if let Some((paras, cur, setup)) = self.redo.pop() {
+            let now = self.setup();
+            self.put_setup(setup);
+            self.undo.push((core::mem::replace(&mut self.doc.paras, paras), self.cur, now));
             self.cur = cur;
             self.fix_cursor();
             self.anchor = None;
@@ -655,7 +756,7 @@ impl WriterEd {
     }
 
     fn scroll_to_cursor(&mut self, r: Rect) {
-        let a = Self::area(r);
+        let a = self.area(r);
         let (_, y, h) = self.caret_xy(r, self.cur);
         if y < a.y + 10 {
             self.scroll -= a.y + 10 - y;
@@ -666,7 +767,7 @@ impl WriterEd {
     }
 
     fn clamp_scroll(&mut self, r: Rect) {
-        let a = Self::area(r);
+        let a = self.area(r);
         self.scroll = self.scroll.clamp(0, (self.total_h() - a.h).max(0));
     }
 
@@ -693,44 +794,172 @@ impl WriterEd {
 
     // ---- toolbar ------------------------------------------------------------------------
 
-    fn tool_rects(&self, r: Rect) -> Vec<(Tool, Rect)> {
-        let mut v = Vec::new();
-        let mut x = r.x + 10;
-        let y1 = r.y + 7;
-        for &(t, label) in toolbar_row1() {
-            let w = match t {
-                Tool::ZoomOut | Tool::ZoomIn => 34,
-                _ => text_width(label, Size::Small, true) + 24,
-            };
-            if t == Tool::Undo || t == Tool::ZoomOut {
-                x += 14;
-            }
-            if t == Tool::ZoomIn {
-                x += 64; // the zoom percentage sits between - and +
-            }
-            v.push((t, Rect::new(x, y1, w, 34)));
-            x += w + 6;
+    /// The toolbar: (tool, label, starts a new row). The first row is the same in every
+    /// tab; the second holds the open tab's tools.
+    fn tools(&self) -> Vec<(Tool, &'static str, bool)> {
+        let mut v: Vec<(Tool, &'static str, bool)> = [
+            (Tool::Back, "< Documents"),
+            (Tool::Save, "Save"),
+            (Tool::SaveAs, "Save as"),
+            (Tool::Print, "Print"),
+            (Tool::Pdf, "Save as PDF"),
+            (Tool::Read, "Read aloud"),
+            (Tool::Undo, "Undo"),
+            (Tool::Redo, "Redo"),
+            (Tool::Find, "Find"),
+            (Tool::ZoomOut, "-"),
+            (Tool::ZoomIn, "+"),
+            (Tool::Tab(WTab::Home), "Home"),
+            (Tool::Tab(WTab::Insert), "Insert"),
+            (Tool::Tab(WTab::Page), "Page"),
+        ]
+        .iter()
+        .map(|&(t, l)| (t, l, false))
+        .collect();
+        if self.in_table() {
+            v.push((Tool::Tab(WTab::Table), "Table", false));
         }
-        let mut x = r.x + 10;
-        let y2 = r.y + 53;
-        for &(t, label) in toolbar_row2() {
-            let w = match t {
-                Tool::Style => 128,
-                Tool::Font => 84,
-                Tool::PageBreak | Tool::Picture => text_width(label, Size::Small, true) + 24,
-                Tool::Table => 84,
-                _ => 34,
-            };
-            if matches!(t, Tool::Bold | Tool::Color | Tool::Left | Tool::Bullets | Tool::PageBreak) {
-                x += 12;
-            }
-            if t == Tool::SizeUp {
-                x += 40;
-            }
-            v.push((t, Rect::new(x, y2, w, 34)));
-            x += w + 4;
+        let landscape = self.doc.page_w > self.doc.page_h;
+        let paper = match (self.doc.page_w.min(self.doc.page_h), self.doc.page_w.max(self.doc.page_h)) {
+            (612, 792) => "Letter v",
+            (595, 842) => "A4 v",
+            (612, 1008) => "Legal v",
+            _ => "Paper v",
+        };
+        let row: Vec<(Tool, &'static str)> = match self.shown_tab() {
+            WTab::Home => Vec::from([
+                (Tool::Style, ""),
+                (Tool::Font, ""),
+                (Tool::SizeDown, "-"),
+                (Tool::SizeUp, "+"),
+                (Tool::Bold, "B"),
+                (Tool::Italic, "I"),
+                (Tool::Underline, "U"),
+                (Tool::Strike, "S"),
+                (Tool::Super, ""),
+                (Tool::Sub, ""),
+                (Tool::Color, "A"),
+                (Tool::Highlight, ""),
+                (Tool::Left, ""),
+                (Tool::Center, ""),
+                (Tool::Right, ""),
+                (Tool::Justify, ""),
+                (Tool::Bullets, ""),
+                (Tool::Numbers, ""),
+                (Tool::Outdent, ""),
+                (Tool::Indent, ""),
+                (Tool::Spacing, ""),
+            ]),
+            WTab::Insert => Vec::from([(Tool::Picture, "Picture"), (Tool::Table, "Table"), (Tool::Equation, "Equation"), (Tool::PageBreak, "Page break"), (Tool::PageNum, "Page number"), (Tool::DateField, "Date"), (Tool::Contents, "Contents")]),
+            WTab::Page => Vec::from([(Tool::Paper, paper), (Tool::Turn, if landscape { "Turn upright" } else { "Turn sideways" }), (Tool::Margins, "Margins v"), (Tool::Header, "Header"), (Tool::Footer, "Footer"), (Tool::PageNumbers, "Page numbers v")]),
+            WTab::Table => Vec::from([(Tool::RowAbove, "Row above"), (Tool::RowBelow, "Row below"), (Tool::ColLeft, "Column left"), (Tool::ColRight, "Column right"), (Tool::DelRow, "Delete row"), (Tool::DelCol, "Delete column"), (Tool::DelTable, "Delete table"), (Tool::Formula, "Formula")]),
+        };
+        for (k, (t, l)) in row.into_iter().enumerate() {
+            v.push((t, l, k == 0));
         }
         v
+    }
+
+    /// The tab whose tools show (the Table tab only while the cursor is in a table).
+    fn shown_tab(&self) -> WTab {
+        if self.tab == WTab::Table && !self.in_table() { WTab::Home } else { self.tab }
+    }
+
+    fn tool_w(t: Tool, label: &str) -> i32 {
+        match t {
+            Tool::ZoomOut | Tool::ZoomIn | Tool::SizeDown | Tool::SizeUp => 34,
+            Tool::Style => 114,
+            Tool::Font => 74,
+            Tool::Spacing => 44,
+            Tool::Tab(_) => text_width(label, Size::Small, true) + 22,
+            _ if label.is_empty() || label.chars().count() == 1 => 34,
+            _ => text_width(label, Size::Small, true) + 24,
+        }
+    }
+
+    /// Toolbar buttons, wrapping onto more rows when the window is narrow (a group's buttons
+    /// stay together: -, the size, +).
+    fn tool_rects(&self, r: Rect) -> Vec<(Tool, Rect)> {
+        let mut v = Vec::new();
+        let (left, right) = (r.x + 10, r.x + r.w - 10);
+        let (mut x, mut y) = (left, r.y + 7);
+        let tools = self.tools();
+        for (k, &(t, label, newline)) in tools.iter().enumerate() {
+            let w = Self::tool_w(t, label);
+            // Space before groups, and the room a group needs to stay on one row.
+            let gap = match t {
+                Tool::Undo | Tool::ZoomOut => 14,
+                Tool::Tab(WTab::Home) => 18,
+                Tool::Bold | Tool::Super | Tool::Color | Tool::Left | Tool::Bullets | Tool::Spacing => 8,
+                _ => 0,
+            };
+            let need = match t {
+                Tool::SizeDown => w + 36 + 34,
+                Tool::ZoomOut => w + 64 + 34,
+                // The tabs stay together.
+                Tool::Tab(WTab::Home) => tools[k..].iter().take_while(|x| matches!(x.0, Tool::Tab(_))).map(|x| Self::tool_w(x.0, x.1) + 4).sum(),
+                _ => w,
+            };
+            if (newline || x + gap + need > right) && x > left {
+                x = left;
+                y += 46;
+            } else {
+                x += gap;
+            }
+            v.push((t, Rect::new(x, y, w, 34)));
+            // (Icon buttons sit a little closer.)
+            x += w + if w <= 44 { 3 } else { 4 };
+            if t == Tool::SizeDown {
+                x += 36; // the size, between - and +
+            }
+            if t == Tool::ZoomOut {
+                x += 64; // the zoom percentage
+            }
+        }
+        v
+    }
+
+    /// How tall the toolbar is in a window this size.
+    fn toolbar_h(&self, r: Rect) -> i32 {
+        self.tool_rects(r).iter().map(|(_, b)| b.y + b.h).max().unwrap_or(r.y + 41) + 7 - r.y
+    }
+
+    /// Every control on screen and its name (for tests and for reading the screen aloud).
+    #[allow(dead_code)] // (for the editor checks: tools/edittest)
+    pub fn controls(&self, r: Rect) -> Vec<(String, Rect)> {
+        let tools = self.tools();
+        let mut v: Vec<(String, Rect)> = self
+            .tool_rects(r)
+            .into_iter()
+            .map(|(t, b)| {
+                let label = tools.iter().find(|x| x.0 == t).map(|x| x.1).unwrap_or("");
+                // The style and font buttons go by what they show.
+                let name = match t {
+                    Tool::Style => self.cur_pstyle().block.name(),
+                    Tool::Font => if self.cur_style().serif { "Serif" } else { "Sans" },
+                    _ if label.is_empty() || label.chars().count() == 1 => tool_name(t),
+                    _ => label,
+                };
+                (String::from(name), b)
+            })
+            .collect();
+        if let Some(m) = self.menu {
+            for i in 0..self.menu_items(m) {
+                v.push((self.menu_label(m, i), self.menu_item_rect(r, m, i)));
+            }
+        }
+        if let Some(ask) = &self.ask {
+            let (_, _, ok, cancel) = self.ask_rects(r, ask.kind);
+            v.push((String::from("OK"), ok));
+            v.push((String::from("Cancel"), cancel));
+        }
+        v
+    }
+
+    /// The middle of a control, by its name (for tests).
+    #[allow(dead_code)]
+    pub fn control_at(&self, r: Rect, name: &str) -> Option<(i32, i32)> {
+        self.controls(r).into_iter().find(|(n, _)| n == name).map(|(_, b)| (b.x + b.w / 2, b.y + b.h / 2))
     }
 
     fn menu_items(&self, m: Menu) -> usize {
@@ -739,7 +968,35 @@ impl WriterEd {
             Menu::Font => 2,
             Menu::Color => COLORS.len(),
             Menu::Highlight => HIGHLIGHTS.len() + 1,
+            Menu::Spacing => SPACINGS.len() + 1,
+            Menu::Paper => PAPERS.len(),
+            Menu::Margins => MARGINS.len(),
+            Menu::PageNumbers => PAGE_NUMBERS.len(),
         }
+    }
+
+    /// A list menu's words for line i.
+    fn menu_label(&self, m: Menu, i: usize) -> String {
+        String::from(match m {
+            Menu::Style => Block::ALL[i].name(),
+            Menu::Font => ["Sans (like Arial)", "Serif (like Times)"][i],
+            Menu::Spacing if i < SPACINGS.len() => SPACINGS[i].0,
+            Menu::Spacing => {
+                if self.cur_pstyle().after > 0 {
+                    "No space after paragraphs"
+                } else {
+                    "Space after paragraphs"
+                }
+            }
+            Menu::Paper => PAPERS[i].0,
+            Menu::Margins => MARGINS[i].0,
+            Menu::PageNumbers => PAGE_NUMBERS[i],
+            _ => "",
+        })
+    }
+
+    fn is_list_menu(m: Menu) -> bool {
+        !matches!(m, Menu::Color | Menu::Highlight)
     }
 
     fn menu_rect(&self, r: Rect, m: Menu) -> Rect {
@@ -748,20 +1005,24 @@ impl WriterEd {
             Menu::Font => Tool::Font,
             Menu::Color => Tool::Color,
             Menu::Highlight => Tool::Highlight,
+            Menu::Spacing => Tool::Spacing,
+            Menu::Paper => Tool::Paper,
+            Menu::Margins => Tool::Margins,
+            Menu::PageNumbers => Tool::PageNumbers,
         };
-        let b = self.tool_rects(r).into_iter().find(|(t, _)| *t == tool).unwrap().1;
+        let b = self.tool_rects(r).into_iter().find(|(t, _)| *t == tool).map(|x| x.1).unwrap_or(Rect::new(r.x + 10, r.y + 7, 34, 34));
         let n = self.menu_items(m) as i32;
-        match m {
-            Menu::Style | Menu::Font => Rect::new(b.x, b.y + b.h + 4, 200, n * 40 + 12),
-            _ => Rect::new(b.x, b.y + b.h + 4, 5 * 38 + 16, ((n + 4) / 5) * 38 + 16),
-        }
+        let (w, h) = if Self::is_list_menu(m) { (if m == Menu::Style || m == Menu::Font { 200 } else { 250 }, n * 40 + 12) } else { (5 * 38 + 16, ((n + 4) / 5) * 38 + 16) };
+        // Kept inside the window.
+        Rect::new(b.x.min(r.x + r.w - w - 6).max(r.x), (b.y + b.h + 4).min(r.y + r.h - h - 4).max(r.y), w, h)
     }
 
     fn menu_item_rect(&self, r: Rect, m: Menu, i: usize) -> Rect {
         let b = self.menu_rect(r, m);
-        match m {
-            Menu::Style | Menu::Font => Rect::new(b.x + 6, b.y + 6 + i as i32 * 40, b.w - 12, 38),
-            _ => Rect::new(b.x + 8 + (i % 5) as i32 * 38, b.y + 8 + (i / 5) as i32 * 38, 34, 34),
+        if Self::is_list_menu(m) {
+            Rect::new(b.x + 6, b.y + 6 + i as i32 * 40, b.w - 12, 38)
+        } else {
+            Rect::new(b.x + 8 + (i % 5) as i32 * 38, b.y + 8 + (i / 5) as i32 * 38, 34, 34)
         }
     }
 
@@ -798,10 +1059,18 @@ impl WriterEd {
                 self.scroll = (frac * self.total_h() as i64 / 1000) as i32;
                 self.clamp_scroll(r);
             }
+            Tool::Tab(tab) => {
+                self.tab = tab;
+                self.menu = None;
+            }
             Tool::Style => toggle_menu(self, Menu::Style),
             Tool::Font => toggle_menu(self, Menu::Font),
             Tool::Color => toggle_menu(self, Menu::Color),
             Tool::Highlight => toggle_menu(self, Menu::Highlight),
+            Tool::Spacing => toggle_menu(self, Menu::Spacing),
+            Tool::Paper => toggle_menu(self, Menu::Paper),
+            Tool::Margins => toggle_menu(self, Menu::Margins),
+            Tool::PageNumbers => toggle_menu(self, Menu::PageNumbers),
             Tool::SizeDown | Tool::SizeUp => {
                 let up = t == Tool::SizeUp;
                 self.restyle(move |s| {
@@ -814,6 +1083,11 @@ impl WriterEd {
             Tool::Italic => self.toggle(|s| s.italic, |s, v| s.italic = v),
             Tool::Underline => self.toggle(|s| s.underline, |s, v| s.underline = v),
             Tool::Strike => self.toggle(|s| s.strike, |s, v| s.strike = v),
+            Tool::Super | Tool::Sub => {
+                let want = if t == Tool::Super { 1 } else { -1 };
+                let v = if self.cur_style().vert == want { 0 } else { want };
+                self.restyle(move |s| s.vert = v);
+            }
             Tool::Left | Tool::Center | Tool::Right | Tool::Justify => {
                 let a = match t {
                     Tool::Left => Align::Left,
@@ -839,6 +1113,36 @@ impl WriterEd {
                 self.snapshot(EditKind::None);
                 self.insert_page_break();
                 self.scroll_to_cursor(r);
+            }
+            Tool::Equation => {
+                self.menu = None;
+                self.ask = Some(Ask { kind: AskKind::Equation(None), field: crate::textfield::TextField::any("", 400, self.keys.shift) });
+            }
+            Tool::PageNum => self.insert_field("PAGE"),
+            Tool::DateField => self.insert_field("DATE"),
+            Tool::Contents => {
+                self.insert_contents();
+                self.scroll_to_cursor(r);
+            }
+            Tool::Turn => {
+                self.snapshot(EditKind::None);
+                core::mem::swap(&mut self.doc.page_w, &mut self.doc.page_h);
+                self.changed();
+            }
+            Tool::Header | Tool::Footer => {
+                let (kind, p) = if t == Tool::Header { (AskKind::Header, &self.doc.header) } else { (AskKind::Footer, &self.doc.footer) };
+                let text = p.as_ref().map(|p| self.band_text(p)).unwrap_or_default();
+                self.ask = Some(Ask { kind, field: crate::textfield::TextField::any(&text, 200, self.keys.shift) });
+            }
+            Tool::RowAbove | Tool::RowBelow => self.table_row(t == Tool::RowBelow),
+            Tool::ColLeft | Tool::ColRight => self.table_col(t == Tool::ColRight),
+            Tool::DelRow => self.table_del_row(),
+            Tool::DelCol => self.table_del_col(),
+            Tool::DelTable => self.table_del(),
+            Tool::Formula => {
+                if self.in_table() {
+                    self.ask = Some(Ask { kind: AskKind::Formula, field: crate::textfield::TextField::any("=SUM(ABOVE)", 200, self.keys.shift) });
+                }
             }
         }
         EdAction::Redraw
@@ -872,19 +1176,69 @@ impl WriterEd {
                 let h = HIGHLIGHTS.get(i).copied();
                 self.restyle(move |s| s.highlight = h);
             }
+            Menu::Spacing => {
+                if let Some(&(_, line)) = SPACINGS.get(i) {
+                    self.repara(move |p| p.p.line = line);
+                } else {
+                    let after = if self.cur_pstyle().after > 0 { 0 } else { 8 };
+                    self.repara(move |p| p.p.after = after);
+                }
+            }
+            Menu::Paper => {
+                let (_, w, h) = PAPERS[i];
+                self.snapshot(EditKind::None);
+                // Sideways pages stay sideways.
+                let (w, h) = if self.doc.page_w > self.doc.page_h { (h, w) } else { (w, h) };
+                self.doc.page_w = w;
+                self.doc.page_h = h;
+                self.changed();
+            }
+            Menu::Margins => {
+                let m = MARGINS[i].1;
+                self.snapshot(EditKind::None);
+                self.doc.margin = [m; 4];
+                self.changed();
+            }
+            Menu::PageNumbers => {
+                self.snapshot(EditKind::None);
+                match i {
+                    0 | 1 => self.doc.footer = Some(self.make_band("{page}", if i == 0 { Align::Center } else { Align::Right })),
+                    2 => self.doc.header = Some(self.make_band("{page}", Align::Right)),
+                    3 => self.doc.footer = Some(self.make_band("Page {page} of {pages}", Align::Center)),
+                    _ => {
+                        // Off: a header or footer with a page number in it goes.
+                        for b in [&mut self.doc.header, &mut self.doc.footer] {
+                            if b.as_ref().is_some_and(|p| p.text.contains(&FIELD)) {
+                                *b = None;
+                            }
+                        }
+                    }
+                }
+                self.changed();
+            }
         }
     }
 
     // ---- drawing --------------------------------------------------------------------------
 
     fn draw_tools(&self, c: &mut Canvas, r: Rect) {
-        c.fill_rect(r.x, r.y, r.w, TOOL_H, rgb(244, 246, 250));
-        c.fill_rect(r.x, r.y + TOOL_H - 1, r.w, 1, rgb(220, 224, 232));
+        let th = self.toolbar_h(r);
+        c.fill_rect(r.x, r.y, r.w, th, rgb(244, 246, 250));
+        c.fill_rect(r.x, r.y + th - 1, r.w, 1, rgb(220, 224, 232));
         let st = self.cur_style();
         let ps = self.cur_pstyle();
+        let tools = self.tools();
         for (t, b) in self.tool_rects(r) {
-            let label = toolbar_row1().iter().chain(toolbar_row2()).find(|x| x.0 == t).map(|x| x.1).unwrap_or("");
+            let label = tools.iter().find(|x| x.0 == t).map(|x| x.1).unwrap_or("");
             let label = if t == Tool::Table && self.in_table() { "Add row" } else { label };
+            if let Tool::Tab(tab) = t {
+                let open = tab == self.shown_tab();
+                c.text_centered(b.x + b.w / 2, b.y + 9, label, Size::Small, open, if open { ACCENT } else { INK });
+                if open {
+                    c.fill_rect(b.x + 8, b.y + b.h - 3, b.w - 16, 3, ACCENT);
+                }
+                continue;
+            }
             let on = match t {
                 Tool::Bold => st.bold,
                 Tool::Italic => st.italic,
@@ -897,6 +1251,14 @@ impl WriterEd {
                 Tool::Bullets => ps.list == List::Bullet,
                 Tool::Numbers => ps.list == List::Number,
                 Tool::Find => self.find.is_some(),
+                Tool::Super => st.vert == 1,
+                Tool::Sub => st.vert == -1,
+                Tool::Spacing => self.menu == Some(Menu::Spacing),
+                Tool::Paper => self.menu == Some(Menu::Paper),
+                Tool::Margins => self.menu == Some(Menu::Margins),
+                Tool::PageNumbers => self.menu == Some(Menu::PageNumbers),
+                Tool::Header => self.doc.header.is_some(),
+                Tool::Footer => self.doc.footer.is_some(),
                 _ => false,
             };
             let primary = t == Tool::Save && self.dirty;
@@ -976,6 +1338,19 @@ impl WriterEd {
                         c.triangle([(cx - 4, b.y + 12), (cx - 4, b.y + 22), (cx - 10, b.y + 17)], ink);
                     }
                 }
+                Tool::Super | Tool::Sub => {
+                    c.text_face((cx - 9) * 64, b.y + 25, "x", crate::font::Face::SerifItalic, 19, ink);
+                    let y = if t == Tool::Super { b.y + 16 } else { b.y + 30 };
+                    c.text_face((cx + 2) * 64, y, "2", crate::font::Face::SansBold, 11, ink);
+                }
+                Tool::Spacing => {
+                    for k in 0..4 {
+                        c.fill_rect(cx - 2, b.y + 9 + k * 5, 14, 2, ink);
+                    }
+                    c.triangle([(cx - 12, b.y + 12), (cx - 6, b.y + 12), (cx - 9, b.y + 7)], ink);
+                    c.triangle([(cx - 12, b.y + 22), (cx - 6, b.y + 22), (cx - 9, b.y + 27)], ink);
+                    c.fill_rect(cx - 10, b.y + 12, 2, 10, ink);
+                }
                 Tool::Undo | Tool::Redo => {
                     c.text_centered(cx, b.y + 9, label, Size::Small, true, ink);
                 }
@@ -984,7 +1359,7 @@ impl WriterEd {
                 }
             }
             if t == Tool::SizeDown {
-                c.text_centered(b.x + b.w + 22, b.y + 9, &format!("{}", st.size / 2), Size::Small, true, INK);
+                c.text_centered(b.x + b.w + 20, b.y + 9, &format!("{}", st.size / 2), Size::Small, true, INK);
             }
             if t == Tool::ZoomOut {
                 c.text_centered(b.x + b.w + 35, b.y + 9, &format!("{}%", self.zoom), Size::Small, true, INK);
@@ -1013,6 +1388,21 @@ impl WriterEd {
                             c.round_rect(b.x, b.y, b.w, b.h, 6, rgb(226, 235, 250));
                         }
                         c.text_face((b.x + 10) * 64, b.y + 26, if serif { "Serif (like Times)" } else { "Sans (like Arial)" }, crate::font::Face::new(serif, false, false), 16, INK);
+                    }
+                    Menu::Spacing | Menu::Paper | Menu::Margins | Menu::PageNumbers => {
+                        let on = match m {
+                            Menu::Spacing => SPACINGS.get(i).is_some_and(|x| x.1 == ps.line),
+                            Menu::Paper => PAPERS.get(i).is_some_and(|x| (x.1, x.2) == (self.doc.page_w.min(self.doc.page_h), self.doc.page_w.max(self.doc.page_h))),
+                            Menu::Margins => MARGINS.get(i).is_some_and(|x| self.doc.margin == [x.1; 4]),
+                            _ => false,
+                        };
+                        if on {
+                            c.round_rect(b.x, b.y, b.w, b.h, 6, rgb(226, 235, 250));
+                        }
+                        if m == Menu::Spacing && i == SPACINGS.len() {
+                            c.fill_rect(b.x + 4, b.y - 1, b.w - 8, 1, rgb(220, 224, 232));
+                        }
+                        c.text(b.x + 10, b.y + 10, &self.menu_label(m, i), Size::Small, false, INK);
                     }
                     Menu::Color => {
                         c.round_rect(b.x, b.y, b.w, b.h, 6, COLORS[i]);
@@ -1089,16 +1479,36 @@ impl WriterEd {
                 if in_sel {
                     c.fill_rect(x0, top, (x1 - x0).max(3), lh, rgb(190, 212, 248));
                 }
+                let x64 = (ox * 64) + ((lx + l.xs[i - l.start]) as i64 * mpp as i64 * 64 / 64000) as i32;
+                let gpx = ((st.drawn_size() as i32 * mpp + 1000) / 2000).max(1) as u16;
                 if st.img != 0 && ch == doc::PICTURE {
                     let ph = px(self.doc.image_of(&st).map(|im| im.h * 64).unwrap_or(0));
                     self.draw_picture(c, st.img, x0, base - ph, x1 - x0, ph);
                     if in_sel {
                         c.fill_rect_alpha(x0, base - ph, x1 - x0, ph, rgb(60, 110, 220), 90);
                     }
+                } else if ch == EQUATION {
+                    if let Some(b) = lay.eq(&st) {
+                        eq::draw(c, b, x64 as f32 / 64.0, base as f32, mpp as f32 / 1000.0, st.color);
+                    }
+                } else if ch == FIELD {
+                    // A field shows what it stands for (on screen, on a grey ground).
+                    let t = self.doc.field_text(st.field, page, lay.pages, l.para, i);
+                    if screen && !in_sel {
+                        c.fill_rect(x0, top, x1 - x0, lh, rgb(232, 234, 238));
+                    }
+                    c.text_face(x64, base - px(st.rise64()), &t, st.face(), gpx, st.color);
+                } else if ch == '\t' && p.p.toc {
+                    // A contents line's dots, from the heading to its page number.
+                    let step = px(4 * 64).max(3);
+                    let mut x = x0 + step;
+                    while x < x1 - step {
+                        let d = (mpp / 1300).max(1);
+                        c.fill_rect(x, base - d, d, d, st.color);
+                        x += step;
+                    }
                 } else if ch != ' ' && ch != '\t' && ch != '\n' {
-                    let gpx = ((st.size as i32 * mpp + 1000) / 2000).max(1) as u16;
-                    let x64 = (ox * 64) + ((lx + l.xs[i - l.start]) as i64 * mpp as i64 * 64 / 64000) as i32;
-                    c.text_face(x64, base, ch.encode_utf8(&mut buf), st.face(), gpx, st.color);
+                    c.text_face(x64, base - px(st.rise64()), ch.encode_utf8(&mut buf), st.face(), gpx, st.color);
                 }
                 let thick = ((st.size as i32 * mpp) / 30000).max(1);
                 if st.underline {
@@ -1128,6 +1538,19 @@ impl WriterEd {
             if sel.is_some_and(|(a, b)| (l.para, l.end) >= a && (l.para, l.end) < b) && l.end == p.text.len() {
                 let x0 = ox + px(lx + *l.xs.last().unwrap());
                 c.fill_rect(x0, top, 5, lh, rgb(190, 212, 248));
+            }
+        }
+        // The header and footer, with this page's number.
+        let cw = (self.doc.page_w - m[0] - m[2]) * 64;
+        for (band, header) in [(&self.doc.header, true), (&self.doc.footer, false)] {
+            let Some(bp) = band else { continue };
+            let size = bp.style_at(0).size as i32 * 32;
+            let base64 = if header { m[1] * 32 + size * 35 / 100 } else { self.doc.page_h * 64 - m[3] * 32 + size * 35 / 100 };
+            let base = oy + px(base64);
+            for (x, t, st) in doc::band(&self.doc, bp, page, lay.pages, cw) {
+                let gpx = ((st.drawn_size() as i32 * mpp + 1000) / 2000).max(1) as u16;
+                let x64 = (ox * 64) + ((m[0] * 64 + x) as i64 * mpp as i64 * 64 / 64000) as i32;
+                c.text_face(x64, base, &t, st.face(), gpx, st.color);
             }
         }
     }
@@ -1176,23 +1599,48 @@ impl WriterEd {
                 let mut i = l.start;
                 while i < l.end {
                     let st = p.st[i];
+                    let x = (lx + l.xs[i - l.start]) as f32 / 64.0;
                     if let Some(im) = self.doc.image_of(&st) {
-                        let x = (lx + l.xs[i - l.start]) as f32 / 64.0;
                         pdf.picture(&im.data, x, base - im.h as f32, im.w as f32, im.h as f32);
                         i += 1;
                         continue;
                     }
-                    if matches!(p.text[i], ' ' | '\t' | '\n') {
-                        i += 1;
-                        continue;
+                    match p.text[i] {
+                        EQUATION => {
+                            if let Some(b) = lay.eq(&st) {
+                                eq::draw_pdf(&mut pdf, b, x, base, st.color);
+                            }
+                            i += 1;
+                            continue;
+                        }
+                        FIELD => {
+                            let t = self.doc.field_text(st.field, page, lay.pages, l.para, i);
+                            pdf.text(x, base - st.rise64() as f32 / 64.0, &t, st.face(), st.drawn_size() as f32 / 2.0, st.color);
+                            i += 1;
+                            continue;
+                        }
+                        '\t' if p.p.toc => {
+                            let x1 = (lx + l.xs[i - l.start + 1]) as f32 / 64.0;
+                            let mut dx = x + 4.0;
+                            while dx < x1 - 4.0 {
+                                pdf.rect(dx, base - 0.8, 0.8, 0.8, st.color);
+                                dx += 4.0;
+                            }
+                            i += 1;
+                            continue;
+                        }
+                        ' ' | '\t' | '\n' => {
+                            i += 1;
+                            continue;
+                        }
+                        _ => {}
                     }
                     let mut j = i;
-                    while j < l.end && p.st[j] == st && !matches!(p.text[j], ' ' | '\t' | '\n') {
+                    while j < l.end && p.st[j] == st && !matches!(p.text[j], ' ' | '\t' | '\n' | FIELD | EQUATION) {
                         j += 1;
                     }
                     let word: String = p.text[i..j].iter().collect();
-                    let x = (lx + l.xs[i - l.start]) as f32 / 64.0;
-                    pdf.text(x, base, &word, st.face(), st.size as f32 / 2.0, st.color);
+                    pdf.text(x, base - st.rise64() as f32 / 64.0, &word, st.face(), st.drawn_size() as f32 / 2.0, st.color);
                     let x1 = (lx + l.xs[j - l.start]) as f32 / 64.0;
                     let t = (st.size as f32 / 2.0 / 18.0).max(0.5);
                     if st.underline {
@@ -1204,6 +1652,16 @@ impl WriterEd {
                     i = j;
                 }
             }
+            // The header and footer.
+            let cw = (self.doc.page_w - m[0] - m[2]) * 64;
+            for (band, header) in [(&self.doc.header, true), (&self.doc.footer, false)] {
+                let Some(bp) = band else { continue };
+                let size = bp.style_at(0).size as f32 / 2.0;
+                let base = if header { m[1] as f32 / 2.0 + size * 0.35 } else { self.doc.page_h as f32 - m[3] as f32 / 2.0 + size * 0.35 };
+                for (x, t, st) in doc::band(&self.doc, bp, page, lay.pages, cw) {
+                    pdf.text((m[0] * 64 + x) as f32 / 64.0, base, &t, st.face(), st.drawn_size() as f32 / 2.0, st.color);
+                }
+            }
             pdf.end_page();
         }
         Ok(pdf.finish())
@@ -1212,7 +1670,7 @@ impl WriterEd {
 
 impl DocEditor for WriterEd {
     fn draw(&self, c: &mut Canvas, r: Rect) {
-        let a = Self::area(r);
+        let a = self.area(r);
         c.fill_rect(a.x, a.y, a.w, a.h, rgb(230, 232, 237));
         let (pw, ph) = self.page_px();
         let sel = self.selection();
@@ -1256,12 +1714,13 @@ impl DocEditor for WriterEd {
         if let Some((pop, _)) = &self.spell {
             pop.draw(c, r);
         }
+        self.draw_ask(c, r);
     }
 
     fn on_right_press(&mut self, x: i32, y: i32, r: Rect) -> EdAction {
         self.spell = None;
         self.menu = None;
-        if !Self::area(r).contains(x, y) {
+        if !self.area(r).contains(x, y) {
             return EdAction::Redraw;
         }
         let p = self.pos_at(r, x, y);
@@ -1270,6 +1729,15 @@ impl DocEditor for WriterEd {
     }
 
     fn on_press(&mut self, x: i32, y: i32, r: Rect, now: u64) -> EdAction {
+        if let Some(ask) = &self.ask {
+            let (d, _, ok, cancel) = self.ask_rects(r, ask.kind);
+            if ok.contains(x, y) {
+                self.finish_ask();
+            } else if cancel.contains(x, y) || !d.contains(x, y) {
+                self.ask = None;
+            }
+            return EdAction::Redraw;
+        }
         if let Some((pop, word)) = self.spell.take() {
             match pop.press(x, y, r) {
                 crate::spell::Pick::Chosen(ch) => self.apply_spelling(word, ch),
@@ -1299,8 +1767,8 @@ impl DocEditor for WriterEd {
             let a = self.press_tool(t, r);
             return a;
         }
-        if self.find.is_some() && Self::find_rect(r).contains(x, y) {
-            let parts = Self::find_parts(r);
+        if self.find.is_some() && self.find_rect(r).contains(x, y) {
+            let parts = self.find_parts(r);
             match parts.iter().position(|b| b.contains(x, y)) {
                 Some(0) => self.find.as_mut().unwrap().in_with = false,
                 Some(1) => {
@@ -1314,13 +1782,25 @@ impl DocEditor for WriterEd {
             }
             return EdAction::Redraw;
         }
-        let a = Self::area(r);
+        let a = self.area(r);
         if a.contains(x, y) {
             let p = self.pos_at(r, x, y);
             let double = matches!(self.last_click, Some((q, t)) if q == p && crate::clicks::double(t, now));
             self.last_click = Some((p, now));
             self.want_x = None;
             self.pending = None;
+            // A double click on an equation: change it.
+            let eq_at = |me: &Self, q: Pos| -> Option<u16> {
+                let para = &me.doc.paras[q.0];
+                [q.1, q.1.wrapping_sub(1)].into_iter().find(|&k| para.text.get(k) == Some(&EQUATION)).map(|k| para.st[k].eq)
+            };
+            if double && eq_at(self, p).is_some_and(|k| k > 0) {
+                let k = eq_at(self, p).unwrap();
+                let src = self.doc.equations.get(k as usize - 1).cloned().unwrap_or_default();
+                self.ask = Some(Ask { kind: AskKind::Equation(Some(k)), field: crate::textfield::TextField::any(&src, 400, self.keys.shift) });
+                self.dragging = false;
+                return EdAction::Redraw;
+            }
             if double {
                 let (w0, w1) = self.word_at(p);
                 self.anchor = Some(w0);
@@ -1342,7 +1822,7 @@ impl DocEditor for WriterEd {
         if !self.dragging {
             return false;
         }
-        let a = Self::area(r);
+        let a = self.area(r);
         if y < a.y {
             self.scroll -= 20;
         } else if y > a.y + a.h {
@@ -1369,6 +1849,22 @@ impl DocEditor for WriterEd {
     }
 
     fn on_key(&mut self, sc: u8, r: Rect) -> EdAction {
+        if self.ask.is_some() {
+            self.keys.feed(sc);
+            let ev = self.ask.as_mut().unwrap().field.on_key(sc);
+            return match ev {
+                crate::textfield::TextEvent::Submit => {
+                    self.finish_ask();
+                    EdAction::Redraw
+                }
+                crate::textfield::TextEvent::Cancel => {
+                    self.ask = None;
+                    EdAction::Redraw
+                }
+                crate::textfield::TextEvent::Changed => EdAction::Redraw,
+                crate::textfield::TextEvent::None => EdAction::None,
+            };
+        }
         let Some(key) = self.keys.feed(sc) else { return EdAction::None };
         if let Some((mut pop, word)) = self.spell.take() {
             match pop.key(&key) {
@@ -1472,15 +1968,15 @@ impl DocEditor for WriterEd {
 // ---- Find and Replace -------------------------------------------------------------------
 
 impl WriterEd {
-    fn find_rect(r: Rect) -> Rect {
-        let a = Self::area(r);
+    fn find_rect(&self, r: Rect) -> Rect {
+        let a = self.area(r);
         let w = 668.min(a.w - 16);
         Rect::new(a.x + a.w - w - 24, a.y + 8, w, 46)
     }
 
     /// The bar's parts: the Find box, Next, the Replace box, Replace, All, close.
-    fn find_parts(r: Rect) -> [Rect; 6] {
-        let b = Self::find_rect(r);
+    fn find_parts(&self, r: Rect) -> [Rect; 6] {
+        let b = self.find_rect(r);
         let (y, h) = (b.y + 7, 32);
         [
             Rect::new(b.x + 8, y, 190, h),
@@ -1507,10 +2003,10 @@ impl WriterEd {
 
     fn draw_find(&self, c: &mut Canvas, r: Rect) {
         let Some(f) = &self.find else { return };
-        let b = Self::find_rect(r);
+        let b = self.find_rect(r);
         c.shadow(b.x, b.y + 2, b.w, b.h, 8, 10, 60);
         c.round_rect(b.x, b.y, b.w, b.h, 8, rgb(255, 255, 255));
-        let parts = Self::find_parts(r);
+        let parts = self.find_parts(r);
         for (k, (text, hint)) in [(&f.what, "Find"), (&f.with, "Replace with")].into_iter().enumerate() {
             let p = parts[k * 2];
             let on = f.in_with == (k == 1);
@@ -1598,7 +2094,7 @@ impl WriterEd {
                 self.scroll_to_cursor(r);
                 // Not underneath the bar itself.
                 let (_, y, _) = self.caret_xy(r, self.cur);
-                let top = Self::area(r).y + 70;
+                let top = self.area(r).y + 70;
                 if y < top {
                     self.scroll -= top - y;
                     self.clamp_scroll(r);
@@ -2079,5 +2575,440 @@ impl WriterEd {
         self.cur = (at, 0);
         self.anchor = None;
         self.changed();
+    }
+}
+
+
+// ---- fields, equations, the contents, headers and footers, tables ----------------------
+
+impl WriterEd {
+    fn ask_rects(&self, r: Rect, kind: AskKind) -> (Rect, Rect, Rect, Rect) {
+        let w = 600.min(r.w - 32);
+        let h = if matches!(kind, AskKind::Equation(_)) { 300 } else { 190 };
+        let h = h.min(r.h - 16);
+        let d = Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h);
+        let field = Rect::new(d.x + 20, d.y + 58, d.w - 40, 38);
+        let ok = Rect::new(d.x + d.w - 20 - 100, d.y + d.h - 52, 100, 36);
+        let cancel = Rect::new(ok.x - 10 - 100, ok.y, 100, 36);
+        (d, field, ok, cancel)
+    }
+
+    fn draw_ask(&self, c: &mut Canvas, r: Rect) {
+        let Some(ask) = &self.ask else { return };
+        c.fill_rect_alpha(r.x, r.y, r.w, r.h, 0, 90);
+        let (d, field, ok, cancel) = self.ask_rects(r, ask.kind);
+        c.shadow(d.x, d.y + 4, d.w, d.h, 12, 16, 90);
+        c.round_rect(d.x, d.y, d.w, d.h, 12, rgb(255, 255, 255));
+        let (title, hint) = match ask.kind {
+            AskKind::Header => ("Header", "Words at the top of every page. {page} is the page number, {pages} how many."),
+            AskKind::Footer => ("Footer", "Words at the bottom of every page. {page} is the page number, {pages} how many."),
+            AskKind::Equation(_) => ("Equation", "Like x^2, (a+b)/c, sqrt(x), sum_(i=1)^n, int_0^1, \\alpha, <=, ->"),
+            AskKind::Formula => ("Formula", "A1 is the top-left cell. ABOVE, LEFT: the numbers there. SUM, AVERAGE, MAX ..."),
+        };
+        c.text(d.x + 20, d.y + 18, title, Size::Medium, true, INK);
+        ask.field.draw(c, field);
+        let hint = crate::photos::ellipsize(hint, d.w - 40, Size::Small, false);
+        c.text(d.x + 20, field.y + field.h + 8, &hint, Size::Small, false, DIM);
+        if let AskKind::Equation(_) = ask.kind {
+            // What it will look like.
+            let pv = Rect::new(d.x + 20, field.y + field.h + 32, d.w - 40, ok.y - field.y - field.h - 42);
+            c.round_rect(pv.x, pv.y, pv.w, pv.h, 8, rgb(246, 247, 250));
+            if !ask.field.text.trim().is_empty() {
+                let b = eq::typeset(&ask.field.text, 15.0);
+                let k = (1.6f32).min((pv.w - 20) as f32 / b.w.max(1.0)).min((pv.h - 10) as f32 / (b.asc + b.desc).max(1.0));
+                let x = pv.x as f32 + (pv.w as f32 - b.w * k) / 2.0;
+                let base = pv.y as f32 + (pv.h as f32 - (b.asc + b.desc) * k) / 2.0 + b.asc * k;
+                let saved = c.clip_rect();
+                c.set_clip(pv);
+                eq::draw(c, &b, x, base, k, INK);
+                c.set_clip(saved);
+            }
+        }
+        c.round_rect(ok.x, ok.y, ok.w, ok.h, 8, ACCENT);
+        c.text_centered(ok.x + ok.w / 2, ok.y + 9, "OK", Size::Small, true, rgb(255, 255, 255));
+        c.round_rect(cancel.x, cancel.y, cancel.w, cancel.h, 8, rgb(234, 237, 242));
+        c.text_centered(cancel.x + cancel.w / 2, cancel.y + 9, "Cancel", Size::Small, true, INK);
+    }
+
+    fn finish_ask(&mut self) {
+        let Some(ask) = self.ask.take() else { return };
+        let text = String::from(ask.field.text.trim());
+        match ask.kind {
+            AskKind::Header | AskKind::Footer => {
+                self.snapshot(EditKind::None);
+                let old = if ask.kind == AskKind::Header { &self.doc.header } else { &self.doc.footer };
+                let align = old.as_ref().map_or(Align::Center, |p| p.p.align);
+                let band = if text.is_empty() { None } else { Some(self.make_band(&text, align)) };
+                if ask.kind == AskKind::Header {
+                    self.doc.header = band;
+                } else {
+                    self.doc.footer = band;
+                }
+                self.changed();
+            }
+            AskKind::Equation(None) => {
+                if !text.is_empty() {
+                    self.snapshot(EditKind::None);
+                    self.doc.equations.push(text);
+                    let k = self.doc.equations.len() as u16;
+                    self.insert_object(EQUATION, |st| st.eq = k);
+                }
+            }
+            AskKind::Equation(Some(k)) => {
+                if !text.is_empty() && (k as usize) <= self.doc.equations.len() {
+                    self.snapshot(EditKind::None);
+                    self.doc.equations[k as usize - 1] = text;
+                    self.changed();
+                }
+            }
+            AskKind::Formula => {
+                if !text.is_empty() {
+                    let code = if text.starts_with('=') { text } else { format!("={}", text) };
+                    self.insert_field(&code);
+                }
+            }
+        }
+    }
+
+    /// A character standing for a field, an equation or the like, put in at the cursor; what's
+    /// typed after it is plain text.
+    fn insert_object(&mut self, ch: char, set: impl Fn(&mut Style)) {
+        let mut st = self.cur_style().plain();
+        set(&mut st);
+        self.pending = Some(st);
+        self.insert_char(ch);
+        self.pending = Some(st.plain());
+    }
+
+    fn insert_field(&mut self, code: &str) {
+        self.snapshot(EditKind::None);
+        self.doc.fields.push(String::from(code));
+        let k = self.doc.fields.len() as u16;
+        self.insert_object(FIELD, |st| st.field = k);
+    }
+
+    /// A header or footer line from words with {page} and {pages} in them.
+    fn make_band(&mut self, text: &str, align: Align) -> Para {
+        let st = Style { size: 20, color: rgb(70, 76, 88), ..Style::NORMAL };
+        let mut p = Para::new(PStyle { align, after: 0, ..PStyle::NORMAL }, st);
+        let mut rest = text;
+        while !rest.is_empty() {
+            let token = ["{page}", "{pages}", "{date}"].iter().filter_map(|t| rest.find(t).map(|i| (i, *t))).min();
+            match token {
+                Some((i, t)) => {
+                    for ch in rest[..i].chars() {
+                        p.text.push(ch);
+                        p.st.push(st);
+                    }
+                    let code = match t {
+                        "{page}" => "PAGE",
+                        "{pages}" => "NUMPAGES",
+                        _ => "DATE",
+                    };
+                    self.doc.fields.push(String::from(code));
+                    p.text.push(FIELD);
+                    p.st.push(Style { field: self.doc.fields.len() as u16, ..st });
+                    rest = &rest[i + t.len()..];
+                }
+                None => {
+                    for ch in rest.chars() {
+                        p.text.push(ch);
+                        p.st.push(st);
+                    }
+                    rest = "";
+                }
+            }
+        }
+        p
+    }
+
+    /// A header or footer back to words with {page} and {pages}.
+    fn band_text(&self, p: &Para) -> String {
+        let mut out = String::new();
+        for (k, &ch) in p.text.iter().enumerate() {
+            if ch == FIELD {
+                let code = self.doc.fields.get(p.st[k].field as usize - 1).map(|c| c.trim().to_ascii_uppercase()).unwrap_or_default();
+                out.push_str(match code.split_whitespace().next().unwrap_or("") {
+                    "PAGE" => "{page}",
+                    "NUMPAGES" | "SECTIONPAGES" => "{pages}",
+                    _ => "{date}",
+                });
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    /// Put in a table of contents at the cursor: a title, then a line for each heading with
+    /// its page number. It keeps itself up to date as the document changes.
+    fn insert_contents(&mut self) {
+        if self.doc.paras.iter().any(|p| p.p.toc) {
+            self.note = Some(String::from("The document already has a table of contents"));
+            return;
+        }
+        self.snapshot(EditKind::None);
+        let pi = self.cur.0;
+        let at = if self.doc.paras[pi].text.is_empty() && self.doc.paras[pi].row.is_none() {
+            self.doc.paras.remove(pi);
+            pi
+        } else if self.cur.1 == 0 {
+            pi
+        } else {
+            pi + 1
+        };
+        let st = Style { size: 32, bold: true, color: rgb(30, 70, 140), ..Style::NORMAL };
+        let mut title = Para::new(PStyle { toc: true, after: 10, ..PStyle::NORMAL }, st);
+        for ch in "Contents".chars() {
+            title.text.push(ch);
+            title.st.push(st);
+        }
+        self.doc.paras.insert(at, title);
+        // A line to carry on after it, if there's none.
+        if self.doc.paras.get(at + 1).is_none() {
+            self.doc.paras.push(Para::new(PStyle::NORMAL, Style::NORMAL));
+        }
+        self.cur = (at + 1, 0);
+        self.anchor = None;
+        self.changed();
+        if self.doc.headings().is_empty() {
+            self.note = Some(String::from("The contents list headings: make some lines Heading 1, 2 or 3"));
+        }
+    }
+
+    /// The table of contents brought up to date: a line for each heading, with the page it's
+    /// on now (twice over if putting the lines in moved the headings onto other pages).
+    fn refresh_toc(&mut self) {
+        for _ in 0..3 {
+            let Some(s) = self.doc.paras.iter().position(|p| p.p.toc) else { return };
+            let mut e = s + 1;
+            while e < self.doc.paras.len() && self.doc.paras[e].p.toc {
+                e += 1;
+            }
+            let lay = doc::layout(&self.doc);
+            let entries: Vec<Para> = self
+                .doc
+                .headings()
+                .into_iter()
+                .map(|(i, level, t)| {
+                    let page = lay.lines.iter().find(|l| l.para == i).map_or(1, |l| l.page + 1);
+                    let st = Style { bold: level == 0, ..Style::NORMAL };
+                    let mut p = Para::new(PStyle { toc: true, indent: level, after: 3, ..PStyle::NORMAL }, st);
+                    for ch in t.chars().chain(core::iter::once('\t')).chain(format!("{}", page).chars()) {
+                        p.text.push(ch);
+                        p.st.push(st);
+                    }
+                    p
+                })
+                .collect();
+            if !entries.is_empty() && self.note.as_deref().is_some_and(|n| n.starts_with("The contents list headings")) {
+                self.note = None;
+            }
+            let old = &self.doc.paras[s + 1..e];
+            if old.len() == entries.len() && old.iter().zip(&entries).all(|(a, b)| a.text == b.text && a.p.indent == b.p.indent) {
+                *self.lay.borrow_mut() = Some(lay);
+                return;
+            }
+            let (old_n, new_n) = ((e - s - 1) as i64, entries.len() as i64);
+            self.doc.paras.splice(s + 1..e, entries);
+            let fix = |p: Pos, title_len: usize| -> Pos {
+                if p.0 >= e {
+                    ((p.0 as i64 + new_n - old_n) as usize, p.1)
+                } else if p.0 > s {
+                    (s, title_len)
+                } else {
+                    p
+                }
+            };
+            let tl = self.doc.paras[s].text.len();
+            self.cur = fix(self.cur, tl);
+            self.anchor = self.anchor.map(|a| fix(a, tl));
+            *self.lay.borrow_mut() = None;
+        }
+    }
+
+    // ---- tables ----
+
+    /// The table the cursor is in: its first and last rows (paragraphs).
+    fn table_span(&self) -> Option<(usize, usize)> {
+        let pi = self.cur.0;
+        let id = self.doc.paras[pi].row.as_ref()?.table;
+        let same = |k: usize| self.doc.paras.get(k).and_then(|p| p.row.as_ref()).map(|r| r.table) == Some(id);
+        let mut a = pi;
+        while a > 0 && same(a - 1) {
+            a -= 1;
+        }
+        let mut b = pi;
+        while same(b + 1) {
+            b += 1;
+        }
+        Some((a, b))
+    }
+
+    /// Which cell of its row the cursor is in.
+    fn cell_index(&self) -> usize {
+        let (pi, i) = self.cur;
+        self.doc.paras[pi].text[..i.min(self.doc.paras[pi].text.len())].iter().filter(|&&c| c == '\t').count()
+    }
+
+    /// Where cell `k` of a row starts and ends (characters).
+    fn cell_range(p: &Para, k: usize) -> (usize, usize) {
+        let mut start = 0;
+        let mut n = 0;
+        for (i, &ch) in p.text.iter().enumerate() {
+            if ch == '\t' {
+                if n == k {
+                    return (start, i);
+                }
+                n += 1;
+                start = i + 1;
+            }
+        }
+        (start, p.text.len())
+    }
+
+    fn table_row(&mut self, below: bool) {
+        let Some(_) = self.table_span() else { return };
+        self.snapshot(EditKind::None);
+        let pi = self.cur.0;
+        let p = &self.doc.paras[pi];
+        let tabs = p.text.iter().filter(|&&c| c == '\t').count();
+        let st = p.style_at(0).plain();
+        let mut np = Para::new(p.p, st);
+        np.row = p.row.clone();
+        for _ in 0..tabs {
+            np.text.push('\t');
+            np.st.push(st);
+        }
+        let at = if below { pi + 1 } else { pi };
+        self.doc.paras.insert(at, np);
+        self.cur = (at, 0);
+        self.anchor = None;
+        self.changed();
+    }
+
+    fn table_col(&mut self, right: bool) {
+        let Some((a, b)) = self.table_span() else { return };
+        self.snapshot(EditKind::None);
+        let k = self.cell_index();
+        let cw = self.doc.page_w - self.doc.margin[0] - self.doc.margin[2];
+        for pi in a..=b {
+            let p = &mut self.doc.paras[pi];
+            let (s, e) = Self::cell_range(p, k);
+            let at = if right { e } else { s };
+            let st = p.style_at(at).plain();
+            p.text.insert(at, '\t');
+            p.st.insert(at, st);
+            if let Some(row) = &mut p.row {
+                // The new column as wide as the others on average; all squeezed to fit.
+                let n = row.widths.len().max(1) as i32;
+                let avg = row.widths.iter().sum::<i32>() / n;
+                let idx = if right { (k + 1).min(row.widths.len()) } else { k.min(row.widths.len()) };
+                row.widths.insert(idx, avg.max(30));
+                let total: i32 = row.widths.iter().sum();
+                if total > cw && total > 0 {
+                    for w in row.widths.iter_mut() {
+                        *w = *w * cw / total;
+                    }
+                }
+            }
+        }
+        // The cursor into the new column.
+        let p = &self.doc.paras[self.cur.0];
+        let (s, _) = Self::cell_range(p, if right { k + 1 } else { k });
+        self.cur.1 = s;
+        self.anchor = None;
+        self.changed();
+    }
+
+    fn table_del_row(&mut self) {
+        let Some((a, b)) = self.table_span() else { return };
+        if a == b {
+            return self.table_del();
+        }
+        self.snapshot(EditKind::None);
+        let pi = self.cur.0;
+        self.doc.paras.remove(pi);
+        self.cur = (pi.min(b - 1), 0);
+        self.anchor = None;
+        self.changed();
+    }
+
+    fn table_del_col(&mut self) {
+        let Some((a, b)) = self.table_span() else { return };
+        let cols = self.doc.paras[a].text.iter().filter(|&&c| c == '\t').count() + 1;
+        if cols <= 1 {
+            return self.table_del();
+        }
+        self.snapshot(EditKind::None);
+        let k = self.cell_index();
+        for pi in a..=b {
+            let p = &mut self.doc.paras[pi];
+            let (s, e) = Self::cell_range(p, k);
+            // The cell and the tab that ends it (the last one: the tab before it).
+            let (s, e) = if e < p.text.len() { (s, e + 1) } else { (s.saturating_sub(1), e) };
+            p.text.drain(s..e);
+            p.st.drain(s..e);
+            if let Some(row) = &mut p.row {
+                if k < row.widths.len() {
+                    let gone = row.widths.remove(k);
+                    // The rest share the room it had.
+                    let n = row.widths.len().max(1) as i32;
+                    for w in row.widths.iter_mut() {
+                        *w += gone / n;
+                    }
+                }
+            }
+        }
+        let p = &self.doc.paras[self.cur.0];
+        let (s, _) = Self::cell_range(p, k.min(cols - 2));
+        self.cur.1 = s;
+        self.anchor = None;
+        self.changed();
+    }
+
+    fn table_del(&mut self) {
+        let Some((a, b)) = self.table_span() else { return };
+        self.snapshot(EditKind::None);
+        self.doc.paras.drain(a..=b);
+        if self.doc.paras.get(a).is_none_or(|p| p.row.is_some()) {
+            self.doc.paras.insert(a, Para::new(PStyle::NORMAL, Style::NORMAL));
+        }
+        self.cur = (a, 0);
+        self.anchor = None;
+        self.changed();
+    }
+
+    /// What's typed in a document (for tests).
+    #[allow(dead_code)] // (for the editor checks: tools/edittest)
+    pub fn doc(&self) -> &Doc {
+        &self.doc
+    }
+    #[allow(dead_code)]
+    pub fn encode_doc(&self) -> Vec<u8> {
+        docx::write(&self.doc)
+    }
+    #[allow(dead_code)] // (for the editor checks: tools/edittest)
+    pub fn cursor(&self) -> (usize, usize) {
+        self.cur
+    }
+    #[allow(dead_code)]
+    pub fn put_cursor(&mut self, p: (usize, usize)) {
+        self.cur = p;
+        self.anchor = None;
+        self.fix_cursor();
+    }
+    #[allow(dead_code)]
+    pub fn select(&mut self, a: (usize, usize), b: (usize, usize)) {
+        self.anchor = Some(a);
+        self.cur = b;
+    }
+    #[allow(dead_code)]
+    pub fn asking(&self) -> bool {
+        self.ask.is_some()
+    }
+    #[allow(dead_code)]
+    pub fn layout_now(&self) -> Layout {
+        doc::layout(&self.doc)
     }
 }

@@ -1,6 +1,7 @@
-//! Excel .xlsx files: read values, formulas, styles (bold, italic, colours, number
-//! formats, alignment), column widths and every sheet; write them back.
-//! Charts, pictures, merged cells and other extras aren't kept.
+//! Excel .xlsx files: read values, formulas, styles (bold, italic, underline, sizes,
+//! colours, borders, number formats, alignment, wrapping), column widths, row heights,
+//! frozen panes, merged cells, charts and every sheet; write them back. Pictures and other
+//! extras aren't kept.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -52,6 +53,9 @@ fn builtin_fmt(id: u32) -> Option<&'static str> {
 struct Font {
     bold: bool,
     italic: bool,
+    underline: bool,
+    strike: bool,
+    size: u8,
     color: Option<u32>,
 }
 
@@ -59,6 +63,8 @@ fn parse_styles(data: &[u8]) -> Vec<Style> {
     let mut numfmts: BTreeMap<u32, String> = BTreeMap::new();
     let mut fonts: Vec<Font> = Vec::new();
     let mut fills: Vec<Option<u32>> = Vec::new();
+    let mut borders: Vec<u8> = Vec::new();
+    let mut border = 0u8;
     let mut xfs: Vec<Style> = Vec::new();
     let mut r = Reader::new(data);
     let mut section = "";
@@ -75,6 +81,23 @@ fn parse_styles(data: &[u8]) -> Vec<Style> {
                 }
                 "fonts" => section = "fonts",
                 "fills" => section = "fills",
+                "borders" => section = "borders",
+                "border" if section == "borders" => {
+                    border = 0;
+                    if empty {
+                        borders.push(0);
+                    }
+                }
+                side @ ("left" | "start" | "right" | "end" | "top" | "bottom") if section == "borders" => {
+                    if attr(&attrs, "style").is_some_and(|v| v != "none") {
+                        border |= match side {
+                            "left" | "start" => 1,
+                            "top" => 2,
+                            "right" | "end" => 4,
+                            _ => 8,
+                        };
+                    }
+                }
                 "cellXfs" => section = "cellXfs",
                 "cellStyleXfs" => section = "other",
                 "font" if section == "fonts" => {
@@ -85,6 +108,9 @@ fn parse_styles(data: &[u8]) -> Vec<Style> {
                 }
                 "b" if section == "fonts" => font.bold = attr(&attrs, "val").is_none_or(|v| v != "0" && v != "false"),
                 "i" if section == "fonts" => font.italic = attr(&attrs, "val").is_none_or(|v| v != "0" && v != "false"),
+                "u" if section == "fonts" => font.underline = attr(&attrs, "val").is_none_or(|v| v != "none"),
+                "strike" if section == "fonts" => font.strike = attr(&attrs, "val").is_none_or(|v| v != "0" && v != "false"),
+                "sz" if section == "fonts" => font.size = attr(&attrs, "val").and_then(|v| v.parse::<f32>().ok()).map_or(0, |v| if (v - 11.0).abs() < 0.3 { 0 } else { (v + 0.5).clamp(1.0, 255.0) as u8 }),
                 "color" if section == "fonts" => font.color = attr(&attrs, "rgb").and_then(argb),
                 "fill" if section == "fills" => {
                     fill = None;
@@ -101,6 +127,7 @@ fn parse_styles(data: &[u8]) -> Vec<Style> {
                 "xf" if section == "cellXfs" => {
                     let font_id: usize = attr(&attrs, "fontId").and_then(|v| v.parse().ok()).unwrap_or(0);
                     let fill_id: usize = attr(&attrs, "fillId").and_then(|v| v.parse().ok()).unwrap_or(0);
+                    let border_id: usize = attr(&attrs, "borderId").and_then(|v| v.parse().ok()).unwrap_or(0);
                     let fmt_id: u32 = attr(&attrs, "numFmtId").and_then(|v| v.parse().ok()).unwrap_or(0);
                     let f = fonts.get(font_id).cloned().unwrap_or_default();
                     let code = numfmts.get(&fmt_id).cloned().or_else(|| builtin_fmt(fmt_id).map(String::from)).unwrap_or_else(|| String::from("General"));
@@ -111,6 +138,11 @@ fn parse_styles(data: &[u8]) -> Vec<Style> {
                         fill: fills.get(fill_id).copied().flatten(),
                         fmt: if code == "@" { NumFmt::General } else { NumFmt::from_code(&code) },
                         align: 0,
+                        underline: f.underline,
+                        strike: f.strike,
+                        size: f.size,
+                        border: borders.get(border_id).copied().unwrap_or(0),
+                        wrap: false,
                     };
                     if empty {
                         xfs.push(st);
@@ -126,6 +158,7 @@ fn parse_styles(data: &[u8]) -> Vec<Style> {
                             Some("right") => 2,
                             _ => 0,
                         };
+                        st.wrap = attr(&attrs, "wrapText").is_some_and(|v| v == "1" || v == "true");
                     }
                 }
                 _ => {}
@@ -133,12 +166,13 @@ fn parse_styles(data: &[u8]) -> Vec<Style> {
             Ev::End(name) => match local(name) {
                 "font" if section == "fonts" => fonts.push(font.clone()),
                 "fill" if section == "fills" => fills.push(fill),
+                "border" if section == "borders" => borders.push(border),
                 "xf" => {
                     if let Some(st) = in_xf.take() {
                         xfs.push(st);
                     }
                 }
-                "fonts" | "fills" | "cellXfs" | "cellStyleXfs" => section = "",
+                "fonts" | "fills" | "borders" | "cellXfs" | "cellStyleXfs" => section = "",
                 _ => {}
             },
             Ev::Text(_) => {}
@@ -213,6 +247,18 @@ fn parse_sheet(name: &str, data: &[u8], shared: &[String], styles: &[Style]) -> 
                 "row" => {
                     row = attr(&attrs, "r").and_then(|v| v.parse::<u32>().ok()).map(|r| r - 1).unwrap_or(row);
                     next_col = 0;
+                    // Heights set by hand are kept; others the editor works out from the text.
+                    if let Some(h) = attr(&attrs, "ht").and_then(|v| v.parse::<f32>().ok()) {
+                        if attr(&attrs, "customHeight").is_some_and(|v| v == "1" || v == "true") && (h - super::sheet::ROW_POINTS).abs() > 0.2 {
+                            sh.heights.insert(row, h.clamp(1.0, 409.0));
+                        }
+                    }
+                }
+                "pane" => {
+                    if attr(&attrs, "state").is_some_and(|v| v.starts_with("frozen")) {
+                        let n = |k: &str| attr(&attrs, k).and_then(|v| v.parse::<f32>().ok()).map_or(0, |v| v.max(0.0) as u32);
+                        sh.freeze = (n("ySplit").min(1000), n("xSplit").min(100));
+                    }
                 }
                 "mergeCell" => {
                     if let Some((a, z)) = attr(&attrs, "ref").and_then(|v| v.split_once(':')) {
@@ -592,7 +638,23 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, &'static str> {
         let path = rels.get(rid).cloned().unwrap_or_else(|| format!("xl/worksheets/sheet{}.xml", i + 1));
         // Chart sheets and the like have no worksheet: skip them.
         let Some(data) = member(&files, &path) else { continue };
-        wb.sheets.push(parse_sheet(name, data, &shared, &styles));
+        let mut sh = parse_sheet(name, data, &shared, &styles);
+        // Its charts: sheet -> drawing -> charts, each found through the part's own .rels.
+        for (_, drawing) in part_rels(&files, &path).into_iter().filter(|(t, _)| t.ends_with("/drawing")) {
+            let Some(d) = member(&files, &drawing) else { continue };
+            let chart_parts = part_rels_by_id(&files, &drawing);
+            for (id, from, to) in super::chart::read_drawing(d) {
+                let Some(cp) = chart_parts.iter().find(|(i, _)| *i == id).map(|(_, p)| p.clone()) else { continue };
+                if let Some(mut ch) = member(&files, &cp).and_then(super::chart::read_chart) {
+                    ch.from = from;
+                    ch.to = (to.0.max(from.0 + 1), to.1.max(from.1 + 1));
+                    if sh.charts.len() < 64 {
+                        sh.charts.push(ch);
+                    }
+                }
+            }
+        }
+        wb.sheets.push(sh);
     }
     if wb.sheets.is_empty() {
         return Err("The workbook has no sheets Solon can show");
@@ -601,24 +663,95 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, &'static str> {
     Ok(wb)
 }
 
+/// The relationships of a part (from its .rels file beside it): (id, type, target path).
+fn rels_of(files: &[(String, Vec<u8>)], part: &str) -> Vec<(String, String, String)> {
+    let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
+    let rels_path = format!("{}/_rels/{}.rels", dir, file);
+    let Some(d) = member(files, &rels_path) else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut r = Reader::new(d);
+    while let Some(ev) = r.next() {
+        if let Ev::Start { name, attrs, .. } = ev {
+            if local(name) == "Relationship" {
+                if let (Some(id), Some(t)) = (attr(&attrs, "Id"), attr(&attrs, "Target")) {
+                    // Targets are relative to the part's folder ("../charts/chart1.xml").
+                    let path = if let Some(abs) = t.strip_prefix('/') {
+                        String::from(abs)
+                    } else {
+                        let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+                        for seg in t.split('/') {
+                            match seg {
+                                ".." => {
+                                    parts.pop();
+                                }
+                                "." | "" => {}
+                                x => parts.push(x),
+                            }
+                        }
+                        parts.join("/")
+                    };
+                    out.push((String::from(id), String::from(attr(&attrs, "Type").unwrap_or("")), path));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn part_rels(files: &[(String, Vec<u8>)], part: &str) -> Vec<(String, String)> {
+    rels_of(files, part).into_iter().map(|(_, t, p)| (t, p)).collect()
+}
+
+fn part_rels_by_id(files: &[(String, Vec<u8>)], part: &str) -> Vec<(String, String)> {
+    rels_of(files, part).into_iter().map(|(i, _, p)| (i, p)).collect()
+}
+
 // ---- writing --------------------------------------------------------------------------
 
 #[derive(PartialEq, Clone)]
 struct XfKey {
     font: usize,
     fill: usize,
+    border: usize,
     fmt: u32,
     align: i8,
+    wrap: bool,
+}
+
+/// A font as styles.xml lists it: bold, italic, underline, strike, size (0 = 11), colour.
+type FontKey = (bool, bool, bool, bool, u8, Option<u32>);
+
+/// How tall a row with no height of its own comes out, in points: its biggest text, and as
+/// many lines as wrapped text needs (estimated from the column's width in characters).
+fn auto_height(sh: &Sheet, r: u32) -> f32 {
+    let mut h = super::sheet::ROW_POINTS;
+    for ((_, c), cell) in sh.cells.range((r, 0)..=(r, u32::MAX)) {
+        let line = cell.style.points() * 15.0 / 11.0;
+        let lines = match (&cell.content, cell.style.wrap) {
+            (Content::Text(t), true) => {
+                let per = (sh.width(*c) * 11.0 / cell.style.points()).max(1.0);
+                t.split('\n').map(|l| libm::ceilf(l.chars().count() as f32 / per).max(1.0)).sum::<f32>()
+            }
+            _ => 1.0,
+        };
+        h = h.max(line * lines);
+    }
+    h
 }
 
 pub fn write(wb: &Workbook) -> Vec<u8> {
     // Collect fonts, fills, number formats and cell formats in use.
-    let mut fonts: Vec<(bool, bool, Option<u32>)> = Vec::from([(false, false, None)]);
+    let mut fonts: Vec<FontKey> = Vec::from([(false, false, false, false, 0, None)]);
     let mut fills: Vec<Option<u32>> = Vec::from([None, None]); // 0 none, 1 gray125 (required)
+    let mut borders: Vec<u8> = Vec::from([0]);
     let mut fmts: Vec<String> = Vec::new(); // custom codes, ids from 164
-    let mut xfs: Vec<XfKey> = Vec::from([XfKey { font: 0, fill: 0, fmt: 0, align: 0 }]);
+    let mut xfs: Vec<XfKey> = Vec::from([XfKey { font: 0, fill: 0, border: 0, fmt: 0, align: 0, wrap: false }]);
     let mut xf_of = |st: &Style| -> usize {
-        let fk = (st.bold, st.italic, st.color);
+        let fk = (st.bold, st.italic, st.underline, st.strike, st.size, st.color);
+        let border = borders.iter().position(|b| *b == st.border).unwrap_or_else(|| {
+            borders.push(st.border);
+            borders.len() - 1
+        });
         let font = fonts.iter().position(|f| *f == fk).unwrap_or_else(|| {
             fonts.push(fk);
             fonts.len() - 1
@@ -647,7 +780,7 @@ pub fn write(wb: &Workbook) -> Vec<u8> {
                 }) as u32
             }
         };
-        let key = XfKey { font, fill, fmt, align: st.align };
+        let key = XfKey { font, fill, border, fmt, align: st.align, wrap: st.wrap };
         xfs.iter().position(|x| *x == key).unwrap_or_else(|| {
             xfs.push(key);
             xfs.len() - 1
@@ -657,6 +790,22 @@ pub fn write(wb: &Workbook) -> Vec<u8> {
     let mut sheet_xml = Vec::new();
     for sh in &wb.sheets {
         let mut x = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">");
+        if sh.freeze != (0, 0) {
+            let (fr, fc) = sh.freeze;
+            let pane = match (fr > 0, fc > 0) {
+                (true, true) => "bottomRight",
+                (true, false) => "bottomLeft",
+                _ => "topRight",
+            };
+            x += "<sheetViews><sheetView workbookViewId=\"0\"><pane";
+            if fc > 0 {
+                x += &format!(" xSplit=\"{}\"", fc);
+            }
+            if fr > 0 {
+                x += &format!(" ySplit=\"{}\"", fr);
+            }
+            x += &format!(" topLeftCell=\"{}\" activePane=\"{}\" state=\"frozen\"/></sheetView></sheetViews>", super::sheet::cell_name(fr, fc), pane);
+        }
         if !sh.widths.is_empty() {
             x += "<cols>";
             for (c, w) in &sh.widths {
@@ -673,13 +822,32 @@ pub fn write(wb: &Workbook) -> Vec<u8> {
         for k in sh.styles.keys() {
             all.entry(*k).or_insert(None);
         }
+        // Rows with a height of their own but nothing in them still get a row.
+        let mut empty_rows: Vec<u32> = sh.heights.keys().copied().filter(|r| !all.keys().any(|k| k.0 == *r)).collect();
+        empty_rows.reverse();
+        let row_open = |x: &mut String, r: u32| {
+            let custom = sh.heights.get(&r).copied();
+            let h = custom.unwrap_or_else(|| auto_height(sh, r));
+            if custom.is_some() {
+                *x += &format!("<row r=\"{}\" ht=\"{}\" customHeight=\"1\">", r + 1, h);
+            } else if h > super::sheet::ROW_POINTS + 0.4 {
+                *x += &format!("<row r=\"{}\" ht=\"{:.1}\">", r + 1, h);
+            } else {
+                *x += &format!("<row r=\"{}\">", r + 1);
+            }
+        };
         let mut cur_row: Option<u32> = None;
         for ((r, c), cell) in &all {
             if cur_row != Some(*r) {
                 if cur_row.is_some() {
                     x += "</row>";
                 }
-                x += &format!("<row r=\"{}\">", r + 1);
+                while empty_rows.last().is_some_and(|e| e < r) {
+                    let e = empty_rows.pop().unwrap();
+                    row_open(&mut x, e);
+                    x += "</row>";
+                }
+                row_open(&mut x, *r);
                 cur_row = Some(*r);
             }
             let st = match cell {
@@ -713,6 +881,10 @@ pub fn write(wb: &Workbook) -> Vec<u8> {
         if cur_row.is_some() {
             x += "</row>";
         }
+        while let Some(e) = empty_rows.pop() {
+            row_open(&mut x, e);
+            x += "</row>";
+        }
         x += "</sheetData>";
         if !sh.merges.is_empty() {
             x += &format!("<mergeCells count=\"{}\">", sh.merges.len());
@@ -720,6 +892,9 @@ pub fn write(wb: &Workbook) -> Vec<u8> {
                 x += &format!("<mergeCell ref=\"{}:{}\"/>", super::sheet::cell_name(r0, c0), super::sheet::cell_name(r1, c1));
             }
             x += "</mergeCells>";
+        }
+        if !sh.charts.is_empty() {
+            x += "<drawing r:id=\"rId1\"/>";
         }
         x += "</worksheet>";
         sheet_xml.push(x);
@@ -734,7 +909,7 @@ pub fn write(wb: &Workbook) -> Vec<u8> {
         styles += "</numFmts>";
     }
     styles += &format!("<fonts count=\"{}\">", fonts.len());
-    for (b, i, c) in &fonts {
+    for (b, i, u, strike, size, c) in &fonts {
         styles += "<font>";
         if *b {
             styles += "<b/>";
@@ -742,7 +917,13 @@ pub fn write(wb: &Workbook) -> Vec<u8> {
         if *i {
             styles += "<i/>";
         }
-        styles += "<sz val=\"11\"/>";
+        if *strike {
+            styles += "<strike/>";
+        }
+        if *u {
+            styles += "<u/>";
+        }
+        styles += &format!("<sz val=\"{}\"/>", if *size == 0 { 11 } else { *size });
         if let Some(c) = c {
             styles += &format!("<color rgb=\"FF{:06X}\"/>", c);
         }
@@ -753,11 +934,19 @@ pub fn write(wb: &Workbook) -> Vec<u8> {
     for f in fills.iter().skip(2) {
         styles += &format!("<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF{:06X}\"/><bgColor indexed=\"64\"/></patternFill></fill>", f.unwrap_or(0xFFFFFF));
     }
-    styles += "</fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>";
+    styles += &format!("</fills><borders count=\"{}\">", borders.len());
+    for b in &borders {
+        let side = |name: &str, bit: u8| if b & bit != 0 { format!("<{0} style=\"thin\"><color indexed=\"64\"/></{0}>", name) } else { format!("<{}/>", name) };
+        styles += &format!("<border>{}{}{}{}<diagonal/></border>", side("left", 1), side("right", 4), side("top", 2), side("bottom", 8));
+    }
+    styles += "</borders>";
     styles += "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>";
     styles += &format!("<cellXfs count=\"{}\">", xfs.len());
     for x in &xfs {
-        let mut a = format!("<xf numFmtId=\"{}\" fontId=\"{}\" fillId=\"{}\" borderId=\"0\" xfId=\"0\"", x.fmt, x.font, x.fill);
+        let mut a = format!("<xf numFmtId=\"{}\" fontId=\"{}\" fillId=\"{}\" borderId=\"{}\" xfId=\"0\"", x.fmt, x.font, x.fill, x.border);
+        if x.border != 0 {
+            a += " applyBorder=\"1\"";
+        }
         if x.fmt != 0 {
             a += " applyNumberFormat=\"1\"";
         }
@@ -767,16 +956,17 @@ pub fn write(wb: &Workbook) -> Vec<u8> {
         if x.fill != 0 {
             a += " applyFill=\"1\"";
         }
-        match x.align {
-            0 => a += "/>",
-            al => {
-                let h = match al {
-                    -1 => "left",
-                    1 => "center",
-                    _ => "right",
-                };
-                a += &format!(" applyAlignment=\"1\"><alignment horizontal=\"{}\"/></xf>", h);
-            }
+        if x.align == 0 && !x.wrap {
+            a += "/>";
+        } else {
+            let h = match x.align {
+                -1 => " horizontal=\"left\"",
+                1 => " horizontal=\"center\"",
+                2 => " horizontal=\"right\"",
+                _ => "",
+            };
+            let w = if x.wrap { " wrapText=\"1\"" } else { "" };
+            a += &format!(" applyAlignment=\"1\"><alignment{}{}/></xf>", h, w);
         }
         styles += &a;
     }
@@ -793,9 +983,31 @@ pub fn write(wb: &Workbook) -> Vec<u8> {
     workbook += "</sheets><calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/></workbook>";
     let n = wb.sheets.len();
     wrels += &format!("<Relationship Id=\"rId{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>", n + 1);
-    types += "</Types>";
     let root_rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>";
 
+    // Charts: a drawing per sheet that has any, a part per chart, and the links between.
+    let mut extra: Vec<(String, String)> = Vec::new();
+    let mut chart_no = 0;
+    let mut drawing_no = 0;
+    for (i, sh) in wb.sheets.iter().enumerate() {
+        if sh.charts.is_empty() {
+            continue;
+        }
+        drawing_no += 1;
+        extra.push((format!("xl/worksheets/_rels/sheet{}.xml.rels", i + 1), format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing\" Target=\"../drawings/drawing{}.xml\"/></Relationships>", drawing_no)));
+        extra.push((format!("xl/drawings/drawing{}.xml", drawing_no), super::chart::drawing_xml(&sh.charts)));
+        let mut drels = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+        types_extra_drawing(&mut types, drawing_no);
+        for (k, ch) in sh.charts.iter().enumerate() {
+            chart_no += 1;
+            drels += &format!("<Relationship Id=\"rId{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart\" Target=\"../charts/chart{}.xml\"/>", k + 1, chart_no);
+            extra.push((format!("xl/charts/chart{}.xml", chart_no), super::chart::chart_xml(ch)));
+            types += &format!("<Override PartName=\"/xl/charts/chart{}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.drawingml.chart+xml\"/>", chart_no);
+        }
+        drels += "</Relationships>";
+        extra.push((format!("xl/drawings/_rels/drawing{}.xml.rels", drawing_no), drels));
+    }
+    types += "</Types>";
     let names: Vec<String> = (1..=n).map(|i| format!("xl/worksheets/sheet{}.xml", i)).collect();
     let mut files: Vec<(&str, &[u8])> = Vec::from([
         ("[Content_Types].xml", types.as_bytes()),
@@ -807,7 +1019,14 @@ pub fn write(wb: &Workbook) -> Vec<u8> {
     for (i, x) in sheet_xml.iter().enumerate() {
         files.push((names[i].as_str(), x.as_bytes()));
     }
+    for (name, body) in &extra {
+        files.push((name.as_str(), body.as_bytes()));
+    }
     zip::write(&files)
+}
+
+fn types_extra_drawing(types: &mut String, n: usize) {
+    *types += &format!("<Override PartName=\"/xl/drawings/drawing{}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.drawing+xml\"/>", n);
 }
 
 /// A number as Excel stores it (shortest round-trip form).

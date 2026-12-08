@@ -381,6 +381,12 @@ impl Canvas {
         self.clip_box = (0, 0, self.w as i32, self.h as i32);
     }
 
+    /// The rectangle drawing is kept to now (to put it back after drawing inside a part).
+    pub fn clip_rect(&self) -> Rect {
+        let (x0, y0, x1, y1) = self.clip_box;
+        Rect::new(x0, y0, x1 - x0, y1 - y0)
+    }
+
     #[inline]
     fn idx(&self, x: i32, y: i32) -> Option<usize> {
         let (x0, y0, x1, y1) = self.clip_box;

@@ -1,13 +1,14 @@
 //! Word documents (.docx): reading the text with its formatting (styles, headings, lists,
-//! alignment, page size), and writing Writer documents back as .docx files Word opens.
-//! Not kept (yet): pictures, text boxes, and table layout (table text comes in as paragraphs).
+//! alignment, page size), pictures, tables, equations (Office Math), fields (page numbers,
+//! dates, table formulas), a table of contents, the header and footer; and writing Writer
+//! documents back as .docx files Word opens. Not kept: text boxes, footnotes, comments.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::doc::{Align, Block, Doc, DocImage, List, PStyle, Para, Style, PAGE_BREAK, PICTURE};
+use super::doc::{Align, Block, Doc, DocImage, List, PStyle, Para, Style, EQUATION, FIELD, PAGE_BREAK, PICTURE};
 use crate::doc::xml::{attr, escape, local, Ev, Reader};
 use crate::doc::zip;
 use crate::gfx::rgb;
@@ -22,6 +23,7 @@ struct RP {
     size: Option<u16>,
     color: Option<u32>,
     highlight: Option<Option<u32>>,
+    vert: Option<i8>,
 }
 
 impl RP {
@@ -29,7 +31,7 @@ impl RP {
         macro_rules! take {
             ($($f:ident),*) => { $( if o.$f.is_some() { self.$f = o.$f; } )* };
         }
-        take!(serif, bold, italic, underline, strike, size, color, highlight);
+        take!(serif, bold, italic, underline, strike, size, color, highlight, vert);
     }
     fn apply(&self, s: &mut Style) {
         if let Some(v) = self.serif {
@@ -56,6 +58,9 @@ impl RP {
         if let Some(v) = self.highlight {
             s.highlight = v;
         }
+        if let Some(v) = self.vert {
+            s.vert = v;
+        }
     }
 }
 
@@ -68,6 +73,8 @@ struct PP {
     num: Option<(u32, u8)>,
     /// No space between paragraphs of this same style (Word's list styles ask for that).
     tight: Option<bool>,
+    /// A table of contents' title or line (styles "TOC Heading", "TOC 1" ...).
+    toc: Option<bool>,
 }
 
 impl PP {
@@ -89,6 +96,9 @@ impl PP {
         }
         if o.tight.is_some() {
             self.tight = o.tight;
+        }
+        if o.toc.is_some() {
+            self.toc = o.toc;
         }
     }
 }
@@ -160,6 +170,13 @@ fn rp_child(rp: &mut RP, name: &str, attrs: &[(&str, String)]) {
         "sz" => rp.size = attr(attrs, "val").and_then(|v| v.parse().ok()),
         "color" => rp.color = attr(attrs, "val").and_then(|v| if v == "auto" { Some(0) } else { hex(v) }),
         "highlight" => rp.highlight = Some(attr(attrs, "val").and_then(highlight_named)),
+        "vertAlign" => {
+            rp.vert = Some(match attr(attrs, "val") {
+                Some("superscript") => 1,
+                Some("subscript") => -1,
+                _ => 0,
+            })
+        }
         "shd" => {
             if let Some(f) = attr(attrs, "fill").and_then(hex) {
                 if f != 0xFFFFFF {
@@ -416,6 +433,15 @@ pub fn read(b: &[u8]) -> Result<(Doc, Option<String>), String> {
     let mut cell_w: Option<i32> = None;
     let mut cell_paras = 0usize;
     let mut rstyle: Option<String> = None;
+    // Fields being read (complex ones: begin, the code, separate, what it shows, end): each
+    // one's code and whether its result is being read; a table of contents under way; an
+    // equation (Office Math) being gathered as XML; the header's and footer's parts.
+    let mut fld: Vec<(String, bool)> = Vec::new();
+    let mut in_instr = false;
+    let mut in_toc = false;
+    let mut para_toc = false;
+    let mut omml: Option<(String, u32)> = None;
+    let (mut hdr_rid, mut ftr_rid): (Option<String>, Option<String>) = (None, None);
 
     let para_style = |pp_id: &Option<String>| -> SDef {
         match pp_id {
@@ -434,6 +460,7 @@ pub fn read(b: &[u8]) -> Result<(Doc, Option<String>), String> {
         ps.after = all.after.unwrap_or(0);
         ps.line = all.line.unwrap_or(100);
         ps.block = sdef.block.unwrap_or(Block::Normal);
+        ps.toc = all.toc.unwrap_or(false);
         if let Some((num, lvl)) = all.num.filter(|(n, _)| *n != 0) {
             let bullet = numbering.get(&num).map(|l| l[lvl as usize]).unwrap_or(true);
             ps.list = if bullet { List::Bullet } else { List::Number };
@@ -470,6 +497,25 @@ pub fn read(b: &[u8]) -> Result<(Doc, Option<String>), String> {
         match ev {
             Ev::Start { name, attrs, empty } => {
                 let n = local(name);
+                // An equation: its XML gathered as it is, read when it ends.
+                if let Some((x, depth)) = &mut omml {
+                    *x += &format!("<{}", name);
+                    for (k, v) in &attrs {
+                        *x += &format!(" {}=\"{}\"", k, escape(v));
+                    }
+                    *x += if empty { "/>" } else { ">" };
+                    if !empty {
+                        *depth += 1;
+                    }
+                    continue;
+                }
+                if n == "oMath" && skip == 0 && !empty {
+                    omml = Some((String::from("<m:oMath>"), 1));
+                    continue;
+                }
+                if in_toc {
+                    para_toc = true;
+                }
                 if skip > 0 {
                     // Inside a picture: note its size and which image file it shows.
                     if let Some(p) = &mut pic {
@@ -487,7 +533,67 @@ pub fn read(b: &[u8]) -> Result<(Doc, Option<String>), String> {
                     continue;
                 }
                 match n {
-                    "drawing" | "pict" | "object" | "AlternateContent" | "del" | "moveFrom" | "instrText" | "footnoteReference" | "commentReference" => {
+                    "instrText" => in_instr = !empty,
+                    "fldChar" => match attr(&attrs, "fldCharType") {
+                        Some("begin") => fld.push((String::new(), false)),
+                        Some("separate") => {
+                            if let Some(top) = fld.last_mut() {
+                                top.1 = true;
+                                if top.0.trim_start().to_ascii_uppercase().starts_with("TOC") {
+                                    in_toc = true;
+                                    para_toc = true;
+                                }
+                            }
+                        }
+                        Some("end") => {
+                            if let Some((code, _)) = fld.pop() {
+                                let c = code.trim();
+                                if c.to_ascii_uppercase().starts_with("TOC") {
+                                    in_toc = false;
+                                    para_toc = true;
+                                } else if field_kept(c) {
+                                    doc.fields.push(String::from(c));
+                                    push_char(&mut para, FIELD, &run, &rstyle, &styles, base);
+                                    if let Some((p, _, _)) = &mut para {
+                                        if let Some(st) = p.st.last_mut() {
+                                            st.field = doc.fields.len() as u16;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    },
+                    "fldSimple" => {
+                        let code = String::from(attr(&attrs, "instr").unwrap_or("").trim());
+                        if field_kept(&code) {
+                            doc.fields.push(code);
+                            push_char(&mut para, FIELD, &run, &rstyle, &styles, base);
+                            if let Some((p, _, _)) = &mut para {
+                                // (Outside a run, it looks like the words before it.)
+                                let n = p.st.len();
+                                if run.is_none() && n >= 2 {
+                                    p.st[n - 1] = p.st[n - 2].plain();
+                                }
+                                if let Some(st) = p.st.last_mut() {
+                                    st.field = doc.fields.len() as u16;
+                                }
+                            }
+                            // (What it showed when saved isn't kept: it's worked out again.)
+                            if !empty {
+                                skip = 1;
+                            }
+                        }
+                    }
+                    "headerReference" | "footerReference" => {
+                        let rid = attrs.iter().find(|(k, _)| k.ends_with(":id") || *k == "id").map(|(_, v)| v.clone());
+                        let default = attr(&attrs, "type").is_none_or(|t| t == "default");
+                        let slot = if n == "headerReference" { &mut hdr_rid } else { &mut ftr_rid };
+                        if default || slot.is_none() {
+                            *slot = rid;
+                        }
+                    }
+                    "drawing" | "pict" | "object" | "AlternateContent" | "del" | "moveFrom" | "footnoteReference" | "commentReference" => {
                         if n == "drawing" && !empty {
                             pic = Some((0, 0, None));
                         } else if matches!(n, "pict" | "AlternateContent" | "object") {
@@ -499,6 +605,7 @@ pub fn read(b: &[u8]) -> Result<(Doc, Option<String>), String> {
                     }
                     "p" => {
                         finish(&mut doc, para.take(), &base_pp, &numbering);
+                        para_toc = in_toc;
                         para = Some((Para::new(PStyle::NORMAL, base), PP::default(), normal.clone()));
                         if empty {
                             finish(&mut doc, para.take(), &base_pp, &numbering);
@@ -507,6 +614,17 @@ pub fn read(b: &[u8]) -> Result<(Doc, Option<String>), String> {
                     "pPr" if !empty && run.is_none() => ppr = Some(PP::default()),
                     "pStyle" if ppr.is_some() => {
                         let pstyle_id = attr(&attrs, "val").map(String::from);
+                        // A table of contents' title and lines.
+                        if let Some(id) = &pstyle_id {
+                            let low = id.to_ascii_lowercase().replace(' ', "");
+                            if low == "tocheading" {
+                                ppr.as_mut().unwrap().toc = Some(true);
+                            } else if let Some(n) = low.strip_prefix("toc").and_then(|d| d.parse::<u8>().ok()) {
+                                let pp = ppr.as_mut().unwrap();
+                                pp.toc = Some(true);
+                                pp.indent = Some(n.clamp(1, 9) - 1);
+                            }
+                        }
                         if let Some((p, _, sdef)) = &mut para {
                             *sdef = para_style(&pstyle_id);
                             let mut st = base;
@@ -587,6 +705,30 @@ pub fn read(b: &[u8]) -> Result<(Doc, Option<String>), String> {
             }
             Ev::End(name) => {
                 let n = local(name);
+                if let Some((x, depth)) = &mut omml {
+                    *depth -= 1;
+                    if *depth == 0 {
+                        x.push_str("</m:oMath>");
+                        let src = super::eq::from_omml(x);
+                        omml = None;
+                        if !src.is_empty() {
+                            doc.equations.push(src);
+                            push_char(&mut para, EQUATION, &run, &rstyle, &styles, base);
+                            if let Some((p, _, _)) = &mut para {
+                                if let Some(st) = p.st.last_mut() {
+                                    st.eq = doc.equations.len() as u16;
+                                }
+                            }
+                        }
+                    } else {
+                        *x += &format!("</{}>", name);
+                    }
+                    continue;
+                }
+                if n == "instrText" {
+                    in_instr = false;
+                    continue;
+                }
                 if skip > 0 {
                     skip -= 1;
                     if skip == 0 {
@@ -625,7 +767,14 @@ pub fn read(b: &[u8]) -> Result<(Doc, Option<String>), String> {
                                 cell_paras += 1;
                             }
                         } else {
+                            let before = doc.paras.len();
                             finish(&mut doc, para.take(), &base_pp, &numbering);
+                            // Inside a table of contents field: its lines.
+                            if para_toc {
+                                for q in doc.paras[before..].iter_mut() {
+                                    q.p.toc = true;
+                                }
+                            }
                         }
                     }
                     "tc" if tbl_depth == 1 => {
@@ -660,6 +809,20 @@ pub fn read(b: &[u8]) -> Result<(Doc, Option<String>), String> {
                 }
             }
             Ev::Text(t) => {
+                if let Some((x, _)) = &mut omml {
+                    *x += &escape(&t);
+                    continue;
+                }
+                if in_instr {
+                    if let Some(top) = fld.last_mut() {
+                        top.0.push_str(&t);
+                    }
+                    continue;
+                }
+                // What a field we keep showed when saved: it's worked out again instead.
+                if fld.iter().any(|(c, res)| *res && field_kept(c.trim())) {
+                    continue;
+                }
                 if in_text && skip == 0 && run.is_some() {
                     for ch in t.chars() {
                         push_char(&mut para, ch, &run, &rstyle, &styles, base);
@@ -671,6 +834,16 @@ pub fn read(b: &[u8]) -> Result<(Doc, Option<String>), String> {
     finish(&mut doc, para.take(), &base_pp, &numbering);
     if doc.paras.is_empty() {
         doc.paras.push(Para::new(PStyle::NORMAL, base));
+    }
+    // The header and footer.
+    for (rid, header) in [(hdr_rid, true), (ftr_rid, false)] {
+        let Some(part) = rid.as_deref().and_then(|r| rels.get(r)).and_then(|t| get(t)) else { continue };
+        let band = read_band(part, base, &mut doc);
+        if header {
+            doc.header = band;
+        } else {
+            doc.footer = band;
+        }
     }
     // Pictures wider or taller than the page area are shrunk to fit.
     let (cw, ch) = (doc.page_w - doc.margin[0] - doc.margin[2], doc.page_h - doc.margin[1] - doc.margin[3]);
@@ -687,6 +860,137 @@ pub fn read(b: &[u8]) -> Result<(Doc, Option<String>), String> {
     }
     let note = if notes.is_empty() { None } else { Some(format!("Note: {} (saving here leaves them out)", notes.join(", "))) };
     Ok((doc, note))
+}
+
+/// The fields Writer works out itself (others keep the text they showed when saved).
+fn field_kept(code: &str) -> bool {
+    let w = code.split_whitespace().next().unwrap_or("").to_ascii_uppercase();
+    matches!(w.as_str(), "PAGE" | "NUMPAGES" | "SECTIONPAGES" | "DATE" | "CREATEDATE" | "SAVEDATE" | "PRINTDATE") || code.starts_with('=')
+}
+
+/// A header or footer part: its first line with anything in it (words, page numbers).
+fn read_band(part: &[u8], base: Style, doc: &mut Doc) -> Option<Para> {
+    let mut r = Reader::new(part);
+    let mut out: Option<Para> = None;
+    let mut cur: Option<Para> = None;
+    let mut rp: Option<RP> = None;
+    let (mut in_rpr, mut in_t, mut in_instr) = (false, false, false);
+    let mut fld: Vec<(String, bool)> = Vec::new();
+    let mut skip = 0u32;
+    let push = |cur: &mut Option<Para>, ch: char, rp: &Option<RP>| {
+        if let Some(p) = cur {
+            let mut st = base;
+            match rp {
+                Some(rp) => rp.apply(&mut st),
+                // (A field outside a run looks like the words before it.)
+                None => st = p.st.last().copied().map(|s| s.plain()).unwrap_or(base),
+            }
+            p.text.push(ch);
+            p.st.push(st);
+        }
+    };
+    while let Some(ev) = r.next() {
+        match ev {
+            Ev::Start { name, attrs, empty } => {
+                let n = local(name);
+                if skip > 0 {
+                    if !empty {
+                        skip += 1;
+                    }
+                    continue;
+                }
+                match n {
+                    "p" => cur = Some(Para::new(PStyle { after: 0, ..PStyle::NORMAL }, base)),
+                    "jc" => {
+                        if let Some(p) = &mut cur {
+                            p.p.align = match attr(&attrs, "val") {
+                                Some("center") => Align::Center,
+                                Some("right") | Some("end") => Align::Right,
+                                _ => Align::Left,
+                            };
+                        }
+                    }
+                    "r" => rp = Some(RP::default()),
+                    "rPr" if !empty => in_rpr = true,
+                    "t" if !empty => in_t = true,
+                    "tab" => push(&mut cur, '\t', &rp),
+                    "instrText" => in_instr = !empty,
+                    "fldChar" => match attr(&attrs, "fldCharType") {
+                        Some("begin") => fld.push((String::new(), false)),
+                        Some("separate") => {
+                            if let Some(top) = fld.last_mut() {
+                                top.1 = true;
+                            }
+                        }
+                        Some("end") => {
+                            if let Some((code, _)) = fld.pop() {
+                                if field_kept(code.trim()) {
+                                    doc.fields.push(String::from(code.trim()));
+                                    push(&mut cur, FIELD, &rp);
+                                    if let Some(st) = cur.as_mut().and_then(|p| p.st.last_mut()) {
+                                        st.field = doc.fields.len() as u16;
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    },
+                    "fldSimple" => {
+                        let code = String::from(attr(&attrs, "instr").unwrap_or("").trim());
+                        if field_kept(&code) {
+                            doc.fields.push(code);
+                            push(&mut cur, FIELD, &rp);
+                            if let Some(st) = cur.as_mut().and_then(|p| p.st.last_mut()) {
+                                st.field = doc.fields.len() as u16;
+                            }
+                            if !empty {
+                                skip = 1;
+                            }
+                        }
+                    }
+                    "drawing" | "pict" | "AlternateContent" if !empty => skip = 1,
+                    _ => {
+                        if in_rpr {
+                            if let Some(rp) = &mut rp {
+                                rp_child(rp, n, &attrs);
+                            }
+                        }
+                    }
+                }
+            }
+            Ev::End(name) => {
+                if skip > 0 {
+                    skip -= 1;
+                    continue;
+                }
+                match local(name) {
+                    "p" => {
+                        let p = cur.take();
+                        if out.is_none() && p.as_ref().is_some_and(|p| p.text.iter().any(|c| !c.is_whitespace())) {
+                            out = p;
+                        }
+                    }
+                    "rPr" => in_rpr = false,
+                    "t" => in_t = false,
+                    "instrText" => in_instr = false,
+                    "r" => rp = None,
+                    _ => {}
+                }
+            }
+            Ev::Text(t) => {
+                if in_instr {
+                    if let Some(top) = fld.last_mut() {
+                        top.0.push_str(&t);
+                    }
+                } else if in_t && !fld.iter().any(|(c, res)| *res && field_kept(c.trim())) {
+                    for ch in t.chars() {
+                        push(&mut cur, ch, &rp);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn push_char(para: &mut Option<(Para, PP, SDef)>, ch: char, run: &Option<RP>, rstyle: &Option<String>, styles: &BTreeMap<String, SDef>, base: Style) {
@@ -738,6 +1042,11 @@ fn rpr(s: &Style) -> String {
     if s.underline {
         o += "<w:u w:val=\"single\"/>";
     }
+    match s.vert {
+        1 => o += "<w:vertAlign w:val=\"superscript\"/>",
+        -1 => o += "<w:vertAlign w:val=\"subscript\"/>",
+        _ => {}
+    }
     o += "</w:rPr>";
     o
 }
@@ -753,7 +1062,7 @@ fn style_xml(id: &str, name: &str, b: Block) -> String {
 
 pub fn write(doc: &Doc) -> Vec<u8> {
     let mut body = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\"><w:body>",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"><w:body>",
     );
     // Each run of numbered paragraphs gets its own numbering (so it starts at 1).
     let mut next_num = 3u32;
@@ -798,7 +1107,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
             body += "<w:tr>";
             for (k, &(s, e)) in cells.iter().enumerate() {
                 body += &format!("<w:tc><w:tcPr><w:tcW w:w=\"{}\" w:type=\"dxa\"/></w:tcPr><w:p><w:pPr><w:spacing w:after=\"0\"/></w:pPr>", widths[k] * 20);
-                write_runs(doc, &p.text[s..e], &p.st[s..e], &mut body, &mut used_images, &mut pic_id);
+                write_runs(doc, &p.text[s..e], &p.st[s..e], &mut body, &mut used_images, &mut pic_id, &|k, f| doc.field_text(f, 0, 1, pk, s + k));
                 body += "</w:p></w:tc>";
             }
             body += "</w:tr>";
@@ -808,7 +1117,16 @@ pub fn write(doc: &Doc) -> Vec<u8> {
             continue;
         }
         body += "<w:p><w:pPr>";
+        let toc_title = p.p.toc && (pk == 0 || !doc.paras[pk - 1].p.toc);
+        if p.p.toc {
+            if toc_title {
+                body += "<w:pStyle w:val=\"TOCHeading\"/>";
+            } else {
+                body += &format!("<w:pStyle w:val=\"TOC{}\"/><w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"{}\"/></w:tabs>", p.p.indent.min(2) + 1, (doc.page_w - doc.margin[0] - doc.margin[2]) * 20);
+            }
+        }
         match p.p.block {
+            _ if p.p.toc => {}
             Block::Normal => {}
             Block::Title => body += "<w:pStyle w:val=\"Title\"/>",
             Block::H1 => body += "<w:pStyle w:val=\"Heading1\"/>",
@@ -830,7 +1148,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
             }
             List::None => {
                 in_numbers = false;
-                if p.p.indent > 0 {
+                if p.p.indent > 0 && !p.p.toc {
                     body += &format!("<w:ind w:left=\"{}\"/>", p.p.indent as u32 * 720);
                 }
             }
@@ -847,17 +1165,60 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         }
         body += &rpr(&p.end).replace("w:rPr", "w:rPr");
         body += "</w:pPr>";
-        write_runs(doc, &p.text, &p.st, &mut body, &mut used_images, &mut pic_id);
+        // A table of contents is a field Word can bring up to date: it starts before the
+        // first line under the title and ends after the last.
+        let toc_first = p.p.toc && pk > 0 && doc.paras[pk - 1].p.toc && !(pk >= 2 && doc.paras[pk - 2].p.toc);
+        let toc_title_alone = p.p.toc && (pk == 0 || !doc.paras[pk - 1].p.toc) && !doc.paras.get(pk + 1).is_some_and(|q| q.p.toc);
+        let toc_last = p.p.toc && !doc.paras.get(pk + 1).is_some_and(|q| q.p.toc);
+        let field_begin = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC \\o \"1-3\" \\h \\z \\u </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>";
+        if toc_first {
+            body += field_begin;
+        }
+        write_runs(doc, &p.text, &p.st, &mut body, &mut used_images, &mut pic_id, &|k, f| doc.field_text(f, 0, 1, pk, k));
+        if toc_title_alone {
+            body += field_begin;
+        }
+        if toc_last && (toc_first || toc_title_alone || (pk > 0 && doc.paras[pk - 1].p.toc)) {
+            body += "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>";
+        }
         body += "</w:p>";
     }
+    // The header and footer, each its own part.
+    let band_xml = |tag: &str, p: &Para| -> String {
+        let mut x = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:{} xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"><w:p><w:pPr>", tag);
+        let jc = match p.p.align {
+            Align::Center => "center",
+            Align::Right => "right",
+            _ => "left",
+        };
+        x += &format!("<w:jc w:val=\"{}\"/></w:pPr>", jc);
+        let mut none = alloc::collections::BTreeSet::new();
+        let mut id = 1000;
+        write_runs(doc, &p.text, &p.st, &mut x, &mut none, &mut id, &|_, f| doc.field_text(f, 0, 1, usize::MAX, 0));
+        x += &format!("</w:p></w:{}>", tag);
+        x
+    };
+    let header_xml = doc.header.as_ref().map(|p| band_xml("hdr", p));
+    let footer_xml = doc.footer.as_ref().map(|p| band_xml("ftr", p));
+    let mut refs = String::new();
+    if header_xml.is_some() {
+        refs += "<w:headerReference w:type=\"default\" r:id=\"rIdHdr1\"/>";
+    }
+    if footer_xml.is_some() {
+        refs += "<w:footerReference w:type=\"default\" r:id=\"rIdFtr1\"/>";
+    }
     body += &format!(
-        "<w:sectPr><w:pgSz w:w=\"{}\" w:h=\"{}\"/><w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
+        "<w:sectPr>{}<w:pgSz w:w=\"{}\" w:h=\"{}\"{}/><w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
+        refs,
         doc.page_w * 20,
         doc.page_h * 20,
+        if doc.page_w > doc.page_h { " w:orient=\"landscape\"" } else { "" },
         doc.margin[1] * 20,
         doc.margin[2] * 20,
         doc.margin[3] * 20,
-        doc.margin[0] * 20
+        doc.margin[0] * 20,
+        doc.margin[1] * 10,
+        doc.margin[3] * 10
     );
 
     let styles = format!(
@@ -867,6 +1228,7 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         style_xml("Heading2", "heading 2", Block::H2),
         style_xml("Heading3", "heading 3", Block::H3)
     );
+    let styles = styles.replace("</w:styles>", "<w:style w:type=\"paragraph\" w:styleId=\"TOCHeading\"><w:name w:val=\"TOC Heading\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:spacing w:after=\"200\"/></w:pPr><w:rPr><w:b/><w:color w:val=\"1E468C\"/><w:sz w:val=\"32\"/></w:rPr></w:style><w:style w:type=\"paragraph\" w:styleId=\"TOC1\"><w:name w:val=\"toc 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:spacing w:after=\"60\"/></w:pPr></w:style><w:style w:type=\"paragraph\" w:styleId=\"TOC2\"><w:name w:val=\"toc 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:spacing w:after=\"60\"/><w:ind w:left=\"280\"/></w:pPr></w:style><w:style w:type=\"paragraph\" w:styleId=\"TOC3\"><w:name w:val=\"toc 3\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:spacing w:after=\"60\"/><w:ind w:left=\"560\"/></w:pPr></w:style></w:styles>");
 
     let mut numbering = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">");
     for (id, bullet) in [(0, true), (1, false)] {
@@ -915,6 +1277,16 @@ pub fn write(doc: &Doc) -> Vec<u8> {
         type_defaults += &format!("<Default Extension=\"{}\" ContentType=\"{}\"/>", e, mime);
     }
     let types = types.replacen("<Default Extension=\"xml\"", &format!("{}<Default Extension=\"xml\"", type_defaults), 1);
+    let mut img_rels = img_rels;
+    let mut types = types;
+    if header_xml.is_some() {
+        img_rels += "<Relationship Id=\"rIdHdr1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header1.xml\"/>";
+        types = types.replace("</Types>", "<Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/></Types>");
+    }
+    if footer_xml.is_some() {
+        img_rels += "<Relationship Id=\"rIdFtr1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer1.xml\"/>";
+        types = types.replace("</Types>", "<Override PartName=\"/word/footer1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/></Types>");
+    }
     let doc_rels = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" Target=\"numbering.xml\"/>{}</Relationships>", img_rels);
     let mut files: Vec<(&str, &[u8])> = Vec::from([
         ("[Content_Types].xml", types.as_bytes()),
@@ -927,16 +1299,36 @@ pub fn write(doc: &Doc) -> Vec<u8> {
     for (n, d) in &media {
         files.push((n.as_str(), d));
     }
+    if let Some(h) = &header_xml {
+        files.push(("word/header1.xml", h.as_bytes()));
+    }
+    if let Some(f) = &footer_xml {
+        files.push(("word/footer1.xml", f.as_bytes()));
+    }
     zip::write(&files)
 }
 
 /// The runs (text, tabs, breaks, pictures) of one paragraph or table cell.
-fn write_runs(doc: &Doc, text: &[char], sts: &[Style], body: &mut String, used_images: &mut alloc::collections::BTreeSet<usize>, pic_id: &mut u32) {
+fn write_runs(doc: &Doc, text: &[char], sts: &[Style], body: &mut String, used_images: &mut alloc::collections::BTreeSet<usize>, pic_id: &mut u32, result: &dyn Fn(usize, u16) -> String) {
         let mut i = 0;
         while i < text.len() {
             let st = sts[i];
+            // A field: Word's simple field with what it shows now (Word works it out again).
+            if text[i] == FIELD && st.field > 0 {
+                let code = doc.fields.get(st.field as usize - 1).cloned().unwrap_or_default();
+                *body += &format!("<w:fldSimple w:instr=\" {} \"><w:r>{}<w:t xml:space=\"preserve\">{}</w:t></w:r></w:fldSimple>", escape(code.trim()), rpr(&st.plain()), escape(&result(i, st.field)));
+                i += 1;
+                continue;
+            }
+            if text[i] == EQUATION && st.eq > 0 {
+                if let Some(src) = doc.equations.get(st.eq as usize - 1) {
+                    *body += &super::eq::to_omml(src);
+                }
+                i += 1;
+                continue;
+            }
             let mut j = i;
-            while j < text.len() && sts[j] == st {
+            while j < text.len() && sts[j] == st && text[j] != FIELD && text[j] != EQUATION {
                 j += 1;
             }
             if st.img != 0 {

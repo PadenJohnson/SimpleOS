@@ -130,6 +130,35 @@ impl DocPdf {
         if s.is_empty() {
             return;
         }
+        // Symbols the face lacks come from the maths face: the text goes in runs, each in the
+        // face that has it, each run starting where the one before ended.
+        let runs: Vec<(Face, String)> = {
+            let mut f = FONTS.lock();
+            let mut v: Vec<(Face, String)> = Vec::new();
+            for ch in s.chars() {
+                let fc = f.face_for(face, ch);
+                match v.last_mut() {
+                    Some((lf, t)) if *lf == fc => t.push(ch),
+                    _ => v.push((fc, String::from(ch))),
+                }
+            }
+            v
+        };
+        if runs.len() > 1 || runs[0].0 != face {
+            let mut x = x;
+            for (fc, t) in runs {
+                self.text_in(x, base, &t, fc, size, color);
+                let mut f = FONTS.lock();
+                let (upem, ..) = f.vmetrics(face);
+                let w: i32 = t.chars().map(|ch| f.char_units(face, ch)).sum();
+                x += w as f32 * size / upem as f32;
+            }
+            return;
+        }
+        self.text_in(x, base, s, face, size, color);
+    }
+
+    fn text_in(&mut self, x: f32, base: f32, s: &str, face: Face, size: f32, color: u32) {
         if !self.fonts.contains_key(&face) {
             let id = self.out.alloc();
             self.fonts.insert(face, FontUse { id, gids: BTreeSet::new(), uni: BTreeMap::new() });
@@ -150,6 +179,19 @@ impl DocPdf {
         }
         self.page_fonts.insert(face);
         self.content += &format!("BT /F{} {} Tf {} 1 0 0 1 {} {} Tm <{}> Tj ET\n", face as u8, num(size), rgb_op(color, "rg"), num(x), num(self.h - base), hex);
+    }
+
+    /// A stroked line through points (round ends and joins), `w` points wide.
+    pub fn polyline(&mut self, pts: &[(f32, f32)], w: f32, color: u32) {
+        if pts.len() < 2 {
+            return;
+        }
+        let mut s = format!("{} {} w 1 J 1 j {} {} m", rgb_op(color, "RG"), num(w), num(pts[0].0), num(self.h - pts[0].1));
+        for p in &pts[1..] {
+            s += &format!(" {} {} l", num(p.0), num(self.h - p.1));
+        }
+        self.content += &s;
+        self.content += " S\n";
     }
 
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: u32) {

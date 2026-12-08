@@ -1,5 +1,8 @@
-//! Documents: spreadsheets (.xlsx and .csv).
+//! Documents: spreadsheets (.xlsx and .csv), their charts, and filling cells in.
 
+pub mod chart;
+pub mod fill;
+pub mod fnhelp;
 pub mod formula;
 pub mod goal;
 pub mod sheet;

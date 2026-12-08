@@ -86,6 +86,8 @@
 //!   word or its start), for every search box.
 //! - `smooth`: what's measured as it comes, smoothed: the 1€ filter for fingers, a margin a
 //!   resting finger can wobble in, averages over time and a rate with the time left.
+//! - `scale`: round numbers for a chart's axis (steps of 1, 2 or 5 times a power of ten),
+//!   from zero as spreadsheets do it, the decimals their labels need, how many labels fit.
 //!
 //! Not here: what belongs to one part (the codecs' transforms, the 3D core's matrices with
 //! Vulkan's conventions).
@@ -127,6 +129,7 @@ pub mod resize;
 pub mod restore;
 pub mod rigid;
 pub mod rigid3;
+pub mod scale;
 pub mod seq;
 pub mod sh;
 pub mod similar;
