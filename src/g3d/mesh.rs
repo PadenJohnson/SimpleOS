@@ -142,6 +142,39 @@ impl Mesh {
         m
     }
 
+    /// A ball of radius 1 made from an icosahedron's twenty triangles, each cut into four
+    /// `n` times and pushed out onto the ball: its corners spread almost evenly, with no
+    /// crowding at the poles (10 · 4ⁿ + 2 corners).
+    pub fn icosphere(n: u32) -> Mesh {
+        let t = (1.0 + libm::sqrtf(5.0)) / 2.0;
+        let mut pts: Vec<V3> = [[-1.0, t, 0.0], [1.0, t, 0.0], [-1.0, -t, 0.0], [1.0, -t, 0.0], [0.0, -1.0, t], [0.0, 1.0, t], [0.0, -1.0, -t], [0.0, 1.0, -t], [t, 0.0, -1.0], [t, 0.0, 1.0], [-t, 0.0, -1.0], [-t, 0.0, 1.0]].iter().map(|&p| math::normalize(p)).collect();
+        let mut tris: Vec<[u32; 3]> = alloc::vec![[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
+        for _ in 0..n {
+            let mut middles: alloc::collections::BTreeMap<(u32, u32), u32> = alloc::collections::BTreeMap::new();
+            let mut middle = |a: u32, b: u32, pts: &mut Vec<V3>| -> u32 {
+                let key = (a.min(b), a.max(b));
+                *middles.entry(key).or_insert_with(|| {
+                    pts.push(math::normalize(math::scale(math::add(pts[a as usize], pts[b as usize]), 0.5)));
+                    (pts.len() - 1) as u32
+                })
+            };
+            let mut next = Vec::with_capacity(tris.len() * 4);
+            for [a, b, c] in tris {
+                let (ab, bc, ca) = (middle(a, b, &mut pts), middle(b, c, &mut pts), middle(c, a, &mut pts));
+                next.extend_from_slice(&[[a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]]);
+            }
+            tris = next;
+        }
+        let mut m = Mesh::default();
+        for p in pts {
+            let u = 0.5 + libm::atan2f(p[0], -p[2]) / core::f32::consts::TAU;
+            let v = 0.5 - libm::asinf(p[1].clamp(-1.0, 1.0)) / core::f32::consts::PI;
+            m.vertices.push(Vertex { pos: p, normal: p, uv: [u, v] });
+        }
+        m.indices = tris.into_iter().flatten().collect();
+        m
+    }
+
     /// A ring (torus) lying flat: `major` from its middle to the tube's middle, `minor` the
     /// tube's radius.
     pub fn torus(major: f32, minor: f32, around: u32, tube: u32) -> Mesh {

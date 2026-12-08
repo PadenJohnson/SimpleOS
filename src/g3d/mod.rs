@@ -63,6 +63,7 @@ pub mod poly;
 pub mod post;
 pub mod rt;
 pub mod simplify;
+pub mod stage;
 
 pub type V4 = [f32; 4];
 /// How many interpolated vectors a shader may pass from vertex to fragment stage.

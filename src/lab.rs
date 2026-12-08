@@ -1,8 +1,10 @@
 //! Experiments: things made of mathematics to watch and play with (`sim/`, on the
-//! mathematics core's solvers): ink stirred in water, a pond's surface, water poured and
-//! sloshed, cloth, rope and jelly, animals' coats, the Mandelbrot set, planets, falling
-//! sand, and blocks and balls (the physics engine). Chosen from a list down the left; each
-//! has its own buttons along the top. Ink and the pond are also screensavers (`Saver`).
+//! mathematics core's solvers), each a little world drawn in 3D on the 3D core's stage:
+//! ink stirred in water in a dish, a garden pond, water poured and sloshed in a glass tank,
+//! a flag, ropes and jellies, animals' coats growing on a ball, the Mandelbrot set as a
+//! landscape, planets, a sandbox, and blocks and balls (the physics engine). Chosen from a
+//! list down the left; each has its own buttons along the top. Ink, the pond, the planets
+//! and the Mandelbrot set are also screensavers (`Saver`; the ink flat across the screen).
 
 use alloc::format;
 use alloc::string::String;
@@ -11,7 +13,7 @@ use alloc::boxed::Box;
 
 use crate::gfx::{rgb, text_width, Canvas, Rect, Size, KEEP};
 use crate::interrupts::HZ;
-use crate::sim::ink::{Ink, INKS};
+use crate::sim::ink::{Ink, InkDish, INKS};
 use crate::sim::pond::PondScene;
 use crate::sim::Scene;
 
@@ -84,7 +86,7 @@ enum Btn {
 
 pub struct Lab {
     tab: Tab,
-    ink: Option<Ink>,
+    ink: Option<InkDish>,
     pond: Option<PondScene>,
     /// The newer experiment showing, if one is.
     scene: Option<Box<dyn Scene>>,
@@ -249,7 +251,7 @@ impl Lab {
         match self.tab {
             Tab::Ink => {
                 let (dark, seed) = (self.dark, self.seed);
-                let s = self.ink.get_or_insert_with(|| Ink::new(w, h, dark, seed));
+                let s = self.ink.get_or_insert_with(|| InkDish::new(w, h, dark, seed));
                 s.render(&mut self.frame.px, w, h, KEEP);
             }
             Tab::Pond => {
@@ -291,7 +293,7 @@ impl Lab {
         let cores = crate::smp::threads();
         let ms = |us: u64| format!("{}.{} ms", us / 1000, us % 1000 / 100);
         let figures: Option<String> = match self.tab {
-            Tab::Ink => self.ink.as_ref().map(|s| format!("{} x {} cells of water  \u{b7}  {} a step, {} a picture on {} core{}", s.fluid.w, s.fluid.h, ms(self.step_us), ms(self.draw_us), cores, if cores == 1 { "" } else { "s" })),
+            Tab::Ink => self.ink.as_ref().map(|s| format!("{} x {} cells of water  \u{b7}  {} a step, {} a picture on {} core{}", s.fluid().w, s.fluid().h, ms(self.step_us), ms(self.draw_us), cores, if cores == 1 { "" } else { "s" })),
             Tab::Pond => self.pond.as_ref().map(|s| format!("{} x {} waves  \u{b7}  {} a step, {} a picture on {} core{}", s.pond.w, s.pond.h, ms(self.step_us), ms(self.draw_us), cores, if cores == 1 { "" } else { "s" })),
             _ => self.scene.as_ref().map(|s| format!("{}  \u{b7}  {} a step, {} a picture on {} core{}", s.figures(), ms(self.step_us), ms(self.draw_us), cores, if cores == 1 { "" } else { "s" })),
         };
@@ -486,6 +488,15 @@ pub fn self_test() -> Result<String, String> {
     }
     let stretch = rope.worst_stretch();
     check(stretch < 0.01, "a rope's links stretched")?;
+    let mut jelly = crate::math::pbd::Body::new([0.0, 0.0, -9.8]);
+    jelly.friction = 0.6;
+    jelly.keep = 0.8;
+    crate::math::pbd::jelly(&mut jelly, [0.0, 0.0, 0.5], [4, 4, 4], 0.15, 4e-5, 0.0);
+    for _ in 0..45 {
+        jelly.step(1.0 / 30.0, 12, &|q| q[2] = q[2].max(0.0));
+    }
+    let volume = jelly.volume_kept();
+    check((volume - 1.0).abs() < 0.03, "a jelly lost its volume")?;
     let mut water = crate::math::pbf::Liquid::new(30.0, 20.0, (0.5, 8.0, 12.0, 19.5), 0.5);
     for _ in 0..45 {
         water.step(1.0 / 30.0, 4);
@@ -505,7 +516,7 @@ pub fn self_test() -> Result<String, String> {
     check(worst < 0.02, "Mandelbrot points four at once differ")?;
     let g = 4.0 * core::f64::consts::PI * core::f64::consts::PI;
     let mut sky = crate::math::orbit::Bodies::new(g, 0.0);
-    sky.add([0.0, 0.0], [0.0, 0.0], 1.0);
+    sky.add([0.0; 3], [0.0; 3], 1.0);
     let (p, v) = crate::math::orbit::orbit_start(g, 1.0, 1.0, 0.0167, 0.0);
     sky.add(p, v, 3e-6);
     let e0 = sky.energy();
@@ -514,7 +525,7 @@ pub fn self_test() -> Result<String, String> {
     }
     let drift = ((sky.energy() - e0) / e0).abs();
     check(drift < 1e-6, "the Earth's orbit lost energy")?;
-    Ok(format!("{:.1}% of the ink kept, squeezing left {:.1e}; waves' energy {:.5} of what it was, rings even within {:.1e} of their height; a rope within {:.2}% of its length, water squeezed {:.3} at most, a leopard's spots grown, Mandelbrot four at once within {:.4}, the Earth's energy within {:.1e} over 5 years", kept * 100.0, left, energy, even / high, stretch * 100.0, squeezed, worst, drift))
+    Ok(format!("{:.1}% of the ink kept, squeezing left {:.1e}; waves' energy {:.5} of what it was, rings even within {:.1e} of their height; a rope within {:.2}% of its length, a jelly {:.2}% of its volume, water squeezed {:.3} at most, a leopard's spots grown, Mandelbrot four at once within {:.4}, the Earth's energy within {:.1e} over 5 years", kept * 100.0, left, energy, even / high, stretch * 100.0, volume * 100.0, squeezed, worst, drift))
 }
 
 // ---- as screensavers -------------------------------------------------------------------------

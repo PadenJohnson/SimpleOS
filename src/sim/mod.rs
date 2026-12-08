@@ -1,11 +1,14 @@
-//! Things to watch and play with, made of the mathematics core's solvers: ink stirred in
-//! water (`ink.rs`, on `math::fluid`), a pond's surface (`pond.rs`, on `math::wave`), water
-//! poured and sloshed (`liquid.rs`, on `math::pbf`), cloth, rope and jelly (`cloth.rs`, on
-//! `math::pbd`), animals' coats (`patterns.rs`, on `math::rd`), the Mandelbrot set
-//! (`mandel.rs`, on `math::fractal`), planets (`planets.rs`, on `math::orbit`), falling
-//! sand (`sand.rs`) and blocks and balls (`blocks.rs`, on `math::rigid`). Each is stepped a thirtieth of a second at a time and drawn into a
-//! picture of any size. Free of the kernel (the Experiments app and the screensavers show
-//! them; `tools/mathtest` draws them on the host).
+//! Things to watch and play with, made of the mathematics core's solvers, each a little
+//! world drawn on the 3D core's stage (`g3d::stage`; what they share is in `view.rs`): ink
+//! stirred in water in a dish (`ink.rs`, on `math::fluid`), a garden pond (`pond.rs`, on
+//! `math::wave`, its water drawn by following the light), water in a glass tank
+//! (`liquid.rs`, on `math::pbf`), a flag, ropes and jellies (`cloth.rs`, on `math::pbd`),
+//! animals' coats growing on a ball (`patterns.rs`, on `math::rd`), the Mandelbrot set as a
+//! landscape (`mandel.rs`, on `math::fractal`), planets (`planets.rs`, on `math::orbit`), a
+//! sandbox (`sand.rs`) and blocks and balls (`blocks.rs`, on `math::rigid3`). Each is
+//! stepped a thirtieth of a second at a time and drawn into a picture of any size. Free of
+//! the kernel (the Experiments app and the screensavers show them; `tools/mathtest` draws
+//! them on the host).
 
 pub mod blocks;
 pub mod cloth;
@@ -17,6 +20,7 @@ pub mod patterns;
 pub mod planets;
 pub mod pond;
 pub mod sand;
+pub mod view;
 
 use alloc::string::String;
 use alloc::vec::Vec;

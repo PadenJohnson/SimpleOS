@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::stage::{self, Batch, Look, Stage};
+use super::stage::{self, Batch, Look, Show, Stage};
 use super::{banner, button, rand_below, time_text, GameAction, Scores, Sfx, Sound};
 use crate::g3d::math::Mat4;
 use crate::g3d::mesh::Mesh;

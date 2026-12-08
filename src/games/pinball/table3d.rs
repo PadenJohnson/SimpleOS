@@ -23,7 +23,7 @@ use super::{ramp_point, Pinball, BALL_R, BUMPERS, FLIP_LEN, FLIP_R, REST, SPINNE
 use crate::g3d::math::Mat4;
 use crate::g3d::mesh::{Mesh, Vertex};
 use crate::g3d::Texture;
-use crate::games::stage::{self, Batch, Look, Stage};
+use crate::games::stage::{self, Batch, Look, Show, Stage};
 use crate::gfx::{rgb, Canvas};
 use crate::math::rigid::Shape;
 

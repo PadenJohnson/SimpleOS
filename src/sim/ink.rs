@@ -3,10 +3,19 @@
 //! of red, green and blue, and where inks overlap what they soak up adds (Beer and
 //! Lambert's law: the light let through is e to the minus that sum), so blue over yellow
 //! comes out green, as with real ink. On black, smoke that glows: the light adds instead.
+//!
+//! The Experiments app shows it in a dish on a table (`InkDish`, drawn on the 3D stage, the
+//! pointer's line of sight followed down to the water); the screensaver, flat across the
+//! whole screen (`Ink`).
 
 use alloc::vec;
 use alloc::vec::Vec;
 
+use super::view;
+use crate::g3d::math::Mat4;
+use crate::g3d::mesh::{Mesh, Vertex};
+use crate::g3d::stage::{self, Batch, Look, Stage};
+use crate::g3d::Texture;
 use crate::math::fluid::Fluid;
 use crate::math::seq::Pcg;
 
@@ -179,4 +188,143 @@ fn fast_exp_neg(x: f32) -> f32 {
     let e4 = e2 * e2;
     let e8 = e4 * e4;
     e8 * e8
+}
+
+/// The inside of the dish (metres, its middle at the origin), how high the water stands in
+/// it, and its rim's height and thickness.
+const DISH: (f32, f32) = (2.8, 2.0);
+const WATER_AT: f32 = 0.11;
+const RIM: (f32, f32) = (0.16, 0.09);
+
+/// Ink stirred in water in a dish on a table.
+pub struct InkDish {
+    pub ink: Ink,
+    /// The ink's picture, the size it's worked out at (three pixels a cell).
+    tw: usize,
+    th: usize,
+    px: Vec<u32>,
+    stage: Stage,
+    wood: Texture,
+    water: Mesh,
+    dish: Mesh,
+    view: (usize, usize),
+}
+
+impl InkDish {
+    pub fn new(w: usize, h: usize, dark: bool, seed: u32) -> InkDish {
+        let (tw, th) = (672usize, 480usize);
+        let ink = Ink::new(tw, th, dark, seed);
+        let mut s = InkDish { ink, tw, th, px: vec![0; tw * th], stage: Stage::new(), wood: view::wood(256, 256, 6, seed ^ 0x33), water: water_sheet(), dish: dish(), view: (w.max(1), h.max(1)) };
+        s.place_camera();
+        s
+    }
+
+    pub fn fluid(&self) -> &Fluid {
+        &self.ink.fluid
+    }
+
+    fn place_camera(&mut self) {
+        let (w, h) = self.view;
+        self.stage.begin(w, h, 0);
+        self.camera();
+    }
+
+    fn camera(&mut self) {
+        self.stage.look_down([0.0, 0.0, 0.0], DISH.0 / 2.0 + RIM.1 + 0.05, DISH.1 / 2.0 + RIM.1 + 0.05, RIM.0, 0.62, 0.7, 0.97);
+    }
+
+    /// Where on the water a place in the picture is, in the ink's picture's pixels.
+    fn on_water(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let p = self.stage.on_table(x, y, WATER_AT)?;
+        let (u, v) = (p[0] / DISH.0 + 0.5, 0.5 - p[1] / DISH.1);
+        ((-0.05..=1.05).contains(&u) && (-0.05..=1.05).contains(&v)).then_some((u.clamp(0.0, 1.0) * self.tw as f32, v.clamp(0.0, 1.0) * self.th as f32))
+    }
+
+    pub fn stroke(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, k: usize, dt: f32) {
+        if let (Some(a), Some(b)) = (self.on_water(x0, y0), self.on_water(x1, y1)) {
+            self.ink.stroke(a.0, a.1, b.0, b.1, k, dt);
+        }
+    }
+
+    pub fn drop(&mut self, x: f32, y: f32, k: usize) {
+        if let Some(a) = self.on_water(x, y) {
+            self.ink.drop(a.0, a.1, k);
+        }
+    }
+
+    pub fn step(&mut self, dt: f32, stir: bool) {
+        self.ink.step(dt, stir);
+    }
+
+    pub fn clear(&mut self) {
+        self.ink.clear();
+    }
+
+    /// The picture, `w` by `h` (the size it was made for), each pixel's top byte `mark`.
+    pub fn render(&mut self, out: &mut [u32], w: usize, h: usize, mark: u32) {
+        if (w, h) != self.view || out.len() < w * h {
+            return;
+        }
+        let (tw, th) = (self.tw, self.th);
+        self.ink.render(&mut self.px, tw, th, 0xFF00_0000);
+        let picture = Texture::new(tw, th, core::mem::take(&mut self.px));
+        let dark = self.ink.dark;
+        self.stage.begin(w, h, 0);
+        self.stage.restless();
+        self.camera();
+        let st = &mut self.stage;
+        if dark {
+            st.backdrop(0x05070C, 0x10131A);
+        } else {
+            st.backdrop(0xE8E4DC, 0xF6F3EE);
+        }
+        st.put(&view::floor(14.0, 10.0, 2.5), &Mat4::IDENTITY, &Look::with(&self.wood).tiled().shiny(0.12));
+        if dark {
+            // (The room is dark: the table only just seen.)
+            st.put(&stage::plate(14.0, 10.0), &Mat4::translate([0.0, 0.0, 0.0005]), &Look::plain(0x000000).clear(0.85));
+        }
+        st.behind();
+        // The dish: white porcelain, or black lacquer in the dark.
+        st.put(&self.dish, &Mat4::IDENTITY, &if dark { Look::plain(0x15171C).shiny(0.5) } else { Look::plain(0xF4F2EE).shiny(0.45) });
+        // The water, with the ink in it: lit, with a soft shine of the room's light; in the
+        // dark, giving its own light.
+        let look = if dark { Look::with(&picture).glowing(1.0) } else { let mut l = Look::with(&picture).shiny(0.18); l.ambient = 0.72; l };
+        st.put(&self.water, &Mat4::IDENTITY, &look);
+        st.shadows(&[&self.dish], 0.0, if dark { 0.1 } else { 0.25 });
+        view::finish(st, out, w, h, mark);
+        self.px = picture.px;
+    }
+}
+
+/// The water's surface: a sheet over the dish's inside, finely divided (so its shine moves
+/// smoothly across it), its picture the ink's.
+fn water_sheet() -> Mesh {
+    let (nx, ny) = (48u32, 34u32);
+    let mut m = Mesh::default();
+    for j in 0..=ny {
+        for i in 0..=nx {
+            let (u, v) = (i as f32 / nx as f32, j as f32 / ny as f32);
+            m.vertices.push(Vertex { pos: [(u - 0.5) * DISH.0, (0.5 - v) * DISH.1, WATER_AT], normal: [0.0, 0.0, 1.0], uv: [u, v] });
+        }
+    }
+    for j in 0..ny {
+        for i in 0..nx {
+            let k = j * (nx + 1) + i;
+            m.indices.extend_from_slice(&[k, k + nx + 1, k + 1, k + 1, k + nx + 1, k + nx + 2]);
+        }
+    }
+    m
+}
+
+/// The dish: a base, and four walls round the water with their top edges rounded off.
+fn dish() -> Mesh {
+    let (x, y, t, h) = (DISH.0 / 2.0, DISH.1 / 2.0, RIM.1, RIM.0);
+    let mut b = Batch::default();
+    b.add(&stage::block(DISH.0 + 2.0 * t, DISH.1 + 2.0 * t, 0.04, 0.02), &Mat4::IDENTITY);
+    let wall = |w: f32, d: f32| stage::block(w, d, h, t * 0.45);
+    b.add(&wall(DISH.0 + 2.0 * t, t), &Mat4::translate([0.0, -y - t / 2.0, 0.0]));
+    b.add(&wall(DISH.0 + 2.0 * t, t), &Mat4::translate([0.0, y + t / 2.0, 0.0]));
+    b.add(&wall(t, DISH.1), &Mat4::translate([-x - t / 2.0, 0.0, 0.0]));
+    b.add(&wall(t, DISH.1), &Mat4::translate([x + t / 2.0, 0.0, 0.0]));
+    b.mesh
 }

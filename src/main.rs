@@ -577,6 +577,7 @@ extern "C" fn kernel_main() -> ! {
     smp::bench();
     // 3D drawing and the natural voice are spread over the same cores.
     g3d::set_runner(smp::run, smp::threads());
+    g3d::stage::set_clock(cpu::now_us);
     speech::vits::set_runner(smp::run);
     // From here another core keeps the boot screen's bar moving.
     bootscreen::animate();

@@ -16,7 +16,7 @@ use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::stage::{self, Batch, Look, Stage};
+use super::stage::{self, Batch, Look, Show, Stage};
 use super::{banner, button, rand_below, shuffle, GameAction, Sfx, Sound};
 use crate::g3d::math::Mat4;
 use crate::g3d::mesh::Mesh;

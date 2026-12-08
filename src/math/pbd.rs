@@ -7,8 +7,11 @@
 //!
 //! What it makes: cloth (particles in a grid, each linked to its neighbours, and across the
 //! diagonals and one further for stiffness), rope (a chain), jelly (a lattice whose
-//! triangles also keep their area, so it squashes and springs back). Links can tear when
-//! stretched too far. The liquid in `pbf` is the same idea with a different constraint.
+//! triangles keep their area, flat, or whose tetrahedra keep their volume, solid, so it
+//! squashes and springs back). Links can tear when stretched too far. Where a particle is
+//! pushed back out of the floor it grips it (Coulomb's friction as positions: Macklin,
+//! Müller, Chentanez and Kim, "Unified Particle Physics for Real-Time Applications", 2014).
+//! The liquid in `pbf` is the same idea with a different constraint.
 
 use alloc::vec::Vec;
 
@@ -46,6 +49,28 @@ pub struct Area {
     pub soft: f32,
 }
 
+/// A tetrahedron keeping its volume.
+#[derive(Clone, Copy, Debug)]
+pub struct Volume {
+    pub a: u32,
+    pub b: u32,
+    pub c: u32,
+    pub d: u32,
+    /// Six times its volume as made (what `six_volume` gives).
+    pub rest: f32,
+    pub soft: f32,
+}
+
+#[inline]
+fn cross(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+#[inline]
+fn dot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
 pub struct Body {
     pub p: Vec<V3>,
     pub v: Vec<V3>,
@@ -54,14 +79,18 @@ pub struct Body {
     prev: Vec<V3>,
     pub links: Vec<Link>,
     pub areas: Vec<Area>,
+    pub volumes: Vec<Volume>,
     pub gravity: V3,
     /// Speed kept each second (1: none lost to the air).
     pub keep: f32,
+    /// How hard a particle grips what `bound` pushed it back from (Coulomb's coefficient: 0
+    /// slides freely).
+    pub friction: f32,
 }
 
 impl Body {
     pub fn new(gravity: V3) -> Body {
-        Body { p: Vec::new(), v: Vec::new(), w: Vec::new(), prev: Vec::new(), links: Vec::new(), areas: Vec::new(), gravity, keep: 0.98 }
+        Body { p: Vec::new(), v: Vec::new(), w: Vec::new(), prev: Vec::new(), links: Vec::new(), areas: Vec::new(), volumes: Vec::new(), gravity, keep: 0.98, friction: 0.0 }
     }
 
     /// A particle at `p` with one over its mass `w`; its number.
@@ -89,6 +118,19 @@ impl Body {
     pub fn keep_area(&mut self, a: u32, b: u32, c: u32, soft: f32) {
         let rest = 0.5 * self.area2(a, b, c);
         self.areas.push(Area { a, b, c, rest, soft });
+    }
+
+    /// Six times the volume of tetrahedron a, b, c, d (positive when d is on the side of
+    /// a, b, c that they go anticlockwise round).
+    pub fn six_volume(&self, a: u32, b: u32, c: u32, d: u32) -> f32 {
+        let pa = self.p[a as usize];
+        dot(cross(sub(self.p[b as usize], pa), sub(self.p[c as usize], pa)), sub(self.p[d as usize], pa))
+    }
+
+    /// Tetrahedron a, b, c, d keeps the volume it has now.
+    pub fn keep_volume(&mut self, a: u32, b: u32, c: u32, d: u32, soft: f32) {
+        let rest = self.six_volume(a, b, c, d);
+        self.volumes.push(Volume { a, b, c, d, rest, soft });
     }
 
     /// Time moves on `dt`, in `steps` small steps; `bound` keeps each particle where it may
@@ -148,9 +190,48 @@ impl Body {
                     self.p[i][1] += self.w[i] * lambda * g[1];
                 }
             }
+            for t in &self.volumes {
+                let (a, b, c, d) = (t.a as usize, t.b as usize, t.c as usize, t.d as usize);
+                let (pa, pb, pc, pd) = (self.p[a], self.p[b], self.p[c], self.p[d]);
+                // How six times the volume changes as each corner moves: each corner's
+                // gradient is the opposite face's (doubled) area along its normal.
+                let gb = cross(sub(pc, pa), sub(pd, pa));
+                let gc = cross(sub(pd, pa), sub(pb, pa));
+                let gd = cross(sub(pb, pa), sub(pc, pa));
+                let ga = [-(gb[0] + gc[0] + gd[0]), -(gb[1] + gc[1] + gd[1]), -(gb[2] + gc[2] + gd[2])];
+                let cur = dot(gd, sub(pd, pa));
+                let wsum = self.w[a] * dot(ga, ga) + self.w[b] * dot(gb, gb) + self.w[c] * dot(gc, gc) + self.w[d] * dot(gd, gd) + t.soft / hh;
+                if wsum <= 1e-12 {
+                    continue;
+                }
+                let lambda = -(cur - t.rest) / wsum;
+                for (i, g) in [(a, ga), (b, gb), (c, gc), (d, gd)] {
+                    for k in 0..3 {
+                        self.p[i][k] += self.w[i] * lambda * g[k];
+                    }
+                }
+            }
             for i in 0..self.p.len() {
                 if self.w[i] > 0.0 {
+                    let before = self.p[i];
                     bound(&mut self.p[i]);
+                    // Pushed back out: the push's length is how hard it's pressed, and the
+                    // sliding it may resist is the friction times that (Coulomb). Less than
+                    // that and it holds still along the surface; more and it's slowed.
+                    let push = sub(self.p[i], before);
+                    let depth = len(push);
+                    if self.friction > 0.0 && depth > 1e-9 {
+                        let n = [push[0] / depth, push[1] / depth, push[2] / depth];
+                        let moved = sub(self.p[i], self.prev[i]);
+                        let into = dot(moved, n);
+                        let along = [moved[0] - into * n[0], moved[1] - into * n[1], moved[2] - into * n[2]];
+                        let slide = len(along);
+                        let hold = self.friction * depth;
+                        let k = if slide <= hold { 1.0 } else { hold / slide };
+                        for d in 0..3 {
+                            self.p[i][d] -= along[d] * k;
+                        }
+                    }
                 }
                 for k in 0..3 {
                     self.v[i][k] = (self.p[i][k] - self.prev[i][k]) / h * damp;
@@ -162,6 +243,21 @@ impl Body {
     /// How far each unbroken link is from its length, at most (a part of its length).
     pub fn worst_stretch(&self) -> f32 {
         self.links.iter().filter(|l| !l.broken).map(|l| (len(sub(self.p[l.a as usize], self.p[l.b as usize])) - l.rest).abs() / l.rest.max(1e-9)).fold(0.0, f32::max)
+    }
+
+    /// The volume all the tetrahedra have now, over what they had (1: kept).
+    pub fn volume_kept(&self) -> f32 {
+        let (mut now, mut was) = (0.0f32, 0.0f32);
+        // (Tetrahedra made turned over count the same: by their size.)
+        for t in &self.volumes {
+            now += self.six_volume(t.a, t.b, t.c, t.d) * t.rest.signum();
+            was += t.rest.abs();
+        }
+        if was == 0.0 {
+            1.0
+        } else {
+            now / was
+        }
     }
 
     /// The area all the triangles have now, over what they had (1: kept).
@@ -210,6 +306,60 @@ pub fn cloth(b: &mut Body, origin: V3, right: V3, down: V3, nx: usize, ny: usize
             }
             if j + 2 < ny {
                 b.link(at(i, j), at(i, j + 2), soft * 40.0, bend_tear);
+            }
+        }
+    }
+    first
+}
+
+/// A solid block of jelly: `n` particles each way (x, y, z) `gap` apart from `origin`,
+/// linked to their neighbours along the edges and across every face's diagonals (so it
+/// doesn't shear), and each little cube between them cut into five tetrahedra that keep
+/// their volume (so it bulges when squashed, as jelly does). Neighbouring cubes are cut
+/// mirror-wise so their faces' diagonals agree. Returns the first particle's number.
+pub fn jelly(b: &mut Body, origin: V3, n: [usize; 3], gap: f32, soft: f32, squash: f32) -> u32 {
+    let first = b.p.len() as u32;
+    for k in 0..n[2] {
+        for j in 0..n[1] {
+            for i in 0..n[0] {
+                b.add([origin[0] + i as f32 * gap, origin[1] + j as f32 * gap, origin[2] + k as f32 * gap], 1.0);
+            }
+        }
+    }
+    let at = |i: usize, j: usize, k: usize| first + ((k * n[1] + j) * n[0] + i) as u32;
+    for k in 0..n[2] {
+        for j in 0..n[1] {
+            for i in 0..n[0] {
+                let here = at(i, j, k);
+                if i + 1 < n[0] {
+                    b.link(here, at(i + 1, j, k), soft, 0.0);
+                }
+                if j + 1 < n[1] {
+                    b.link(here, at(i, j + 1, k), soft, 0.0);
+                }
+                if k + 1 < n[2] {
+                    b.link(here, at(i, j, k + 1), soft, 0.0);
+                }
+                if i + 1 < n[0] && j + 1 < n[1] {
+                    b.link(here, at(i + 1, j + 1, k), soft, 0.0);
+                    b.link(at(i + 1, j, k), at(i, j + 1, k), soft, 0.0);
+                }
+                if i + 1 < n[0] && k + 1 < n[2] {
+                    b.link(here, at(i + 1, j, k + 1), soft, 0.0);
+                    b.link(at(i + 1, j, k), at(i, j, k + 1), soft, 0.0);
+                }
+                if j + 1 < n[1] && k + 1 < n[2] {
+                    b.link(here, at(i, j + 1, k + 1), soft, 0.0);
+                    b.link(at(i, j + 1, k), at(i, j, k + 1), soft, 0.0);
+                }
+                if i + 1 < n[0] && j + 1 < n[1] && k + 1 < n[2] {
+                    // The cube's corners, numbered by which of x, y, z they're along.
+                    let c: [u32; 8] = core::array::from_fn(|m| at(i + (m & 1), j + ((m >> 1) & 1), k + ((m >> 2) & 1)));
+                    let tets: [[usize; 4]; 5] = if (i + j + k) % 2 == 0 { [[1, 2, 4, 7], [0, 1, 2, 4], [3, 1, 2, 7], [5, 1, 4, 7], [6, 2, 4, 7]] } else { [[0, 3, 5, 6], [1, 0, 3, 5], [2, 0, 3, 6], [4, 0, 5, 6], [7, 3, 5, 6]] };
+                    for t in tets {
+                        b.keep_volume(c[t[0]], c[t[1]], c[t[2]], c[t[3]], squash);
+                    }
+                }
             }
         }
     }
