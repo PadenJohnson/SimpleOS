@@ -603,6 +603,10 @@ pub struct Stats {
     pub pairs: usize,
     pub contacts: usize,
     pub awake: usize,
+    /// How many times the brake has had to act (a group had more energy after a step than
+    /// the laws allow), and how much it took out in all.
+    pub braked: usize,
+    pub shed: f64,
 }
 
 /// How two bodies' surfaces combine: (grip, slide, bounce). The usual: the friction's
@@ -631,6 +635,10 @@ pub struct World {
     /// Still things fall asleep (below this speed, for half a second).
     pub sleeps: bool,
     pub sleep_speed: f64,
+    /// The brake (`math::laws::ease`): a group that ends a step with more energy of motion
+    /// than it began with and gained by falling has the extra taken out. It's a guard: it
+    /// doesn't act while all is well (`stats.braked` counts), and nothing can fly apart.
+    pub brake: bool,
     /// How two bodies' surfaces combine (`usual_mix`, or the game's own).
     pub mix: fn(&Body, &Body) -> (f64, f64, f64),
     /// What met during the last step.
@@ -665,6 +673,7 @@ impl World {
             hand_speed: 15.0 * unit,
             sleeps: true,
             sleep_speed: 0.05 * unit,
+            brake: true,
             mix: usual_mix,
             hits: Vec::new(),
             contacts: Vec::new(),
@@ -753,6 +762,9 @@ impl World {
             return;
         }
         self.find_contacts(dt);
+        let group = if self.brake { self.groups() } else { Vec::new() };
+        let before = self.group_energy(&group);
+        let was: Vec<V2> = if self.brake { self.bodies.iter().map(|b| b.pos).collect() } else { Vec::new() };
         let n = self.substeps.max(1);
         let h = dt / n as f64;
         for j in self.joints.iter_mut() {
@@ -761,8 +773,94 @@ impl World {
         for _ in 0..n {
             self.substep(h);
         }
+        if self.brake {
+            self.ease(&group, &before, &was);
+        }
         self.report();
         self.settle(dt);
+    }
+
+    /// Each group's energy of motion, and whether the laws apply to it as they stand:
+    /// nothing the program moves touches it, the hand doesn't hold it and no springy joint
+    /// does (those may put energy in).
+    fn group_energy(&self, group: &[usize]) -> Vec<(f64, bool, bool)> {
+        // (The last: it touches something that doesn't move.)
+        let mut e = vec![(0.0f64, true, false); group.len()];
+        for (i, b) in self.bodies.iter().enumerate().take(group.len()) {
+            if self.active(i) {
+                let (m, inertia) = (b.mass(), if b.inv_inertia > 0.0 { 1.0 / b.inv_inertia } else { 0.0 });
+                e[group[i]].0 += 0.5 * m * dot(b.vel, b.vel) + 0.5 * inertia * b.spin * b.spin;
+            }
+        }
+        for c in &self.contacts {
+            let (a, b) = (&self.bodies[c.a], &self.bodies[c.b]);
+            if a.kinematic && c.b < group.len() {
+                e[group[c.b]].1 = false;
+            }
+            if b.kinematic && c.a < group.len() {
+                e[group[c.a]].1 = false;
+            }
+            if !self.active(c.a) && c.b < group.len() {
+                e[group[c.b]].2 = true;
+            }
+            if !self.active(c.b) && c.a < group.len() {
+                e[group[c.a]].2 = true;
+            }
+        }
+        for j in &self.joints {
+            if j.a < group.len() {
+                if j.soft > 0.0 {
+                    e[group[j.a]].1 = false;
+                }
+                if j.b.is_none() {
+                    e[group[j.a]].2 = true;
+                }
+            }
+        }
+        if let Some((h, _, _)) = self.hand {
+            if h < group.len() {
+                e[group[h]].1 = false;
+            }
+        }
+        e
+    }
+
+    /// The brake: a group whose motion has more energy than it began the step with and its
+    /// bodies' falling gave them gives the extra back: every spin in it, and every
+    /// velocity (measured against the group's own if it touches nothing that stands still,
+    /// so its momentum stays), turned down alike. (Being lifted out of an overlap is
+    /// height gained, not motion.)
+    fn ease(&mut self, group: &[usize], before: &[(f64, bool, bool)], was: &[V2]) {
+        let now = self.group_energy(group);
+        let (mut fell, mut mass, mut push) = (vec![0.0f64; before.len()], vec![0.0f64; before.len()], vec![[0.0f64; 2]; before.len()]);
+        for (i, b) in self.bodies.iter().enumerate().take(group.len()) {
+            if self.active(i) {
+                fell[group[i]] += (b.mass() * dot(self.gravity, sub(b.pos, was[i]))).max(0.0);
+                mass[group[i]] += b.mass();
+                push[group[i]] = add(push[group[i]], mul(b.vel, b.mass()));
+            }
+        }
+        for g in 0..before.len() {
+            if !before[g].1 || !now[g].1 {
+                continue;
+            }
+            let allowed = before[g].0 + fell[g];
+            // (A thousandth of the energy of motion, or what the speed things count as
+            // still at would be, is neither here nor there.)
+            let slack = 1e-3 * now[g].0 + 0.5 * mass[g] * self.sleep_speed * self.sleep_speed;
+            let going = if now[g].2 || mass[g] <= 0.0 { [0.0, 0.0] } else { mul(push[g], 1.0 / mass[g]) };
+            let inner = now[g].0 - 0.5 * mass[g] * dot(going, going);
+            let Some(k) = super::laws::ease(allowed, now[g].0, inner, slack) else { continue };
+            for i in 0..group.len() {
+                if group[i] == g && self.active(i) {
+                    let b = &mut self.bodies[i];
+                    b.vel = add(going, mul(sub(b.vel, going), k));
+                    b.spin *= k;
+                }
+            }
+            self.stats.braked += 1;
+            self.stats.shed += now[g].0 - allowed;
+        }
     }
 
     /// Each body's group: the moving bodies that touch or are joined (the ground and other
@@ -956,6 +1054,9 @@ impl World {
             let (a, b) = (&self.bodies[c.a], &self.bodies[c.b]);
             let n = rot(c.normal, a.cs.0, a.cs.1);
             let (ra, rb) = (rot(c.on_a, a.cs.0, a.cs.1), rot(c.on_b, b.cs.0, b.cs.1));
+            // (At the one place between the two points, where they'll be pushed.)
+            let at = mul(add(add(a.pos, ra), add(b.pos, rb)), 0.5);
+            let (ra, rb) = (sub(at, a.pos), sub(at, b.pos));
             let v = sub(b.point_vel(rb), a.point_vel(ra));
             let ct = &mut self.contacts[k];
             ct.meet = dot(v, n);
@@ -1028,6 +1129,13 @@ impl World {
                 ra[k] = rot(ck.on_a, a.cs.0, a.cs.1);
                 rb[k] = rot(ck.on_b, b.cs.0, b.cs.1);
                 depth[k] = -dot(sub(add(b.pos, rb[k]), add(a.pos, ra[k])), n);
+                // (The two push on each other at one place, half way between the two
+                // points: equal and opposite pushes at two places leave a twist over, and
+                // the momentum of the pair's turning isn't kept. Newton's third law; the
+                // checks of `math::laws` found it.)
+                let at = mul(add(add(a.pos, ra[k]), add(b.pos, rb[k])), 0.5);
+                ra[k] = sub(at, a.pos);
+                rb[k] = sub(at, b.pos);
             }
             if c.sensor {
                 // Only noted.
@@ -1106,6 +1214,9 @@ impl World {
             let (pa, pb) = (add(a.pos, ra), add(b.pos, rb));
             let (pa0, pb0) = (add(a.prev_pos, rot(c.on_a, a.prev_cs.0, a.prev_cs.1)), add(b.prev_pos, rot(c.on_b, b.prev_cs.0, b.prev_cs.1)));
             let d = sub(sub(pa, pa0), sub(pb, pb0));
+            // (Pushed at the one place between them.)
+            let at = mul(add(pa, pb), 0.5);
+            let (ra, rb) = (sub(at, a.pos), sub(at, b.pos));
             let dt = sub(d, mul(n, dot(d, n)));
             let slip = len(dt);
             if slip <= 1e-12 {
@@ -1197,6 +1308,9 @@ impl World {
             let (a, b) = self.two(c.a, c.b);
             let n = rot(c.normal, a.cs.0, a.cs.1);
             let (ra, rb) = (rot(c.on_a, a.cs.0, a.cs.1), rot(c.on_b, b.cs.0, b.cs.1));
+            // (Kicked at the one place between the two points.)
+            let at = mul(add(add(a.pos, ra), add(b.pos, rb)), 0.5);
+            let (ra, rb) = (sub(at, a.pos), sub(at, b.pos));
             let wa_on = !(a.asleep || !a.moves());
             let wb_on = !(b.asleep || !b.moves());
             // Bounce, from how fast they met (none for slow touches, so things settle): the

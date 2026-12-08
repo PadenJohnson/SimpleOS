@@ -76,6 +76,10 @@
 //! - `linebreak`: a paragraph's lines chosen all at once (Knuth and Plass).
 //! - `rigid`: solid things in a plane (circles and convex polygons) that fall, slide, stack,
 //!   bounce and are joined (pins, rods, ropes), by position-based dynamics in small steps.
+//! - `contact`: the rules of touching (not into each other, Coulomb's cone, as near free
+//!   motion as those allow) and soft constraints, for whatever simulates solid things.
+//! - `laws`: momentum, turning's momentum and energy added up, a watch on them over a run,
+//!   and a brake for energy the laws don't allow.
 //! - `rigid3`: the same in space: balls and convex solids (boxes, the hull of any points)
 //!   that fall, tumble, stack and come to rest; contacts by the separating axis test.
 //! - `fuzzy`: what was meant despite a typing slip (edit distance with swaps, against a
@@ -94,6 +98,7 @@ pub mod audio;
 pub mod blur;
 pub mod check;
 pub mod colour;
+pub mod contact;
 pub mod curve;
 pub mod dct;
 pub mod diff;
@@ -105,6 +110,7 @@ pub mod fuzzy;
 pub mod grid;
 pub mod hough;
 pub mod hyphen;
+pub mod laws;
 pub mod linalg;
 pub mod linebreak;
 pub mod motion;

@@ -3,10 +3,10 @@
 //! flat sides, the hull of any set of points), for the 3D Editor, games and anything else
 //! that wants things to behave as they would.
 //!
-//! Many small steps, as `rigid` takes in a plane (rigid bodies by position-based dynamics:
-//! Müller, Macklin, Chentanez, Jeschke and Kim, 2020): in each the bodies are moved by their
-//! velocities, nudged apart where they overlap and together where they're joined, and their
-//! velocities taken from how far they moved and turned.
+//! How things touch is one problem, stated in `math::contact` (not into each other, friction
+//! within Coulomb's cone, and as near free motion as those allow) and solved the same way
+//! for every touching point and joint; and the laws anything moving must keep
+//! (`math::laws`) are checked on it, here as a guard and in `tools/mathtest` as tests.
 //!
 //! - A convex solid is its corners, its flat faces (each a ring of corners) and its edges
 //!   (`Hull`). `Hull::build` finds them for any points (every plane through three of them
@@ -14,40 +14,54 @@
 //!   `Body::solid` makes a body of whatever the points are: a ball if they lie on one, a
 //!   slab if they're flat, their hull otherwise. Mass, centre of mass and the moments of
 //!   inertia are worked out exactly from the faces (a sum over tetrahedra).
-//! - Contacts: the pairs whose boxes overlap (sorted along x), then for two convex solids the
-//!   separating axis test (Gregorius, 2013): each one's faces against the other's furthest
-//!   corner, and each pair of edges that could meet (found on the sphere of directions, so
-//!   most pairs are skipped). Where faces meet, one is clipped against the other's sides and
-//!   up to four points kept (the deepest, and the three that spread the most); where edges
-//!   cross, their nearest points. A ball against anything is found afresh every small step.
-//! - A pair's points are pushed apart together (each point's push depends on the others':
-//!   a small system solved for all four at once), so a box lands flat instead of rocking
-//!   from corner to corner; no faster than `max_push`, so things that start inside each
-//!   other come apart gently.
-//! - Friction as Coulomb said, on the velocities and before anything moves: held while the
-//!   push along the surface is under `grip` times the push into it, sliding against `slide`
-//!   times it otherwise. (Holding by moving things back afterwards, as `rigid` does, made
-//!   tall stacks tremble here: each point's correction tips the box, which the next undoes.)
-//!   For a pair resting face to face it's worked out with the way the weight shifts across
-//!   the face, so a box on a slope stays exactly where it is and one too tall tips over.
-//!   Bounce from how fast they met, and a little resistance to rolling and spinning where
-//!   asked.
-//! - The pairs are gone through in the same order every small step. (In turn about, as is
-//!   often done, each small step falls a little differently short of the answer and a
-//!   stack creeps: a pyramid of 30 boxes moved 6 mm in ten seconds, and 0.04 mm this way.)
-//! - Turning is kept as a quaternion and stepped exactly (by the angle turned, not a first
-//!   approximation). A body that isn't the same all round wobbles as it should: the
-//!   momentum of its turning is kept exactly from one small step to the next (Buss, 2000),
-//!   and a book thrown spinning about its middle axis flips over when Euler's equations
-//!   say it does.
+//! - Where things touch: the pairs whose boxes overlap (sorted along x), then for two
+//!   convex solids the separating axis test (Gregorius, 2013): each one's faces against
+//!   the other's furthest corner, and each pair of edges that could meet (found on the
+//!   sphere of directions, so most pairs are skipped). Where faces meet, one is clipped
+//!   against the other's sides and up to four points kept; where edges cross, their
+//!   nearest points. A little ahead, so quick things don't pass through thin ones. A ball
+//!   against anything is found afresh every small step.
+//! - A step is a few small steps (8). In each: gravity is added; every touching point's
+//!   three pushes (into each other, and two along the surface) and every joint's are found,
+//!   starting from what they were a small step ago, each in turn made what ends its own
+//!   closing or slipping within what it may be (a push never pulls; friction stays in its
+//!   cone, and at its limit points straight against the slip); everything moves; and the
+//!   same is done once more asking only that nothing closes. Overlaps are undone by a
+//!   well-damped spring worked out exactly for the step (`contact::soft`), no faster
+//!   than `max_push`, and the speed that gave is what the second pass takes off again.
+//!   Two things that have just met bounce by Newton's rule, there and then.
+//! - The two bodies of a pair are pushed at one place (half way between their two
+//!   points), equal and opposite: Newton's third law, so the momentum of their turning
+//!   is kept as well as that of their going (to 14 figures; pushed each at its own point,
+//!   as the first version did, it drifted by a hundredth).
+//! - Turning is kept as a quaternion and stepped exactly. A body that isn't the same all
+//!   round wobbles as it should: its turning's momentum is kept exactly from one small
+//!   step to the next (Buss, 2000), and a book thrown spinning about its middle axis flips
+//!   over when Euler's equations say it does.
+//! - The brake (`brake`, `stats.braked`): after each step, a group of touching bodies
+//!   whose motion has more energy than it began with and gained by falling gives the
+//!   extra back out of the motion within it. Touching can only take energy out, so this
+//!   never acts while the solver is right (150 shapes poured: not once); it's there so
+//!   that whatever is wrong one day, nothing flies apart on screen.
 //! - Joints (a ball joint, a rod, a rope), bodies the program moves (`kinematic`), sensors,
 //!   `hits`, and groups that sleep together: as in `rigid`.
+//!
+//! The first version (positions nudged apart and velocities taken from them, as `rigid`
+//! does) needed four separate cures: friction moved onto velocities so towers didn't
+//! tremble, a special case for resting faces so a box on a slope didn't creep, the pairs
+//! gone through in a fixed order so stacks didn't drift, and a limit on how fast overlaps
+//! were undone so piles didn't burst. Stated as one problem none of the four is needed:
+//! a held box is the answer itself (no motion is nearest free motion while friction can
+//! hold), and an answer that starts from the last one doesn't tremble or drift. It's also
+//! three times as quick (8 small steps do what 24 did).
 //!
 //! In double precision. Units are the caller's (metres, kilograms and seconds with gravity
 //! 9.81 are natural). Only `core`, `alloc` and `libm`.
 
 use alloc::vec;
 use alloc::vec::Vec;
+
+use super::contact::{self, Soft};
 
 pub type V3 = [f64; 3];
 /// A turning, as a quaternion: x, y, z, w.
@@ -204,25 +218,6 @@ fn turned_by(q: Quat, w: V3) -> Quat {
     let k = if angle < 1e-6 { 0.5 - angle * angle / 48.0 } else { libm::sin(angle / 2.0) / angle };
     q_unit(q_mul([w[0] * k, w[1] * k, w[2] * k, libm::cos(angle / 2.0)], q))
 }
-/// The same for a small nudge (to first order: no sines).
-#[inline]
-fn nudged(q: Quat, w: V3) -> Quat {
-    let d = q_mul([w[0] * 0.5, w[1] * 0.5, w[2] * 0.5, 0.0], q);
-    q_unit([q[0] + d[0], q[1] + d[1], q[2] + d[2], q[3] + d[3]])
-}
-/// How fast something turned to get from `q0` to `q1` in the time `h`.
-fn spin_between(q0: Quat, q1: Quat, h: f64) -> V3 {
-    let mut d = q_mul(q1, [-q0[0], -q0[1], -q0[2], q0[3]]);
-    if d[3] < 0.0 {
-        d = [-d[0], -d[1], -d[2], -d[3]];
-    }
-    let v = [d[0], d[1], d[2]];
-    let s = len(v);
-    // angle / sin(angle / 2), and its limit.
-    let k = if s < 1e-6 { 2.0 } else { 2.0 * libm::atan2(s, d[3]) / s };
-    mul(v, k / h)
-}
-
 /// Two directions at right angles to `n` and each other: `u` x `v` is `n`.
 fn basis(n: V3) -> (V3, V3) {
     let other = if n[0].abs() < 0.57 { [1.0, 0.0, 0.0] } else if n[1].abs() < 0.57 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] };
@@ -672,16 +667,11 @@ pub struct Body {
     pub family: u32,
     pub asleep: bool,
     still: f64,
-    prev_pos: V3,
-    prev_rot: Quat,
-    /// Its turning as a matrix, now and at the small step's start.
+    /// Its turning as a matrix, and 1/inertia as the world sees it now.
     m: M3,
-    prev_m: M3,
+    iw: M3,
     /// The same all round (a ball): no wobble to work out.
     even: bool,
-    /// What its spin gains over a small step from wobbling (added once the small step's
-    /// spin has been taken from how far it turned).
-    carry: V3,
 }
 
 impl Body {
@@ -709,12 +699,21 @@ impl Body {
             family: 0,
             asleep: false,
             still: 0.0,
-            prev_pos: ZERO,
-            prev_rot: LEVEL,
             m: SAME,
-            prev_m: SAME,
+            iw: inv.unwrap_or([[0.0; 3]; 3]),
             even,
-            carry: ZERO,
+        }
+    }
+
+    /// Its matrix and its 1/inertia in the world, after it has turned.
+    fn faced(&mut self) {
+        self.m = q_matrix(self.rot);
+        if self.even || self.inv_mass == 0.0 {
+            self.iw = self.inv_inertia;
+        } else {
+            // m I^-1 m^T
+            let mi: M3 = core::array::from_fn(|r| core::array::from_fn(|c| self.m[r][0] * self.inv_inertia[0][c] + self.m[r][1] * self.inv_inertia[1][c] + self.m[r][2] * self.inv_inertia[2][c]));
+            self.iw = core::array::from_fn(|r| core::array::from_fn(|c| mi[r][0] * self.m[c][0] + mi[r][1] * self.m[c][1] + mi[r][2] * self.m[c][2]));
         }
     }
 
@@ -801,7 +800,7 @@ impl Body {
     pub fn floor(up: V3) -> Body {
         let mut b = Body::with(Shape::Floor, 0.0, [[0.0; 3]; 3], ZERO);
         b.rot = facing(up);
-        b.m = q_matrix(b.rot);
+        b.faced();
         b
     }
 
@@ -809,6 +808,7 @@ impl Body {
     pub fn fixed(mut self) -> Body {
         self.inv_mass = 0.0;
         self.inv_inertia = [[0.0; 3]; 3];
+        self.iw = [[0.0; 3]; 3];
         self
     }
 
@@ -832,7 +832,7 @@ impl Body {
 
     pub fn turned(mut self, rot: Quat) -> Body {
         self.rot = q_unit(rot);
-        self.m = q_matrix(self.rot);
+        self.faced();
         self
     }
 
@@ -886,11 +886,8 @@ impl Body {
     /// Put so that its shape's own origin is at `origin`, turned by `rot`; it's still.
     pub fn put(&mut self, origin: V3, rot: Quat) {
         self.rot = q_unit(rot);
-        self.m = q_matrix(self.rot);
+        self.faced();
         self.pos = sub(origin, mv(&self.m, self.origin));
-        self.prev_pos = self.pos;
-        self.prev_rot = self.rot;
-        self.prev_m = self.m;
     }
 
     /// Where its shape's own origin is, and how it's turned.
@@ -913,47 +910,22 @@ impl Body {
         mv(&self.m, mv(&self.inertia, mtv(&self.m, self.spin)))
     }
 
+    /// What the laws look at (`math::laws`): its mass, where it is and how it moves.
+    pub fn part(&self) -> super::laws::Part {
+        let l = self.spin_momentum();
+        super::laws::Part { mass: self.mass(), pos: self.pos, vel: self.vel, turning: l, turning_energy: 0.5 * dot(self.spin, l) }
+    }
+
     /// 1/inertia, in the world, times `v`.
     #[inline]
     fn inv_i(&self, v: V3) -> V3 {
-        if self.even {
-            return mul(v, self.inv_inertia[0][0]);
-        }
-        mv(&self.m, mv(&self.inv_inertia, mtv(&self.m, v)))
+        mv(&self.iw, v)
     }
 
-    /// 1/mass as felt at arm `r` along `n`.
-    fn w(&self, r: V3, n: V3) -> f64 {
-        self.feel(r, n).0
-    }
-
-    /// 1/mass as felt at arm `r` along `n`, and the turning a unit push there gives (so the
-    /// push that follows needn't work it out again).
+    /// Forces move it now: not fixed, asleep or switched off.
     #[inline]
-    fn feel(&self, r: V3, n: V3) -> (f64, V3) {
-        let rn = cross(r, n);
-        let turn = self.inv_i(rn);
-        (self.inv_mass + dot(rn, turn), turn)
-    }
-
-    /// A push of `size` along `n` on its velocity, where `turn` is what `feel` gave.
-    #[inline]
-    fn kick_along(&mut self, n: V3, turn: V3, size: f64) {
-        self.vel = add(self.vel, mul(n, size * self.inv_mass));
-        self.spin = add(self.spin, mul(turn, size));
-    }
-
-    /// Moved by a push `p` at arm `r` (positions).
-    fn push(&mut self, r: V3, p: V3) {
-        self.pos = add(self.pos, mul(p, self.inv_mass));
-        self.rot = nudged(self.rot, self.inv_i(cross(r, p)));
-        self.m = q_matrix(self.rot);
-    }
-
-    /// The same for velocities.
-    fn kick(&mut self, r: V3, p: V3) {
-        self.vel = add(self.vel, mul(p, self.inv_mass));
-        self.spin = add(self.spin, self.inv_i(cross(r, p)));
+    fn free(&self) -> bool {
+        self.inv_mass > 0.0 && !self.asleep && !self.off
     }
 
     fn point_vel(&self, r: V3) -> V3 {
@@ -986,25 +958,22 @@ impl Body {
     /// wobbles as it turns (Euler's equations): its turning's momentum L stays as it is while
     /// its spin changes with the way it faces. Stepped by Buss's second-order method: turned
     /// by the spin half a step on, and the spin afterwards is what gives the same L the new
-    /// way round (so L is kept exactly, however long it tumbles). The difference between
-    /// that and the spin it turned by is kept in `carry`.
+    /// way round (so L is kept exactly, however long it tumbles).
     fn turn_on(&mut self, h: f64) {
-        self.carry = ZERO;
         if self.spin == ZERO {
             return;
         }
         if self.even || self.inv_mass == 0.0 {
             self.rot = turned_by(self.rot, mul(self.spin, h));
-            self.m = q_matrix(self.rot);
+            self.faced();
             return;
         }
         let l = mv(&self.m, mv(&self.inertia, mtv(&self.m, self.spin)));
         let rate = self.inv_i(cross(l, self.spin));
         let mid = add(self.spin, mul(rate, 0.5 * h));
         self.rot = turned_by(self.rot, mul(mid, h));
-        self.m = q_matrix(self.rot);
-        self.carry = sub(self.inv_i(l), mid);
-        self.spin = mid;
+        self.faced();
+        self.spin = self.inv_i(l);
     }
 }
 
@@ -1029,14 +998,15 @@ pub struct Joint {
     /// Where on each (their own frames; the world's for no body).
     pub at_a: V3,
     pub at_b: V3,
-    /// Softness (0: stiff).
+    /// Softness (0: stiff; otherwise 1/stiffness: how far it gives for each unit of pull).
     pub soft: f64,
-    lambda: f64,
+    /// The push it holds (from one small step to the next).
+    held: V3,
 }
 
 impl Joint {
     pub fn new(link: Link, a: usize, at_a: V3, b: Option<usize>, at_b: V3) -> Joint {
-        Joint { link, a, b, at_a, at_b, soft: 0.0, lambda: 0.0 }
+        Joint { link, a, b, at_a, at_b, soft: 0.0, held: ZERO }
     }
 
     pub fn soft(mut self, compliance: f64) -> Joint {
@@ -1047,7 +1017,8 @@ impl Joint {
 
 // ---- the world ------------------------------------------------------------------------------------
 
-/// A point where two bodies touch, kept on both (each in its own frame) through the step.
+/// A point where two bodies touch, kept on both (each in its own frame) through the step,
+/// with the three directions they push along there (the normal and two along the surface).
 #[derive(Clone, Copy, Debug)]
 struct Contact {
     a: usize,
@@ -1059,33 +1030,42 @@ struct Contact {
     grip: f64,
     slide: f64,
     bounce: f64,
-    roll: f64,
     /// Found afresh each small step (a ball is one of the two), looking this far ahead; not
     /// touching this small step; only reported.
     live: bool,
     look: f64,
     apart: bool,
     sensor: bool,
-    /// This small step: the push that moved them apart (mass times length), and how fast
-    /// they were meeting.
-    lambda_n: f64,
-    meet: f64,
-    /// The push into each other over the last small step (mass times speed): what friction
-    /// in the next goes by.
-    pressed: f64,
+    /// The pushes held: into each other, and along the surface (in the world). They're
+    /// kept from one small step to the next and from one step to the next: each answer
+    /// starts from the last.
+    held_n: f64,
+    held_t: V3,
+    // ---- as it stands this small step
+    /// Taking part (not apart, not a sensor, something free to move).
+    on: bool,
+    /// In the world: the normal, two directions along the surface, each body's arm to the
+    /// point, the gap, and how fast the points were closing before anything was done.
+    n: V3,
+    t: [V3; 2],
+    ra: V3,
+    rb: V3,
+    gap: f64,
+    closing: f64,
+    /// 1 / (how much a unit push along the normal changes the points' speed along it), and
+    /// along the surface (one number for both directions: see `prepare`).
+    k_n: f64,
+    k_t: f64,
+    /// The turning a unit push along each direction gives each body.
+    turn_a: [V3; 3],
+    turn_b: [V3; 3],
+    // ---- over the whole step
+    /// The largest push into each other, and how fast they were closing when first it
+    /// pushed (for the bounce, and for `hits`).
+    most: f64,
+    approach: f64,
+    total: f64,
     touched: bool,
-    hit_speed: f64,
-    hit_push: f64,
-}
-
-/// A touching pair's system, worked out once a small step: how a push at one point moves
-/// the others along the normal, and the turning each gives.
-#[derive(Clone, Copy)]
-struct Block {
-    kk: [[f64; 4]; 4],
-    ia: [V3; 4],
-    ib: [V3; 4],
-    valid: bool,
 }
 
 /// Two bodies met during the last step.
@@ -1106,6 +1086,11 @@ pub struct Stats {
     pub pairs: usize,
     pub contacts: usize,
     pub awake: usize,
+    /// How many times the brake has had to act (a group had more energy after a step than
+    /// before it: something was wrong), and how much energy it took out in all. Both stay
+    /// 0 while the solver is right.
+    pub braked: usize,
+    pub shed: f64,
 }
 
 /// How two bodies' surfaces combine: (grip, slide, bounce).
@@ -1123,40 +1108,89 @@ struct Scratch {
     cand: Vec<(V3, f64)>,
 }
 
+/// A push held at the end of a step, to start the next from: the pair, where on the first
+/// body, and the pushes.
+#[derive(Clone, Copy)]
+struct Kept {
+    a: usize,
+    b: usize,
+    on_a: V3,
+    held_n: f64,
+    held_t: V3,
+}
+
+/// A joint as it stands this small step.
+#[derive(Clone, Copy)]
+struct Tie {
+    on: bool,
+    ra: V3,
+    rb: V3,
+    /// How far out it is: along `n` for a rod or a rope, as a vector for a pin.
+    n: V3,
+    error: V3,
+    /// 1 / (what a unit push changes): a number for a rod or rope (in [0][0]), a matrix
+    /// for a pin.
+    k: M3,
+    soft: Soft,
+}
+
 pub struct World {
     pub bodies: Vec<Body>,
     pub joints: Vec<Joint>,
     pub gravity: V3,
-    /// Small steps a step, and passes over the contacts in each.
+    /// Small steps a step, and times round the contacts in each.
     pub substeps: usize,
     pub passes: usize,
+    /// Times round one pair's pushes into each other before the next pair.
+    pub rounds: usize,
     /// How far ahead contacts are looked for.
     pub margin: f64,
     /// The fastest anything may go, and the fastest two things that overlap are moved apart
-    /// (so what starts inside something else, or was caught by a contact that no longer
-    /// fits, comes out gently instead of being shot out).
+    /// (so what starts inside something else comes out gently instead of being shot out).
     pub max_speed: f64,
     pub max_push: f64,
+    /// How stiffly overlaps are undone: as a spring swinging this many times a second
+    /// (never more than a quarter of the small steps' rate).
+    pub stiff: f64,
     /// Still things fall asleep (slower than this, and turning slower than `sleep_spin`,
     /// for half a second).
     pub sleeps: bool,
     pub sleep_speed: f64,
     pub sleep_spin: f64,
+    /// The brake (`math::laws::ease`): a group that ends a step with more energy than it
+    /// began with has the extra taken out of the motion within it. It never acts while the
+    /// solver is right (`stats.braked` counts); it's there so that nothing can ever fly
+    /// apart on screen whatever is wrong.
+    pub brake: bool,
     /// How many of the world's units make a metre.
     unit: f64,
     pub mix: fn(&Body, &Body) -> (f64, f64, f64),
     /// What met during the last step.
     pub hits: Vec<Hit>,
     contacts: Vec<Contact>,
-    /// Each touching pair's contacts: (first, how many: up to four).
+    /// Each touching pair's contacts: (first, how many: up to four); its resistance to
+    /// rolling and what of it is held; and whether the pair has pushed yet this step.
     manifolds: Vec<(usize, usize)>,
+    rolls: Vec<(f64, V3, u8)>,
+    /// Where everything was when the step began (for the brake).
+    was: Vec<V3>,
     order: Vec<usize>,
-    flip: bool,
-    blocks: Vec<Block>,
-    /// Each pair that touched at the end of the last step, and how hard (sorted).
-    last: Vec<(usize, usize, f64)>,
+    kept: Vec<Kept>,
+    ties: Vec<Tie>,
     scratch: Scratch,
     pub stats: Stats,
+}
+
+/// Two bodies, mutably (i != j).
+#[inline]
+fn two(bodies: &mut [Body], i: usize, j: usize) -> (&mut Body, &mut Body) {
+    if i < j {
+        let (x, y) = bodies.split_at_mut(j);
+        (&mut x[i], &mut y[0])
+    } else {
+        let (x, y) = bodies.split_at_mut(i);
+        (&mut y[0], &mut x[j])
+    }
 }
 
 impl World {
@@ -1171,23 +1205,27 @@ impl World {
             bodies: Vec::new(),
             joints: Vec::new(),
             gravity,
-            substeps: 24,
+            substeps: 8,
             passes: 1,
+            rounds: 4,
             margin: 0.02 * unit,
             max_speed: 60.0 * unit,
             max_push: 3.0 * unit,
+            stiff: 1e9,
             sleeps: true,
             sleep_speed: 0.05 * unit,
             sleep_spin: 0.05,
+            brake: true,
             unit,
             mix: usual_mix,
             hits: Vec::new(),
             contacts: Vec::new(),
             manifolds: Vec::new(),
+            rolls: Vec::new(),
+            was: Vec::new(),
             order: Vec::new(),
-            flip: false,
-            blocks: Vec::new(),
-            last: Vec::new(),
+            kept: Vec::new(),
+            ties: Vec::new(),
             scratch: Scratch::default(),
             stats: Stats::default(),
         }
@@ -1195,10 +1233,7 @@ impl World {
 
     pub fn add(&mut self, mut b: Body) -> usize {
         b.rot = q_unit(b.rot);
-        b.m = q_matrix(b.rot);
-        b.prev_pos = b.pos;
-        b.prev_rot = b.rot;
-        b.prev_m = b.m;
+        b.faced();
         self.bodies.push(b);
         self.bodies.len() - 1
     }
@@ -1221,7 +1256,9 @@ impl World {
             }
         }
         self.order.clear();
-        self.last.clear();
+        self.kept.clear();
+        self.contacts.clear();
+        self.manifolds.clear();
     }
 
     pub fn join(&mut self, j: Joint) -> usize {
@@ -1244,36 +1281,79 @@ impl World {
         }
     }
 
+    /// The sums the laws look at (`math::laws`), over everything that moves.
+    pub fn tally(&self) -> super::laws::Tally {
+        super::laws::tally(self.bodies.iter().filter(|b| b.moves() && !b.off).map(|b| b.part()), self.gravity)
+    }
+
     /// The energy of everything that moves: of its going, its turning and its height.
     pub fn energy(&self) -> f64 {
-        self.bodies
-            .iter()
-            .filter(|b| b.moves())
-            .map(|b| {
-                let m = b.mass();
-                0.5 * m * dot(b.vel, b.vel) + 0.5 * dot(b.spin, b.spin_momentum()) - m * dot(self.gravity, b.pos)
-            })
-            .sum()
+        self.tally().energy()
     }
 
     pub fn momentum(&self) -> V3 {
-        self.bodies.iter().filter(|b| b.moves()).fold(ZERO, |s, b| add(s, mul(b.vel, b.mass())))
+        self.tally().momentum
     }
 
     /// The time moves on by `dt`.
+    ///
+    /// In small steps. Each: gravity is added to the velocities; then the pushes at every
+    /// touching point and joint are found (`math::contact`: starting from those of the
+    /// small step before, each in turn made what ends its own closing, slipping or
+    /// stretching, within what it may be: none pulls, friction stays in its cone); then
+    /// everything moves by its velocity; then the same once more asking only that nothing
+    /// closes, which takes off again the speed that moving overlaps apart had added; and
+    /// things that have just met bounce. At the end of the step the laws are checked.
     pub fn step(&mut self, dt: f64) {
         self.hits.clear();
         if dt <= 0.0 {
             return;
         }
         self.find_contacts(dt);
+        let group = if self.brake { self.groups() } else { Vec::new() };
+        let before = self.group_energy(&group);
+        self.was.clear();
+        self.was.extend(self.bodies.iter().map(|b| b.pos));
         let n = self.substeps.max(1);
         let h = dt / n as f64;
-        for j in self.joints.iter_mut() {
-            j.lambda = 0.0;
-        }
+        // (Overlaps are undone as a well damped spring would: as stiff a one as the small
+        // steps can follow, a quarter of their rate.)
+        let firm = contact::soft(self.stiff.min(0.25 / h), 10.0, h);
+        let g = self.gravity;
         for _ in 0..n {
-            self.substep(h);
+            for b in self.bodies.iter_mut() {
+                if b.free() {
+                    b.vel = add(b.vel, mul(g, h));
+                }
+            }
+            self.prepare(h, true);
+            self.start();
+            for _ in 0..self.passes.max(1) {
+                self.solve(h, &firm, true);
+            }
+            let most = self.max_speed;
+            for b in self.bodies.iter_mut() {
+                if b.off || !(b.free() || b.kinematic) {
+                    continue;
+                }
+                let v = len(b.vel);
+                if v > most && !b.kinematic {
+                    b.vel = mul(b.vel, most / v);
+                }
+                b.pos = add(b.pos, mul(b.vel, h));
+                b.turn_on(h);
+            }
+            // (Everything as it stands now that it has moved: each pair pushes at one place,
+            // where it is now.)
+            self.prepare(h, false);
+            self.solve(h, &firm, false);
+            self.bounces();
+            for c in self.contacts.iter_mut() {
+                c.total += c.held_n;
+            }
+        }
+        if self.brake {
+            self.ease(&group, &before);
         }
         self.report();
         self.settle(dt);
@@ -1287,21 +1367,138 @@ impl World {
     }
 
     fn active(&self, i: usize) -> bool {
-        let b = &self.bodies[i];
-        b.moves() && !b.asleep && !b.off
+        self.bodies[i].free()
+    }
+
+    /// Each group's energy of motion; whether the laws apply to it as they stand (nothing
+    /// the program moves touches it and no springy joint holds it: those may put energy
+    /// in); and whether it touches something that doesn't move.
+    fn group_energy(&self, group: &[usize]) -> Vec<(f64, bool, bool)> {
+        let mut e = vec![(0.0f64, true, false); group.len()];
+        for (i, b) in self.bodies.iter().enumerate().take(group.len()) {
+            if b.free() {
+                let p = b.part();
+                e[group[i]].0 += 0.5 * p.mass * dot(p.vel, p.vel) + p.turning_energy;
+            }
+        }
+        for c in &self.contacts {
+            let (a, b) = (&self.bodies[c.a], &self.bodies[c.b]);
+            for (x, y, other) in [(a, b, c.b), (b, a, c.a)] {
+                if other < group.len() && y.free() {
+                    if x.kinematic {
+                        e[group[other]].1 = false;
+                    }
+                    if !x.free() {
+                        e[group[other]].2 = true;
+                    }
+                }
+            }
+        }
+        for j in &self.joints {
+            if j.a < group.len() {
+                if j.soft > 0.0 {
+                    e[group[j.a]].1 = false;
+                }
+                if j.b.is_none() {
+                    e[group[j.a]].2 = true;
+                }
+            }
+        }
+        e
+    }
+
+    /// The brake: a group whose motion has more energy than it began the step with, and
+    /// more than its bodies' falling gave them, gives the extra back. (A body lifted out
+    /// of an overlap gains height, not motion: that's allowed, and doesn't count against
+    /// what the others gained by falling.) It's taken out of the motion within the group:
+    /// a group touching nothing that stands still keeps its going and its turning as a
+    /// whole (its momentum and its turning's momentum are untouched; only how its bodies
+    /// move against each other is slowed); one resting on the ground is slowed as it is.
+    fn ease(&mut self, group: &[usize], before: &[(f64, bool, bool)]) {
+        let now = self.group_energy(group);
+        let mut fell = vec![0.0f64; before.len()];
+        for (i, b) in self.bodies.iter().enumerate().take(group.len()) {
+            if b.free() {
+                fell[group[i]] += (b.mass() * dot(self.gravity, sub(b.pos, self.was[i]))).max(0.0);
+            }
+        }
+        for g in 0..before.len() {
+            if !before[g].1 || !now[g].1 {
+                continue;
+            }
+            let allowed = before[g].0 + fell[g];
+            if now[g].0 <= allowed {
+                continue;
+            }
+            let mine = |i: usize, b: &Body| group[i] == g && b.free();
+            // The group as one thing: its mass, middle, momentum, and (about its middle)
+            // its turning's momentum and its inertia; from those, how it goes and turns as
+            // a whole. A group held by the ground goes and turns, as a whole, not at all.
+            let (mut mass, mut moment, mut p) = (0.0, ZERO, ZERO);
+            for (i, b) in self.bodies.iter().enumerate().take(group.len()).filter(|(i, b)| mine(*i, b)) {
+                let _ = i;
+                mass += b.mass();
+                moment = add(moment, mul(b.pos, b.mass()));
+                p = add(p, mul(b.vel, b.mass()));
+            }
+            if mass <= 0.0 {
+                continue;
+            }
+            let centre = mul(moment, 1.0 / mass);
+            let (mut going, mut turning) = (ZERO, ZERO);
+            if !now[g].2 {
+                going = mul(p, 1.0 / mass);
+                let (mut l, mut inertia) = (ZERO, [[0.0f64; 3]; 3]);
+                for (i, b) in self.bodies.iter().enumerate().take(group.len()).filter(|(i, b)| mine(*i, b)) {
+                    let _ = i;
+                    let (m, r) = (b.mass(), sub(b.pos, centre));
+                    l = add(l, add(mul(cross(r, b.vel), m), b.spin_momentum()));
+                    let own = inverse(&b.iw).unwrap_or([[0.0; 3]; 3]);
+                    for row in 0..3 {
+                        for col in 0..3 {
+                            inertia[row][col] += own[row][col] + m * (if row == col { dot(r, r) } else { 0.0 } - r[row] * r[col]);
+                        }
+                    }
+                }
+                turning = inverse(&inertia).map_or(ZERO, |inv| mv(&inv, l));
+            }
+            // The energy of the motion within the group: what's left of each body's
+            // motion when the whole's is taken away.
+            let rest = |b: &Body| -> (V3, V3) { (sub(b.vel, add(going, cross(turning, sub(b.pos, centre)))), sub(b.spin, turning)) };
+            let mut inner = 0.0;
+            for (i, b) in self.bodies.iter().enumerate().take(group.len()).filter(|(i, b)| mine(*i, b)) {
+                let _ = i;
+                let (v, w) = rest(b);
+                inner += 0.5 * b.mass() * dot(v, v) + 0.5 * dot(w, mv(&b.m, mv(&b.inertia, mtv(&b.m, w))));
+            }
+            // (A thousandth of the energy of motion, or what a few centimetres a second
+            // would be, the speed things count as still at, is neither here nor there:
+            // an overlap being undone is a spring letting go, and gives a little back.)
+            let slack = 1e-3 * now[g].0 + 0.5 * mass * self.sleep_speed * self.sleep_speed;
+            let Some(k) = super::laws::ease(allowed, now[g].0, inner, slack) else { continue };
+            for (i, b) in self.bodies.iter_mut().enumerate().take(group.len()) {
+                if group[i] == g && b.free() {
+                    let whole = add(going, cross(turning, sub(b.pos, centre)));
+                    b.vel = add(whole, mul(sub(b.vel, whole), k));
+                    b.spin = add(turning, mul(sub(b.spin, turning), k));
+                }
+            }
+            self.stats.braked += 1;
+            self.stats.shed += now[g].0 - allowed;
+        }
     }
 
     /// The pairs whose boxes overlap (sorted along x), and where they touch.
     fn find_contacts(&mut self, dt: f64) {
-        self.last.clear();
-        for &(first, count) in &self.manifolds {
-            let c = &self.contacts[first];
-            let pressed: f64 = self.contacts[first..first + count].iter().map(|c| c.pressed).sum();
-            if pressed > 0.0 {
-                self.last.push((c.a, c.b, pressed));
+        // What each point held at the end of the last step, for the same place on the same
+        // pair to start from.
+        self.kept.clear();
+        for c in &self.contacts {
+            if c.held_n > 0.0 {
+                self.kept.push(Kept { a: c.a, b: c.b, on_a: c.on_a, held_n: c.held_n, held_t: c.held_t });
             }
         }
-        self.last.sort_unstable_by(|x, y| (x.0, x.1).cmp(&(y.0, y.1)));
+        self.kept.sort_unstable_by(|x, y| (x.a, x.b).cmp(&(y.a, y.b)));
         self.contacts.clear();
         self.manifolds.clear();
         let n = self.bodies.len();
@@ -1342,6 +1539,9 @@ impl World {
                 cand.push((i.min(j), i.max(j)));
             }
         }
+        // (In the bodies' own order, whichever way the sweep came across them: the same
+        // scene gives the same pairs in the same order wherever it stands.)
+        cand.sort_unstable();
         // A sleeping group next to something awake and moving wakes, all of it, before
         // anything is pushed.
         {
@@ -1383,73 +1583,74 @@ impl World {
                 continue;
             }
             let (grip, slide, bounce) = (self.mix)(a, b);
-            // (What pressed them together at the end of the last step, shared out, so that
-            // friction holds from this step's first moment.)
-            let seed = match self.last.binary_search_by(|x| (x.0, x.1).cmp(&(i, j))) {
-                Ok(k) => self.last[k].2 / found.count as f64,
-                Err(_) => 0.0,
-            };
             let live = matches!(a.shape, Shape::Ball(_)) || matches!(b.shape, Shape::Ball(_));
+            // What this pair held last step.
+            let from = self.kept.partition_point(|k| (k.a, k.b) < (i, j));
+            let to = from + self.kept[from..].iter().take_while(|k| (k.a, k.b) == (i, j)).count();
+            let near = (4.0 * self.margin) * (4.0 * self.margin);
             self.manifolds.push((self.contacts.len(), found.count));
             for t in &found.t[..found.count] {
+                let on_a = a.local(t.pa);
+                let (mut held_n, mut held_t, mut best) = (0.0, ZERO, near);
+                for k in &self.kept[from..to] {
+                    let d = sub(k.on_a, on_a);
+                    if dot(d, d) < best {
+                        best = dot(d, d);
+                        held_n = k.held_n;
+                        held_t = k.held_t;
+                    }
+                }
                 self.contacts.push(Contact {
                     a: i,
                     b: j,
                     normal: mtv(&a.m, t.n),
-                    on_a: a.local(t.pa),
+                    on_a,
                     on_b: b.local(t.pb),
                     grip,
                     slide,
                     bounce,
-                    roll: a.roll.max(b.roll),
                     live,
                     look,
                     apart: false,
                     sensor: a.sensor || b.sensor,
-                    lambda_n: 0.0,
-                    meet: 0.0,
-                    pressed: seed,
+                    held_n,
+                    held_t,
+                    on: false,
+                    n: ZERO,
+                    t: [ZERO; 2],
+                    ra: ZERO,
+                    rb: ZERO,
+                    gap: 0.0,
+                    closing: 0.0,
+                    k_n: 0.0,
+                    k_t: 0.0,
+                    turn_a: [ZERO; 3],
+                    turn_b: [ZERO; 3],
+                    most: 0.0,
+                    approach: 0.0,
+                    total: 0.0,
                     touched: false,
-                    hit_speed: 0.0,
-                    hit_push: 0.0,
                 });
             }
         }
         self.scratch = scratch;
+        self.rolls.clear();
+        self.rolls.resize(self.manifolds.len(), (0.0, ZERO, 0));
+        for (m, &(first, _)) in self.manifolds.iter().enumerate() {
+            let c = &self.contacts[first];
+            self.rolls[m].0 = self.bodies[c.a].roll.max(self.bodies[c.b].roll);
+        }
         self.stats.pairs = pairs;
         self.stats.contacts = self.contacts.len();
     }
 
-    fn substep(&mut self, h: f64) {
-        let g = self.gravity;
-        for b in self.bodies.iter_mut() {
-            b.prev_pos = b.pos;
-            b.prev_rot = b.rot;
-            b.prev_m = b.m;
-            if b.moves() && !b.asleep && !b.off {
-                b.vel = add(b.vel, mul(g, h));
-            }
-        }
-        for b in self.blocks.iter_mut() {
-            b.valid = false;
-        }
-        self.blocks.resize(self.manifolds.len(), Block { kk: [[0.0; 4]; 4], ia: [ZERO; 4], ib: [ZERO; 4], valid: false });
-        // Friction, on the velocities, before anything moves: what gravity has just added
-        // along a surface is taken off again while it's within what the surface can hold.
-        self.flip = false;
-        self.friction(h);
-        for b in self.bodies.iter_mut() {
-            if b.off {
-                continue;
-            }
-            if (b.moves() && !b.asleep) || b.kinematic {
-                b.pos = add(b.pos, mul(b.vel, h));
-                b.turn_on(h);
-            }
-        }
-        // Where a ball touches now.
+    /// Every touching point and joint as it stands now: each point's directions, arms and
+    /// gap, and what a unit push along each direction does. `first`: at a small step's
+    /// start (where a ball touches is found afresh, and how fast each point is closing is
+    /// noted for the bounce); otherwise after everything has moved.
+    fn prepare(&mut self, h: f64, first_time: bool) {
         let mut scratch = core::mem::take(&mut self.scratch);
-        for m in 0..self.manifolds.len() {
+        for m in 0..if first_time { self.manifolds.len() } else { 0 } {
             let first = self.manifolds[m].0;
             let c = self.contacts[first];
             if !c.live {
@@ -1466,481 +1667,340 @@ impl World {
                 ct.apart = false;
             } else {
                 ct.apart = true;
+                ct.held_n = 0.0;
+                ct.held_t = ZERO;
             }
-            self.blocks[m].valid = false;
         }
         self.scratch = scratch;
-        // How fast each contact's points are meeting (for bounce), before they're pushed.
-        for k in 0..self.contacts.len() {
-            let c = self.contacts[k];
+        for c in self.contacts.iter_mut() {
             let (a, b) = (&self.bodies[c.a], &self.bodies[c.b]);
-            let n = mv(&a.m, c.normal);
-            let (ra, rb) = (mv(&a.m, c.on_a), mv(&b.m, c.on_b));
-            let v = sub(b.point_vel(rb), a.point_vel(ra));
-            let ct = &mut self.contacts[k];
-            ct.meet = dot(v, n);
-            ct.lambda_n = 0.0;
-        }
-        // Then the positions: what overlaps is moved apart, what's joined together.
-        // (The pairs are gone through backwards, then forwards, and so on: the same way
-        // every small step. Going the other way round in alternate small steps leaves each
-        // a little differently short of the answer, and a stack trembles and creeps.)
-        for pass in 0..self.passes.max(1) {
-            self.flip = pass % 2 == 0;
-            self.solve_contacts(h);
-            self.solve_joints(h);
-        }
-        // Velocities from how far they moved and turned (and what wobbling adds).
-        for b in self.bodies.iter_mut() {
-            if b.moves() && !b.asleep && !b.off {
-                b.vel = mul(sub(b.pos, b.prev_pos), 1.0 / h);
-                b.spin = add(spin_between(b.prev_rot, b.rot, h), b.carry);
-                let v = len(b.vel);
-                if v > self.max_speed {
-                    b.vel = mul(b.vel, self.max_speed / v);
-                }
+            let (fa, fb) = (a.free(), b.free());
+            c.n = mv(&a.m, c.normal);
+            let (pa, pb) = (add(a.pos, mv(&a.m, c.on_a)), add(b.pos, mv(&b.m, c.on_b)));
+            c.gap = dot(sub(pb, pa), c.n);
+            // (The two push on each other at one place, half way between the two points:
+            // equal and opposite pushes at two places would leave a twist over, and the
+            // momentum of the pair's turning wouldn't be kept. Newton's third law.)
+            let at = mul(add(pa, pb), 0.5);
+            c.ra = sub(at, a.pos);
+            c.rb = sub(at, b.pos);
+            c.on = !c.apart && !c.sensor && (fa || fb);
+            if c.sensor && !c.apart && c.gap <= 0.0 {
+                c.touched = true;
             }
-        }
-        self.solve_velocities(h);
-    }
-
-    fn two(&mut self, i: usize, j: usize) -> (&mut Body, &mut Body) {
-        if i < j {
-            let (x, y) = self.bodies.split_at_mut(j);
-            (&mut x[i], &mut y[0])
-        } else {
-            let (x, y) = self.bodies.split_at_mut(i);
-            (&mut y[0], &mut x[j])
-        }
-    }
-
-    /// A pair's system along its normal (how a push at one point moves the others, and the
-    /// turning each gives), worked out once a small step.
-    fn block(&mut self, mi: usize, n: V3, ra: &[V3; 4], rb: &[V3; 4]) -> Block {
-        if self.blocks[mi].valid {
-            return self.blocks[mi];
-        }
-        let (first, count) = self.manifolds[mi];
-        let c = self.contacts[first];
-        let (a, b) = (&self.bodies[c.a], &self.bodies[c.b]);
-        let (wa_on, wb_on) = (a.moves() && !a.asleep, b.moves() && !b.asleep);
-        let lin = if wa_on { a.inv_mass } else { 0.0 } + if wb_on { b.inv_mass } else { 0.0 };
-        let mut block = Block { kk: [[0.0; 4]; 4], ia: [ZERO; 4], ib: [ZERO; 4], valid: true };
-        let mut ca = [ZERO; 4];
-        let mut cb = [ZERO; 4];
-        for k in 0..count {
-            ca[k] = cross(ra[k], n);
-            cb[k] = cross(rb[k], n);
-            block.ia[k] = if wa_on { a.inv_i(ca[k]) } else { ZERO };
-            block.ib[k] = if wb_on { b.inv_i(cb[k]) } else { ZERO };
-        }
-        for i in 0..count {
-            for j in i..count {
-                let v = lin + dot(ca[i], block.ia[j]) + dot(cb[i], block.ib[j]);
-                block.kk[i][j] = v;
-                block.kk[j][i] = v;
-            }
-        }
-        self.blocks[mi] = block;
-        block
-    }
-
-    /// Coulomb's friction, on the velocities: the slip along the surface is stopped if that
-    /// takes no more than `grip` times the push into the surface (as it was over the last
-    /// small step), and opposed by `slide` times it otherwise.
-    ///
-    /// Where a pair touches at one or two points (a ball, an edge), at each point. Where
-    /// they rest face to face (three or four points), for the pair as a whole: two pushes
-    /// along the surface at the middle of the points and a twist about the normal, together
-    /// with the change they make to the pushes along the normal. (Friction at a box's base
-    /// would tip it, and its weight shifting towards one side is what stops that: left out,
-    /// a box held on a slope creeps as it's tipped and righted over and over. The pushes
-    /// along the normal can ease only as far as they pressed, so what should tip over still
-    /// does.) The seven depend on each other; the answer is found by going round them
-    /// (projected Gauss-Seidel) and given at once.
-    fn friction(&mut self, h: f64) {
-        let lively = 2.0 * len(self.gravity) * h * self.substeps.max(1) as f64;
-        let pairs = self.manifolds.len();
-        for step in 0..pairs {
-            let mi = if self.flip { pairs - 1 - step } else { step };
-            let (first, count) = self.manifolds[mi];
-            let c = self.contacts[first];
-            if c.sensor || c.apart {
+            if !c.on {
                 continue;
             }
-            let (a, b) = (&self.bodies[c.a], &self.bodies[c.b]);
-            let (wa_on, wb_on) = (a.moves() && !a.asleep, b.moves() && !b.asleep);
-            if !(wa_on || wb_on) {
+            let (t1, t2) = basis(c.n);
+            c.t = [t1, t2];
+            let lin = if fa { a.inv_mass } else { 0.0 } + if fb { b.inv_mass } else { 0.0 };
+            let dirs = [c.n, t1, t2];
+            let mut arm_a = [ZERO; 3];
+            let mut arm_b = [ZERO; 3];
+            for k in 0..3 {
+                arm_a[k] = cross(c.ra, dirs[k]);
+                arm_b[k] = cross(c.rb, dirs[k]);
+                c.turn_a[k] = if fa { a.inv_i(arm_a[k]) } else { ZERO };
+                c.turn_b[k] = if fb { b.inv_i(arm_b[k]) } else { ZERO };
+            }
+            let k = |i: usize, j: usize| if i == j { lin } else { 0.0 } + dot(arm_a[i], c.turn_a[j]) + dot(arm_b[i], c.turn_b[j]);
+            let kn = k(0, 0);
+            c.k_n = if kn > 0.0 { 1.0 / kn } else { 0.0 };
+            // Along the surface, one number for both directions: the most a unit push
+            // changes the slipping speed whichever way it points (the larger of the 2 by
+            // 2's two own values). With one number, a push that's at its limit points
+            // straight against the slip, as Coulomb says (it takes out as much energy as it
+            // can); solved as a 2 by 2 it pointed aside by as much as the two directions
+            // differ, and sliding things were held back a tenth too little.
+            let (k11, k12, k22) = (k(1, 1), k(1, 2), k(2, 2));
+            let most = 0.5 * (k11 + k22) + libm::sqrt(0.25 * (k11 - k22) * (k11 - k22) + k12 * k12);
+            c.k_t = if most > 0.0 { 1.0 / most } else { 0.0 };
+            if first_time {
+                c.closing = dot(sub(b.point_vel(c.rb), a.point_vel(c.ra)), c.n);
+            }
+            // (What it held along the surface, laid in the surface as it is now.)
+            c.held_t = sub(c.held_t, mul(c.n, dot(c.held_t, c.n)));
+        }
+        // The joints.
+        self.ties.clear();
+        for j in &self.joints {
+            let mut tie = Tie { on: false, ra: ZERO, rb: ZERO, n: ZERO, error: ZERO, k: [[0.0; 3]; 3], soft: contact::RIGID };
+            let ok = j.a < self.bodies.len() && !self.bodies[j.a].off && j.b.is_none_or(|b| b < self.bodies.len() && !self.bodies[b].off);
+            if ok {
+                let a = &self.bodies[j.a];
+                let b = j.b.map(|b| &self.bodies[b]);
+                let (fa, fb) = (a.free(), b.is_some_and(|b| b.free()));
+                tie.ra = mv(&a.m, j.at_a);
+                let pa = add(a.pos, tie.ra);
+                let pb = match b {
+                    Some(b) => {
+                        tie.rb = mv(&b.m, j.at_b);
+                        add(b.pos, tie.rb)
+                    }
+                    None => j.at_b,
+                };
+                let d = sub(pb, pa);
+                let lin = if fa { a.inv_mass } else { 0.0 } + if fb { b.map_or(0.0, |b| b.inv_mass) } else { 0.0 };
+                // How a push along `dir` at the two points changes their speed along `to`.
+                let k = |dir: V3, to: V3| -> f64 {
+                    let mut v = lin * dot(dir, to);
+                    if fa {
+                        v += dot(cross(tie.ra, to), a.inv_i(cross(tie.ra, dir)));
+                    }
+                    if let (Some(b), true) = (b, fb) {
+                        v += dot(cross(tie.rb, to), b.inv_i(cross(tie.rb, dir)));
+                    }
+                    v
+                };
+                tie.on = fa || fb;
+                let mass;
+                match j.link {
+                    Link::Pin => {
+                        let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+                        let km: M3 = core::array::from_fn(|r| core::array::from_fn(|c| k(axes[c], axes[r])));
+                        tie.error = d;
+                        tie.k = inverse(&km).unwrap_or([[0.0; 3]; 3]);
+                        mass = if km[0][0] > 0.0 { 1.0 / km[0][0] } else { 0.0 };
+                    }
+                    Link::Rod(l) | Link::Rope(l) => {
+                        let dist = len(d);
+                        tie.n = if dist > 1e-12 { mul(d, 1.0 / dist) } else { [0.0, 0.0, 1.0] };
+                        tie.error = [dist - l, 0.0, 0.0];
+                        let kk = k(tie.n, tie.n);
+                        tie.k[0][0] = if kk > 0.0 { 1.0 / kk } else { 0.0 };
+                        mass = tie.k[0][0];
+                    }
+                }
+                // Stiff: undone as a spring 60 times a second would, well damped. Soft: as
+                // the spring of that softness on what it carries, a little damped.
+                tie.soft = if j.soft > 0.0 && mass > 0.0 { contact::soft(libm::sqrt(1.0 / (j.soft * mass)) / core::f64::consts::TAU, 0.3, h) } else { contact::soft((60.0f64).min(0.25 / h), 2.0, h) };
+            }
+            self.ties.push(tie);
+        }
+    }
+
+    /// The pushes held from the small step before, given again: where this small step's
+    /// answer starts.
+    fn start(&mut self) {
+        for c in self.contacts.iter().filter(|c| c.on) {
+            let (a, b) = two(&mut self.bodies, c.a, c.b);
+            let g = [c.held_n, dot(c.held_t, c.t[0]), dot(c.held_t, c.t[1])];
+            if g == [0.0; 3] {
                 continue;
             }
-            let n = mv(&a.m, c.normal);
-            let mut pressed = [0.0f64; 4];
-            let mut ra = [ZERO; 4];
-            let mut rb = [ZERO; 4];
-            let mut held = 0.0;
-            for k in 0..count {
-                let ck = &self.contacts[first + k];
-                pressed[k] = ck.pressed;
-                held += ck.pressed;
-                ra[k] = mv(&a.m, ck.on_a);
-                rb[k] = mv(&b.m, ck.on_b);
+            let p = add(mul(c.n, g[0]), add(mul(c.t[0], g[1]), mul(c.t[1], g[2])));
+            if a.free() {
+                a.vel = sub(a.vel, mul(p, a.inv_mass));
+                a.spin = sub(a.spin, add(mul(c.turn_a[0], g[0]), add(mul(c.turn_a[1], g[1]), mul(c.turn_a[2], g[2]))));
             }
-            if held <= 0.0 {
-                continue;
+            if b.free() {
+                b.vel = add(b.vel, mul(p, b.inv_mass));
+                b.spin = add(b.spin, add(mul(c.turn_b[0], g[0]), add(mul(c.turn_b[1], g[1]), mul(c.turn_b[2], g[2]))));
             }
-            // (Face to face and slow: slipping no faster than gravity adds in a couple of
-            // steps. Anything livelier is dealt with point by point.)
-            let lin_w = if wa_on { a.inv_mass } else { 0.0 } + if wb_on { b.inv_mass } else { 0.0 };
-            let mut settled = false;
-            if count >= 3 && c.grip > 0.0 && lin_w > 0.0 {
-                let inv_n = 1.0 / count as f64;
-                let (mut ca, mut cb) = (ZERO, ZERO);
-                for k in 0..count {
-                    ca = add(ca, mul(ra[k], inv_n));
-                    cb = add(cb, mul(rb[k], inv_n));
-                }
-                let vc = sub(b.point_vel(cb), a.point_vel(ca));
-                let vt = sub(vc, mul(n, dot(vc, n)));
-                let twisting = dot(sub(b.spin, a.spin), n);
-                let reach = (0..count).map(|k| len(sub(ra[k], ca))).fold(0.0, f64::max);
-                let slipping = len(vt) + twisting.abs() * reach;
-                settled = slipping <= lively;
-                // (Nothing slipping, to a tenth of a micrometre a second: nothing to do.)
-                if settled && slipping > 1e-7 * self.unit {
-                    let (t1, t2) = basis(n);
-                    let mut lin = [ZERO; 7];
-                    let mut ang_a = [ZERO; 7];
-                    let mut ang_b = [ZERO; 7];
-                    let mut want = [0.0f64; 7];
-                    let mut arm = [0.0f64; 4];
-                    for k in 0..count {
-                        lin[k] = n;
-                        ang_a[k] = cross(ra[k], n);
-                        ang_b[k] = cross(rb[k], n);
-                        arm[k] = len(sub(ra[k], ca));
-                    }
-                    for (i, t) in [t1, t2].into_iter().enumerate() {
-                        lin[count + i] = t;
-                        ang_a[count + i] = cross(ca, t);
-                        ang_b[count + i] = cross(cb, t);
-                        want[count + i] = -dot(vt, t);
-                    }
-                    ang_a[count + 2] = n;
-                    ang_b[count + 2] = n;
-                    want[count + 2] = -twisting;
-                    let rows = count + 3;
-                    let block = self.block(mi, n, &ra, &rb);
-                    let (a, b) = (&self.bodies[c.a], &self.bodies[c.b]);
-                    let mut ia = [ZERO; 7];
-                    let mut ib = [ZERO; 7];
-                    for r in 0..rows {
-                        if r < count {
-                            ia[r] = block.ia[r];
-                            ib[r] = block.ib[r];
-                        } else {
-                            if wa_on {
-                                ia[r] = a.inv_i(ang_a[r]);
-                            }
-                            if wb_on {
-                                ib[r] = b.inv_i(ang_b[r]);
-                            }
-                        }
-                    }
-                    let mut kk = [[0.0f64; 7]; 7];
-                    for r in 0..rows {
-                        for q in r..rows {
-                            let v = if r < count && q < count { block.kk[r][q] } else { lin_w * dot(lin[r], lin[q]) + dot(ang_a[r], ia[q]) + dot(ang_b[r], ib[q]) };
-                            kk[r][q] = v;
-                            kk[q][r] = v;
-                        }
-                    }
-                    let inv: [f64; 7] = core::array::from_fn(|r| if kk[r][r] > 1e-300 { 1.0 / kk[r][r] } else { 0.0 });
-                    let mut x = [0.0f64; 7];
-                    let left = |x: &[f64; 7], r: usize| -> f64 {
-                        let mut v = want[r];
-                        for q in 0..rows {
-                            v -= kk[r][q] * x[q];
-                        }
-                        v
-                    };
-                    let s = count;
-                    for _ in 0..8 {
-                        x[s] += left(&x, s) * inv[s];
-                        x[s + 1] += left(&x, s + 1) * inv[s + 1];
-                        let now: f64 = (0..count).map(|k| pressed[k] + x[k]).sum();
-                        let f = libm::hypot(x[s], x[s + 1]);
-                        if f > c.grip * now {
-                            let k = if f > 0.0 { c.slide * now / f } else { 0.0 };
-                            x[s] *= k;
-                            x[s + 1] *= k;
-                        }
-                        let hold: f64 = (0..count).map(|k| (pressed[k] + x[k]) * arm[k]).sum();
-                        let mut tw = x[s + 2] + left(&x, s + 2) * inv[s + 2];
-                        if tw.abs() > c.grip * hold {
-                            tw = tw.signum() * c.slide * hold;
-                        }
-                        x[s + 2] = tw;
-                        // The pushes along the normal change so that the points close no
-                        // faster or slower than before; none can ease more than it pressed.
-                        let mut change = 0.0f64;
-                        for r in 0..count {
-                            // (Nor press harder than all of them did together.)
-                            let new = (x[r] + left(&x, r) * inv[r]).clamp(-pressed[r], held - pressed[r]);
-                            change = change.max((new - x[r]).abs());
-                            x[r] = new;
-                        }
-                        if change < 1e-6 * held {
-                            break;
-                        }
-                    }
-                    let (mut push, mut ta, mut tb) = (ZERO, ZERO, ZERO);
-                    for r in 0..rows {
-                        push = add(push, mul(lin[r], x[r]));
-                        ta = add(ta, mul(ia[r], x[r]));
-                        tb = add(tb, mul(ib[r], x[r]));
-                    }
-                    let (a, b) = self.two(c.a, c.b);
-                    if wa_on {
-                        a.vel = sub(a.vel, mul(push, a.inv_mass));
-                        a.spin = sub(a.spin, ta);
-                    }
-                    if wb_on {
-                        b.vel = add(b.vel, mul(push, b.inv_mass));
-                        b.spin = add(b.spin, tb);
-                    }
-                }
-            }
-            if !settled && (c.grip > 0.0 || c.slide > 0.0) {
-                for k in 0..count {
-                    if pressed[k] <= 0.0 {
-                        continue;
-                    }
-                    let (a, b) = self.two(c.a, c.b);
-                    let v = sub(b.point_vel(rb[k]), a.point_vel(ra[k]));
-                    let vt = sub(v, mul(n, dot(v, n)));
-                    let speed = len(vt);
-                    if speed <= 1e-12 {
-                        continue;
-                    }
-                    let t = mul(vt, 1.0 / speed);
-                    let (wa, ta) = if wa_on { a.feel(ra[k], t) } else { (0.0, ZERO) };
-                    let (wb, tb) = if wb_on { b.feel(rb[k], t) } else { (0.0, ZERO) };
-                    if wa + wb > 0.0 {
-                        let stop = speed / (wa + wb);
-                        let size = if stop <= c.grip * pressed[k] { stop } else { (c.slide * pressed[k]).min(stop) };
-                        if wa_on {
-                            a.kick_along(t, ta, size);
-                        }
-                        if wb_on {
-                            b.kick_along(t, tb, -size);
-                        }
-                    }
-                }
-            }
-            // Rolling and spinning: a twist against the turning of one on the other.
-            if c.roll > 0.0 {
-                let (a, b) = self.two(c.a, c.b);
-                let turning = sub(b.spin, a.spin);
-                let rate = len(turning);
-                if rate > 1e-12 {
-                    let dir = mul(turning, 1.0 / rate);
-                    let wr = if wa_on { dot(dir, a.inv_i(dir)) } else { 0.0 } + if wb_on { dot(dir, b.inv_i(dir)) } else { 0.0 };
-                    if wr > 0.0 {
-                        let twist = mul(dir, (c.roll * held).min(rate / wr));
-                        if wa_on {
-                            a.spin = add(a.spin, a.inv_i(twist));
-                        }
-                        if wb_on {
-                            b.spin = sub(b.spin, b.inv_i(twist));
-                        }
-                    }
-                }
+        }
+        for (j, tie) in self.joints.iter().zip(&self.ties).filter(|x| x.1.on) {
+            let p = match j.link {
+                Link::Pin => j.held,
+                _ => mul(tie.n, dot(j.held, tie.n)),
+            };
+            Self::pull(&mut self.bodies, j, tie, p);
+        }
+    }
+
+    /// A push `p` on a joint's second point, and its opposite on the first.
+    fn pull(bodies: &mut [Body], j: &Joint, tie: &Tie, p: V3) {
+        let a = &mut bodies[j.a];
+        if a.free() {
+            a.vel = sub(a.vel, mul(p, a.inv_mass));
+            a.spin = sub(a.spin, a.inv_i(cross(tie.ra, p)));
+        }
+        if let Some(b) = j.b {
+            let b = &mut bodies[b];
+            if b.free() {
+                b.vel = add(b.vel, mul(p, b.inv_mass));
+                b.spin = add(b.spin, b.inv_i(cross(tie.rb, p)));
             }
         }
     }
 
-    /// What overlaps is moved apart along its normal, all of a pair's points at once (a
-    /// push at one point moves the others; the pushes that leave none overlapping and none
-    /// pulling are found by going round them, then given together), so a box lands flat
-    /// instead of rocking from corner to corner.
-    fn solve_contacts(&mut self, h: f64) {
-        let most = self.max_push * h / self.passes.max(1) as f64;
-        let pairs = self.manifolds.len();
-        for step in 0..pairs {
-            let mi = if self.flip { pairs - 1 - step } else { step };
-            let (first, count) = self.manifolds[mi];
-            let c = self.contacts[first];
-            if c.apart {
-                continue;
-            }
-            let (a, b) = (&self.bodies[c.a], &self.bodies[c.b]);
-            let (wa_on, wb_on) = (a.moves() && !a.asleep, b.moves() && !b.asleep);
-            if !(wa_on || wb_on) {
-                continue;
-            }
-            let n = mv(&a.m, c.normal);
-            let mut ra = [ZERO; 4];
-            let mut rb = [ZERO; 4];
-            let mut depth = [0.0f64; 4];
-            let mut deepest = 0.0f64;
-            for k in 0..count {
-                let ck = self.contacts[first + k];
-                ra[k] = mv(&a.m, ck.on_a);
-                rb[k] = mv(&b.m, ck.on_b);
-                depth[k] = (-dot(sub(add(b.pos, rb[k]), add(a.pos, ra[k])), n)).min(most);
-                deepest = deepest.max(depth[k]);
-            }
-            if deepest <= 0.0 {
-                continue;
-            }
-            if c.sensor {
-                for k in 0..count {
-                    if depth[k] > 0.0 {
-                        self.contacts[first + k].touched = true;
+    /// Once round every joint and touching point, each made right in turn given all the
+    /// others as they stand (`math::contact`). `firm`: overlaps and joints' errors are
+    /// being undone too; otherwise only that nothing closes.
+    fn solve(&mut self, h: f64, soft: &Soft, firm: bool) {
+        // Joints first: where one fights a contact, the contact has the last word.
+        for (j, tie) in self.joints.iter_mut().zip(&self.ties).filter(|x| x.1.on) {
+            let a = &self.bodies[j.a];
+            let va = a.point_vel(tie.ra);
+            let vb = j.b.map_or(ZERO, |b| self.bodies[b].point_vel(tie.rb));
+            let u = sub(vb, va);
+            let (rate, ms, is) = if firm { (tie.soft.bias_rate, tie.soft.mass_scale, tie.soft.impulse_scale) } else { (0.0, 1.0, 0.0) };
+            let p = match j.link {
+                Link::Pin => {
+                    let want = add(u, mul(tie.error, rate));
+                    let d = sub(mul(mv(&tie.k, want), -ms), mul(j.held, is));
+                    j.held = add(j.held, d);
+                    d
+                }
+                Link::Rod(_) | Link::Rope(_) => {
+                    let held = dot(j.held, tie.n);
+                    let error = tie.error[0];
+                    // (A slack rope may take up its slack and no more.)
+                    let (bias, ms, is) = if matches!(j.link, Link::Rope(_)) && error < 0.0 { (error / h, 1.0, 0.0) } else { (error * rate, ms, is) };
+                    let mut new = held + contact::more(tie.k[0][0], dot(u, tie.n), bias, ms, is, held);
+                    // (A rope only pulls its ends together.)
+                    if matches!(j.link, Link::Rope(_)) {
+                        new = new.min(0.0);
+                    }
+                    j.held = mul(tie.n, new);
+                    mul(tie.n, new - held)
+                }
+            };
+            Self::pull(&mut self.bodies, j, tie, p);
+        }
+        for m in 0..self.manifolds.len() {
+            let (first, count) = self.manifolds[m];
+            // Along the surface first, then into it: not going into each other matters
+            // more, so it has the last word. (A pair's pushes into each other depend on one
+            // another closely: a box's four corners on a floor. In the pass that only asks
+            // that nothing closes they're gone round a few times before the next pair, so
+            // a box that lands flat stops flat instead of being left turning by whichever
+            // corner was seen to first. Not in the firm pass: a soft push is worked out
+            // for being given once a small step.)
+            for c in self.contacts[first..first + count].iter_mut().filter(|c| c.on) {
+                let (a, b) = two(&mut self.bodies, c.a, c.b);
+                let (fa, fb) = (a.free(), b.free());
+                let u = sub(b.point_vel(c.rb), a.point_vel(c.ra));
+                let ut = [dot(u, c.t[0]), dot(u, c.t[1])];
+                let old = [dot(c.held_t, c.t[0]), dot(c.held_t, c.t[1])];
+                let want = [old[0] - c.k_t * ut[0], old[1] - c.k_t * ut[1]];
+                let new = contact::cone(want, c.held_n, c.grip, c.slide);
+                let d = [new[0] - old[0], new[1] - old[1]];
+                if d != [0.0, 0.0] {
+                    let p = add(mul(c.t[0], d[0]), mul(c.t[1], d[1]));
+                    if fa {
+                        a.vel = sub(a.vel, mul(p, a.inv_mass));
+                        a.spin = sub(a.spin, add(mul(c.turn_a[1], d[0]), mul(c.turn_a[2], d[1])));
+                    }
+                    if fb {
+                        b.vel = add(b.vel, mul(p, b.inv_mass));
+                        b.spin = add(b.spin, add(mul(c.turn_b[1], d[0]), mul(c.turn_b[2], d[1])));
                     }
                 }
-                continue;
+                c.held_t = add(mul(c.t[0], new[0]), mul(c.t[1], new[1]));
             }
-            let block = self.block(mi, n, &ra, &rb);
-            let kk = &block.kk;
-            let mut l = [0.0f64; 4];
-            let inv: [f64; 4] = core::array::from_fn(|i| if kk[i][i] > 0.0 { 1.0 / kk[i][i] } else { 0.0 });
-            for _ in 0..if count == 1 { 1 } else { 8 } {
+            for round in 0..if count > 1 && !firm { self.rounds.max(1) } else { 1 } {
                 let mut change = 0.0f64;
-                for i in 0..count {
-                    let mut r = depth[i];
-                    for j in 0..count {
-                        r -= kk[i][j] * l[j];
+                for c in self.contacts[first..first + count].iter_mut().filter(|c| c.on) {
+                    let (a, b) = two(&mut self.bodies, c.a, c.b);
+                    let (fa, fb) = (a.free(), b.free());
+                    let un = dot(sub(b.point_vel(c.rb), a.point_vel(c.ra)), c.n);
+                    let (bias, ms, is) = contact::ask(c.gap, h, soft, self.max_push, firm);
+                    // (Only the first time round does a soft push give back part of what
+                    // it holds: after that it's the same push being settled.)
+                    let new = (c.held_n + contact::more(c.k_n, un, bias, ms, if round == 0 { is } else { 0.0 }, c.held_n)).max(0.0);
+                    let d = new - c.held_n;
+                    if d != 0.0 {
+                        if fa {
+                            a.vel = sub(a.vel, mul(c.n, d * a.inv_mass));
+                            a.spin = sub(a.spin, mul(c.turn_a[0], d));
+                        }
+                        if fb {
+                            b.vel = add(b.vel, mul(c.n, d * b.inv_mass));
+                            b.spin = add(b.spin, mul(c.turn_b[0], d));
+                        }
+                        change = change.max(d.abs());
                     }
-                    let new = (l[i] + r * inv[i]).max(0.0);
-                    change = change.max((new - l[i]).abs() * kk[i][i]);
-                    l[i] = new;
+                    c.held_n = new;
+                    c.most = c.most.max(new);
                 }
-                if change < 1e-4 * deepest {
+                if change == 0.0 {
                     break;
                 }
             }
-            let (mut total, mut ta, mut tb) = (0.0, ZERO, ZERO);
-            for k in 0..count {
-                total += l[k];
-                ta = add(ta, mul(block.ia[k], l[k]));
-                tb = add(tb, mul(block.ib[k], l[k]));
+            // The moment a pair first pushes: how fast each of its points was closing just
+            // before is what the bounce goes by (all of them at that one moment: taken
+            // each at its own, they'd disagree and the bounce would make energy).
+            if self.rolls[m].2 == 0 && self.contacts[first..first + count].iter().any(|c| c.most > 0.0) {
+                self.rolls[m].2 = 1;
+                for c in self.contacts[first..first + count].iter_mut() {
+                    c.approach = c.closing.min(0.0);
+                }
             }
-            if total <= 0.0 {
-                continue;
-            }
-            let (a, b) = self.two(c.a, c.b);
-            if wa_on {
-                a.pos = sub(a.pos, mul(n, total * a.inv_mass));
-                a.rot = nudged(a.rot, mul(ta, -1.0));
-                a.m = q_matrix(a.rot);
-            }
-            if wb_on {
-                b.pos = add(b.pos, mul(n, total * b.inv_mass));
-                b.rot = nudged(b.rot, tb);
-                b.m = q_matrix(b.rot);
-            }
-            for k in 0..count {
-                self.contacts[first + k].lambda_n += l[k];
+            let pressed: f64 = self.contacts[first..first + count].iter().filter(|c| c.on).map(|c| c.held_n).sum();
+            // Rolling and spinning: a twist against the turning of one on the other, at
+            // most `roll` times the push between them.
+            let (roll, held, _) = self.rolls[m];
+            if roll > 0.0 {
+                let c = &self.contacts[first];
+                if c.on {
+                    let (a, b) = two(&mut self.bodies, c.a, c.b);
+                    let (fa, fb) = (a.free(), b.free());
+                    let turning = sub(b.spin, a.spin);
+                    let rate = len(turning);
+                    let mut new = held;
+                    if rate > 1e-12 {
+                        let dir = mul(turning, 1.0 / rate);
+                        let k = if fa { dot(dir, a.inv_i(dir)) } else { 0.0 } + if fb { dot(dir, b.inv_i(dir)) } else { 0.0 };
+                        if k > 0.0 {
+                            new = sub(held, mul(turning, 1.0 / k));
+                        }
+                    }
+                    let size = len(new);
+                    if size > roll * pressed {
+                        new = if size > 0.0 { mul(new, roll * pressed / size) } else { ZERO };
+                    }
+                    let d = sub(new, held);
+                    if fa {
+                        a.spin = sub(a.spin, a.inv_i(d));
+                    }
+                    if fb {
+                        b.spin = add(b.spin, b.inv_i(d));
+                    }
+                    self.rolls[m].1 = new;
+                }
             }
         }
     }
 
-    fn solve_joints(&mut self, h: f64) {
-        if self.joints.is_empty() {
-            return;
-        }
-        let mut joints = core::mem::take(&mut self.joints);
-        for j in joints.iter_mut() {
-            if j.a >= self.bodies.len() || self.bodies[j.a].off {
+    /// Bounces, in the small step two things first meet in: once they've been brought to
+    /// touch, points that met fast enough part at their share of the speed they met at
+    /// (Newton's rule). Slow touches don't bounce, so things settle. A pair's points are
+    /// gone round a few times, so that each parts at its own speed with the others' pushes
+    /// counted (given once each in turn, the first seen to would be pushed too hard and
+    /// energy would come from nowhere). Done there and then, with the pair as it stood
+    /// when it met: left to the end of the step, two things that had turned meanwhile
+    /// bounced a little wrongly, and perfect bounces gained a thousandth of their energy.
+    fn bounces(&mut self) {
+        let lively = 2.0 * len(self.gravity) * 1.0 / 60.0;
+        for m in 0..self.manifolds.len() {
+            // (Met this small step: marked 1; bounced: 2.)
+            if self.rolls[m].2 != 1 {
                 continue;
             }
-            let pa = self.bodies[j.a].world(j.at_a);
-            let pb = match j.b {
-                Some(b) if b < self.bodies.len() && !self.bodies[b].off => self.bodies[b].world(j.at_b),
-                Some(_) => continue,
-                None => j.at_b,
-            };
-            let d = sub(pb, pa);
-            let dist = len(d);
-            let c = match j.link {
-                Link::Pin => dist,
-                Link::Rod(l) => dist - l,
-                Link::Rope(l) => (dist - l).max(0.0),
-            };
-            if c.abs() < 1e-12 || dist < 1e-12 {
+            self.rolls[m].2 = 2;
+            let (first, count) = self.manifolds[m];
+            if !self.contacts[first..first + count].iter().any(|c| c.on && c.bounce > 0.0 && c.approach < -lively) {
                 continue;
             }
-            let n = mul(d, 1.0 / dist);
-            let ra = sub(pa, self.bodies[j.a].pos);
-            let wa = if self.bodies[j.a].moves() { self.bodies[j.a].w(ra, n) } else { 0.0 };
-            let (rb, wb) = match j.b {
-                Some(b) => {
-                    let rb = sub(pb, self.bodies[b].pos);
-                    (rb, if self.bodies[b].moves() { self.bodies[b].w(rb, n) } else { 0.0 })
-                }
-                None => (ZERO, 0.0),
-            };
-            let alpha = j.soft / (h * h);
-            if wa + wb + alpha <= 0.0 {
-                continue;
-            }
-            let dl = (c - alpha * j.lambda) / (wa + wb + alpha);
-            j.lambda += dl;
-            let p = mul(n, dl);
-            if wa > 0.0 {
-                self.bodies[j.a].asleep = false;
-                self.bodies[j.a].push(ra, p);
-            }
-            if let (Some(b), true) = (j.b, wb > 0.0) {
-                self.bodies[b].asleep = false;
-                self.bodies[b].push(rb, mul(p, -1.0));
-            }
-        }
-        self.joints = joints;
-    }
-
-    /// After the positions: bounce, and the push each point felt (for friction in the next
-    /// small step, and for `hits`).
-    fn solve_velocities(&mut self, h: f64) {
-        let lively = 2.0 * len(self.gravity) * h * self.substeps.max(1) as f64;
-        for mi in 0..self.manifolds.len() {
-            let (first, count) = self.manifolds[mi];
-            let block = self.blocks[mi];
-            for k in 0..count {
-                let c = self.contacts[first + k];
-                if c.lambda_n <= 0.0 || !block.valid {
-                    self.contacts[first + k].pressed = 0.0;
-                    continue;
-                }
-                let (a, b) = self.two(c.a, c.b);
-                let n = mv(&a.m, c.normal);
-                let (ra, rb) = (mv(&a.m, c.on_a), mv(&b.m, c.on_b));
-                let wa_on = !(a.asleep || !a.moves());
-                let wb_on = !(b.asleep || !b.moves());
-                // Bounce, from how fast they met (none for slow touches, so things settle):
-                // the speed apart they leave with.
-                let vn = dot(sub(b.point_vel(rb), a.point_vel(ra)), n);
-                let e = if c.meet.abs() <= lively { 0.0 } else { c.bounce };
-                let dvn = -vn + (-e * c.meet).max(0.0);
-                let mut pressed = c.lambda_n / h;
-                let w = block.kk[k][k];
-                if dvn.abs() > 1e-12 && w > 0.0 {
-                    let size = dvn / w;
-                    pressed += size;
-                    if wa_on {
-                        a.kick_along(n, block.ia[k], -size);
+            for _ in 0..if count > 1 { 2 * self.rounds.max(1) } else { 1 } {
+                for c in self.contacts[first..first + count].iter_mut().filter(|c| c.on) {
+                    let (a, b) = two(&mut self.bodies, c.a, c.b);
+                    let (fa, fb) = (a.free(), b.free());
+                    let un = dot(sub(b.point_vel(c.rb), a.point_vel(c.ra)), c.n);
+                    let part = if c.approach < -lively { contact::part_at(c.approach, c.bounce) } else { 0.0 };
+                    let new = (c.held_n - c.k_n * (un - part)).max(0.0);
+                    let d = new - c.held_n;
+                    if fa {
+                        a.vel = sub(a.vel, mul(c.n, d * a.inv_mass));
+                        a.spin = sub(a.spin, mul(c.turn_a[0], d));
                     }
-                    if wb_on {
-                        b.kick_along(n, block.ib[k], size);
+                    if fb {
+                        b.vel = add(b.vel, mul(c.n, d * b.inv_mass));
+                        b.spin = add(b.spin, mul(c.turn_b[0], d));
                     }
+                    c.held_n = new;
+                    c.total += d.max(0.0);
                 }
-                let pressed = pressed.max(0.0);
-                let ct = &mut self.contacts[first + k];
-                ct.pressed = pressed;
-                ct.touched = true;
-                ct.hit_speed = ct.hit_speed.max(-c.meet);
-                ct.hit_push += pressed;
             }
         }
     }
@@ -1948,7 +2008,7 @@ impl World {
     fn report(&mut self) {
         for &(first, count) in &self.manifolds {
             let cs = &self.contacts[first..first + count];
-            if !cs.iter().any(|c| c.touched) {
+            if !cs.iter().any(|c| c.touched || c.most > 0.0) {
                 continue;
             }
             let c = cs[0];
@@ -1958,8 +2018,8 @@ impl World {
                 b: c.b,
                 normal: mv(&a.m, c.normal),
                 point: a.world(c.on_a),
-                speed: cs.iter().fold(0.0f64, |m, c| m.max(c.hit_speed)),
-                push: cs.iter().map(|c| c.hit_push).sum(),
+                speed: cs.iter().fold(0.0f64, |m, c| m.max(-c.approach)),
+                push: cs.iter().map(|c| c.total).sum(),
             });
         }
     }

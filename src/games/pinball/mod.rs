@@ -1197,8 +1197,9 @@ impl Pinball {
             }
             return GameAction::Redraw;
         }
-        let (s, x0, _) = Self::scale(r);
-        let tw = (620.0 * s) as i32;
+        // The machine's picture (see `draw`): its left half is the left flipper, its right half
+        // the right one.
+        let (x0, tw) = (r.x + 6, (r.w - 332).max(200));
         if x >= x0 && x < x0 + tw {
             if self.state != State::Playing {
                 self.new_game();
