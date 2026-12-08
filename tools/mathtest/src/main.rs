@@ -11,6 +11,9 @@ extern crate alloc;
 mod math;
 #[path = "../../../src/sim/mod.rs"]
 mod sim;
+#[path = "../../../src/g3d/mod.rs"]
+#[allow(dead_code)]
+mod g3d;
 #[path = "../../../src/retouch.rs"]
 mod retouch;
 #[path = "../../../src/holidays.rs"]
@@ -915,6 +918,47 @@ fn pbd_checks() {
     let on_floor = j.p.iter().map(|q| q[1]).fold(f32::MIN, f32::max);
     println!("      jelly dropped on a floor: its area {:.4} of what it was; resting at {:.3}", kept, on_floor);
     check("pbd: jelly dropped on a floor keeps its area (within 2%)", (kept - 1.0).abs() < 0.02 && (on_floor - 2.0).abs() < 0.01, (kept, on_floor));
+    // Solid jelly: a block of tetrahedra keeping their volume, dropped on a floor it grips.
+    let mut jb = Body::new([0.0, 0.0, -9.8]);
+    jb.friction = 0.6;
+    jb.keep = 0.8;
+    math::pbd::jelly(&mut jb, [0.0, 0.0, 1.0], [5, 5, 5], 0.15, 4e-5, 0.0);
+    let mut least = 1.0f32;
+    for _ in 0..120 {
+        jb.step(1.0 / 30.0, 12, &|q| q[2] = q[2].max(0.0));
+        least = least.min(jb.volume_kept());
+    }
+    let (kept, low) = (jb.volume_kept(), jb.p.iter().map(|q| q[2]).fold(f32::MAX, f32::min));
+    let fastest = jb.v.iter().map(|v| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()).fold(0.0f32, f32::max);
+    println!("      a block of jelly (125 particles, {} tetrahedra) dropped from a metre: its volume {:.4} of what it was at the end, {:.4} at the worst (landing); resting on the floor ({:.4}), moving {:.3} at most", jb.volumes.len(), kept, least, low, fastest);
+    check("pbd: solid jelly keeps its volume (within 2% at rest, 6% as it lands) and comes to rest on the floor", (kept - 1.0).abs() < 0.02 && least > 0.94 && low.abs() < 1e-3 && fastest < 0.05, (kept, least, low, fastest));
+    // Friction as positions (Coulomb): on a slope a particle holds while the slope's
+    // tangent is less than the friction, and slides down at g (sin - friction cos) when
+    // it's more.
+    let slide = |deg: f32, mu: f32| -> f32 {
+        let a = deg.to_radians();
+        let n = [-a.sin(), 0.0, a.cos()];
+        let mut b = Body::new([0.0, 0.0, -9.8]);
+        b.keep = 1.0;
+        b.friction = mu;
+        b.add([0.0, 0.0, 0.0], 1.0);
+        for _ in 0..60 {
+            b.step(1.0 / 30.0, 20, &|q| {
+                let d = q[0] * n[0] + q[1] * n[1] + q[2] * n[2];
+                if d < 0.0 {
+                    for k in 0..3 {
+                        q[k] -= d * n[k];
+                    }
+                }
+            });
+        }
+        let p = b.p[0];
+        (p[0] * p[0] + p[2] * p[2]).sqrt()
+    };
+    let (held, slid) = (slide(20.0, 0.5), slide(35.0, 0.5));
+    let want = 0.5 * 9.8 * (35f32.to_radians().sin() - 0.5 * 35f32.to_radians().cos()) * 4.0;
+    println!("      friction 0.5: on a 20-degree slope it moved {:.4} m in 2 s; on a 35-degree one {:.3} m (Coulomb's law gives {:.3})", held, slid, want);
+    check("pbd: friction holds on a slope gentler than it allows, and on a steeper one slides as Coulomb's law says (within 5%)", held < 0.005 && (slid - want).abs() < want * 0.05, (held, slid, want));
 }
 
 fn pbf_checks() {
@@ -996,6 +1040,82 @@ fn rd_checks() {
     }
     check("rd: leopard's feed and kill make many separate spots (over 30, none big)", results[0].0 > 30 && results[0].1 < 0.01, results[0]);
     check("rd: zebra's make long bands (a few patches, each far bigger than a spot)", results[1].0 < results[0].0 && results[1].1 > 0.02, results[1]);
+    // On a ball (an icosahedron cut five times: 10,242 corners): the cotangent spreading
+    // is the ball's Laplacian (height up the ball is one of its own shapes: spread, it comes
+    // back as a multiple of itself everywhere), nothing changes where there's nothing to
+    // spread, and a leopard's spots grow, separate and round, all over it.
+    let ball = g3d::mesh::Mesh::icosphere(5);
+    let pts: Vec<[f32; 3]> = ball.vertices.iter().map(|v| v.pos).collect();
+    let (_, f, k) = KINDS[0];
+    let mut coat = math::rd::OnSurface::new(&pts, &ball.indices, f, k);
+    let z: Vec<f32> = pts.iter().map(|p| p[2]).collect();
+    let lz = coat.spread(&z);
+    let ratios: Vec<f32> = (0..pts.len()).filter(|&i| z[i].abs() > 0.3).map(|i| lz[i] / z[i]).collect();
+    let mean = ratios.iter().sum::<f32>() / ratios.len() as f32;
+    let off = ratios.iter().map(|r| (r - mean).abs()).fold(0.0f32, f32::max) / mean.abs();
+    coat.step(50);
+    let still = coat.u.iter().map(|u| (u - 1.0).abs()).fold(0.0f32, f32::max) + coat.v.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+    let mut p = seq::Pcg(5);
+    for _ in 0..30 {
+        let zz = 2.0 * p.next() - 1.0;
+        let a = p.next() * std::f32::consts::TAU;
+        let r = (1.0 - zz * zz).sqrt();
+        coat.seed(&pts, [r * a.cos(), r * a.sin(), zz], 0.1);
+    }
+    let t = Instant::now();
+    coat.step(4000);
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    // The spots: patches of corners with much of the second chemical, joined by edges.
+    let on: Vec<bool> = coat.v.iter().map(|&v| v > 0.2).collect();
+    let mut seen = vec![false; pts.len()];
+    let (mut count, mut biggest) = (0usize, 0usize);
+    for s0 in 0..pts.len() {
+        if !on[s0] || seen[s0] {
+            continue;
+        }
+        count += 1;
+        let (mut stack, mut size) = (vec![s0], 0);
+        seen[s0] = true;
+        while let Some(i) = stack.pop() {
+            size += 1;
+            for &j in coat.neighbours(i) {
+                if on[j as usize] && !seen[j as usize] {
+                    seen[j as usize] = true;
+                    stack.push(j as usize);
+                }
+            }
+        }
+        biggest = biggest.max(size);
+    }
+    println!("      on a ball of {} corners: spreading height gives {:.3} times it, everywhere within {:.1}%; left alone, nothing changed ({:.0e}); a leopard's coat after 4000 steps ({:.0} ms): {} spots, the biggest {} corners", pts.len(), mean, off * 100.0, still, ms, count, biggest);
+    check("rd: on a ball, the cotangent spreading is the ball's Laplacian (height comes back as a multiple of itself, within 1%)", off < 0.01 && mean < 0.0, (mean, off));
+    check("rd: on a ball, nothing to spread changes nothing", still < 1e-6, still);
+    check("rd: a leopard's spots grow all over a ball, separate and small (over 20, none over 1% of it)", count > 20 && biggest < pts.len() / 100, (count, biggest));
+}
+
+fn shapes3d_checks() {
+    // The icosphere: as many corners and triangles as it should have, every corner on the
+    // ball, closed (Euler: corners - edges + triangles = 2), and its edges nearly even.
+    for n in [2u32, 4] {
+        let m = g3d::mesh::Mesh::icosphere(n);
+        let (v, f) = (m.vertices.len(), m.indices.len() / 3);
+        let mut edges = std::collections::BTreeSet::new();
+        let (mut short, mut long) = (f32::MAX, 0.0f32);
+        for t in m.indices.chunks_exact(3) {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                edges.insert((a.min(b), a.max(b)));
+                let (p, q) = (m.vertices[a as usize].pos, m.vertices[b as usize].pos);
+                let l = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
+                short = short.min(l);
+                long = long.max(l);
+            }
+        }
+        let round = m.vertices.iter().map(|x| ((x.pos[0].powi(2) + x.pos[1].powi(2) + x.pos[2].powi(2)).sqrt() - 1.0).abs()).fold(0.0f32, f32::max);
+        let euler = v as i64 - edges.len() as i64 + f as i64;
+        println!("      icosphere {}: {} corners, {} edges, {} triangles (Euler {}), on the ball within {:.0e}, edges from {:.4} to {:.4}", n, v, edges.len(), f, euler, round, short, long);
+        check(&format!("g3d: icosphere {} has 10·4^n+2 corners and 20·4^n triangles, is closed, round, and its edges within 1.25 of each other", n), v == 10 * 4usize.pow(n) + 2 && f == 20 * 4usize.pow(n) && euler == 2 && round < 1e-6 && long / short < 1.25, (v, f, euler, round, long / short));
+    }
 }
 
 fn fractal_checks() {
@@ -1047,11 +1167,12 @@ fn fractal_checks() {
 }
 
 fn orbit_checks() {
-    use math::orbit::{figure_eight, orbit_start, Bodies};
+    use math::orbit::{figure_eight, orbit_start, tilted, Bodies};
     let g = 4.0 * std::f64::consts::PI * std::f64::consts::PI;
+    let dist = |a: [f64; 3], b: [f64; 3]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
     // The Earth round the Sun: back where it started after a year, its energy kept.
     let mut b = Bodies::new(g, 0.0);
-    b.add([0.0, 0.0], [0.0, 0.0], 1.0);
+    b.add([0.0; 3], [0.0; 3], 1.0);
     let (p, v) = orbit_start(g, 1.0, 1.0, 0.0167, 0.0);
     b.add(p, v, 3.0e-6);
     b.centre();
@@ -1060,28 +1181,45 @@ fn orbit_checks() {
     for _ in 0..1000 {
         b.step(1.0 / 1000.0);
     }
-    let back = ((b.p[1][0] - start[0]).powi(2) + (b.p[1][1] - start[1]).powi(2)).sqrt();
+    let back = dist(b.p[1], start);
     for _ in 0..99_000 {
         b.step(1.0 / 1000.0);
     }
     let drift = ((b.energy() - e0) / e0).abs();
     println!("      the Earth: after a year {:.1e} AU from where it started; after 100 years its energy within {:.1e}", back, drift);
     check("orbit: the Earth back where it started after a year (within a thousandth of an AU), its energy kept for a century", back < 1e-3 && drift < 1e-6, (back, drift));
+    // The same orbit tipped 30 degrees out of the plane: still back after a year, and its
+    // plane (the turning's direction) kept.
+    let mut t = Bodies::new(g, 0.0);
+    t.add([0.0; 3], [0.0; 3], 1.0);
+    t.add(tilted(orbit_start(g, 1.0, 1.0, 0.0167, 0.0), 30f64.to_radians(), 0.7).0, tilted(orbit_start(g, 1.0, 1.0, 0.0167, 0.0), 30f64.to_radians(), 0.7).1, 3.0e-6);
+    t.centre();
+    let (start, l0) = (t.p[1], t.turning());
+    for _ in 0..1000 {
+        t.step(1.0 / 1000.0);
+    }
+    let l1 = t.turning();
+    let back = dist(t.p[1], start);
+    let tip = (l0[2] / dist(l0, [0.0; 3])).acos().to_degrees();
+    let swung = dist(l1, l0) / dist(l0, [0.0; 3]);
+    println!("      the Earth tipped 30 degrees: back within {:.1e} AU after a year; its plane tipped {:.3} degrees, the turning changed {:.1e}", back, tip, swung);
+    check("orbit: an orbit tipped out of the plane comes back after a year, keeps its tilt and its turning", back < 1e-3 && (tip - 30.0).abs() < 1e-6 && swung < 1e-9, (back, tip, swung));
     // The figure of eight: three bodies chasing round it, back after one period.
     let mut f = Bodies::new(1.0, 0.0);
     for (p, v) in figure_eight() {
         f.add(p, v, 1.0);
     }
-    let start: Vec<[f64; 2]> = f.p.clone();
+    let start: Vec<[f64; 3]> = f.p.clone();
     let (e0, l0) = (f.energy(), f.turning());
     let period = 6.325_9;
     let steps = 20_000;
     for _ in 0..steps {
         f.step(period / steps as f64);
     }
-    let off = (0..3).map(|i| ((f.p[i][0] - start[i][0]).powi(2) + (f.p[i][1] - start[i][1]).powi(2)).sqrt()).fold(0.0f64, f64::max);
-    println!("      the figure of eight: after one period each body within {:.1e} of where it started; energy {:.1e}, turning {:.1e} off", off, ((f.energy() - e0) / e0).abs(), (f.turning() - l0).abs());
-    check("orbit: three bodies round the figure of eight come back after one period (within 1e-3), energy and turning kept", off < 1e-3 && ((f.energy() - e0) / e0).abs() < 1e-6 && (f.turning() - l0).abs() < 1e-9, off);
+    let off = (0..3).map(|i| dist(f.p[i], start[i])).fold(0.0f64, f64::max);
+    let turned = dist(f.turning(), l0);
+    println!("      the figure of eight: after one period each body within {:.1e} of where it started; energy {:.1e}, turning {:.1e} off", off, ((f.energy() - e0) / e0).abs(), turned);
+    check("orbit: three bodies round the figure of eight come back after one period (within 1e-3), energy and turning kept", off < 1e-3 && ((f.energy() - e0) / e0).abs() < 1e-6 && turned < 1e-9, off);
 }
 
 /// A test tune: three notes with a slow swell, stereo, `secs` long, full scale 1.
@@ -3789,6 +3927,12 @@ fn bench_pond(w: usize, h: usize, steps: usize) {
     println!("{}x{} waves: {:.2} ms a step on {} thread(s)", w, h, t0.elapsed().as_secs_f64() * 1000.0 / steps as f64, par::threads());
 }
 
+/// Microseconds since the tool started (the 3D stage's clock).
+fn host_us() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_micros() as u64
+}
+
 fn main() {
     // `mathtest tilt in.ppm...`: how far each photo leans (math::hough), at the editor's size.
     let args: Vec<String> = std::env::args().collect();
@@ -3798,6 +3942,19 @@ fn main() {
         rigid_more_checks();
         rigid3_checks();
         laws_checks();
+        let (bad, n) = unsafe { (BAD, CHECKS) };
+        println!("{} checks, {} failed", n, bad);
+        std::process::exit(if bad == 0 { 0 } else { 1 });
+    }
+    // `mathtest experiments`: only the experiments' solvers and shapes.
+    if args.get(1).map(|s| s.as_str()) == Some("experiments") {
+        par::set_runner(pool::run, 4);
+        pbd_checks();
+        pbf_checks();
+        rd_checks();
+        shapes3d_checks();
+        fractal_checks();
+        orbit_checks();
         let (bad, n) = unsafe { (BAD, CHECKS) };
         println!("{} checks, {} failed", n, bad);
         std::process::exit(if bad == 0 { 0 } else { 1 });
@@ -3818,6 +3975,7 @@ fn main() {
         // long by itself, as a picture, with how long a step and a picture take.
         Some(kind @ ("ink" | "inkdark" | "pondpic")) if args.len() >= 3 => {
             par::set_runner(pool::run, 4);
+            g3d::stage::set_clock(host_us);
             let (w, h, secs) = (n(3, 1280), n(4, 720), n(5, 8));
             let mut px = vec![0u32; w * h];
             let frames = secs * 30;
@@ -3840,16 +3998,29 @@ fn main() {
                 }
                 println!("pond {}x{} waves for a {}x{} picture: {:.2} ms a step, {:.2} ms a picture, on four threads", s.pond.w, s.pond.h, w, h, step * 1000.0 / frames as f64, draw * 1000.0 / frames as f64);
             } else {
-                let mut s = sim::ink::Ink::new(w, h, kind == "inkdark", 7);
+                // (Flat, as the screensaver shows it; in its dish, as the app does, with
+                // a seventh argument.)
+                let mut flat = sim::ink::Ink::new(w, h, kind == "inkdark", 7);
+                let mut dish = sim::ink::InkDish::new(w, h, kind == "inkdark", 7);
+                let in_dish = args.get(6).is_some();
                 for _ in 0..frames {
                     let t = Instant::now();
-                    s.step(1.0 / 30.0, true);
+                    if in_dish {
+                        dish.step(1.0 / 30.0, true);
+                    } else {
+                        flat.step(1.0 / 30.0, true);
+                    }
                     step += t.elapsed().as_secs_f64();
                     let t = Instant::now();
-                    s.render(&mut px, w, h, 0);
+                    if in_dish {
+                        dish.render(&mut px, w, h, 0);
+                    } else {
+                        flat.render(&mut px, w, h, 0);
+                    }
                     draw += t.elapsed().as_secs_f64();
                 }
-                println!("ink {}x{} cells for a {}x{} picture: {:.2} ms a step, {:.2} ms a picture, on four threads", s.fluid.w, s.fluid.h, w, h, step * 1000.0 / frames as f64, draw * 1000.0 / frames as f64);
+                let f = if in_dish { dish.fluid() } else { &flat.fluid };
+                println!("ink {}x{} cells for a {}x{} picture: {:.2} ms a step, {:.2} ms a picture, on four threads", f.w, f.h, w, h, step * 1000.0 / frames as f64, draw * 1000.0 / frames as f64);
             }
             let mut out = format!("P6\n{} {}\n255\n", w, h).into_bytes();
             for p in &px {
@@ -3954,6 +4125,7 @@ fn main() {
         // [w h seconds]: a scene after that long, timed.
         Some("scene") if args.len() >= 4 => {
             par::set_runner(pool::run, 4);
+            g3d::stage::set_clock(host_us);
             let (w, h, secs) = (n(4, 840), n(5, 580), n(6, 4));
             let name = args[2].as_str();
             let mut s: Box<dyn sim::Scene> = match name {
@@ -3962,6 +4134,8 @@ fn main() {
                 "patterns" | "zebra" | "coral" | "maze" | "giraffe" => Box::new(sim::patterns::PatternScene::new(w, h, 3)),
                 "mandel" | "deep" => Box::new(sim::mandel::MandelScene::new()),
                 "planets" | "eight" | "two" => Box::new(sim::planets::PlanetScene::new(w, h, 3)),
+                "tower" | "pyramid" | "dominoes" | "bridge" | "cradle" | "shower" => Box::new(sim::blocks::BlocksScene::new(w, h, 3)),
+                "wave" => Box::new(sim::cloth::ClothScene::new(w, h, 3)),
                 _ => Box::new(sim::sand::SandScene::new(w, h, 3)),
             };
             match name {
@@ -3974,10 +4148,21 @@ fn main() {
                 "deep" => s.button(0),
                 "eight" => s.button(1),
                 "two" => s.button(2),
+                "pyramid" => s.button(1),
+                "dominoes" => s.button(2),
+                "bridge" => s.button(3),
+                "cradle" => s.button(4),
+                "shower" => s.button(5),
                 _ => {}
             }
             let mut px = vec![0u32; w * h];
             s.render(&mut px, w, h, 0);
+            // (Some scenes poked: water poured into the sandbox's middle.)
+            if name == "sandwater" {
+                s.button(1);
+                s.button(4);
+                s.press(w as f32 * 0.45, h as f32 * 0.55);
+            }
             let (mut step, mut draw) = (0.0f64, 0.0f64);
             let frames = secs * 30;
             for k in 0..frames {
@@ -4077,6 +4262,7 @@ fn main() {
     pbd_checks();
     pbf_checks();
     rd_checks();
+    shapes3d_checks();
     fractal_checks();
     orbit_checks();
     sound_checks();
