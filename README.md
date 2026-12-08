@@ -48,8 +48,8 @@ extends the desktop), with the choices in Settings for anyone who wants them.
     <td><img src="docs/screenshots/photos-fix.jpg" alt="The same print after the Fix tab: its colours back, the dust and hairs gone, two spots painted over, and the brush's circle over the last hair"><br><b>Fix, after</b>: dust and hairs found and filled, colours brought back, spots painted over and blended in (the ARM build in a virtual machine)</td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/writer.jpg" alt="Writer showing a Word newsletter with headings, bold and italic text, a bulleted list, a numbered list and a table"><br><b>Writer</b>: a newsletter made in Word, opened as it was written: headings, lists, tables, pictures</td>
-    <td><img src="docs/screenshots/spreadsheets.jpg" alt="Spreadsheets showing a household budget from Excel, with totals, averages and an INDEX and MATCH formula in the formula bar"><br><b>Spreadsheets</b>: a budget made in Excel, its formulas worked out again by Solon</td>
+    <td><img src="docs/screenshots/writer.jpg" alt="Writer showing a report with a table of contents with dotted lines to page numbers, a table whose last row works out the averages, and two equations with a fraction, subscripts and a power"><br><b>Writer</b>: a report with a table of contents that keeps itself up to date, averages worked out in the table, and equations set as a book prints them</td>
+    <td><img src="docs/screenshots/spreadsheets.jpg" alt="Spreadsheets showing a bake sale's takings by month in money format, a bold total row in a box, and a column chart of three series with trend lines, picked, with the chart tools above"><br><b>Spreadsheets</b>: a chart of the takings with trend lines, kept in the Excel file as Excel's own chart</td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/search.jpg" alt="The Applications menu with the word garden typed: it finds a Word document, a note, a book and offers to look the word up in the Encyclopedia"><br><b>Find anything</b>: type a word and get apps, documents, songs, people, notes and books</td>
@@ -95,15 +95,15 @@ measured, not estimated.
 | | |
 |---|---|
 | **Runs in 256 MB of RAM** | The whole graphical desktop — photos, video, 3D, the lot — boots to a ready desktop in 256 MB (it uses whatever more the computer has for your photos and videos). Below 256 MB it says so and stops; at 768 MB and up there's plenty of room. |
-| **One program, 22 MB** | The kernel, every driver, the desktop, 37 apps, every photo, video and sound decoder, the fonts and the spelling dictionary — a single file, nothing to install. |
+| **One program, 25 MB** | The kernel, every driver, the desktop, 37 apps, every photo, video and sound decoder, the fonts and the spelling dictionary — a single file, nothing to install. |
 | **A 71 MB download** | The whole system as a USB image, with seven songs, ten books and a natural voice already on it. |
 | **At the desktop in 2.6 seconds** | From Solon's first instruction to a working desktop on a 2012 laptop (Dell Latitude E6530), 1.7 s of it waiting for USB devices to answer. With no real devices to wait for, a Raspberry Pi 4's processor does it in 0.55 s (in a virtual machine). Every start logs its own time. |
 | **Every core** | Work that can be shared is: a job in 16 parts took 80 ms on one core and 10 ms on the eight threads of a 2012 Core i7 laptop. A playing video decodes on a core of its own, so the pointer and the sound never wait for it. |
 | **All of the memory, none wasted** | The whole of the computer's memory is one pool (13 GB of the 16 on that laptop), with small blocks handed out in a few instructions. |
 | **Quiet when idle** | With nothing to do, the cores sleep in the processor's low-power states between interrupts. |
 | **Its own decoders, checked** | HEVC, H.264, VP9, MP3, AAC, FLAC and the rest are written for Solon in Rust and compared with FFmpeg picture by picture; lossless sound matches exactly. The VP9 decoder plays 720p at 30 frames a second on a single Raspberry Pi 4 core. |
-| **185,000 lines of Rust** | And 32 small libraries (boot protocol, fonts, JPEG and PNG, ACPI). No C code in Solon itself. |
-| **Tested before every release** | Each change is built for the PC and the Pi and started in three virtual computers (UEFI, BIOS, Raspberry Pi) before the download is replaced; tools on the host check the decoders, the spreadsheet engine (165 checks) and the file systems. |
+| **229,000 lines of Rust** | And 32 small libraries (boot protocol, fonts, JPEG and PNG, ACPI). No C code in Solon itself. |
+| **Tested before every release** | Each change is built for the PC and the Pi and started in three virtual computers (UEFI, BIOS, Raspberry Pi) before the download is replaced; tools on the host check the decoders, the spreadsheet engine (367 checks), Writer and Spreadsheets themselves (235 checks: every button on screen at four window sizes, and each one used) and the file systems. |
 
 ## Highlights
 
@@ -118,11 +118,15 @@ measured, not estimated.
   Duplicates finds the same photo stored twice and photos that look alike (made smaller,
   saved again, brightened) and moves the extra copies to the Recycle bin; and one click
   levels a photo's horizon.
-- **Everyday documents.** Writer opens and saves Word files, with find and replace;
-  Spreadsheets opens and saves Excel files and works out 174 functions itself (VLOOKUP,
-  SUMIFS, dates, loans, trend lines and matrices, and new: IRR, RATE, NORM.DIST and the like,
-  and a Goal Seek that finds the number a formula needs), sorts lists and adds rows without breaking formulas; PDFs can be
-  filled in, signed and combined; and spelling works everywhere you type.
+- **Everyday documents.** Writer opens and saves Word files, with find and replace, and new:
+  equations typed in one line and set as a book prints them, a table of contents that keeps
+  itself up to date, headers, footers and page numbers, superscript, line spacing, paper
+  size and margins, and sums in tables; Spreadsheets opens and saves Excel files and works
+  out 267 functions itself (VLOOKUP, SUMIFS, dates, loans, trend lines and matrices, IRR,
+  NORM.DIST, Goal Seek, and new: working days, GCD, SKEW and 90 more, offered as you type a
+  formula), and new: charts kept in the Excel file, a fill handle that carries a series on,
+  text sizes, borders and frozen rows; PDFs can be filled in, signed and combined; and
+  spelling works everywhere you type.
 - **Find anything.** Type a word in the Applications menu: apps, documents, photos, songs by
   title or artist, people, notes and books all answer (new: a typing slip is forgiven, so
   "calender" finds the Calendar), and a "Carry on" card on the desktop reopens the book, video
