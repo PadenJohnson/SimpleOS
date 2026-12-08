@@ -806,51 +806,67 @@ smoothed (the picture is drawn four times a fraction of a pixel apart and averag
 ## Experiments (new)
 
 Things made of mathematics to watch and play with, in the Drawing & 3D folder. Chosen from
-the list down the left; each has its own buttons along the top:
+the list down the left; each has its own buttons along the top. New: each is a little world
+in 3D, drawn by Solon's own 3D graphics core (the one the 3D Viewer and the games use), lit
+by a lamp, with shadows on the floor, and the pointer's line of sight followed into it, so
+you grab, stir and pour things where they are:
 
-- **Ink**: drag the pointer to stir ink into water. The water flows as water does (it
-  can't be squeezed, so a push curls into a pair of whirls and jets bloom like mushrooms),
-  and seven inks mix as real ink does on paper: each takes its share of red, green and blue
-  light away, so blue over yellow comes out green. "In the dark" makes it glowing smoke
-  instead; "Stirs by itself" squirts ink in now and then when you're not; Clear starts over.
-- **Pond**: a pond 2.4 metres across seen from above, pebbles on its sandy floor. Click to
-  drop a pebble in, draw a finger through the water, or turn on Rain. The rings travel as
-  real ones do: long waves outrun short ones, so a splash spreads into a train of rings with
-  the wide ones leading, and they come back off the pond's edges. You see the floor
-  through the surface, so the pebbles wobble as waves pass (the light bends), and the
-  bright net that dances on a pool's floor is there (the waves' crests gather sunlight like
-  lenses). Calm stills it.
-- **Pouring water** (new): a glass tank with a few thousand drops of water let go from one
-  side, so they rush across, climb the far wall and splash. Drag through it to push it
-  about; Tap pours more in; "Tip the tank" rocks it so it sloshes; Again starts over. Each
-  drop keeps the others round it no closer than water's own, so it can't be squeezed.
-- **Cloth, rope, jelly** (new): a flag on a pole flapping in a gusting wind, in 3D, to grab
-  and pull about (with "Tears" on, pull hard and it rips); ropes with weights hanging from a
-  beam, to swing; blocks of jelly that squash and spring back, to throw down a slope. All
-  particles and links, the same mathematics as the water.
-- **Spots and stripes** (new): animals' coats growing by themselves from a few drops of two
-  chemicals that spread and react, as Alan Turing guessed they do: a leopard's spots, a
-  zebra's stripes, coral, a maze and a giraffe's patches, each from two numbers alone.
-  Paint to start more.
-- **Mandelbrot set** (new): click to go in twice as close, or "Zoom by itself" for a dive
-  ten trillion times closer into Seahorse Valley and back out. Worked out four points at a
-  time while it's wide, in double precision deeper.
-- **Planets** (new): the Sun with Mercury, Venus, the Earth, Mars and a comet; three suns
-  chasing round a figure of eight; two suns with a planet going round both. Drag to throw in
-  a planet of your own. Their energy is kept to within a few parts in a hundred million, so
-  orbits stay orbits.
-- **Falling sand** (new): paint with sand, water or stone (or rub them out); sand piles up in
-  slopes and sinks through water, water spreads out flat. Sand pours in by itself until you
-  turn it off.
-- **Blocks and balls** (new, on Solon's own physics engine: rigid bodies): a tower of blocks
-  to knock down with a ball, a pyramid of 55, a row of dominoes, a rope bridge that sags
-  under falling crates, Newton's cradle and a shower of shapes (balls, boxes, many-sided
-  blocks and, new, round-ended logs). Pick anything up and throw it; a click on space drops
-  a new shape there. Things slide, tip, stack, bounce and come to
-  rest as they would: a box on a slope steeper than its friction allows slides at the speed
-  the textbook gives, a pendulum keeps its period, the cradle's last ball swings out as high
-  as the first fell (all checked by `tools/mathtest`). Still things fall asleep (shown a
-  little paler) and cost nothing till they're touched.
+- **Ink**: drag the pointer to stir ink into water in a white dish on a table. The water
+  flows as water does (it can't be squeezed, so a push curls into a pair of whirls and jets
+  bloom like mushrooms), and seven inks mix as real ink does on paper: each takes its share
+  of red, green and blue light away, so blue over yellow comes out green. "In the dark"
+  makes it glowing dye in a black dish in a dark room; "Stirs by itself" squirts ink in now
+  and then when you're not; Clear starts over.
+- **Pond**: a garden pond with stones round it and pebbles on its floor, seen from its
+  side. Click to drop a pebble in (its splash throws up drops that make rings of their own
+  where they land), draw a finger through the water, or turn on Rain, which falls drop by
+  drop. The rings travel as real ones do: long waves outrun short ones, so a splash spreads
+  into a train of rings with the wide ones leading, and they come back off the pond's
+  edges. The water is drawn by following the light at every point of it: it mirrors the sky
+  as much as Fresnel's equations say for the angle you look at it (little looking down,
+  more towards the far side), the sun glints on the sides of the waves tipped just right,
+  the pebbles wobble as the light bends through the waves, the water takes the red out of
+  the light the further it goes, and the bright net that dances on a pool's floor is there
+  (the waves' crests gather sunlight like lenses). Calm stills it.
+- **Pouring water**: a narrow glass tank on a table with a few thousand drops of water let
+  go from one side, so they rush across, climb the far wall and splash. Drag through it to
+  push it about; Tap pours more in from a tap; "Tip the tank" rocks it, and you see the
+  tank tip as the water sloshes; Again starts over. Each drop keeps the others round it no
+  closer than water's own, so it can't be squeezed.
+- **Cloth, rope, jelly**: a flag on a pole in a garden, the wind pressing on every bit of
+  it as on a sail, so it flaps and streams out as a real one does, to grab and pull about
+  (with "Tears" on, pull hard and it rips); ropes with weights hanging from a beam, started
+  off every way so they swing round as well as to and fro; blocks of jelly dropped on a
+  table and a wooden slope, solid all through, that keep their volume (they bulge as they
+  squash) and grip what they land on, to throw about. All particles and links, the same
+  mathematics as the water.
+- **Spots and stripes**: animals' coats growing by themselves on a ball that turns slowly on
+  a stand, from a few drops of two chemicals that spread and react, as Alan Turing guessed
+  they do: a leopard's spots, a zebra's stripes, coral, a maze and a giraffe's patches, each
+  from two numbers alone. The spreading is the ball's own, so the pattern closes round it
+  with no seam and the spots stay round. Paint on the ball to start more.
+- **Mandelbrot set**: as a landscape, a model of it on a slab seen from above at a slant:
+  each point's height is how long it took to escape, the set itself a dark plateau on top,
+  its filaments ridges in the light. Click on it to go in twice as close there, or "Zoom by
+  itself" for a dive ten trillion times closer into Seahorse Valley and back out.
+- **Planets**: in space, among the stars, the view turning slowly round: the Sun with
+  Mercury, Venus, the Earth, Mars and a comet, each orbit tipped as the real one is (the
+  comet's steeply, its tail streaming away from the Sun); three suns chasing round a figure
+  of eight; two suns with a planet going round both. Each planet is a globe lit from its
+  sun's side, so you see its night side too. Drag on the plane to throw in a planet of your
+  own. Their energy is kept to within a few parts in ten million, so orbits stay orbits.
+- **Falling sand**: a sandbox of over 450,000 little cubes. Hold the pointer down to pour
+  sand or water where you point; sand piles up in cones as steep as sand stands, water soaks
+  into sand (wet sand is darker and stands twice as steep, as a sandcastle does) and then
+  runs and fills hollows; Stone builds, Dig takes away. What goes over the sides falls out.
+  Sand pours in by itself until you turn it off.
+- **Blocks and balls** (on Solon's own physics engine, in 3D: solid bodies): a tower of
+  wooden blocks laid crosswise, three to a layer, to pull apart or knock down with a ball, a
+  pyramid of 55 cubes, a curving row of dominoes, a bridge of planks hinged together at both
+  sides that sags under falling crates, Newton's cradle with its balls hung on V strings, and
+  a shower of solids (balls, boxes, stones, cans and pyramids). Pick anything up, carry it
+  and throw it; a click on the floor drops a new one there. Things slide, tip, stack, bounce
+  and come to rest as they would (the engine's laws are checked by `tools/mathtest`).
 - The line at the bottom says how big the sum is and how long it takes on this computer.
   What the mathematics is, for the curious: [development.md](development.md#the-mathematics-core).
 - Kids mode can show it (Settings > Kids), and it's on for a new child's desktop.

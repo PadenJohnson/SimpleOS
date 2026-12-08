@@ -61,7 +61,7 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 | `tools/g3dtest` | The 3D graphics core against Vulkan's rasterization rules, pixel by pixel (triangles, lines, points), its ray tracing, materials, path tracer (lamps aimed at and the two ways to a light weighed, against sums worked out by hand) and picture developing against what can be worked out by hand, simplifying meshes, and the 3D Editor's mesh operations and files; with a file name, a picture and how long it takes; `traced out.ppm` path traces a scene and says how many rays a second |
 | `tools/nvtest` | A laptop's second NVIDIA chip: its VBIOS scripts walked and run, and an HDMI monitor lit, against a pretend chip and display engine (needs the chip's VBIOS, which Solon saves on its stick); the EDID reader's timings and refresh rates (24 checks with `light`; `nvtest edid <file>` lists a saved EDID's timings) |
 | `tools/heaptest` | The heap's allocator for big blocks (`src/tlsf.rs`): 1.5 million random allocations, frees and resizes checked block by block and the whole heap walked every 25,000 steps; then timed against the list allocator it replaced, on a heap in pieces |
-| `tools/mathtest` | The mathematics core (`src/math`), 222 checks (`mathtest solid`: only the 39 on solid bodies): the physics engine in the plane (a fall, a bounce, a pendulum, friction on a slope, a tower and a pyramid standing, an elastic collision, Newton's cradle, dominoes, 200 shapes poured; capsules, a flipper, a one-way gate, what's reported as hit) and in space (hulls built from points, masses against counting points, falls, slopes, a tumbling brick against Euler's equations, stacks, collisions, dominoes, 150 shapes poured); the laws both must keep (momentum and turning's momentum when nothing outside pushes, energy never gained, the same thing happening when a scene is moved, turned, listed backwards or measured in millimetres); typing slips forgiven; a chart's axis in round steps (10,000 random ranges covered, from zero as Excel does); roots and the distributions; AES against FIPS-197 (and the processor's instructions where the computer has them); a photo's lean; TeX's hyphenation and Knuth and Plass's line breaking; holidays in seventeen countries; sunrise, sunset and the moon against PyEphem; the random numbers' evenness (a die, numbers below n, shuffles); CRC-32, CRC-32C, CRC-16, FNV-1a, XXH64 and SHA-256 against their check values (and timed); look-alike photos' hashes (made smaller, re-saved, brighter, grainier, trimmed) and their groups; linear algebra (inverses, a singular matrix, random systems, a polynomial by least squares, Excel's own SLOPE and LINEST examples); smoothing (a finger's jitter and a quick stroke, the margin, a battery's swings, a copy's time left); pixels mixed side by side and four at a time exactly as one at a time; what changed between two pictures found tile by tile exactly as pixel by pixel (single pixels at tile and picture edges), its rectangles covering just those tiles, fingerprints that change with any one bit of any pixel (and 200,000 random tiles all different), every tile's fingerprint in one pass the same as one by one, and how quick each is on a 1080p screen; sRGB there and back, OKLab against Ottosson's figures, sRGB's white found to be D65 and every light's temperature and tint found again, the light in a picture, a picture's main colours, contrast and a colour brought into range; a Gaussian made of three boxes (its spread, its light kept, its shape; small blurs exact), bytes as floats, no dark fringe round a shape on nothing, a blurred edge's profile; resizing (the same size exactly, fine stripes averaged away, enlarging against the true picture), sampling between pixels, homographies, turning and back sharper than linear, a page's corners found and its true shape from a camera's photo, the largest quadrilateral; Béziers flattened within tolerance, strokes' ends and joins by their area, mitre limits, dashes, smooth lines through points; easing curves and a spring; sound's filters as their formulas, BS.1770's loudness check, the limiter and leveller, rate change, hiss taken out, slower and faster at the same pitch, higher and lower at the same pace, clicks mended and clean music left alone; neighbours found in cells, a rope, a cloth and jelly held together by their links (and a cloth torn), water let go settling unsqueezed, leopard's spots and zebra's stripes growing, Mandelbrot points told apart and four-at-once agreeing with one at a time, the Earth's year and a century of its energy, three bodies round the figure of eight; the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
+| `tools/mathtest` | The mathematics core (`src/math`), 230 checks (`mathtest solid`: only the 39 on solid bodies; `mathtest experiments`: only the experiments' 21): the physics engine in the plane (a fall, a bounce, a pendulum, friction on a slope, a tower and a pyramid standing, an elastic collision, Newton's cradle, dominoes, 200 shapes poured; capsules, a flipper, a one-way gate, what's reported as hit) and in space (hulls built from points, masses against counting points, falls, slopes, a tumbling brick against Euler's equations, stacks, collisions, dominoes, 150 shapes poured); the laws both must keep (momentum and turning's momentum when nothing outside pushes, energy never gained, the same thing happening when a scene is moved, turned, listed backwards or measured in millimetres); typing slips forgiven; a chart's axis in round steps (10,000 random ranges covered, from zero as Excel does); roots and the distributions; AES against FIPS-197 (and the processor's instructions where the computer has them); a photo's lean; TeX's hyphenation and Knuth and Plass's line breaking; holidays in seventeen countries; sunrise, sunset and the moon against PyEphem; the random numbers' evenness (a die, numbers below n, shuffles); CRC-32, CRC-32C, CRC-16, FNV-1a, XXH64 and SHA-256 against their check values (and timed); look-alike photos' hashes (made smaller, re-saved, brighter, grainier, trimmed) and their groups; linear algebra (inverses, a singular matrix, random systems, a polynomial by least squares, Excel's own SLOPE and LINEST examples); smoothing (a finger's jitter and a quick stroke, the margin, a battery's swings, a copy's time left); pixels mixed side by side and four at a time exactly as one at a time; what changed between two pictures found tile by tile exactly as pixel by pixel (single pixels at tile and picture edges), its rectangles covering just those tiles, fingerprints that change with any one bit of any pixel (and 200,000 random tiles all different), every tile's fingerprint in one pass the same as one by one, and how quick each is on a 1080p screen; sRGB there and back, OKLab against Ottosson's figures, sRGB's white found to be D65 and every light's temperature and tint found again, the light in a picture, a picture's main colours, contrast and a colour brought into range; a Gaussian made of three boxes (its spread, its light kept, its shape; small blurs exact), bytes as floats, no dark fringe round a shape on nothing, a blurred edge's profile; resizing (the same size exactly, fine stripes averaged away, enlarging against the true picture), sampling between pixels, homographies, turning and back sharper than linear, a page's corners found and its true shape from a camera's photo, the largest quadrilateral; Béziers flattened within tolerance, strokes' ends and joins by their area, mitre limits, dashes, smooth lines through points; easing curves and a spring; sound's filters as their formulas, BS.1770's loudness check, the limiter and leveller, rate change, hiss taken out, slower and faster at the same pitch, higher and lower at the same pace, clicks mended and clean music left alone; neighbours found in cells, a rope, a cloth and jelly held together by their links (and a cloth torn), a solid jelly keeping its volume, friction on a slope as Coulomb's law says, water let go settling unsqueezed, leopard's spots and zebra's stripes growing (and spots on a ball, the ball's own Laplacian to 0.5%), the icosphere, Mandelbrot points told apart and four-at-once agreeing with one at a time, the Earth's year and a century of its energy (and tipped 30 degrees, its tilt kept), three bodies round the figure of eight; the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds [dish]]` and `mathtest scene <name> out.ppm` draw the Experiments' scenes in 3D; `mathtest fluid|pond [w h steps threads]` times the solvers |
 | `tools/nettest` | The local network (`src/net`) against a pretend house: addresses, finding printers, TCP through a cable that loses frames, and that nothing can be sent or heard beyond the link. `house.py` is a real router and IPP printer-scanner in a virtual machine for Solon's emulator to plug into |
 | `tools/wifitest` | The Wi-Fi station (`src/wifi`): the standards' test vectors for its cryptography, beacons and frames (19 checks); `wifitest house 9200` joins a real WPA2 router, hostapd on Linux's simulated radio in `house.py wifi`, and prints over it (26 checks). Start the house first with `QEMU_AARCH64=... python3 tools/nettest/house.py wifi 900`, stop it with `touch ~/.cache/solon-net/stop` |
 | `tools/spell` | Builds the spelling dictionary from SCOWL's word lists |
@@ -502,7 +502,7 @@ Then solid things in space, and more for the plane (2026-12-08, last):
 ## The games in 3D
 
 All six games are drawn by the 3D graphics core (`g3d`). The pinball table, the card games,
-Mines and Sudoku share a stage, `src/games/stage.rs`: a camera over a table (`look_down` moves it
+Mines and Sudoku share a stage, `src/g3d/stage.rs` (it was `src/games/stage.rs` until the Experiments needed it too): a camera over a table (`look_down` moves it
 back until a given box just fits), one lamp, and meshes (`block`, `plate`, `drum`, `prism`,
 `bar`, `card`). What the first versions taught, measured on one core of a Raspberry Pi 4
 at 840x600 (the kernel spreads a draw over all four):
@@ -565,6 +565,109 @@ cards cover most of the table). The games' rules were not touched. A harness out
 tree compiles these files with the real canvas, fonts, `g3d` and `math` on the build
 computer, plays moves and writes the pictures, which is how they were shaped without a
 kernel build for every look.
+
+## The Experiments in 3D (2026-12-08)
+
+All nine experiments are now drawn in 3D on the same stage as the games. The stage moved
+from `src/games/stage.rs` into the 3D core (`src/g3d/stage.rs`), free of the kernel: it hands
+its picture over as pixels (`show_into`) and takes its clock from the kernel (`set_clock`),
+so `tools/mathtest` draws the scenes on the build computer with the real stage
+(`mathtest scene <name> out.ppm`). The games keep a thin `games/stage.rs` (the canvas side).
+The stage gained what the scenes needed: `draw` with a shader of the scene's own (the pond's
+water, the coat on the ball); `shadows`, many things' shadows marked in a mask first and each
+pixel darkened once (whole solids could not be given before: their faces overlap in
+shadow, and darkened twice they speckled); `behind` (the ground drawn, then forgotten by
+depth, so shadows needn't be told from it at a distance); `facing_point` (moving a thing at
+the depth it was picked up at); pictures that repeat (`Look::tiled`); and `g3d::mesh`'s
+`icosphere`. What the scenes share is in `src/sim/view.rs`: a solid's mesh from its faces,
+the line of sight into a convex solid, sticks between two points, wood and grass, and
+glowing things added to the light (halos, trails, ribbons).
+
+What each became, and the mathematics it needed:
+
+- **Blocks and balls** moved from the plane (`rigid`) to space (`rigid3`): a tower of 45
+  wooden blocks laid crosswise, a pyramid of 55 cubes, 30 dominoes along an S, a bridge of
+  14 planks each hinged to the next at both sides (two pins, so it swings but doesn't
+  twist), Newton's cradle with each ball on two rods to the frame, and a shower of solids
+  (balls, boxes, stones and cans as hulls of points, pyramids). Boxes have every edge
+  bevelled, in the physics as well as the picture. The hand moves the held place towards
+  the pointer a tenth of a second behind and leaves the body free to turn, so it hangs from
+  where it's held. The tower settles and sleeps within 3 s.
+- **Cloth, rope, jelly** in space. The flag's wind is now a sail's: each triangle pressed by
+  half the air's density times its area times the square of the wind across it, and
+  dragged a little along it, on cloth of a quarter of a kilogram a square metre. (The old
+  wind pushed with the triangle's area as if a particle weighed a kilogram: about four
+  hundred times too weak, so the flag only hung.) `pbd` gained tetrahedra keeping their
+  volume (each corner's gradient the opposite face's area along its normal) and a jelly
+  block cut into five tetrahedra a cube, alternate cubes mirrored so faces agree; and
+  friction as positions (Macklin and others, 2014): pushed back out of the floor by a depth
+  d, a particle's sliding along it is undone up to the friction times d. Checked: a dropped
+  block keeps 99.9% of its volume at rest and 97.6% at the worst moment of landing; on a
+  20-degree slope with friction 0.5 a particle doesn't move, on 35 degrees it slides 3.218 m
+  in 2 s where Coulomb's law gives 3.214.
+- **Spots and stripes** on a ball: `rd::OnSurface`, Gray and Scott on a mesh's corners with
+  the cotangent Laplacian. With each corner's area a third of its triangles', spreading the
+  height up the ball came back as a multiple of itself only to within 14.5% (the
+  icosphere's triangles change shape near its twelve five-way corners); with Meyer and
+  others' mixed (Voronoi) areas, to within 0.5%. The weights are scaled so a corner's add up
+  to 1 on average, as the grid's do, and the patterns come out the same size in corners. A
+  leopard's coat grows 33 separate spots on 10,242 corners; the shader mixes the chemical
+  between corners and decides the colour at each pixel, so spots stay sharp.
+- **Planets** in space: `orbit` is three-dimensional (the turning a vector), with `tilted`
+  for an orbit's inclination about its line of nodes (Rodrigues' formula). An Earth tipped
+  30 degrees comes back within 5e-5 AU after a year with its tilt kept exactly. Each globe is
+  lit from where its suns are (the stage's light set per planet, the suns' pulls added by
+  one over the distance squared); the comet's tail points away from the Sun, longer nearer
+  it.
+- **The pond** seen from its side: its surface is drawn by a shader that follows the light
+  at each pixel: the slopes and the caustics' light from the wave heights (as before), then
+  the reflected ray against the sky with Schlick's Fresnel (two parts in a hundred looking
+  straight down), the sun's glint as a small mirror image (a high power of the angle), the
+  refracted ray to the floor or a wall, and the water taking each colour by Beer and
+  Lambert over the path's length. The grass, stones and their shadows are drawn once and
+  kept; a picture starts from them (25 ms instead of 69 on the build computer). A pebble
+  throws up drops that fall back and make rings; rain falls as drops.
+- **The Mandelbrot set** as a landscape: the counts' logarithm averaged over a grid of 240 by
+  180 (half while moving) for heights, from the least to the 97th centile so a few slow
+  points don't flatten the rest; the colours at 1024 by 768 as the model's picture; a click
+  found by stepping along the line of sight until it's under the ground.
+- **Water in a tank**: the same two-dimensional drops, now in a narrow glass tank (as a wave
+  flume is, where water moves only along and up and down): the field as a picture on the
+  front, the top of the water as a strip across the tank, the tank tipping as gravity
+  swings.
+- **The sandbox**: 112 by 84 by 48 cubes with the old rules in three dimensions (eight ways
+  round to slide) and wet sand: water soaks down into dry sand, wet sand slides only where it
+  would drop two cubes (twice as steep), and water runs on what's wet. Only the faces that
+  show are drawn. (Without soaking, water poured on sand lay scattered a cube deep all over
+  it.)
+- **Ink** in a dish on a table, the ink's picture worked out at three pixels a cell and laid
+  on the water; the screensaver keeps the flat picture across the whole screen.
+
+Surface tension in the tank was tried and left out. The pond has it exactly (in water's
+dispersion relation); the tank's drops have none (they are only ever pushed apart). Two
+ways were tried, each measured on a strip of water three times as long as wide with no
+gravity, which surface tension pulls round: Akinci, Akinci and Teschner's forces (2013)
+and Macklin and Müller's own, letting a drop's pressure pull where it has too few
+neighbours. At the tank's spacing (0.56 of a drop's reach, under two drops a reach) neither
+behaves as surface tension: Akinci's curvature force puts energy in (the strip flew apart
+faster than with nothing, drops reaching 9 reaches a second against 1.6), and cohesion of
+either kind holds the water together but stiffly (the strip still 2.5 to 2.9 times as long
+as wide after 20 s, and the tank's dam settling 10.6 deep against the 9.7 its area makes).
+At 0.3 apart the pressure's pull does behave so (the strip round to 1.08 and as compact as
+a round drop, no drop astray), but the tank then has 3.5 times the drops each with 3.5
+times the neighbours: 116 to 130 ms a frame on the build computer against 14, too slow for
+the Pi. A drop's wobble against Rayleigh's formula could not settle its strength either: at
+these sizes the drops' own jitter is as large as the wobble.
+
+In the ARM build in a virtual machine on a Raspberry Pi 4 (KVM, four cores) at 828 by 605,
+a step and a picture: ink 5.6 and 46 ms; the pond 1.2 and 24; the tank 15 and 44; the flag
+2.5 and 34; the coat 10 and 53; planets 17 ms a picture; the sandbox 6.5 and 77; still
+blocks and a still Mandelbrot landscape are shown again without being drawn once their
+edges are smoothed. On the build computer (the same Pi, four threads) at 840 by 600:
+blocks 2 to 4 ms and 23 to 30 ms; the flag 2.1 and 27; jelly 2.5 and 22; the coat 3.8 and 33;
+the pond 1.1 and 25 (840 by 700); the tank 13 and 38; the sandbox 5.2 and 62; ink 4.3 and 43;
+planets 12 ms a picture; the Mandelbrot set 76 ms when the view changes at full size, 41 ms
+while it dives. `mathtest experiments` runs only the experiments' 21 checks.
 
 ## Writer and Spreadsheets (2026-12-08)
 
@@ -839,7 +942,7 @@ Boot options (`--cmdline`):
 | `selftest=graphics` | Graphics: OKLab and D65, a blur's spread, resizing, a mitred L through the rasteriser, a PDF's three kinds of join, a page found and flattened, glow, background blur, auto white balance, a highlight colour (logs "selftest: graphics PASSED (...)") |
 | `selftest=sound` | Sound: a filter as its formula, BS.1770's loudness check, a tone resampled cleanly, slower at the same pitch, a click mended, everything turned up never past full (logs "selftest: sound PASSED (...)") |
 | `selftest=retouch` | The Photos editor's Fix tab and noise reduction: a spot's cover found lined up with a pattern and blended in, a cover from brighter light meeting its edge, twenty specks of dust filled, a big spot built up from patches, noise taken out (logs "selftest: retouch PASSED (...)") |
-| `selftest=experiments` | The Experiments' mathematics with this processor's vector instructions: no ink made or lost, nothing squeezed, the waves' energy kept, a pebble's rings even, a rope's links their length, water unsqueezed, a leopard's spots growing, Mandelbrot four at once as one at a time, the Earth's energy kept (logs "selftest: experiments PASSED (...)") |
+| `selftest=experiments` | The Experiments' mathematics with this processor's vector instructions: no ink made or lost, nothing squeezed, the waves' energy kept, a pebble's rings even, a rope's links their length, a jelly's volume kept, water unsqueezed, a leopard's spots growing, Mandelbrot four at once as one at a time, the Earth's energy kept (logs "selftest: experiments PASSED (...)") |
 | `selftest=people` | With a library: two people, each with notes of their own in their own file, a photo kept as a person's picture and read back, the PIN asked for after sleep (logs "selftest: people PASSED"; leaves the two people, so a reboot shows "Who's using the computer?") |
 | `selftest=originals`, `selftest=kids` | With a library: edited photos' hidden originals survive renaming, moving and the bin; kids mode's lock stops family files being renamed, deleted or saved over (logs "selftest: ... PASSED") |
 
