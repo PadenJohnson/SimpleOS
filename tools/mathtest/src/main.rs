@@ -2635,6 +2635,30 @@ fn rigid_more_checks() {
 /// Solid things in space (`math::rigid3`): the hulls it builds, the masses it works out, and
 /// what its bodies do against the formulas.
 fn rigid3_checks() {
+    // A ball let go on a slope with friction rolls without slipping: it speeds up at five
+    // sevenths of the slope's pull (its turning takes the rest), however fast it gets. (A
+    // ball's touching point is found afresh before each pass of the solver; with the point
+    // from the small step's start, which turns with the ball, it was held under 700 mm/s.)
+    {
+        use math::rigid3::{Body, World};
+        let along = 1400.0f64;
+        let mut w = World::with_unit([0.0, along, -(9810.0f64 * 9810.0 - along * along).sqrt()], 1000.0);
+        w.margin = 3.0;
+        w.sleeps = false;
+        w.substeps = 6;
+        w.add(Body::floor([0.0, 0.0, 1.0]).surface(0.3, 0.25));
+        let b = w.add(Body::ball(10.0, 7.8).at([0.0, 0.0, 10.0]).surface(0.3, 0.25));
+        for _ in 0..800 {
+            w.step(0.0025);
+        }
+        let bd = &w.bodies[b];
+        let v = (bd.vel[0].powi(2) + bd.vel[1].powi(2)).sqrt();
+        let want = along * 5.0 / 7.0 * 2.0;
+        // (The point touching the ground moves at the speed plus the turning times the arm down to it.)
+        let slip = (bd.vel[1] + bd.spin[0] * 10.0).abs();
+        println!("      a steel ball rolling down an 8-degree slope for 2 s: {:.1} mm/s (rolling without slipping gives {:.1}), slipping {:.2} mm/s", v, want, slip);
+        check("rigid3: a ball on a slope rolls without slipping, speeding up at 5/7 of the slope's pull (within 0.5% after 2 s)", (v - want).abs() < want * 0.005 && slip < 1.0, (v, want, slip));
+    }
     use math::rigid3::{self as r3, Body, Hull, Joint, Link, Shape, World, V3};
     use std::f64::consts::{PI, TAU};
     let g = 9.81f64;
@@ -4177,6 +4201,36 @@ fn main() {
             }
             println!("{}: {} ({:.1} ms a step, {:.1} ms a picture)", name, s.figures(), step * 1000.0 / frames as f64, draw * 1000.0 / (frames / 10).max(1) as f64);
             write_ppm(&args[3], w, h, &px);
+            return;
+        }
+        // mathtest roll grip: a steel ball let go on a leaning plane (the pinball's): its speed
+        // against the distance it has come, and what rolling (5/7 of g sin a) or sliding (g sin
+        // a) without loss would give.
+        Some("roll") => {
+            use math::rigid3::{Body, World};
+            let f = |k: usize, d: f64| args.get(k).and_then(|s| s.parse::<f64>().ok()).unwrap_or(d);
+            let (grip, along) = (f(2, 0.3), 1400.0);
+            let into = (9810.0f64 * 9810.0 - along * along).sqrt();
+            let mut w = World::with_unit([0.0, along, -into], 1000.0);
+            w.margin = 3.0;
+            w.max_speed = 4500.0;
+            w.sleeps = false;
+            w.substeps = 6;
+            w.add(Body::floor([0.0, 0.0, 1.0]).surface(grip, 0.25));
+            // (With a fourth argument, a wall alongside, the ball just touching it.)
+            if let Some(gap) = args.get(3).and_then(|s| s.parse::<f64>().ok()) {
+                w.add(Body::block([10.0, 2000.0, 40.0], 1.0).fixed().at([300.0 + 10.0 + 5.0 + gap, 0.0, 18.0]).surface(0.1, 0.45));
+            }
+            let b = w.add(Body::ball(10.0, 7.8).at([300.0, 0.0, 10.0]).surface(grip, 0.25));
+            for k in 1..=400 {
+                w.step(0.0025);
+                if k % 80 == 0 {
+                    let bd = &w.bodies[b];
+                    let d = bd.pos[1];
+                    let v = (bd.vel[0].powi(2) + bd.vel[1].powi(2)).sqrt();
+                    println!("{:.2} s: {:.0} mm on at {:.0} mm/s, x {:.2} z {:.2}; rolling would give {:.0}, sliding {:.0}", k as f64 * 0.0025, d, v, bd.pos[0], bd.pos[2], (2.0 * along * 5.0 / 7.0 * d).sqrt(), (2.0 * along * d).sqrt());
+                }
+            }
             return;
         }
         // mathtest liquid relax apart rounds steps: the dam break with those settings.
