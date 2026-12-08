@@ -1646,11 +1646,14 @@ impl World {
 
     /// Every touching point and joint as it stands now: each point's directions, arms and
     /// gap, and what a unit push along each direction does. `first`: at a small step's
-    /// start (where a ball touches is found afresh, and how fast each point is closing is
-    /// noted for the bounce); otherwise after everything has moved.
+    /// start (how fast each point is closing is noted for the bounce); otherwise after
+    /// everything has moved. Where a ball touches is found afresh both times: a ball turns as
+    /// it rolls, and the point on it that touched at the small step's start has turned up
+    /// and forward by its end; pushing there would work against its turning (a rolling ball
+    /// was held to under 700 mm/s on a slope that should have kept speeding it up).
     fn prepare(&mut self, h: f64, first_time: bool) {
         let mut scratch = core::mem::take(&mut self.scratch);
-        for m in 0..if first_time { self.manifolds.len() } else { 0 } {
+        for m in 0..self.manifolds.len() {
             let first = self.manifolds[m].0;
             let c = self.contacts[first];
             if !c.live {
