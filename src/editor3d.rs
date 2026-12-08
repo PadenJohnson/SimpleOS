@@ -48,6 +48,7 @@ use crate::gfx::{rgb, text_width, Canvas, Rect, Size};
 use crate::interrupts::{HZ, TICKS};
 use crate::keys::{Key, Keys};
 use crate::library::Storage;
+use crate::math::rigid3;
 use crate::usb::Usb;
 
 const BAR_H: i32 = 48;
@@ -409,6 +410,23 @@ enum ViewBtn {
     Rendered,
     Ortho,
     Frame,
+    /// Let go of things: they fall, tumble and come to rest.
+    Drop,
+}
+
+/// Things falling (the Drop button): the scene's things as rigid bodies in the mathematics
+/// core's world (`math::rigid3`).
+struct Falling {
+    world: rigid3::World,
+    /// Each thing's body (none for one that's hidden or has no shape).
+    bodies: Vec<Option<usize>>,
+    /// When the world was last stepped (microseconds), the time owed to it, and how long
+    /// it has run.
+    last: u64,
+    owed: f64,
+    ran: f64,
+    /// How long a step takes (smoothed, microseconds), for the status line.
+    step_us: f64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -487,6 +505,10 @@ pub struct Editor3d {
     /// Nothing done since the scene was started (an opened model takes the place of the
     /// starting cube).
     untouched: bool,
+    /// Things are falling; and the height of the ground they fall to, once they have (the
+    /// Rendered view's floor stays there).
+    falling: Option<Falling>,
+    ground: Option<f32>,
 }
 
 impl Editor3d {
@@ -531,6 +553,8 @@ impl Editor3d {
             message: None,
             scene_name: String::from("Untitled"),
             untouched: true,
+            falling: None,
+            ground: None,
         };
         e.new_scene();
         e
@@ -546,6 +570,8 @@ impl Editor3d {
         self.transform = None;
         self.scene_name = String::from("Untitled");
         self.untouched = true;
+        self.falling = None;
+        self.ground = None;
         self.dirty = true;
     }
 
@@ -563,7 +589,7 @@ impl Editor3d {
 
     /// The Rendered view is still getting finer (the computer shouldn't go to sleep on it).
     pub fn refining(&self) -> bool {
-        self.rendered && self.picture.unfinished(SAMPLES)
+        (self.rendered && self.picture.unfinished(SAMPLES)) || self.falling.is_some()
     }
 
     /// A picture was saved into Photos since this was last asked.
@@ -577,6 +603,10 @@ impl Editor3d {
     }
 
     pub fn tick(&mut self, now: u64) -> bool {
+        if self.falling.is_some() {
+            self.fall();
+            return true;
+        }
         if self.message.as_ref().is_some_and(|m| now >= m.1) {
             self.message = None;
             return true;
@@ -610,8 +640,114 @@ impl Editor3d {
         Snapshot { objects, active: self.active, edit: self.edit }
     }
 
+    // ---- letting go of things -------------------------------------------------------------------
+
+    /// The Drop button: what's chosen falls (everything, if nothing is chosen) and the rest
+    /// stands still for it to land on; pressed again, it stops where it is. Each thing is a
+    /// rigid body of the shape of its points: a ball if they're a sphere's, a slab if
+    /// they're flat, their convex hull otherwise (a ring's hole counts as filled). The
+    /// ground is the grid, or under the lowest point of anything if that's lower.
+    fn toggle_drop(&mut self) {
+        if self.falling.take().is_some() {
+            self.say(String::from("Stopped where they are. Undo puts everything back as it was"));
+            return;
+        }
+        if self.edit {
+            self.set_edit(false);
+        }
+        self.transform = None;
+        let shown = self.objects.iter().filter(|o| !o.hidden).count();
+        if shown == 0 {
+            self.say(String::from("Nothing here to drop: Add puts a shape in the scene"));
+            return;
+        }
+        self.remember();
+        let only_chosen = self.objects.iter().any(|o| o.selected && !o.hidden);
+        let mut low = 0.0f32;
+        for o in self.objects.iter().filter(|o| !o.hidden) {
+            let m = o.model();
+            low = o.poly.pts.iter().map(|&p| m.point(p)[2]).fold(low, f32::min);
+        }
+        let mut world = rigid3::World::new([0.0, 0.0, -9.81]);
+        world.add(rigid3::Body::floor([0.0, 0.0, 1.0]).at([0.0, 0.0, low as f64]).surface(0.6, 0.2));
+        let mut bodies = Vec::with_capacity(self.objects.len());
+        let (mut moving, mut standing) = (0, 0);
+        for o in &self.objects {
+            if o.hidden {
+                bodies.push(None);
+                continue;
+            }
+            let pts: Vec<rigid3::V3> = o.poly.pts.iter().map(|p| [(p[0] * o.scale[0]) as f64, (p[1] * o.scale[1]) as f64, (p[2] * o.scale[2]) as f64]).collect();
+            let Some(mut b) = rigid3::Body::solid(&pts, 1.0) else {
+                bodies.push(None);
+                continue;
+            };
+            b = b.surface(0.6, 0.2).rolling(0.02);
+            b.slide = 0.5;
+            if only_chosen && !o.selected {
+                b = b.fixed();
+                standing += 1;
+            } else {
+                moving += 1;
+            }
+            b.put([o.loc[0] as f64, o.loc[1] as f64, o.loc[2] as f64], rigid3::from_euler_xyz([o.rot[0] as f64, o.rot[1] as f64, o.rot[2] as f64]));
+            bodies.push(Some(world.add(b)));
+        }
+        self.ground = Some(low);
+        self.falling = Some(Falling { world, bodies, last: crate::cpu::now_us(), owed: 0.0, ran: 0.0, step_us: 0.0 });
+        let things = |n: usize| if n == 1 { String::from("1 thing") } else { format!("{} things", n) };
+        kprintln!("3d editor: dropping {}, {} standing still, the ground at {}", things(moving), standing, low);
+        self.say(if standing > 0 { format!("{} falling; the other {} stand still. Drop again stops them, Undo puts them back", things(moving), standing) } else { format!("{} falling. Drop again stops them, Undo puts them back", things(moving)) });
+    }
+
+    /// The falling things moved on by the time that has passed (in steps of a 60th of a
+    /// second, three at most a time), and put where their bodies are. It ends when they've
+    /// all come to rest.
+    fn fall(&mut self) {
+        let Some(f) = self.falling.as_mut() else { return };
+        let now = crate::cpu::now_us();
+        f.owed = (f.owed + (now - f.last) as f64 / 1e6).min(0.05);
+        f.last = now;
+        let dt = 1.0 / 60.0;
+        let mut stepped = false;
+        while f.owed >= dt {
+            let t0 = crate::cpu::now_us();
+            f.world.step(dt);
+            let took = (crate::cpu::now_us() - t0) as f64;
+            f.step_us = if f.step_us == 0.0 { took } else { f.step_us * 0.9 + took * 0.1 };
+            f.owed -= dt;
+            f.ran += dt;
+            stepped = true;
+        }
+        if !stepped {
+            return;
+        }
+        for (o, b) in self.objects.iter_mut().zip(&f.bodies) {
+            let Some(b) = b.and_then(|b| f.world.bodies.get(b)) else { continue };
+            if !b.moves() {
+                continue;
+            }
+            let (at, turn) = b.frame();
+            let e = rigid3::to_euler_xyz(turn);
+            o.loc = [at[0] as f32, at[1] as f32, at[2] as f32];
+            o.rot = [e[0] as f32, e[1] as f32, e[2] as f32];
+        }
+        self.dirty = true;
+        // (Things that fell off the edge of something go on falling to the ground; nothing
+        // goes on for ever.)
+        let done = (f.world.stats.awake == 0 && f.ran > 0.5) || f.ran > 60.0;
+        if done {
+            let (ran, step) = (f.ran, f.step_us);
+            let n = f.world.bodies.iter().filter(|b| b.moves()).count();
+            self.falling = None;
+            kprintln!("3d editor: {} things came to rest after {}.{} s; {} us a step of the physics", n, ran as u32, (ran * 10.0) as u32 % 10, step as u32);
+            self.say(String::from("Everything has come to rest. Undo puts it back as it was"));
+        }
+    }
+
     /// Before a change: what to go back to.
     fn remember(&mut self) {
+        self.falling = None;
         let s = self.snapshot();
         self.undo.push(s);
         if self.undo.len() > UNDO_MAX {
@@ -622,6 +758,7 @@ impl Editor3d {
     }
 
     fn restore(&mut self, s: Snapshot) {
+        self.falling = None;
         self.objects = s.objects;
         self.active = s.active.filter(|&a| a < self.objects.len());
         self.edit = s.edit && self.active.is_some();
@@ -1185,6 +1322,9 @@ impl Editor3d {
             low = o.poly.pts.iter().map(|&p| m.point(p)[2]).fold(low, f32::min);
             instances.push(Instance { blas: o.blas.clone().unwrap(), transform: m, custom: instances.len() as u32, mask: 0xFF });
         }
+        // (Or where the ground was when things were dropped, if that's lower: what's still
+        // in the air is seen to be.)
+        let low = self.ground.map_or(low, |g| low.min(g));
         let low = if low == f32::MAX { 0.0 } else { low - 0.002 };
         mix(low.to_bits());
         let mut things: Vec<Thing> = self.objects.iter().filter(|o| !o.hidden).filter_map(|o| o.cache.as_ref().map(|c| Thing { mesh: &c.0, material: o.material(), normals: rt::normal_matrix(&o.model()), texture: None })).collect();
@@ -1491,7 +1631,7 @@ impl Editor3d {
     fn view_buttons(&self, v: Rect) -> Vec<(Rect, ViewBtn, &'static str, bool)> {
         let mut out = Vec::new();
         let mut x = v.x + 10;
-        for (b, label, on) in [(ViewBtn::Solid, "Solid", !self.wire && !self.rendered), (ViewBtn::Wire, "Wireframe", self.wire && !self.rendered), (ViewBtn::Rendered, "Rendered", self.rendered), (ViewBtn::Ortho, if self.cam.ortho { "Orthographic" } else { "Perspective" }, false), (ViewBtn::Frame, "Show all", false)] {
+        for (b, label, on) in [(ViewBtn::Solid, "Solid", !self.wire && !self.rendered), (ViewBtn::Wire, "Wireframe", self.wire && !self.rendered), (ViewBtn::Rendered, "Rendered", self.rendered), (ViewBtn::Ortho, if self.cam.ortho { "Orthographic" } else { "Perspective" }, false), (ViewBtn::Frame, "Show all", false), (ViewBtn::Drop, if self.falling.is_some() { "Stop" } else { "Drop" }, self.falling.is_some())] {
             let w = text_width(label, Size::Small, false) + 20;
             out.push((Rect::new(x, v.y + 8, w, 28), b, label, on));
             x += w + if matches!(b, ViewBtn::Solid | ViewBtn::Wire) { 2 } else { 8 };
@@ -1797,6 +1937,9 @@ impl Editor3d {
             } else {
                 t.shown.clone()
             }
+        } else if let Some(f) = self.falling.as_ref().filter(|f| f.ran > 2.0 || self.message.is_none()) {
+            let n = f.world.bodies.iter().filter(|b| b.moves()).count();
+            format!("Dropping: {} of {} still moving   \u{b7}   {}.{} ms a step of the physics   \u{b7}   Stop (above the view) leaves them where they are   \u{b7}   Undo puts them back", f.world.stats.awake, n, f.step_us as u32 / 1000, f.step_us as u32 % 1000 / 100)
         } else if let Some((m, _)) = &self.message {
             m.clone()
         } else if self.edit {
@@ -1920,6 +2063,7 @@ impl Editor3d {
                             }
                             ViewBtn::Ortho => self.cam.ortho = !self.cam.ortho,
                             ViewBtn::Frame => self.frame(false),
+                            ViewBtn::Drop => self.toggle_drop(),
                         }
                         self.dirty = true;
                         return true;

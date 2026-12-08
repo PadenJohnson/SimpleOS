@@ -6,7 +6,12 @@
 //! lunch rush, a two-ball multiball where the shake ramp scores a jackpot. A dot-matrix display
 //! shows the score and messages, as on the machines of the time.
 //!
-//! The table is 620 x 1000 units; physics runs 8 small steps per 10 ms tick.
+//! The table is 620 x 1000 units (a unit is about a millimetre). Its physics is the
+//! mathematics core's rigid bodies (`math::rigid`): the walls, posts, targets and slingshots
+//! are lines, the bumpers discs, the flippers capsules the game turns, the balls discs that
+//! fall down the table's slope; what a ball hit comes back from each step as a list, which
+//! the rules read (a bumper's kick, a target dropping, the score). Four steps of six small
+//! steps each 10 ms tick.
 
 use alloc::format;
 use alloc::string::String;
@@ -14,15 +19,43 @@ use alloc::vec::Vec;
 
 use super::{rand_below, GameAction, Sfx, Sound};
 use crate::gfx::{rgb, Canvas, Rect, Size};
+use crate::math::rigid::{Body, World};
 
 mod art;
 mod intro;
+mod table3d;
 
 const BALL_R: f32 = 10.0;
 const FLIP_R: f32 = 9.0;
 const FLIP_LEN: f32 = 84.0;
 const GRAVITY: f32 = 1400.0;
-const STEPS: usize = 8;
+/// Steps of the physics each 10 ms tick, and the small steps in each.
+const STEPS: usize = 4;
+const SMALL: usize = 6;
+/// A ball touching a wall loses this much of its speed a second (the felt of the rails: it
+/// feeds the flippers gently).
+const DRAG: f32 = 4.0;
+/// What each body is (its tag): the targets, slingshots and bumpers count up from theirs.
+const T_WALL: u32 = 1;
+const T_GATE: u32 = 2;
+const T_FLIPPER: u32 = 3;
+const T_BALL: u32 = 4;
+/// A ball's body not in use (kept for the next ball).
+const T_SPARE: u32 = 5;
+const T_TARGET: u32 = 10;
+const T_SLING: u32 = 20;
+const T_BUMPER: u32 = 30;
+
+/// How a ball and what it meets combine: no friction (the ball rolls on the table, not on
+/// the rails), the bounce of what it hit, and steel on steel between two balls.
+fn surfaces(a: &Body, b: &Body) -> (f64, f64, f64) {
+    let e = match (a.tag == T_BALL, b.tag == T_BALL) {
+        (true, true) => 0.9,
+        (true, false) => b.bounce,
+        _ => a.bounce,
+    };
+    (0.0, 0.0, e)
+}
 /// Pop bumpers: burger, donut, pie.
 const BUMPERS: [(f32, f32); 3] = [(220.0, 330.0), (355.0, 330.0), (288.0, 440.0)];
 const BUMPER_R: f32 = 28.0;
@@ -81,18 +114,16 @@ struct Flipper {
     py: f32,
     rest: f32,
     up: f32,
+    /// Where it is now (from its body, for drawing).
     angle: f32,
-    omega: f32,
-}
-
-impl Flipper {
-    fn tip(&self) -> (f32, f32) {
-        (self.px + FLIP_LEN * libm::cosf(self.angle), self.py + FLIP_LEN * libm::sinf(self.angle))
-    }
+    body: usize,
 }
 
 #[derive(Clone, Copy)]
 struct Ball {
+    /// Its body in the physics, and where that is and how fast (copied from it each step, for
+    /// the rules and the drawing; while it's held or on the ramp, the rules' own).
+    body: usize,
     x: f32,
     y: f32,
     vx: f32,
@@ -104,12 +135,6 @@ struct Ball {
     /// Launched (a ball waiting at the plunger isn't).
     in_play: bool,
     slow_since: u64,
-}
-
-impl Ball {
-    fn at_plunger() -> Ball {
-        Ball { x: REST.0, y: REST.1, vx: 0.0, vy: 0.0, held_until: 0, ramp: None, in_play: false, slow_since: 0 }
-    }
 }
 
 pub struct Pinball {
@@ -157,51 +182,21 @@ pub struct Pinball {
     extra_at: u32,
     pub high: u32,
     now: u64,
-    walls: Vec<(f32, f32, f32, f32)>,
-    slings: [((f32, f32), (f32, f32)); 2],
-    /// The one-way gate at the top of the plunger lane (stops balls only on the way down).
-    gate: ((f32, f32), (f32, f32)),
+    /// The table's physics: its walls, posts, the one-way gate at the top of the plunger lane
+    /// (it stops balls only on the way down), targets, slingshots, bumpers, flippers and
+    /// balls.
+    world: World,
+    /// The M-E-N-U targets' bodies.
+    target_body: [usize; 4],
     ramp_len: f32,
     art: Option<art::Art>,
+    /// The table as it's shown while playing: in three dimensions.
+    table3d: Option<table3d::Table3d>,
     lamp_defs: Vec<art::LampDef>,
     /// The opening, while it plays.
     intro: Option<intro::Intro>,
     frame: u64,
     pub new_high: bool,
-}
-
-/// Closest point on segment ab to p, and the distance.
-fn closest(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> (f32, f32, f32) {
-    let (dx, dy) = (bx - ax, by - ay);
-    let len2 = dx * dx + dy * dy;
-    let t = if len2 > 0.0 { (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
-    let (cx, cy) = (ax + dx * t, ay + dy * t);
-    let d = libm::sqrtf((px - cx) * (px - cx) + (py - cy) * (py - cy));
-    (cx, cy, d)
-}
-
-/// Bounce a ball off a segment; `kick` pushes it away. True if it touched.
-fn collide(b: &mut Ball, ax: f32, ay: f32, bx: f32, by: f32, e: f32, kick: f32) -> bool {
-    let (cx, cy, d) = closest(b.x, b.y, ax, ay, bx, by);
-    if d >= BALL_R || d < 0.001 {
-        return false;
-    }
-    let (nx, ny) = ((b.x - cx) / d, (b.y - cy) / d);
-    b.x = cx + nx * BALL_R;
-    b.y = cy + ny * BALL_R;
-    let vn = b.vx * nx + b.vy * ny;
-    if vn < 0.0 {
-        b.vx -= (1.0 + e) * vn * nx;
-        b.vy -= (1.0 + e) * vn * ny;
-        b.vx *= 0.995;
-        b.vy *= 0.995;
-        if kick > 0.0 && vn < -60.0 {
-            b.vx += nx * kick;
-            b.vy += ny * kick;
-        }
-        return true;
-    }
-    false
 }
 
 fn seg_len(a: (f32, f32), b: (f32, f32)) -> f32 {
@@ -227,8 +222,17 @@ fn ramp_point(mut d: f32) -> (f32, f32) {
 
 impl Pinball {
     pub fn new() -> Pinball {
-        let mut walls = Vec::new();
-        let mut seg = |a: (f32, f32), b: (f32, f32)| walls.push((a.0, a.1, b.0, b.1));
+        let mut world = World::with_unit([0.0, GRAVITY as f64], 1000.0);
+        world.margin = 4.0;
+        world.max_speed = 3200.0;
+        world.sleeps = false;
+        world.substeps = SMALL;
+        world.passes = 1;
+        world.mix = surfaces;
+        let line = |world: &mut World, a: (f32, f32), b: (f32, f32), tag: u32, bounce: f64| world.add(Body::segment([a.0 as f64, a.1 as f64], [b.0 as f64, b.1 as f64], 0.0).tagged(tag).surface(0.0, bounce));
+        let mut seg = |a: (f32, f32), b: (f32, f32)| {
+            line(&mut world, a, b, T_WALL, 0.45);
+        };
         seg((30.0, 1000.0), (30.0, 300.0));
         // The top arch.
         let n = 28;
@@ -258,11 +262,26 @@ impl Pinball {
         // The shake ramp's mouth.
         seg((398.0, 662.0), (MOUTH.0 - 2.0, MOUTH.2));
         seg((462.0, 662.0), (MOUTH.1 + 2.0, MOUTH.2));
-        let mk = |px: f32, rest: f32, up: f32| Flipper { px, py: 880.0, rest, up, angle: rest, omega: 0.0 };
+        // The one-way gate at the top of the plunger lane.
+        let gate = line(&mut world, (590.0, 316.0), (549.0, 340.0), T_GATE, 0.3);
+        world.bodies[gate].one_way = Some([0.0, 1.0]);
+        // The M-E-N-U drop targets, the slingshots' slanted faces, the pop bumpers.
+        let target_body: [usize; 4] = core::array::from_fn(|k| line(&mut world, (TARGET_X, TARGET_Y[k] - 18.0), (TARGET_X, TARGET_Y[k] + 18.0), T_TARGET + k as u32, 0.5));
+        line(&mut world, (118.0, 712.0), (162.0, 835.0), T_SLING, 0.4);
+        line(&mut world, (457.0, 712.0), (413.0, 835.0), T_SLING + 1, 0.4);
+        for (k, &(bx, by)) in BUMPERS.iter().enumerate() {
+            world.add(Body::circle(BUMPER_R as f64, 1.0).fixed().at(bx as f64, by as f64).tagged(T_BUMPER + k as u32).surface(0.0, 1.0));
+        }
+        // The flippers: capsules from their pivots, turned by the game.
+        let mut mk = |px: f32, rest: f32, up: f32| {
+            let body = world.add(Body::segment([0.0, 0.0], [FLIP_LEN as f64, 0.0], FLIP_R as f64).kinematic().at(px as f64, 880.0).turned(rest as f64).tagged(T_FLIPPER).surface(0.0, 0.3));
+            Flipper { px, py: 880.0, rest, up, angle: rest, body }
+        };
+        let flippers = [mk(180.0, 0.52, -0.52), mk(395.0, core::f32::consts::PI - 0.52, core::f32::consts::PI + 0.52)];
         let mut p = Pinball {
             state: State::Ready,
-            balls: Vec::from([Ball::at_plunger()]),
-            flippers: [mk(180.0, 0.52, -0.52), mk(395.0, core::f32::consts::PI - 0.52, core::f32::consts::PI + 0.52)],
+            balls: Vec::new(),
+            flippers,
             pressed: [false; 2],
             pulling: false,
             pull: 0.0,
@@ -292,11 +311,11 @@ impl Pinball {
             extra_at: 200_000,
             high: 0,
             now: 0,
-            walls,
-            slings: [((118.0, 712.0), (162.0, 835.0)), ((457.0, 712.0), (413.0, 835.0))],
-            gate: ((590.0, 316.0), (549.0, 340.0)),
+            world,
+            target_body,
             ramp_len: path_len(),
             art: None,
+            table3d: None,
             art_notice_shown: false,
             art_job: None,
             lamp_defs: Vec::new(),
@@ -305,7 +324,48 @@ impl Pinball {
             new_high: false,
         };
         p.new_order();
+        let b = p.new_ball(REST.0, REST.1);
+        p.balls.push(b);
         p
+    }
+
+    /// A ball at rest at (x, y): its body taken from those not in use, or made.
+    fn new_ball(&mut self, x: f32, y: f32) -> Ball {
+        let body = match self.world.bodies.iter().position(|b| b.tag == T_SPARE) {
+            Some(i) => i,
+            None => self.world.add(Body::circle(BALL_R as f64, 1.0).surface(0.0, 0.0)),
+        };
+        let b = &mut self.world.bodies[body];
+        b.tag = T_BALL;
+        b.off = false;
+        b.place([x as f64, y as f64], 0.0);
+        b.vel = [0.0, 0.0];
+        b.spin = 0.0;
+        Ball { body, x, y, vx: 0.0, vy: 0.0, held_until: 0, ramp: None, in_play: false, slow_since: 0 }
+    }
+
+    /// A ball's body put by for the next ball.
+    fn spare(&mut self, body: usize) {
+        let b = &mut self.world.bodies[body];
+        b.off = true;
+        b.tag = T_SPARE;
+    }
+
+    /// Every ball away, and one at the plunger.
+    fn one_ball(&mut self) {
+        for k in 0..self.balls.len() {
+            self.spare(self.balls[k].body);
+        }
+        self.balls.clear();
+        let b = self.new_ball(REST.0, REST.1);
+        self.balls.push(b);
+    }
+
+    /// The ball's speed set by the rules (a launch, a kick).
+    fn send(&mut self, b: &mut Ball, vx: f32, vy: f32) {
+        b.vx = vx;
+        b.vy = vy;
+        self.world.bodies[b.body].vel = [vx as f64, vy as f64];
     }
 
     fn new_game(&mut self) {
@@ -316,6 +376,9 @@ impl Pinball {
         self.mult = 1;
         self.lanes = [false; 3];
         self.targets_down = [false; 4];
+        for k in 0..4 {
+            self.world.bodies[self.target_body[k]].off = false;
+        }
         self.targets_reset_at = 0;
         self.menus = 0;
         self.inlanes = [false; 2];
@@ -326,7 +389,7 @@ impl Pinball {
         self.dishes_this_ball = 0;
         self.extra_at = 200_000;
         self.new_high = false;
-        self.balls = Vec::from([Ball::at_plunger()]);
+        self.one_ball();
         self.saver_given = false;
         self.new_order();
         self.say("Welcome in! Hold Space to launch");
@@ -390,15 +453,16 @@ impl Pinball {
         }
         let pull = self.pull;
         let mut launched = false;
-        for b in self.balls.iter_mut() {
+        for k in 0..self.balls.len() {
+            let mut b = self.balls[k];
             let near_rest = b.x > 545.0 && b.y > 880.0 && b.vy.abs() < 60.0 && b.ramp.is_none();
             if near_rest {
-                b.vy = -(1100.0 + 1300.0 * pull);
-                b.vx = 0.0;
+                self.send(&mut b, 0.0, -(1100.0 + 1300.0 * pull));
                 if !b.in_play {
                     b.in_play = true;
                     launched = true;
                 }
+                self.balls[k] = b;
                 sfx.play(Sound::Launch);
                 break;
             }
@@ -412,9 +476,8 @@ impl Pinball {
 
     /// A ball straight out of the plunger lane (multiball, or saved during it).
     fn auto_launch(&mut self) {
-        let mut b = Ball::at_plunger();
-        b.y = REST.1 - 20.0 * self.balls.len() as f32;
-        b.vy = -2100.0;
+        let mut b = self.new_ball(REST.0, REST.1 - 20.0 * self.balls.len() as f32);
+        self.send(&mut b, 0.0, -2100.0);
         b.in_play = true;
         self.balls.push(b);
     }
@@ -422,168 +485,145 @@ impl Pinball {
     // ---- physics ---------------------------------------------------------------------------
 
     fn step(&mut self, dt: f32, sfx: &mut Sfx) {
-        for (k, f) in self.flippers.iter_mut().enumerate() {
+        // The flippers turn towards where they're asked (quicker up than down), arriving
+        // exactly.
+        for k in 0..2 {
+            let f = &self.flippers[k];
             let target = if self.pressed[k] { f.up } else { f.rest };
             let speed = if self.pressed[k] { 22.0 } else { 14.0 };
-            let diff = target - f.angle;
-            let max = speed * dt;
-            let d = diff.clamp(-max, max);
-            f.angle += d;
-            f.omega = d / dt;
+            let body = &mut self.world.bodies[f.body];
+            body.spin = ((target as f64 - body.angle) / dt as f64).clamp(-speed, speed);
         }
+        // Balls the rules are moving (held in the kitchen window, riding the ramp).
         for i in 0..self.balls.len() {
             let mut b = self.balls[i];
-            self.move_ball(&mut b, dt, sfx);
+            self.scripted(&mut b, dt);
             self.balls[i] = b;
         }
-        // Balls bounce off each other.
-        let n = self.balls.len();
-        for i in 0..n {
-            for j in i + 1..n {
-                let (a, b) = (self.balls[i], self.balls[j]);
-                if a.ramp.is_some() || b.ramp.is_some() || self.now < a.held_until || self.now < b.held_until {
-                    continue;
+        let before: Vec<f32> = self.balls.iter().map(|b| b.y).collect();
+        self.world.step(dt as f64);
+        for f in self.flippers.iter_mut() {
+            f.angle = self.world.bodies[f.body].angle as f32;
+        }
+        for b in self.balls.iter_mut() {
+            let body = &self.world.bodies[b.body];
+            if !body.off {
+                (b.x, b.y, b.vx, b.vy) = (body.pos[0] as f32, body.pos[1] as f32, body.vel[0] as f32, body.vel[1] as f32);
+            }
+        }
+        // What each ball hit.
+        let hits = core::mem::take(&mut self.world.hits);
+        for h in &hits {
+            let (ball, other, nx, ny) = if self.world.bodies[h.b].tag == T_BALL { (h.b, h.a, h.normal[0] as f32, h.normal[1] as f32) } else { (h.a, h.b, -h.normal[0] as f32, -h.normal[1] as f32) };
+            let Some(i) = self.balls.iter().position(|b| b.body == ball) else { continue };
+            let mut b = self.balls[i];
+            let tag = self.world.bodies[other].tag;
+            match tag {
+                T_BALL => {}
+                // M-E-N-U drop targets.
+                t if (T_TARGET..T_TARGET + 4).contains(&t) => {
+                    let k = (t - T_TARGET) as usize;
+                    if !self.targets_down[k] {
+                        self.targets_down[k] = true;
+                        self.world.bodies[other].off = true;
+                        self.flash[3] = 15;
+                        sfx.play(Sound::Drop);
+                        self.add(750, sfx);
+                        self.cook(3, 1, sfx);
+                        if self.targets_down.iter().all(|&d| d) {
+                            self.targets_reset_at = self.now + 150;
+                            self.menus += 1;
+                            let value = 5000 * self.menus.min(5);
+                            self.add(value, sfx);
+                            if self.special_lit {
+                                let m = format!("MENU {}", group(value * self.mult));
+                                self.say(&m);
+                            } else {
+                                self.special_lit = true;
+                                self.say("MENU complete! Daily special at the kitchen");
+                            }
+                        }
+                    }
                 }
-                let (dx, dy) = (b.x - a.x, b.y - a.y);
-                let d = libm::sqrtf(dx * dx + dy * dy);
-                if d < 2.0 * BALL_R && d > 0.01 {
-                    let (nx, ny) = (dx / d, dy / d);
-                    let push = (2.0 * BALL_R - d) / 2.0;
-                    let rel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
-                    let imp = if rel < 0.0 { -(1.0 + 0.9) * rel / 2.0 } else { 0.0 };
-                    let bi = &mut self.balls[i];
-                    bi.x -= nx * push;
-                    bi.y -= ny * push;
-                    bi.vx -= imp * nx;
-                    bi.vy -= imp * ny;
-                    let bj = &mut self.balls[j];
-                    bj.x += nx * push;
-                    bj.y += ny * push;
-                    bj.vx += imp * nx;
-                    bj.vy += imp * ny;
+                // Slingshots: the slanted faces kick a ball that comes at them.
+                t if t == T_SLING || t == T_SLING + 1 => {
+                    if h.speed > 60.0 {
+                        let (vx, vy) = (b.vx + nx * 520.0, b.vy + ny * 520.0);
+                        self.send(&mut b, vx, vy);
+                        self.flash[if t == T_SLING { 4 } else { 6 }] = 10;
+                        sfx.play(Sound::Bump);
+                        self.add(10, sfx);
+                    }
                 }
+                // Pop bumpers, on the grill: the ball leaves at 700 at least.
+                t if (T_BUMPER..T_BUMPER + 3).contains(&t) => {
+                    let out = b.vx * nx + b.vy * ny;
+                    let boost = (700.0 - out).max(250.0);
+                    let (vx, vy) = (b.vx + nx * boost, b.vy + ny * boost);
+                    self.send(&mut b, vx, vy);
+                    self.flash[(t - T_BUMPER) as usize] = 12;
+                    sfx.play(Sound::Bump);
+                    self.add(100, sfx);
+                    self.cook(0, 1, sfx);
+                }
+                T_FLIPPER => {}
+                // Walls, posts, the gate: the rails' felt slows it a little.
+                _ => {
+                    let keep = libm::expf(-DRAG * dt);
+                    let (vx, vy) = (b.vx * keep, b.vy * keep);
+                    self.send(&mut b, vx, vy);
+                }
+            }
+            self.balls[i] = b;
+        }
+        self.world.hits = hits;
+        // The lanes, the spinner, the ramp and the kitchen window.
+        for i in 0..self.balls.len() {
+            let mut b = self.balls[i];
+            if !self.world.bodies[b.body].off {
+                self.zones(&mut b, before[i], sfx);
+                self.balls[i] = b;
             }
         }
     }
 
-    fn move_ball(&mut self, b: &mut Ball, dt: f32, sfx: &mut Sfx) {
-        if self.now < b.held_until {
-            return;
-        }
-        if b.held_until != 0 && self.now >= b.held_until + 30 {
-            b.held_until = 0;
+    /// A ball the rules are moving: held in the kitchen window, or riding the ramp.
+    fn scripted(&mut self, b: &mut Ball, dt: f32) {
+        if b.held_until != 0 {
+            if self.now < b.held_until {
+                return;
+            }
+            // Let go, at the speed chosen when it was caught.
+            let body = &mut self.world.bodies[b.body];
+            if body.off {
+                body.off = false;
+                body.vel = [b.vx as f64, b.vy as f64];
+            }
+            if self.now >= b.held_until + 30 {
+                b.held_until = 0;
+            }
         }
         // Riding the ramp: along its path, then down the right inlane.
         if let Some(d) = b.ramp {
             let d = d + RAMP_SPEED * dt;
+            let body = &mut self.world.bodies[b.body];
             if d >= self.ramp_len {
                 let end = RAMP[RAMP.len() - 1];
                 b.ramp = None;
-                b.x = end.0;
-                b.y = end.1;
-                b.vx = 0.0;
-                b.vy = 260.0;
+                (b.x, b.y, b.vx, b.vy) = (end.0, end.1, 0.0, 260.0);
+                body.off = false;
+                body.place([end.0 as f64, end.1 as f64], 0.0);
+                body.vel = [0.0, 260.0];
             } else {
                 b.ramp = Some(d);
                 (b.x, b.y) = ramp_point(d);
             }
-            return;
         }
-        let py = b.y;
-        b.vy += GRAVITY * dt;
-        let sp = libm::sqrtf(b.vx * b.vx + b.vy * b.vy);
-        if sp > 3200.0 {
-            b.vx *= 3200.0 / sp;
-            b.vy *= 3200.0 / sp;
-        }
-        b.x += b.vx * dt;
-        b.y += b.vy * dt;
-        for i in 0..self.walls.len() {
-            let (ax, ay, bx, by) = self.walls[i];
-            collide(b, ax, ay, bx, by, 0.45, 0.0);
-        }
-        // The plunger lane's gate only stops balls coming down.
-        if b.vy > 0.0 {
-            let ((ax, ay), (bx, by)) = self.gate;
-            collide(b, ax, ay, bx, by, 0.3, 0.0);
-        }
-        // M-E-N-U drop targets.
-        for k in 0..4 {
-            if !self.targets_down[k] {
-                let y = TARGET_Y[k];
-                if collide(b, TARGET_X, y - 18.0, TARGET_X, y + 18.0, 0.5, 0.0) {
-                    self.targets_down[k] = true;
-                    self.flash[3] = 15;
-                    sfx.play(Sound::Drop);
-                    self.add(750, sfx);
-                    self.cook(3, 1, sfx);
-                    if self.targets_down.iter().all(|&d| d) {
-                        self.targets_reset_at = self.now + 150;
-                        self.menus += 1;
-                        let value = 5000 * self.menus.min(5);
-                        self.add(value, sfx);
-                        if self.special_lit {
-                            let m = format!("MENU {}", group(value * self.mult));
-                            self.say(&m);
-                        } else {
-                            self.special_lit = true;
-                            self.say("MENU complete! Daily special at the kitchen");
-                        }
-                    }
-                }
-            }
-        }
-        // Slingshots: the slanted faces kick.
-        for k in 0..2 {
-            let ((ax, ay), (bx, by)) = self.slings[k];
-            if collide(b, ax, ay, bx, by, 0.4, 520.0) {
-                self.flash[if k == 0 { 4 } else { 6 }] = 10;
-                sfx.play(Sound::Bump);
-                self.add(10, sfx);
-            }
-        }
-        // Pop bumpers: on the grill.
-        for (k, &(bx, by)) in BUMPERS.iter().enumerate() {
-            let (dx, dy) = (b.x - bx, b.y - by);
-            let d = libm::sqrtf(dx * dx + dy * dy);
-            if d < BUMPER_R + BALL_R && d > 0.01 {
-                let (nx, ny) = (dx / d, dy / d);
-                b.x = bx + nx * (BUMPER_R + BALL_R);
-                b.y = by + ny * (BUMPER_R + BALL_R);
-                let vn = b.vx * nx + b.vy * ny;
-                if vn < 0.0 {
-                    b.vx -= 2.0 * vn * nx;
-                    b.vy -= 2.0 * vn * ny;
-                }
-                let out = b.vx * nx + b.vy * ny;
-                let boost = (700.0 - out).max(250.0);
-                b.vx += nx * boost;
-                b.vy += ny * boost;
-                self.flash[k] = 12;
-                sfx.play(Sound::Bump);
-                self.add(100, sfx);
-                self.cook(0, 1, sfx);
-            }
-        }
-        // Flippers (moving surfaces).
-        for k in 0..2 {
-            let f = &self.flippers[k];
-            let (tx, ty) = f.tip();
-            let (cx, cy, d) = closest(b.x, b.y, f.px, f.py, tx, ty);
-            if d < BALL_R + FLIP_R && d > 0.01 {
-                let (nx, ny) = ((b.x - cx) / d, (b.y - cy) / d);
-                b.x = cx + nx * (BALL_R + FLIP_R);
-                b.y = cy + ny * (BALL_R + FLIP_R);
-                let (sx, sy) = (-f.omega * (cy - f.py), f.omega * (cx - f.px));
-                let (rx, ry) = (b.vx - sx, b.vy - sy);
-                let vn = rx * nx + ry * ny;
-                if vn < 0.0 {
-                    let e = 0.3;
-                    b.vx = sx + rx - (1.0 + e) * vn * nx;
-                    b.vy = sy + ry - (1.0 + e) * vn * ny;
-                }
-            }
-        }
+    }
+
+    /// Where a ball has got to this step (it was at height `py` before): the rollover lanes,
+    /// the inlanes, the spinner, the ramp's mouth and the kitchen window.
+    fn zones(&mut self, b: &mut Ball, py: f32, sfx: &mut Sfx) {
         // E-A-T rollover lanes (going down through them).
         if b.vy > 0.0 && (118.0..132.0).contains(&b.y) {
             for k in 0..3 {
@@ -629,6 +669,7 @@ impl Pinball {
         if py >= MOUTH.2 && b.y < MOUTH.2 && b.vy < 0.0 && b.x > MOUTH.0 && b.x < MOUTH.1 {
             if b.vy < -650.0 {
                 b.ramp = Some(0.0);
+                self.world.bodies[b.body].off = true;
                 sfx.play(Sound::Launch);
                 if self.rush {
                     self.add(25_000, sfx);
@@ -640,17 +681,22 @@ impl Pinball {
                 self.cook(2, 1, sfx);
             } else {
                 b.y = MOUTH.2 + 1.0;
-                b.vy = -b.vy * 0.35;
+                let body = &mut self.world.bodies[b.body];
+                body.place([b.x as f64, b.y as f64], 0.0);
+                let (vx, vy) = (b.vx, -b.vy * 0.35);
+                self.send(b, vx, vy);
             }
         }
-        // The kitchen window.
+        // The kitchen window: the ball is held there a moment, then sent out.
         let (hx, hy) = (b.x - SAUCER.0, b.y - SAUCER.1);
-        if hx * hx + hy * hy < 16.0 * 16.0 && b.held_until == 0 {
-            b.x = SAUCER.0;
-            b.y = SAUCER.1;
+        if hx * hx + hy * hy < 16.0 * 16.0 && b.held_until == 0 && b.ramp.is_none() {
+            (b.x, b.y) = SAUCER;
             b.vx = 220.0 + rand_below(140) as f32;
             b.vy = 380.0;
             b.held_until = self.now + 110;
+            let body = &mut self.world.bodies[b.body];
+            body.off = true;
+            body.place([SAUCER.0 as f64, SAUCER.1 as f64], 0.0);
             self.kitchen(sfx);
         }
     }
@@ -698,7 +744,8 @@ impl Pinball {
                 if self.rush || !self.balls.is_empty() {
                     self.auto_launch();
                 } else {
-                    self.balls.push(Ball::at_plunger());
+                    let b = self.new_ball(REST.0, REST.1);
+                    self.balls.push(b);
                 }
             }
             self.say("Ball saved!");
@@ -725,11 +772,12 @@ impl Pinball {
                 self.new_high = true;
             }
             self.say(if self.new_high { "New high score!" } else { "Game over" });
-            self.balls = Vec::from([Ball::at_plunger()]);
+            self.one_ball();
         } else {
             self.ball_no += 1;
             self.saver_given = false;
-            self.balls.push(Ball::at_plunger());
+            let b = self.new_ball(REST.0, REST.1);
+            self.balls.push(b);
             let m = if bonus > 0 { format!("Bonus {}. Ball {}", group(bonus), self.ball_no) } else { format!("Ball {}", self.ball_no) };
             self.say(&m);
         }
@@ -783,6 +831,9 @@ impl Pinball {
         if self.targets_reset_at != 0 && now >= self.targets_reset_at {
             self.targets_reset_at = 0;
             self.targets_down = [false; 4];
+            for k in 0..4 {
+                self.world.bodies[self.target_body[k]].off = false;
+            }
             sfx.play(Sound::Click);
         }
         if self.state == State::Playing {
@@ -791,6 +842,11 @@ impl Pinball {
                 self.step(dt, sfx);
             }
             let before = self.balls.len();
+            for k in 0..before {
+                if self.balls[k].y > 1010.0 {
+                    self.spare(self.balls[k].body);
+                }
+            }
             self.balls.retain(|b| b.y <= 1010.0);
             let gone = before - self.balls.len();
             if gone > 0 {
@@ -798,17 +854,18 @@ impl Pinball {
             }
             // A ball stuck somewhere gets a nudge.
             let pivots = [(self.flippers[0].px, self.flippers[0].py), (self.flippers[1].px, self.flippers[1].py)];
-            for b in self.balls.iter_mut() {
+            for k in 0..self.balls.len() {
+                let mut b = self.balls[k];
                 // A ball held on a raised flipper isn't stuck: the player is aiming.
                 let on_flipper = pivots.iter().any(|&(fx, fy)| (b.x - fx) * (b.x - fx) + (b.y - fy) * (b.y - fy) < (FLIP_LEN + 25.0) * (FLIP_LEN + 25.0));
                 let slow = b.vx.abs() + b.vy.abs() < 25.0 && b.in_play && b.y < 900.0 && b.held_until == 0 && b.ramp.is_none() && !on_flipper;
                 if !slow {
                     b.slow_since = now;
                 } else if now > b.slow_since + 300 {
-                    b.vy = -500.0;
-                    b.vx = rand_below(400) as f32 - 200.0;
+                    self.send(&mut b, rand_below(400) as f32 - 200.0, -500.0);
                     b.slow_since = now;
                 }
+                self.balls[k] = b;
             }
         }
         self.frame += 1;
@@ -970,7 +1027,13 @@ impl Pinball {
             return;
         }
         c.fill_rect(r.x, r.y, r.w, r.h, rgb(12, 9, 22));
-        self.draw_table(c, s, x0, y0);
+        // The table in three dimensions, as the player standing at the machine sees it.
+        self.ensure_art(s);
+        let mut table = self.table3d.take().unwrap_or_else(table3d::Table3d::new);
+        // (In all the room to the left of the panel.)
+        let _ = (x0, y0);
+        table.draw(self, c, r.x + 6, r.y + 4, (r.w - 332).max(200) as usize, (r.h - 8).max(200) as usize, s);
+        self.table3d = Some(table);
         self.draw_panel(c, r);
         if self.state != State::Playing {
             let (tx, ty) = (x0 + (288.0 * s) as i32, y0 + (560.0 * s) as i32);

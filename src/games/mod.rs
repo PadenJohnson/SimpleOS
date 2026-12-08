@@ -7,6 +7,7 @@ pub mod mines;
 pub mod pinart;
 pub mod pinball;
 pub mod shooter;
+pub mod stage;
 pub mod sudoku;
 
 use alloc::format;

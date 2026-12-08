@@ -130,6 +130,8 @@ pub(super) struct Sprite {
 pub(super) struct Art {
     pub key: i32,
     pub table: Image,
+    /// The playfield's flat artwork alone (what the table in 3D is painted with).
+    pub flat: Image,
     pub lamps: Vec<[Sprite; 2]>,
     pub bumpers: Vec<[Sprite; 2]>,
     pub targets: Vec<[Sprite; 2]>,
@@ -285,7 +287,8 @@ impl Art {
             base.label(u(x), u(y), t, lsize, 0xfff4dc, 0x14081a);
         }
         lap("flat artwork");
-        let mut table = Layer::from_image(&base.shrink(SS, true));
+        let flat = base.shrink(SS, true);
+        let mut table = Layer::from_image(&flat);
         drop(base);
         lap("shrunk");
 
@@ -405,6 +408,7 @@ impl Art {
         Art {
             key,
             table: table.to_image(true),
+            flat,
             lamps,
             bumpers,
             targets,

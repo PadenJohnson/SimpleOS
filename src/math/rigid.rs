@@ -1,6 +1,7 @@
 //! Solid things in a plane that fall, slide, roll, stack, bounce and are joined together:
-//! rigid bodies (circles and convex polygons, boxes among them), for games, the Experiments
-//! and anything else that wants things to behave as they would.
+//! rigid bodies (circles, convex polygons, and segments and capsules: a line with a rounded
+//! thickness), for games, the Experiments and anything else that wants things to behave as
+//! they would.
 //!
 //! The same way the mathematics core moves cloth and water (`pbd`, `pbf`): many small steps,
 //! and in each the bodies moved by their velocities first, then nudged apart where they
@@ -10,25 +11,34 @@
 //! stack of boxes stands still without the jitter of solvers that work on velocities alone,
 //! and a stiff joint is as stiff as asked whatever the step.
 //!
-//! - Contacts: found once a step (pairs whose boxes overlap, sorted along x: sweep and
-//!   prune), each pair's touching points by the separating axis test (circles, a circle and a
-//!   polygon, two polygons: a face clipped against the other, up to two points), kept on the
-//!   bodies so each small step measures how far they now overlap. A little ahead
-//!   ("speculative") so quick things don't pass through thin ones.
+//! - Contacts: the pairs are found once a step (pairs whose boxes overlap, sorted along x:
+//!   sweep and prune), each pair's touching points by the separating axis test (a face
+//!   clipped against the other, up to two points; round corners and ends by the nearest
+//!   points of the two edges), kept on the bodies so each small step measures how far they
+//!   now overlap. A little ahead ("speculative") so quick things don't pass through thin
+//!   ones. Where a circle is one of the pair, the touching point is found afresh every small
+//!   step: a ball rolling over a corner, or along a wall made of pieces, follows the shape
+//!   and not the plane it first met.
 //! - Friction as Coulomb said: held still while the push along the surface is under μ times
 //!   the push into it (`grip`), sliding against it otherwise (`slide`); bounce
-//!   (restitution) from how fast they met, none for slow touches so things come to rest.
+//!   (restitution) from how fast they met, none for slow touches so things come to rest; and
+//!   a little resistance to rolling where asked (`roll`), so a ball on a floor stops.
 //! - Joints: a pin (two bodies turning about a shared point, or one about a point in the
 //!   world), a rod or a rope (a distance kept, or only not exceeded), and a hand that drags a
 //!   body (a soft pin to the pointer). Each can be given softness (compliance).
-//! - Bodies that have been still for half a second sleep (and cost nothing) till something
-//!   touches them.
+//! - Bodies that are moved by the program rather than by forces (`kinematic`: a flipper, a
+//!   lift) push what they meet and aren't pushed back; a body can be a gate that stops things
+//!   one way only, a sensor that only reports, or switched off for a while.
+//! - What met what, how fast and how hard, is listed after each step (`hits`): for sounds
+//!   and scores.
+//! - Groups of bodies that have been still for half a second sleep (and cost nothing) till
+//!   something touches them.
 //!
 //! In double precision: a body resting on the floor sinks a few micrometres each small step
 //! before it's pushed back, below what single precision can tell apart a few metres from
 //! the origin (friction, which follows that push, came out a tenth off). Units are the
-//! caller's; metres, kilograms and seconds with gravity 9.81 are natural. Only `core`,
-//! `alloc` and `libm`.
+//! caller's; metres, kilograms and seconds with gravity 9.81 are natural (`World::new`), and
+//! any other length unit can be said (`World::with_unit`). Only `core`, `alloc` and `libm`.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -69,30 +79,94 @@ fn perp(a: V2) -> V2 {
     [-a[1], a[0]]
 }
 
+/// The nearest point of segment ab to p.
+fn nearest_on(p: V2, a: V2, b: V2) -> V2 {
+    let e = sub(b, a);
+    let l2 = dot(e, e);
+    if l2 <= 1e-24 {
+        return a;
+    }
+    add(a, mul(e, (dot(sub(p, a), e) / l2).clamp(0.0, 1.0)))
+}
+
+/// The nearest points of two segments (p1 q1 and p2 q2): one on each.
+fn nearest_between(p1: V2, q1: V2, p2: V2, q2: V2) -> (V2, V2) {
+    let (d1, d2, r) = (sub(q1, p1), sub(q2, p2), sub(p1, p2));
+    let (a, e, f) = (dot(d1, d1), dot(d2, d2), dot(d2, r));
+    let (s, t);
+    if a <= 1e-24 && e <= 1e-24 {
+        return (p1, p2);
+    }
+    if a <= 1e-24 {
+        s = 0.0;
+        t = (f / e).clamp(0.0, 1.0);
+    } else {
+        let c = dot(d1, r);
+        if e <= 1e-24 {
+            t = 0.0;
+            s = (-c / a).clamp(0.0, 1.0);
+        } else {
+            let b = dot(d1, d2);
+            let den = a * e - b * b;
+            let mut s0 = if den > 1e-12 * a * e { ((b * f - c * e) / den).clamp(0.0, 1.0) } else { 0.0 };
+            let mut t0 = (b * s0 + f) / e;
+            if t0 < 0.0 {
+                t0 = 0.0;
+                s0 = (-c / a).clamp(0.0, 1.0);
+            } else if t0 > 1.0 {
+                t0 = 1.0;
+                s0 = ((b - c) / a).clamp(0.0, 1.0);
+            }
+            s = s0;
+            t = t0;
+        }
+    }
+    (add(p1, mul(d1, s)), add(p2, mul(d2, t)))
+}
+
 /// A body's outline, around its centre of mass.
 #[derive(Clone, Debug)]
 pub enum Shape {
     Circle(f64),
-    /// Corners counterclockwise (with y up), convex; and each side's outward normal.
-    Poly { pts: Vec<V2>, normals: Vec<V2> },
+    /// Corners counterclockwise, convex, and each side's outward normal; made thicker all
+    /// round by `radius` (0: sharp corners). Two corners are a segment (a wall) or, with a
+    /// radius, a capsule.
+    Poly { pts: Vec<V2>, normals: Vec<V2>, radius: f64 },
 }
 
 impl Shape {
-    /// Area and second moment of area about the centre (per unit density), and the centroid
-    /// (for polygons given anywhere).
+    /// Area and second moment of area about the centre (per unit density).
     fn mass_props(&self) -> (f64, f64) {
         match self {
             Shape::Circle(r) => {
                 let a = core::f64::consts::PI * r * r;
                 (a, a * r * r / 2.0)
             }
-            Shape::Poly { pts, .. } => {
-                let (mut area, mut i) = (0.0, 0.0);
+            Shape::Poly { pts, radius, .. } if pts.len() == 2 => {
+                // A capsule: a rectangle and two half discs.
+                let (l, r) = (len(sub(pts[1], pts[0])), *radius);
+                let pi = core::f64::consts::PI;
+                let rect = 2.0 * r * l;
+                let half = pi * r * r / 2.0;
+                let d = l / 2.0 + 4.0 * r / (3.0 * pi);
+                let i = rect * (l * l + 4.0 * r * r) / 12.0 + 2.0 * ((pi / 4.0 - 8.0 / (9.0 * pi)) * r * r * r * r + half * d * d);
+                (rect + 2.0 * half, i)
+            }
+            Shape::Poly { pts, radius, .. } => {
+                let (mut area, mut i, mut around) = (0.0, 0.0, 0.0);
                 for k in 0..pts.len() {
                     let (p, q) = (pts[k], pts[(k + 1) % pts.len()]);
                     let c = cross(p, q);
                     area += c / 2.0;
                     i += c * (dot(p, p) + dot(p, q) + dot(q, q)) / 12.0;
+                    around += len(sub(q, p));
+                }
+                if *radius > 0.0 && area > 0.0 {
+                    // (Rounded: the band round it added; its inertia grown as its area
+                    // squared, near enough.)
+                    let grown = area + around * radius + core::f64::consts::PI * radius * radius;
+                    i *= (grown / area) * (grown / area);
+                    area = grown;
                 }
                 (area, i)
             }
@@ -103,7 +177,15 @@ impl Shape {
     fn reach(&self) -> f64 {
         match self {
             Shape::Circle(r) => *r,
-            Shape::Poly { pts, .. } => pts.iter().fold(0.0f64, |m, p| m.max(len(*p))),
+            Shape::Poly { pts, radius, .. } => pts.iter().fold(0.0f64, |m, p| m.max(len(*p))) + radius,
+        }
+    }
+
+    /// How round it is: a circle's radius, a polygon's or capsule's rounding.
+    pub fn radius(&self) -> f64 {
+        match self {
+            Shape::Circle(r) => *r,
+            Shape::Poly { radius, .. } => *radius,
         }
     }
 }
@@ -116,15 +198,30 @@ pub struct Body {
     pub angle: f64,
     pub vel: V2,
     pub spin: f64,
-    /// 1/mass and 1/moment of inertia (0: it doesn't move: the ground, walls).
+    /// 1/mass and 1/moment of inertia (0: forces don't move it: the ground, walls, and
+    /// kinematic bodies).
     pub inv_mass: f64,
     pub inv_inertia: f64,
     /// Coulomb's friction (holding still, and sliding), and bounce (0: none, 1: all).
     pub grip: f64,
     pub slide: f64,
     pub bounce: f64,
+    /// Resistance to rolling, as a length (the normal force times this is the torque against
+    /// the turning): 0 for none.
+    pub roll: f64,
     /// What the caller wants to know it by (a colour, a game's piece).
     pub tag: u32,
+    /// Moved by its `vel` and `spin` as the program sets them, whatever it meets (with no
+    /// mass of its own: `inv_mass` 0).
+    pub kinematic: bool,
+    /// Not there for now: nothing meets it and it doesn't move.
+    pub off: bool,
+    /// It reports what overlaps it (`World::hits`) without stopping it.
+    pub sensor: bool,
+    /// It stops only what moves this way against it (a gate: things pass the other way).
+    pub one_way: Option<V2>,
+    /// Bodies of the same family (not 0) don't meet each other.
+    pub family: u32,
     pub asleep: bool,
     still: f64,
     prev_pos: V2,
@@ -150,7 +247,13 @@ impl Body {
             grip: 0.6,
             slide: 0.4,
             bounce: 0.1,
+            roll: 0.0,
             tag: 0,
+            kinematic: false,
+            off: false,
+            sensor: false,
+            one_way: None,
+            family: 0,
             asleep: false,
             still: 0.0,
             prev_pos: [0.0, 0.0],
@@ -174,6 +277,11 @@ impl Body {
     /// A convex polygon with these corners (any order round; moved so its centre of mass is
     /// at its origin, which is where `pos` puts it).
     pub fn polygon(pts: &[V2], density: f64) -> Body {
+        Body::rounded(pts, 0.0, density)
+    }
+
+    /// A convex polygon made thicker all round by `radius` (its corners rounded).
+    pub fn rounded(pts: &[V2], radius: f64, density: f64) -> Body {
         let mut pts = hull(pts);
         // The centroid.
         let (mut area, mut c) = (0.0, [0.0f64, 0.0]);
@@ -185,24 +293,48 @@ impl Body {
         }
         if area.abs() > 1e-12 {
             c = mul(c, 1.0 / area);
+        } else if !pts.is_empty() {
+            // (A segment: its middle.)
+            c = mul(pts.iter().fold([0.0, 0.0], |s, p| add(s, *p)), 1.0 / pts.len() as f64);
         }
         for p in pts.iter_mut() {
             *p = sub(*p, c);
         }
-        let normals = (0..pts.len())
-            .map(|k| {
-                let e = sub(pts[(k + 1) % pts.len()], pts[k]);
-                let l = len(e).max(1e-12);
-                [e[1] / l, -e[0] / l]
-            })
-            .collect();
-        Body::with(Shape::Poly { pts, normals }, density)
+        Body::with(Shape::Poly { normals: side_normals(&pts), pts, radius }, density)
+    }
+
+    /// A capsule `length` long between the middles of its round ends, of radius `r`, lying
+    /// along x.
+    pub fn capsule(length: f64, r: f64, density: f64) -> Body {
+        let pts = vec![[-length / 2.0, 0.0], [length / 2.0, 0.0]];
+        Body::with(Shape::Poly { normals: side_normals(&pts), pts, radius: r }, density)
+    }
+
+    /// A wall from `a` to `b` (as they are in the world: the body is at the origin), `r`
+    /// thick each side (0: a line), fixed.
+    pub fn segment(a: V2, b: V2, r: f64) -> Body {
+        let pts = vec![a, b];
+        Body::with(Shape::Poly { normals: side_normals(&pts), pts, radius: r }, 1.0).fixed()
     }
 
     /// It doesn't move (the ground, a wall, a peg).
     pub fn fixed(mut self) -> Body {
         self.inv_mass = 0.0;
         self.inv_inertia = 0.0;
+        self
+    }
+
+    /// The program moves it (by its `vel` and `spin`); it pushes what it meets.
+    pub fn kinematic(mut self) -> Body {
+        self.inv_mass = 0.0;
+        self.inv_inertia = 0.0;
+        self.kinematic = true;
+        self
+    }
+
+    /// It reports what overlaps it without stopping it.
+    pub fn sensor(mut self) -> Body {
+        self.sensor = true;
         self
     }
 
@@ -239,6 +371,13 @@ impl Body {
         self
     }
 
+    /// Resistance to rolling (a length: a hundredth of a ball's radius is a hard ball on a
+    /// hard floor, a tenth a soft one).
+    pub fn rolling(mut self, roll: f64) -> Body {
+        self.roll = roll;
+        self
+    }
+
     pub fn moves(&self) -> bool {
         self.inv_mass > 0.0
     }
@@ -253,7 +392,17 @@ impl Body {
         rot(sub(p, self.pos), self.cs.0, -self.cs.1)
     }
 
-    /// The corners where they are now (polygons).
+    /// Put it somewhere at once (a ball back at its start): no pushing on the way.
+    pub fn place(&mut self, pos: V2, angle: f64) {
+        self.pos = pos;
+        self.angle = angle;
+        self.cs = (libm::cos(angle), libm::sin(angle));
+        self.prev_pos = pos;
+        self.prev_angle = angle;
+        self.prev_cs = self.cs;
+    }
+
+    /// The corners where they are now (polygons, segments and capsules).
     pub fn corners(&self) -> Vec<V2> {
         match &self.shape {
             Shape::Poly { pts, .. } => pts.iter().map(|&p| self.world(p)).collect(),
@@ -266,7 +415,13 @@ impl Body {
         let q = self.local(p);
         match &self.shape {
             Shape::Circle(r) => dot(q, q) <= r * r,
-            Shape::Poly { pts, normals } => pts.iter().zip(normals).all(|(v, n)| dot(sub(q, *v), *n) <= 0.0),
+            Shape::Poly { pts, normals, radius } => {
+                if pts.len() >= 3 && pts.iter().zip(normals).all(|(v, n)| dot(sub(q, *v), *n) <= 0.0) {
+                    return true;
+                }
+                // (Within the rounding of its outline.)
+                *radius > 0.0 && (0..pts.len()).any(|k| len(sub(q, nearest_on(q, pts[k], pts[(k + 1) % pts.len()]))) <= *radius)
+            }
         }
     }
 
@@ -302,21 +457,41 @@ impl Body {
         add(self.vel, mul(perp(r), self.spin))
     }
 
-    /// Its bounding box, grown by `m`.
+    /// How far any point of it can go in `dt`.
+    fn travel(&self, dt: f64) -> f64 {
+        (len(self.vel) + self.spin.abs() * self.shape.reach()) * dt
+    }
+
+    /// Its bounding box, grown by `m` (nothing, if it's off).
     fn bounds(&self, m: f64) -> (V2, V2) {
+        if self.off {
+            return ([f64::MAX; 2], [f64::MIN; 2]);
+        }
         match &self.shape {
             Shape::Circle(r) => ([self.pos[0] - r - m, self.pos[1] - r - m], [self.pos[0] + r + m, self.pos[1] + r + m]),
-            Shape::Poly { pts, .. } => {
+            Shape::Poly { pts, radius, .. } => {
                 let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
                 for &p in pts {
                     let q = self.world(p);
                     lo = [lo[0].min(q[0]), lo[1].min(q[1])];
                     hi = [hi[0].max(q[0]), hi[1].max(q[1])];
                 }
+                let m = m + radius;
                 ([lo[0] - m, lo[1] - m], [hi[0] + m, hi[1] + m])
             }
         }
     }
+}
+
+/// Each side's outward normal (corners counterclockwise; a segment has two sides).
+fn side_normals(pts: &[V2]) -> Vec<V2> {
+    (0..pts.len())
+        .map(|k| {
+            let e = sub(pts[(k + 1) % pts.len()], pts[k]);
+            let l = len(e).max(1e-12);
+            [e[1] / l, -e[0] / l]
+        })
+        .collect()
 }
 
 /// The convex hull of points, counterclockwise (Andrew's monotone chain).
@@ -391,10 +566,35 @@ struct Contact {
     grip: f64,
     slide: f64,
     bounce: f64,
+    roll: f64,
+    /// Found afresh each small step (a circle is one of the two), looking this far ahead;
+    /// not touching this small step; only reported, not pushed.
+    live: bool,
+    look: f64,
+    apart: bool,
+    sensor: bool,
     /// This small step: the push into each other and along, and how fast they met.
     lambda_n: f64,
     lambda_t: f64,
     meet: f64,
+    /// Over the whole step, for `hits`: they touched, the fastest they met, the push in all.
+    touched: bool,
+    hit_speed: f64,
+    hit_push: f64,
+}
+
+/// Two bodies met during the last step.
+#[derive(Clone, Copy, Debug)]
+pub struct Hit {
+    pub a: usize,
+    pub b: usize,
+    /// From `a` to `b`, and where (in the world, at the step's end).
+    pub normal: V2,
+    pub point: V2,
+    /// How fast they came together, and the push between them in all (an impulse: mass times
+    /// speed); both 0 for a sensor.
+    pub speed: f64,
+    pub push: f64,
 }
 
 /// What a step did, for the figures shown.
@@ -403,6 +603,12 @@ pub struct Stats {
     pub pairs: usize,
     pub contacts: usize,
     pub awake: usize,
+}
+
+/// How two bodies' surfaces combine: (grip, slide, bounce). The usual: the friction's
+/// geometric mean, the bouncier's bounce.
+pub fn usual_mix(a: &Body, b: &Body) -> (f64, f64, f64) {
+    (libm::sqrt(a.grip * b.grip), libm::sqrt(a.slide * b.slide), a.bounce.max(b.bounce))
 }
 
 pub struct World {
@@ -422,6 +628,13 @@ pub struct World {
     /// things through walls).
     pub max_speed: f64,
     pub hand_speed: f64,
+    /// Still things fall asleep (below this speed, for half a second).
+    pub sleeps: bool,
+    pub sleep_speed: f64,
+    /// How two bodies' surfaces combine (`usual_mix`, or the game's own).
+    pub mix: fn(&Body, &Body) -> (f64, f64, f64),
+    /// What met during the last step.
+    pub hits: Vec<Hit>,
     contacts: Vec<Contact>,
     /// Each touching pair's contacts: (first, how many: one or two).
     manifolds: Vec<(usize, usize)>,
@@ -432,8 +645,34 @@ pub struct World {
 }
 
 impl World {
+    /// A world in metres.
     pub fn new(gravity: V2) -> World {
-        World { bodies: Vec::new(), joints: Vec::new(), gravity, substeps: 24, passes: 2, max_speed: 60.0, hand_speed: 15.0, margin: 0.02, hand: None, contacts: Vec::new(), manifolds: Vec::new(), order: Vec::new(), flip: false, stats: Stats::default() }
+        World::with_unit(gravity, 1.0)
+    }
+
+    /// A world whose unit of length isn't the metre: `unit` of them make a metre (1000 for
+    /// millimetres), so that what counts as "near", "slow" and "fast" keeps its meaning.
+    pub fn with_unit(gravity: V2, unit: f64) -> World {
+        World {
+            bodies: Vec::new(),
+            joints: Vec::new(),
+            gravity,
+            substeps: 24,
+            passes: 2,
+            margin: 0.02 * unit,
+            hand: None,
+            max_speed: 60.0 * unit,
+            hand_speed: 15.0 * unit,
+            sleeps: true,
+            sleep_speed: 0.05 * unit,
+            mix: usual_mix,
+            hits: Vec::new(),
+            contacts: Vec::new(),
+            manifolds: Vec::new(),
+            order: Vec::new(),
+            flip: false,
+            stats: Stats::default(),
+        }
     }
 
     pub fn add(&mut self, mut b: Body) -> usize {
@@ -443,6 +682,29 @@ impl World {
         b.prev_cs = b.cs;
         self.bodies.push(b);
         self.bodies.len() - 1
+    }
+
+    /// Take a body away, with its joints. The bodies after it move down one place (joints and
+    /// the hand follow; the caller's own numbers for them must too).
+    pub fn remove(&mut self, i: usize) {
+        if i >= self.bodies.len() {
+            return;
+        }
+        self.bodies.remove(i);
+        self.joints.retain(|j| j.a != i && j.b != Some(i));
+        let down = |k: usize| if k > i { k - 1 } else { k };
+        for j in self.joints.iter_mut() {
+            j.a = down(j.a);
+            j.b = j.b.map(down);
+        }
+        self.hand = match self.hand {
+            Some((h, _, _)) if h == i => None,
+            Some((h, at, to)) => Some((down(h), at, to)),
+            None => None,
+        };
+        self.order.clear();
+        self.contacts.clear();
+        self.manifolds.clear();
     }
 
     pub fn join(&mut self, j: Joint) -> usize {
@@ -463,14 +725,14 @@ impl World {
 
     /// The body under a point (the last added first: it's drawn on top).
     pub fn body_at(&self, p: V2) -> Option<usize> {
-        (0..self.bodies.len()).rev().find(|&i| self.bodies[i].contains(p))
+        (0..self.bodies.len()).rev().find(|&i| !self.bodies[i].off && self.bodies[i].contains(p))
     }
 
-    /// Kinetic and potential energy (against gravity, from y = 0) of the moving bodies.
+    /// Kinetic and potential energy (against gravity, from the origin) of the moving bodies.
     pub fn energy(&self) -> f64 {
         self.bodies
             .iter()
-            .filter(|b| b.moves())
+            .filter(|b| b.moves() && !b.off)
             .map(|b| {
                 let m = b.mass();
                 let i = if b.inv_inertia > 0.0 { 1.0 / b.inv_inertia } else { 0.0 };
@@ -481,11 +743,12 @@ impl World {
 
     /// Total momentum of the moving bodies.
     pub fn momentum(&self) -> V2 {
-        self.bodies.iter().filter(|b| b.moves()).fold([0.0, 0.0], |m, b| add(m, mul(b.vel, b.mass())))
+        self.bodies.iter().filter(|b| b.moves() && !b.off).fold([0.0, 0.0], |m, b| add(m, mul(b.vel, b.mass())))
     }
 
     /// Time moves on `dt`.
     pub fn step(&mut self, dt: f64) {
+        self.hits.clear();
         if dt <= 0.0 {
             return;
         }
@@ -498,6 +761,7 @@ impl World {
         for _ in 0..n {
             self.substep(h);
         }
+        self.report();
         self.settle(dt);
     }
 
@@ -505,14 +769,14 @@ impl World {
     /// fixed things don't join groups).
     fn groups(&self) -> Vec<usize> {
         let moves = |i: usize| self.bodies[i].moves();
-        let contacts = self.contacts.iter().map(|c| (c.a, c.b));
+        let contacts = self.contacts.iter().filter(|c| !c.sensor).map(|c| (c.a, c.b));
         let joints = self.joints.iter().filter_map(|j| j.b.map(|b| (j.a, b)));
         islands(self.bodies.len(), contacts.chain(joints).filter(|&(a, b)| moves(a) && moves(b)))
     }
 
     fn active(&self, i: usize) -> bool {
         let b = &self.bodies[i];
-        b.moves() && !b.asleep
+        b.moves() && !b.asleep && !b.off
     }
 
     /// The pairs whose boxes overlap (sorted along x), and where they touch.
@@ -520,7 +784,7 @@ impl World {
         self.contacts.clear();
         self.manifolds.clear();
         let n = self.bodies.len();
-        let bounds: Vec<(V2, V2)> = self.bodies.iter().map(|b| b.bounds(self.margin + len(b.vel) * dt)).collect();
+        let bounds: Vec<(V2, V2)> = self.bodies.iter().map(|b| b.bounds(self.margin + b.travel(dt))).collect();
         // Sort and sweep: kept from the last step, nearly in order already.
         if self.order.len() != n {
             self.order = (0..n).collect();
@@ -533,11 +797,17 @@ impl World {
                 k -= 1;
             }
         }
-        // Every pair whose boxes overlap (bar two fixed things, and a pinned pair: they're
-        // meant to overlap).
+        // The pairs pinned together (they're meant to overlap), to look up quickly.
+        let mut pinned: Vec<(usize, usize)> = self.joints.iter().filter(|j| j.link == Link::Pin).filter_map(|j| j.b.map(|b| (j.a.min(b), j.a.max(b)))).collect();
+        pinned.sort_unstable();
+        // Every pair whose boxes overlap (bar two that forces don't move, a pinned pair, and
+        // two of a family).
         let mut cand: Vec<(usize, usize)> = Vec::new();
         for x in 0..n {
             let i = self.order[x];
+            if self.bodies[i].off {
+                continue;
+            }
             for &j in &self.order[x + 1..] {
                 if bounds[j].0[0] > bounds[i].1[0] {
                     break;
@@ -545,10 +815,11 @@ impl World {
                 if bounds[j].0[1] > bounds[i].1[1] || bounds[i].0[1] > bounds[j].1[1] {
                     continue;
                 }
-                if !(self.bodies[i].moves() || self.bodies[j].moves()) {
+                let (a, b) = (&self.bodies[i], &self.bodies[j]);
+                if !(a.moves() || b.moves()) || (a.family != 0 && a.family == b.family) {
                     continue;
                 }
-                if self.joints.iter().any(|jt| jt.link == Link::Pin && ((jt.a == i && jt.b == Some(j)) || (jt.a == j && jt.b == Some(i)))) {
+                if !pinned.is_empty() && pinned.binary_search(&(i.min(j), i.max(j))).is_ok() {
                     continue;
                 }
                 cand.push((i, j));
@@ -564,6 +835,16 @@ impl World {
             let mut stirred = vec![false; n];
             for i in 0..n {
                 if self.active(i) && self.bodies[i].still == 0.0 {
+                    stirred[group[i]] = true;
+                }
+            }
+            // (And by something the program is moving.)
+            let driven = |b: &Body| b.kinematic && (b.vel != [0.0, 0.0] || b.spin != 0.0);
+            for &(i, j) in &cand {
+                if driven(&self.bodies[i]) {
+                    stirred[group[j]] = true;
+                }
+                if driven(&self.bodies[j]) {
                     stirred[group[i]] = true;
                 }
             }
@@ -585,18 +866,45 @@ impl World {
                 continue;
             }
             let (a, b) = (&self.bodies[i], &self.bodies[j]);
-            pairs += 1;
-            let grip = libm::sqrt(a.grip * b.grip);
-            let slide = libm::sqrt(a.slide * b.slide);
-            let bounce = a.bounce.max(b.bounce);
-            // (Looked for as far ahead as they could close in a step.)
-            let found = collide(a, b, self.margin + (len(a.vel) + len(b.vel)) * dt);
-            if !found.is_empty() {
-                self.manifolds.push((self.contacts.len(), found.len()));
+            // A gate stops only what's moving its way (as it will be once gravity has had this
+            // step: something resting on it is held).
+            let fall = mul(self.gravity, dt);
+            let passes = |gate: &Body, other: &Body| gate.one_way.is_some_and(|d| dot(sub(add(other.vel, if other.moves() { fall } else { [0.0, 0.0] }), gate.vel), d) <= 0.0);
+            if passes(a, b) || passes(b, a) {
+                continue;
             }
-            for (normal_w, pa, pb) in found {
-                let c = Contact { a: i, b: j, normal: rot(normal_w, a.cs.0, -a.cs.1), on_a: a.local(pa), on_b: b.local(pb), grip, slide, bounce, lambda_n: 0.0, lambda_t: 0.0, meet: 0.0 };
-                self.contacts.push(c);
+            pairs += 1;
+            let (grip, slide, bounce) = (self.mix)(a, b);
+            // (Looked for as far ahead as they could close in a step.)
+            let look = self.margin + a.travel(dt) + b.travel(dt);
+            let found = collide(a, b, look, self.margin);
+            if found.count == 0 {
+                continue;
+            }
+            let live = matches!(a.shape, Shape::Circle(_)) || matches!(b.shape, Shape::Circle(_));
+            self.manifolds.push((self.contacts.len(), found.count));
+            for t in &found.t[..found.count] {
+                self.contacts.push(Contact {
+                    a: i,
+                    b: j,
+                    normal: rot(t.n, a.cs.0, -a.cs.1),
+                    on_a: a.local(t.pa),
+                    on_b: b.local(t.pb),
+                    grip,
+                    slide,
+                    bounce,
+                    roll: a.roll.max(b.roll),
+                    live,
+                    look,
+                    apart: false,
+                    sensor: a.sensor || b.sensor,
+                    lambda_n: 0.0,
+                    lambda_t: 0.0,
+                    meet: 0.0,
+                    touched: false,
+                    hit_speed: 0.0,
+                    hit_push: 0.0,
+                });
             }
         }
         self.stats.pairs = pairs;
@@ -610,11 +918,36 @@ impl World {
             b.prev_pos = b.pos;
             b.prev_angle = b.angle;
             b.prev_cs = b.cs;
+            if b.off {
+                continue;
+            }
             if b.moves() && !b.asleep {
                 b.vel = add(b.vel, mul(g, h));
+            }
+            if (b.moves() && !b.asleep) || b.kinematic {
                 b.pos = add(b.pos, mul(b.vel, h));
                 b.angle += b.spin * h;
                 b.cs = (libm::cos(b.angle), libm::sin(b.angle));
+            }
+        }
+        // Where a circle touches now (it may have rolled on, or over a corner).
+        for m in 0..self.manifolds.len() {
+            let first = self.manifolds[m].0;
+            let c = self.contacts[first];
+            if !c.live {
+                continue;
+            }
+            let (a, b) = (&self.bodies[c.a], &self.bodies[c.b]);
+            let found = collide(a, b, c.look, self.margin);
+            let ct = &mut self.contacts[first];
+            if found.count > 0 {
+                let t = found.t[0];
+                ct.normal = rot(t.n, a.cs.0, -a.cs.1);
+                ct.on_a = a.local(t.pa);
+                ct.on_b = b.local(t.pb);
+                ct.apart = false;
+            } else {
+                ct.apart = true;
             }
         }
         // How fast each contact's points are meeting (for bounce), before they're pushed.
@@ -631,15 +964,18 @@ impl World {
         }
         // Contacts and joints in turn, each pass (two contact passes before the joints would
         // shove a hanging ball's neighbours twice for each pull back by its rod).
-        for _ in 0..self.passes {
-            self.flip = !self.flip;
+        // (Backwards, then forwards, and so on: the same way every small step. Going the
+        // other way round in alternate small steps leaves each a little differently short
+        // of the answer, and a stack trembles: found in `rigid3`.)
+        for pass in 0..self.passes.max(1) {
+            self.flip = pass % 2 == 0;
             self.solve_contacts();
             self.solve_joints(h);
         }
         // Velocities from how far they moved (no faster than allowed).
         let held = self.hand.map(|x| x.0);
         for (i, b) in self.bodies.iter_mut().enumerate() {
-            if b.moves() && !b.asleep {
+            if b.moves() && !b.asleep && !b.off {
                 b.vel = mul(sub(b.pos, b.prev_pos), 1.0 / h);
                 b.spin = (b.angle - b.prev_angle) / h;
                 let most = if held == Some(i) { self.hand_speed } else { self.max_speed };
@@ -663,20 +999,19 @@ impl World {
         }
     }
 
-    /// The contacts in the order this small step takes them: forwards and backwards in turn,
-    /// so neither end of a row is always first (which would push the whole row one way).
-    fn contact_order(&self) -> Vec<usize> {
-        let n = self.contacts.len();
-        if self.flip { (0..n).rev().collect() } else { (0..n).collect() }
-    }
-
     fn solve_contacts(&mut self) {
         // Overlaps first: each pair pushed apart along its normal, a pair touching at two
         // points (a box on the floor) solved at both at once, so it lands square instead of
         // rocking from one corner to the other (Box2D's block solver, here for positions).
-        let pairs: Vec<(usize, usize)> = if self.flip { self.manifolds.iter().rev().copied().collect() } else { self.manifolds.clone() };
-        for (first, count) in pairs {
+        // Forwards and backwards in turn, so neither end of a row is always first (which
+        // would push the whole row one way).
+        let pairs = self.manifolds.len();
+        for step in 0..pairs {
+            let (first, count) = self.manifolds[if self.flip { pairs - 1 - step } else { step }];
             let c = self.contacts[first];
+            if c.apart {
+                continue;
+            }
             let (a, b) = self.two(c.a, c.b);
             let n = rot(c.normal, a.cs.0, a.cs.1);
             let (wa_on, wb_on) = (a.moves() && !a.asleep, b.moves() && !b.asleep);
@@ -693,6 +1028,15 @@ impl World {
                 ra[k] = rot(ck.on_a, a.cs.0, a.cs.1);
                 rb[k] = rot(ck.on_b, b.cs.0, b.cs.1);
                 depth[k] = -dot(sub(add(b.pos, rb[k]), add(a.pos, ra[k])), n);
+            }
+            if c.sensor {
+                // Only noted.
+                for k in 0..count {
+                    if depth[k] > 0.0 {
+                        self.contacts[first + k].touched = true;
+                    }
+                }
+                continue;
             }
             let (a, b) = (&self.bodies[c.a], &self.bodies[c.b]);
             // How a push at point i moves point j along n.
@@ -746,13 +1090,14 @@ impl World {
                 self.contacts[first + k].lambda_n += dl[k];
             }
         }
-        let order = self.contact_order();
         // Then holding still: where a pair was pushed apart, the slip along the surface since
         // the small step began is undone while that push stays under grip times the push
         // into it.
-        for &k in &order {
+        let total = self.contacts.len();
+        for step in 0..total {
+            let k = if self.flip { total - 1 - step } else { step };
             let c = self.contacts[k];
-            if c.lambda_n <= 0.0 {
+            if c.lambda_n <= 0.0 || c.grip <= 0.0 {
                 continue;
             }
             let (a, b) = self.two(c.a, c.b);
@@ -763,11 +1108,11 @@ impl World {
             let d = sub(sub(pa, pa0), sub(pb, pb0));
             let dt = sub(d, mul(n, dot(d, n)));
             let slip = len(dt);
-            if slip <= 1e-9 {
+            if slip <= 1e-12 {
                 continue;
             }
             let t = mul(dt, 1.0 / slip);
-            let (wa, wb) = (if a.asleep { 0.0 } else { a.w(ra, t) }, if b.asleep { 0.0 } else { b.w(rb, t) });
+            let (wa, wb) = (if a.asleep || !a.moves() { 0.0 } else { a.w(ra, t) }, if b.asleep || !b.moves() { 0.0 } else { b.w(rb, t) });
             if wa + wb <= 0.0 {
                 continue;
             }
@@ -786,16 +1131,19 @@ impl World {
     }
 
     fn solve_joints(&mut self, h: f64) {
+        if self.joints.is_empty() && self.hand.is_none() {
+            return;
+        }
         let mut joints = core::mem::take(&mut self.joints);
         // The hand, as a soft pin to the world.
-        let mut hand: Vec<Joint> = self.hand.map(|(i, at, to)| Joint { link: Link::Pin, a: i, b: None, at_a: at, at_b: to, soft: 1e-4, lambda: 0.0 }).into_iter().collect();
+        let mut hand: Option<Joint> = self.hand.map(|(i, at, to)| Joint { link: Link::Pin, a: i, b: None, at_a: at, at_b: to, soft: 1e-4, lambda: 0.0 });
         for j in joints.iter_mut().chain(hand.iter_mut()) {
-            if j.a >= self.bodies.len() {
+            if j.a >= self.bodies.len() || self.bodies[j.a].off {
                 continue;
             }
             let pa = self.bodies[j.a].world(j.at_a);
             let pb = match j.b {
-                Some(b) if b < self.bodies.len() => self.bodies[b].world(j.at_b),
+                Some(b) if b < self.bodies.len() && !self.bodies[b].off => self.bodies[b].world(j.at_b),
                 Some(_) => continue,
                 None => j.at_b,
             };
@@ -806,7 +1154,7 @@ impl World {
                 Link::Rod(l) => dist - l,
                 Link::Rope(l) => (dist - l).max(0.0),
             };
-            if c.abs() < 1e-9 || dist < 1e-9 {
+            if c.abs() < 1e-12 || dist < 1e-12 {
                 continue;
             }
             let n = mul(d, 1.0 / dist);
@@ -840,7 +1188,7 @@ impl World {
 
     fn solve_velocities(&mut self, h: f64) {
         let g = len(self.gravity);
-        let subs = self.substeps as f64;
+        let subs = self.substeps.max(1) as f64;
         for k in 0..self.contacts.len() {
             let c = self.contacts[k];
             if c.lambda_n <= 0.0 {
@@ -861,7 +1209,7 @@ impl World {
             let wn = (if wa_on { a.w(ra, n) } else { 0.0 }) + (if wb_on { b.w(rb, n) } else { 0.0 });
             // (The push into each other this small step: the positions' and this.)
             let mut pressed = c.lambda_n / h;
-            if wn > 0.0 && dvn.abs() > 1e-9 {
+            if wn > 0.0 && dvn.abs() > 1e-12 {
                 pressed += dvn / wn;
                 let p = mul(n, dvn / wn);
                 if wa_on {
@@ -871,17 +1219,18 @@ impl World {
                     b.kick(rb, p);
                 }
             }
+            let pressed = pressed.max(0.0);
             // Sliding: friction's impulse against the slip, at most slide times the push into
             // the surface (its impulse this small step: the positions' lambda / h and the
             // bounce's), and no more than stops it.
             let v = sub(b.point_vel(rb), a.point_vel(ra));
             let vt = sub(v, mul(n, dot(v, n)));
             let speed_t = len(vt);
-            if speed_t > 1e-9 {
+            if speed_t > 1e-12 && c.slide > 0.0 {
                 let t = mul(vt, 1.0 / speed_t);
                 let wt = (if wa_on { a.w(ra, t) } else { 0.0 }) + (if wb_on { b.w(rb, t) } else { 0.0 });
                 if wt > 0.0 {
-                    let size = (c.slide * pressed.max(0.0)).min(speed_t / wt);
+                    let size = (c.slide * pressed).min(speed_t / wt);
                     let p = mul(t, -size);
                     if wa_on {
                         a.kick(ra, mul(p, -1.0));
@@ -891,6 +1240,45 @@ impl World {
                     }
                 }
             }
+            // Rolling: a turning force against the turning of one on the other, at most the
+            // push into the surface times `roll`, and no more than stops it.
+            if c.roll > 0.0 {
+                let turning = b.spin - a.spin;
+                let wr = (if wa_on { a.inv_inertia } else { 0.0 }) + (if wb_on { b.inv_inertia } else { 0.0 });
+                if turning.abs() > 1e-12 && wr > 0.0 {
+                    let twist = (c.roll * pressed).min(turning.abs() / wr) * turning.signum();
+                    if wa_on {
+                        a.spin += a.inv_inertia * twist;
+                    }
+                    if wb_on {
+                        b.spin -= b.inv_inertia * twist;
+                    }
+                }
+            }
+            let ct = &mut self.contacts[k];
+            ct.touched = true;
+            ct.hit_speed = ct.hit_speed.max(-c.meet);
+            ct.hit_push += pressed;
+        }
+    }
+
+    /// What met during the step, a line for each pair.
+    fn report(&mut self) {
+        for &(first, count) in &self.manifolds {
+            let cs = &self.contacts[first..first + count];
+            if !cs.iter().any(|c| c.touched) {
+                continue;
+            }
+            let c = cs[0];
+            let a = &self.bodies[c.a];
+            self.hits.push(Hit {
+                a: c.a,
+                b: c.b,
+                normal: rot(c.normal, a.cs.0, a.cs.1),
+                point: a.world(c.on_a),
+                speed: cs.iter().fold(0.0f64, |m, c| m.max(c.hit_speed)),
+                push: cs.iter().map(|c| c.hit_push).sum(),
+            });
         }
     }
 
@@ -898,29 +1286,33 @@ impl World {
     fn settle(&mut self, dt: f64) {
         let held = self.hand.map(|h| h.0);
         for (i, b) in self.bodies.iter_mut().enumerate() {
-            if !b.moves() || b.asleep {
+            if !b.moves() || b.asleep || b.off {
                 continue;
             }
             // (Box2D's: 5 cm a second and 2 degrees.)
-            if len(b.vel) < 0.05 && b.spin.abs() < 0.035 && held != Some(i) {
+            if len(b.vel) < self.sleep_speed && b.spin.abs() < 0.035 && held != Some(i) {
                 b.still += dt;
             } else {
                 b.still = 0.0;
             }
         }
         let n = self.bodies.len();
+        if !self.sleeps {
+            self.stats.awake = self.bodies.iter().filter(|b| b.moves() && !b.off).count();
+            return;
+        }
         let group = self.groups();
         // Each group's stillest time is its least.
         let mut least = vec![f64::MAX; n];
         for i in 0..n {
-            if self.bodies[i].moves() && !self.bodies[i].asleep {
+            if self.active(i) {
                 least[group[i]] = least[group[i]].min(self.bodies[i].still);
             }
         }
         let mut awake = 0;
         for i in 0..n {
             let b = &mut self.bodies[i];
-            if !b.moves() || b.asleep {
+            if !b.moves() || b.asleep || b.off {
                 continue;
             }
             if least[group[i]] > 0.5 && least[group[i]] != f64::MAX {
@@ -954,30 +1346,72 @@ fn islands(n: usize, links: impl Iterator<Item = (usize, usize)>) -> Vec<usize> 
     (0..n).map(|i| root(&mut parent, i)).collect()
 }
 
-/// Where two bodies touch (or nearly: within `margin`): the normal from `a` to `b`, and each
-/// touching point on `a` and on `b`, in the world.
-fn collide(a: &Body, b: &Body, margin: f64) -> Vec<(V2, V2, V2)> {
+/// A touching point: the normal from `a` to `b`, the point on `a` and on `b`, in the world.
+#[derive(Clone, Copy, Debug)]
+struct Touch {
+    n: V2,
+    pa: V2,
+    pb: V2,
+}
+
+/// Up to two of them.
+#[derive(Clone, Copy, Debug)]
+struct Touches {
+    count: usize,
+    t: [Touch; 2],
+}
+
+impl Touches {
+    const NONE: Touches = Touches { count: 0, t: [Touch { n: [0.0; 2], pa: [0.0; 2], pb: [0.0; 2] }; 2] };
+
+    fn one(n: V2, pa: V2, pb: V2) -> Touches {
+        let mut t = Touches::NONE;
+        t.count = 1;
+        t.t[0] = Touch { n, pa, pb };
+        t
+    }
+
+    fn add(&mut self, n: V2, pa: V2, pb: V2) {
+        if self.count < 2 {
+            self.t[self.count] = Touch { n, pa, pb };
+            self.count += 1;
+        }
+    }
+
+    /// The same, seen from the other body.
+    fn turned(mut self) -> Touches {
+        for t in self.t[..self.count].iter_mut() {
+            *t = Touch { n: mul(t.n, -1.0), pa: t.pb, pb: t.pa };
+        }
+        self
+    }
+}
+
+/// Where two bodies touch (or nearly: within `look`). `slop` is a small length (the
+/// world's margin) for telling "level" from "not quite".
+fn collide(a: &Body, b: &Body, look: f64, slop: f64) -> Touches {
     match (&a.shape, &b.shape) {
         (Shape::Circle(ra), Shape::Circle(rb)) => {
             let d = sub(b.pos, a.pos);
             let dist = len(d);
-            if dist > ra + rb + margin {
-                return Vec::new();
+            if dist > ra + rb + look {
+                return Touches::NONE;
             }
-            let n = if dist > 1e-9 { mul(d, 1.0 / dist) } else { [0.0, 1.0] };
-            vec![(n, add(a.pos, mul(n, *ra)), sub(b.pos, mul(n, *rb)))]
+            let n = if dist > 1e-12 { mul(d, 1.0 / dist) } else { [0.0, 1.0] };
+            Touches::one(n, add(a.pos, mul(n, *ra)), sub(b.pos, mul(n, *rb)))
         }
-        (Shape::Poly { .. }, Shape::Circle(_)) => poly_circle(a, b, margin).into_iter().collect(),
-        (Shape::Circle(_), Shape::Poly { .. }) => poly_circle(b, a, margin).into_iter().map(|(n, pp, pc)| (mul(n, -1.0), pc, pp)).collect(),
-        (Shape::Poly { .. }, Shape::Poly { .. }) => poly_poly(a, b, margin),
+        (Shape::Poly { .. }, Shape::Circle(_)) => poly_circle(a, b, look),
+        (Shape::Circle(_), Shape::Poly { .. }) => poly_circle(b, a, look).turned(),
+        (Shape::Poly { .. }, Shape::Poly { .. }) => poly_poly(a, b, look, slop),
     }
 }
 
-/// A polygon and a circle: the normal from the polygon, the point on it, the point on the
-/// circle.
-fn poly_circle(p: &Body, c: &Body, margin: f64) -> Option<(V2, V2, V2)> {
-    let (Shape::Poly { pts, normals }, Shape::Circle(r)) = (&p.shape, &c.shape) else { return None };
+/// A polygon (or segment, or capsule) and a circle: the normal from the polygon, the point on
+/// it, the point on the circle.
+fn poly_circle(p: &Body, c: &Body, look: f64) -> Touches {
+    let (Shape::Poly { pts, normals, radius }, Shape::Circle(r)) = (&p.shape, &c.shape) else { return Touches::NONE };
     let q = p.local(c.pos);
+    let reach = r + radius + look;
     // The side the centre is furthest outside of.
     let (mut best, mut sep) = (0, f64::MIN);
     for (k, (v, n)) in pts.iter().zip(normals).enumerate() {
@@ -987,39 +1421,38 @@ fn poly_circle(p: &Body, c: &Body, margin: f64) -> Option<(V2, V2, V2)> {
             best = k;
         }
     }
-    if sep > r + margin {
-        return None;
+    if sep > reach {
+        return Touches::NONE;
     }
     let (v1, v2) = (pts[best], pts[(best + 1) % pts.len()]);
     // Inside: straight out through that side. Outside: towards the nearest point of it.
-    let (n_local, on_poly) = if sep <= 0.0 {
+    let (n_local, on_core) = if sep <= 0.0 && pts.len() >= 3 {
         (normals[best], sub(q, mul(normals[best], sep)))
     } else {
-        let e = sub(v2, v1);
-        let t = (dot(sub(q, v1), e) / dot(e, e).max(1e-12)).clamp(0.0, 1.0);
-        let near = add(v1, mul(e, t));
+        let near = nearest_on(q, v1, v2);
         let d = sub(q, near);
         let l = len(d);
-        if l > r + margin {
-            return None;
+        if l > reach {
+            return Touches::NONE;
         }
-        (if l > 1e-9 { mul(d, 1.0 / l) } else { normals[best] }, near)
+        (if l > 1e-12 { mul(d, 1.0 / l) } else { normals[best] }, near)
     };
     let n = rot(n_local, p.cs.0, p.cs.1);
-    Some((n, p.world(on_poly), sub(c.pos, mul(n, *r))))
+    Touches::one(n, add(p.world(on_core), mul(n, *radius)), sub(c.pos, mul(n, *r)))
 }
 
-/// The side of `a` (index, outward normal in the world) along which `b` is furthest out,
-/// and how far.
+/// The side of `a` (its index) along which `b`'s corners are furthest out, and how far.
 fn max_separation(a: &Body, b: &Body) -> (usize, f64) {
-    let (Shape::Poly { pts: pa, normals: na }, Shape::Poly { pts: pb, .. }) = (&a.shape, &b.shape) else { return (0, f64::MIN) };
-    let bw: Vec<V2> = pb.iter().map(|&p| b.world(p)).collect();
+    let (Shape::Poly { pts: pa, normals: na, .. }, Shape::Poly { pts: pb, .. }) = (&a.shape, &b.shape) else { return (0, f64::MIN) };
     let (mut best, mut sep) = (0, f64::MIN);
     for k in 0..pa.len() {
         let n = rot(na[k], a.cs.0, a.cs.1);
         let v = a.world(pa[k]);
         // The deepest corner of b behind this side.
-        let s = bw.iter().fold(f64::MAX, |m, &q| m.min(dot(sub(q, v), n)));
+        let mut s = f64::MAX;
+        for &q in pb {
+            s = s.min(dot(sub(b.world(q), v), n));
+        }
         if s > sep {
             sep = s;
             best = k;
@@ -1028,21 +1461,25 @@ fn max_separation(a: &Body, b: &Body) -> (usize, f64) {
     (best, sep)
 }
 
-/// Two polygons: the separating axis test, then the incident side clipped against the
-/// reference side (up to two points).
-fn poly_poly(a: &Body, b: &Body, margin: f64) -> Vec<(V2, V2, V2)> {
+/// Two polygons (segments and capsules among them): the separating axis test, then the
+/// incident side clipped against the reference side (up to two points); where the sides
+/// don't face each other (corner to corner, end to end), the nearest points of the two.
+fn poly_poly(a: &Body, b: &Body, look: f64, slop: f64) -> Touches {
+    let (ra, rb) = (a.shape.radius(), b.shape.radius());
+    let reach = ra + rb + look;
     let (ia, sa) = max_separation(a, b);
-    if sa > margin {
-        return Vec::new();
+    if sa > reach {
+        return Touches::NONE;
     }
     let (ib, sb) = max_separation(b, a);
-    if sb > margin {
-        return Vec::new();
+    if sb > reach {
+        return Touches::NONE;
     }
     // The reference side: a's unless b's is clearly better (a little bias keeps it from
     // flickering between the two).
-    let (rf, inc, side, flip) = if sb > sa + 0.001 { (b, a, ib, true) } else { (a, b, ia, false) };
-    let (Shape::Poly { pts: rp, normals: rn }, Shape::Poly { pts: ip, normals: inn }) = (&rf.shape, &inc.shape) else { return Vec::new() };
+    let (rf, inc, side, flip) = if sb > sa + 0.05 * slop { (b, a, ib, true) } else { (a, b, ia, false) };
+    let (r_ref, r_inc) = if flip { (rb, ra) } else { (ra, rb) };
+    let (Shape::Poly { pts: rp, normals: rn, .. }, Shape::Poly { pts: ip, normals: inn, .. }) = (&rf.shape, &inc.shape) else { return Touches::NONE };
     let n = rot(rn[side], rf.cs.0, rf.cs.1);
     let v1 = rf.world(rp[side]);
     let v2 = rf.world(rp[(side + 1) % rp.len()]);
@@ -1056,8 +1493,17 @@ fn poly_poly(a: &Body, b: &Body, margin: f64) -> Vec<(V2, V2, V2)> {
             ie = k;
         }
     }
-    let mut cps = [inc.world(ip[ie]), inc.world(ip[(ie + 1) % ip.len()])];
-    // Clip against the reference side's ends.
+    let (i1, i2) = (inc.world(ip[ie]), inc.world(ip[(ie + 1) % ip.len()]));
+    let mut out = Touches::NONE;
+    let put = |out: &mut Touches, n: V2, on_ref: V2, on_inc: V2| {
+        if flip {
+            out.add(mul(n, -1.0), on_inc, on_ref);
+        } else {
+            out.add(n, on_ref, on_inc);
+        }
+    };
+    // Clip the incident side against the reference side's ends.
+    let mut cps = [i1, i2];
     let t = sub(v2, v1);
     let tl = len(t).max(1e-12);
     let t = mul(t, 1.0 / tl);
@@ -1074,21 +1520,32 @@ fn poly_poly(a: &Body, b: &Body, margin: f64) -> Vec<(V2, V2, V2)> {
         }
         true
     };
-    if !clip(&mut cps, mul(t, -1.0), -dot(v1, t)) || !clip(&mut cps, t, dot(v2, t)) {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for &q in &cps {
-        let s = dot(sub(q, v1), n);
-        if s <= margin {
-            // On the reference side, and the incident corner.
-            let on_ref = sub(q, mul(n, s));
-            if flip {
-                out.push((mul(n, -1.0), q, on_ref));
-            } else {
-                out.push((n, on_ref, q));
+    let facing = clip(&mut cps, mul(t, -1.0), -dot(v1, t)) && clip(&mut cps, t, dot(v2, t));
+    if facing {
+        // (The two clipped points the same: one touching point.)
+        let same = len(sub(cps[0], cps[1])) < 1e-9 * (1.0 + tl);
+        for (k, &q) in cps.iter().enumerate() {
+            if k == 1 && same {
+                break;
+            }
+            let s = dot(sub(q, v1), n);
+            if s <= reach {
+                put(&mut out, n, add(sub(q, mul(n, s)), mul(n, r_ref)), sub(q, mul(n, r_inc)));
             }
         }
+        if out.count > 0 || sa.max(sb) <= 0.0 {
+            return out;
+        }
     }
+    // Not facing: the nearest points of the two sides (a round end against a round end, a
+    // corner against a corner).
+    let (p, q) = nearest_between(v1, v2, i1, i2);
+    let d = sub(q, p);
+    let dist = len(d);
+    if dist > reach {
+        return Touches::NONE;
+    }
+    let nn = if dist > 1e-12 { mul(d, 1.0 / dist) } else { n };
+    put(&mut out, nn, add(p, mul(nn, r_ref)), sub(q, mul(nn, r_inc)));
     out
 }

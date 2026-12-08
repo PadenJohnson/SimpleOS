@@ -84,7 +84,7 @@ summary of what it does.
 | `wiki.rs`, `zim.rs`, `xz.rs` | The Encyclopedia: offline Wikipedia from Kiwix's ZIM files, and xz decompression |
 | `mail.rs`, `mailui.rs` | Mail: reading `.eml` and `.mbox` email files brought on a USB stick (RFC 5322/MIME parsing — encoded-word headers, multipart, base64/quoted-printable, charsets, attachments) and the app that lists and shows them |
 | `printers.rs`, `printui.rs`, `print.rs`, `printlang.rs` | The Printers app (its Print and Scan tabs, ink levels), the Print dialog, page layout and printer languages |
-| `games/` | Neon Grill Pinball, Starbase Breach, Solitaire, FreeCell, Mines and Sudoku |
+| `games/` | Neon Grill Pinball, Starbase Breach, Solitaire, FreeCell, Mines and Sudoku. `stage.rs` is the stage the games in 3D are drawn on (a camera over a table, a lamp, meshes for tiles, cards, drums and bars, many things as one draw call, shadows, smooth edges at rest, the pointer's place on the table); `pinball/table3d.rs` the pinball machine in 3D, its rails made from the physics' own walls |
 
 ## Documents
 

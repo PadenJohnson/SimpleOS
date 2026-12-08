@@ -76,6 +76,8 @@
 //! - `linebreak`: a paragraph's lines chosen all at once (Knuth and Plass).
 //! - `rigid`: solid things in a plane (circles and convex polygons) that fall, slide, stack,
 //!   bounce and are joined (pins, rods, ropes), by position-based dynamics in small steps.
+//! - `rigid3`: the same in space: balls and convex solids (boxes, the hull of any points)
+//!   that fall, tumble, stack and come to rest; contacts by the separating axis test.
 //! - `fuzzy`: what was meant despite a typing slip (edit distance with swaps, against a
 //!   word or its start), for every search box.
 //! - `smooth`: what's measured as it comes, smoothed: the 1€ filter for fingers, a margin a
@@ -118,6 +120,7 @@ pub mod rd;
 pub mod resize;
 pub mod restore;
 pub mod rigid;
+pub mod rigid3;
 pub mod seq;
 pub mod sh;
 pub mod similar;
