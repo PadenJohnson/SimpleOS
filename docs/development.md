@@ -543,6 +543,18 @@ lit facing the player. About 12 ms a picture on one core at 512 by 333 (the ray 
 drew 320 across). A robot's pieces are bodies in a small `rigid3` world with a floor;
 one that gets into a wall square is sent back the way it came.
 
+Its doors (2026-12-08). A report from a real PC, of open doors shutting and keeping the
+player from going on or going back, could not be made to happen with a scripted player in
+the harness: each of the 34 doors from both sides, on and off line, standing in the
+doorway (1,224 passages), and nearly three hours of wandering play with the robots awake, never
+left him held. So the rule was changed to one that can't do it, whatever the cause was. A
+door opens for whoever walks up to it (the first thing within a square and a half the way
+he is moving, forwards or backwards; Space and E still open it), stays open while the
+player or a robot is within 1.3 squares of its middle and a second and a half after the
+last has gone, and one that is shutting opens again for whoever comes near. With a player
+who never presses Space: the same 1,224 passages, none failed; 2,733 doorways walked
+into while wandering, never held, and no door shut within a square of him.
+
 Sudoku takes 59 to 65 ms and the card tables 70 to 100 ms a picture on that one core (the
 cards cover most of the table). The games' rules were not touched. A harness outside the
 tree compiles these files with the real canvas, fonts, `g3d` and `math` on the build

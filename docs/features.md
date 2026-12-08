@@ -601,7 +601,11 @@ smoothed (the picture is drawn four times a fraction of a pixel apart and averag
   with a ring and a red eye; a Hulk walks on two legs) and lit by the lamp you carry. A
   robot destroyed flies apart, its pieces tumbling across the floor (Solon's own physics
   engine) and lying where they land. The picture is half the window's size each way,
-  doubled (it was a third or less).
+  doubled (it was a third or less). Doors open by themselves for whoever walks up to
+  them (new; Space or E still opens them, and a keycard door without its card says which
+  card it wants), stay open while you or a robot are in the doorway or within a square of
+  it, and shut a second and a half after the last one has gone: a door never shuts in
+  your face or at your heels, so none can keep you from going on or going back.
 - **Solitaire** (draw 1 or 3) and **FreeCell**: the cards are thin solid cards on a felt
   table (new), a pile as thick as the cards in it. A new game is dealt out from the stock,
   card after card; a card goes to its place in an arc and turns over about its long edge;
