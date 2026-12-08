@@ -326,6 +326,15 @@ struct Bolt {
     life: i32,
 }
 
+/// How long an opened door stays open (ticks of 10 ms), and at least how long after the last
+/// body near it has gone.
+const DOOR_STAYS: i32 = 500;
+const DOOR_LINGERS: i32 = 150;
+/// "Near" a door: within this of its middle, each way (its own square and the ones round it).
+const DOOR_NEAR: f32 = 1.3;
+/// How far ahead of someone walking a shut door starts to open.
+const DOOR_REACH: f32 = 1.5;
+
 #[derive(Clone)]
 struct Door {
     x: usize,
@@ -765,6 +774,68 @@ impl Shooter {
         }
     }
 
+    /// The door at (cx, cy) asked to open: by Space or E (`asked`), or by walking up to it.
+    /// A keycard door without its card says so (once, not at every step taken against it).
+    fn open_door(&mut self, cx: i32, cy: i32, asked: bool, sfx: &mut Sfx) {
+        let need = match self.cell(cx, cy) {
+            DOOR_RED if !self.keys[0] => Some("You need the red keycard"),
+            DOOR_BLUE if !self.keys[1] => Some("You need the blue keycard"),
+            _ => None,
+        };
+        if let Some(msg) = need {
+            let showing = self.message.as_ref().is_some_and(|m| m.0 == msg && m.1 > self.now);
+            if asked || !showing {
+                self.say(msg);
+            }
+            return;
+        }
+        if let Some(door) = self.doors.iter_mut().find(|o| o.x as i32 == cx && o.y as i32 == cy) {
+            if door.dir <= 0 && door.open < 1.0 {
+                door.dir = 1;
+                sfx.play(Sound::Launch);
+            }
+            door.timer = DOOR_STAYS;
+        }
+    }
+
+    /// Doors open for whoever walks up to them: the first thing in the way he's going,
+    /// within a square and a half, if it's a shut door; and any shut door his shoulders
+    /// would brush. (Going backwards counts: it's the way he moves, not the way he looks.)
+    fn walk_up_to_doors(&mut self, mx: f32, my: f32, sfx: &mut Sfx) {
+        let len = libm::sqrtf(mx * mx + my * my);
+        if len <= 0.0 {
+            return;
+        }
+        let (ux, uy) = (mx / len, my / len);
+        let mut found: Option<(i32, i32)> = None;
+        let mut d = 0.1;
+        while d < DOOR_REACH {
+            let (cx, cy) = ((self.x + ux * d) as i32, (self.y + uy * d) as i32);
+            let c = self.cell(cx, cy);
+            if c != EMPTY && !(is_door(c) && cx == self.x as i32 && cy == self.y as i32) {
+                if is_door(c) {
+                    found = Some((cx, cy));
+                }
+                break;
+            }
+            d += 0.05;
+        }
+        if found.is_none() {
+            for (ox, oy) in [(-0.25f32, -0.25f32), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)] {
+                let (cx, cy) = ((self.x + mx + ox) as i32, (self.y + my + oy) as i32);
+                if is_door(self.cell(cx, cy)) && (cx, cy) != (self.x as i32, self.y as i32) {
+                    found = Some((cx, cy));
+                    break;
+                }
+            }
+        }
+        if let Some((cx, cy)) = found {
+            if self.door_open(cx, cy) < 1.0 {
+                self.open_door(cx, cy, false, sfx);
+            }
+        }
+    }
+
     /// Open doors, find secrets, press the exit.
     fn use_key(&mut self, sfx: &mut Sfx) {
         // Look straight ahead first, then a little to each side, so you needn't face a door or the
@@ -792,19 +863,7 @@ impl Shooter {
         if let Some((cx, cy, c)) = found {
             {
                 match c {
-                    DOOR | DOOR_RED | DOOR_BLUE => {
-                        if c == DOOR_RED && !self.keys[0] {
-                            self.say("You need the red keycard");
-                        } else if c == DOOR_BLUE && !self.keys[1] {
-                            self.say("You need the blue keycard");
-                        } else if let Some(door) = self.doors.iter_mut().find(|o| o.x as i32 == cx && o.y as i32 == cy) {
-                            if door.dir <= 0 && door.open < 1.0 {
-                                door.dir = 1;
-                                sfx.play(Sound::Launch);
-                            }
-                            door.timer = 500;
-                        }
-                    }
+                    DOOR | DOOR_RED | DOOR_BLUE => self.open_door(cx, cy, true, sfx),
                     SECRET => {
                         self.map[cy as usize * self.mw + cx as usize] = EMPTY;
                         self.secrets.0 += 1;
@@ -973,18 +1032,13 @@ impl Shooter {
         if hits > 0 {
             self.hurt_player(hits, sfx);
         }
-        // Doors.
-        // Anything whose body overlaps a doorway, not just its centre, keeps that door open, so a
-        // door never shuts on you and leaves you wedged in it.
-        let mut occupied: Vec<(usize, usize)> = Vec::new();
-        for (bx, by) in self.enemies.iter().filter(|e| e.dead == 0).map(|e| (e.x, e.y)).chain(core::iter::once((px, py))) {
-            for (ox, oy) in [(-0.3f32, -0.3f32), (0.3, -0.3), (-0.3, 0.3), (0.3, 0.3)] {
-                if bx + ox >= 0.0 && by + oy >= 0.0 {
-                    occupied.push(((bx + ox) as usize, (by + oy) as usize));
-                }
-            }
-        }
+        // Doors. One stays open while anyone is in it or within a square or so of it, and
+        // for a while after they've gone; one that's shutting opens again for whoever comes
+        // near. So a door never shuts on anyone, in his face, or at his heels.
+        let bodies: Vec<(f32, f32)> = self.enemies.iter().filter(|e| e.dead == 0).map(|e| (e.x, e.y)).chain(core::iter::once((px, py))).collect();
         for d in self.doors.iter_mut() {
+            let (mx, my) = (d.x as f32 + 0.5, d.y as f32 + 0.5);
+            let near = bodies.iter().any(|&(bx, by)| (bx - mx).abs() < DOOR_NEAR && (by - my).abs() < DOOR_NEAR);
             match d.dir {
                 1 => {
                     d.open = (d.open + 0.02).min(1.0);
@@ -993,7 +1047,7 @@ impl Shooter {
                     }
                 }
                 -1 => {
-                    if occupied.contains(&(d.x, d.y)) {
+                    if near {
                         d.dir = 1;
                     } else {
                         d.open = (d.open - 0.02).max(0.0);
@@ -1004,9 +1058,13 @@ impl Shooter {
                 }
                 _ => {
                     if d.open >= 1.0 {
-                        d.timer -= 1;
-                        if d.timer <= 0 && !occupied.contains(&(d.x, d.y)) {
-                            d.dir = -1;
+                        if near {
+                            d.timer = d.timer.max(DOOR_LINGERS);
+                        } else {
+                            d.timer -= 1;
+                            if d.timer <= 0 {
+                                d.dir = -1;
+                            }
                         }
                     }
                 }
@@ -1064,6 +1122,7 @@ impl Shooter {
             my += dx * sp;
         }
         if mx != 0.0 || my != 0.0 {
+            self.walk_up_to_doors(mx, my, sfx);
             let (nx, ny) = self.try_move(self.x, self.y, mx, my, 0.25);
             self.x = nx;
             self.y = ny;
@@ -1277,8 +1336,8 @@ impl Shooter {
         }
         let help = [
             "Move: W A S D or the arrow keys     Run: Shift",
-            "Fire: Ctrl, F or the mouse button   Open doors / switches: Space or E",
-            "Weapons: 1 2 3     Map: Tab     Pause: Esc",
+            "Fire: Ctrl, F or the mouse button   Doors open as you walk up to them",
+            "Switches: Space or E     Weapons: 1 2 3     Map: Tab     Pause: Esc",
         ];
         for (k, h) in help.iter().enumerate() {
             c.text_centered(r.x + r.w / 2, start[0].y + 70 + k as i32 * 24, h, Size::Small, false, rgb(170, 170, 200));
