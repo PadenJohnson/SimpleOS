@@ -510,7 +510,7 @@ fn main() {
     check("excel: unknown fn keeps cached", &ex.display(0, 5, 1), "99");
     check("excel: notes sheet", &ex.display(1, 0, 0), "hello & <bye>");
 
-    if let Some(dir) = out {
+    if let Some(dir) = &out {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(format!("{}/solon-written.xlsx", dir), &bytes).unwrap();
         std::fs::write(format!("{}/excel-style.xlsx", dir), &excel).unwrap();
@@ -522,9 +522,202 @@ fn main() {
     money_and_chances();
     goal_seek();
     rows_and_sorting();
+    filling();
+    styles_panes_charts(out.as_deref());
+    everyday_functions();
     let fails = unsafe { FAILS };
     println!("{}", if fails == 0 { "ALL PASSED".to_string() } else { format!("{} FAILED", fails) });
     std::process::exit(if fails == 0 { 0 } else { 1 });
+}
+
+/// The functions added for everyday work, against the examples in Excel's own help.
+fn everyday_functions() {
+    let mut wb = Workbook::new();
+    let cells = [
+        ("A1", "13"), ("A2", "12"), ("A3", "11"), ("A4", "8"), ("A5", "4"), ("A6", "3"), ("A7", "2"), ("A8", "1"), ("A9", "1"), ("A10", "1"),
+        ("B1", "11"), ("B2", "12"), ("B3", "13"), ("B4", "14"), ("B5", "15"), ("B6", "16"),
+        ("C1", "33100"), ("C2", "47300"), ("C3", "69000"), ("C4", "102000"), ("C5", "150000"), ("C6", "220000"),
+        ("D1", "3"), ("D2", "2"), ("D3", "4"), ("D4", "5"), ("D5", "6"),
+        ("E1", "9"), ("E2", "7"), ("E3", "12"), ("E4", "15"), ("E5", "17"),
+        ("F1", "11/22/2012"), ("F2", "12/4/2012"), ("F3", "1/21/2013"),
+        ("G1", "11/26/2008"), ("G2", "12/4/2008"), ("G3", "1/21/2009"),
+        ("H1", "120"), ("H2", "10"), ("H3", "150"), ("H4", "23"), ("H5", "=SUBTOTAL(9,H1:H4)"), ("H6", "=SUBTOTAL(9,H1:H5)"),
+        ("I5", "=ROW()*10+COLUMN()"),
+    ];
+    for (cell, t) in cells {
+        let (r, c) = doc::sheet::parse_cell(cell).unwrap();
+        wb.set_input(0, r, c, t);
+    }
+    wb.recalc();
+    let e = |f: &str| eval_text(&wb, 0, f);
+    for (f, want) in [
+        ("SUMSQ(3,4)", "25"), ("GCD(24,36)", "12"), ("LCM(4,6,10)", "60"), ("FACT(5)", "120"), ("COMBIN(8,2)", "28"), ("PERMUT(100,3)", "970200"),
+        ("QUOTIENT(-10,3)", "-3"), ("EVEN(1.5)&\" \"&EVEN(-1)&\" \"&ODD(1.5)&\" \"&ODD(2)&\" \"&ODD(-1)", "2 -2 3 3 -1"), ("ISEVEN(-1)", "FALSE"), ("ISODD(5)", "TRUE"),
+        ("ATAN2(1,1)", "0.785398163"), ("BASE(7,2)", "111"), ("BASE(255,16,4)", "00FF"), ("DECIMAL(\"FF\",16)", "255"),
+        ("DEC2BIN(9,4)", "1001"), ("DEC2BIN(-100)", "1110011100"), ("BIN2DEC(\"1100100\")", "100"), ("BIN2DEC(\"1111111111\")", "-1"), ("DEC2HEX(255)", "FF"), ("HEX2DEC(\"FFFFFFFF9C\")", "-100"),
+        ("ROMAN(499)", "CDXCIX"), ("ARABIC(\"MCMXII\")", "1912"),
+        ("MODE(5.6,4,4,3,2,4)", "4"), ("GEOMEAN(4,5,8,7,11,4,3)", "5.47698697"), ("HARMEAN(4,5,8,7,11,4,3)", "5.028375962"),
+        ("AVEDEV(4,5,6,7,5,4,3)", "1.020408163"), ("DEVSQ(4,5,8,7,11,4,3)", "48"), ("SKEW(3,4,5,2,3,4,5,6,4,7)", "0.359543071"), ("KURT(3,4,5,2,3,4,5,6,4,7)", "-0.151799637"),
+        ("COVARIANCE.P(D1:D5,E1:E5)", "5.2"), ("PERCENTRANK(A1:A10,2)", "0.333"), ("PERCENTRANK(A1:A10,4)", "0.555"), ("PERCENTRANK(A1:A10,8)", "0.666"), ("PERCENTRANK(A1:A10,5)", "0.583"),
+        ("RANK.AVG(4,A1:A10)", "5"), ("RANK.AVG(1,A1:A10,1)", "2"), ("TRIMMEAN(A1:A10,0.2)", "5.25"),
+        ("LOGEST(C1:C6,B1:B6)", "1.463275628"), ("GROWTH(C1:C6,B1:B6,17)", "320196.7184"),
+        ("CHAR(65)&UNICHAR(66)&CODE(\"C\")&UNICODE(\"D\")", "AB6768"), ("CLEAN(CHAR(9)&\"Monthly report\"&CHAR(10))", "Monthly report"),
+        ("FIXED(1234.567,1)", "1,234.6"), ("FIXED(1234.567,-1)", "1,230"), ("FIXED(-1234.567,-1,TRUE)", "-1230"), ("FIXED(44.332)", "44.33"),
+        ("DOLLAR(1234.567,2)", "$1,234.57"), ("DOLLAR(-1234.567,-2)", "($1,200)"), ("NUMBERVALUE(\"2.500,27\",\",\",\".\")", "2500.27"), ("NUMBERVALUE(\"3.5%\")", "0.035"),
+        ("T(\"Rainfall\")&T(19)&N(TRUE)", "Rainfall1"), ("TEXTBEFORE(\"Red riding hood's, red hood\",\"hood\")", "Red riding "), ("TEXTAFTER(\"Red riding hood's, red hood\",\"hood\")", "'s, red hood"),
+        ("TEXTAFTER(\"a-b-c\",\"-\",-1)", "c"),
+        ("TIME(12,0,0)", "0.5"), ("TIME(16,48,10)", "0.700115741"), ("TIMEVALUE(\"2:24 AM\")", "0.1"), ("TIMEVALUE(\"22-Aug-2011 6:35 AM\")", "0.274305556"), ("DATEVALUE(\"8/22/2011\")", "40777"),
+        ("WEEKNUM(DATE(2012,3,9))", "10"), ("WEEKNUM(DATE(2012,3,9),2)", "11"), ("ISOWEEKNUM(DATE(2012,3,9))", "10"), ("ISOWEEKNUM(DATE(2021,1,1))", "53"),
+        ("YEARFRAC(DATE(2012,1,1),DATE(2012,7,30))", "0.580555556"), ("YEARFRAC(DATE(2012,1,1),DATE(2012,7,30),1)", "0.576502732"), ("YEARFRAC(DATE(2012,1,1),DATE(2012,7,30),3)", "0.578082192"),
+        ("DAYS360(DATE(2011,1,1),DATE(2011,12,31))", "360"),
+        ("NETWORKDAYS(DATE(2012,10,1),DATE(2013,3,1))", "110"), ("NETWORKDAYS(DATE(2012,10,1),DATE(2013,3,1),F1:F3)", "107"),
+        ("WORKDAY(DATE(2008,10,1),151)", "39933"), ("WORKDAY(DATE(2008,10,1),151,G1:G3)", "39938"),
+        ("ISLOGICAL(TRUE)", "TRUE"), ("TYPE(\"x\")&TYPE(A1:A2)&TYPE(1)", "2641"), ("ISFORMULA(H5)&ISFORMULA(H4)", "TRUEFALSE"),
+        ("ROW(C10)&\" \"&COLUMN(D2)&\" \"&ROWS(C1:E4)&\" \"&COLUMNS(C1:E4)", "10 4 4 3"), ("I5", "59"),
+        ("ADDRESS(2,3)", "$C$2"), ("ADDRESS(2,3,2)", "C$2"), ("ADDRESS(2,3,1,TRUE,\"EXCEL SHEET\")", "'EXCEL SHEET'!$C$2"),
+        ("H6", "303"), ("SUBTOTAL(1,H1:H4)", "75.75"), ("SUBTOTAL(104,H1:H6)", "150"),
+        ("CUMIPMT(0.09/12,360,125000,13,24,0)", "-11135.23213"), ("CUMIPMT(0.09/12,360,125000,1,1,0)", "-937.5"), ("CUMPRINC(0.09/12,360,125000,13,24,0)", "-934.1071234"),
+        ("EFFECT(0.0525,4)", "0.053542667"), ("NOMINAL(0.053543,4)", "0.05250032"), ("SLN(30000,7500,10)", "2250"), ("SYD(30000,7500,10,1)", "4090.909091"), ("SYD(30000,7500,10,10)", "409.0909091"),
+        ("DDB(2400,300,10*365,1)", "1.315068493"), ("DDB(2400,300,10*12,1,2)", "40"), ("DDB(2400,300,10,1,2)", "480"), ("DDB(2400,300,10,2,1.5)", "306"), ("DDB(2400,300,10,10)", "22.1225472"),
+        ("DB(1000000,100000,6,1,7)", "186083.3333"), ("DB(1000000,100000,6,2,7)", "259639.4167"), ("DB(1000000,100000,6,7,7)", "15845.09847"),
+        ("PDURATION(0.025,2000,2200)", "3.859866163"), ("RRI(96,10000,11000)", "0.000993307"),
+    ] {
+        check(f, &e(f), want);
+    }
+    // Every function the engine knows answers (none comes back #NAME?).
+    let mut unknown = Vec::new();
+    for name in doc::formula::known() {
+        let r = e(&format!("{}()", name));
+        if r == "#NAME?" {
+            unknown.push(name);
+        }
+    }
+    check("every known function answers", &format!("{:?}", unknown), "[]");
+    // The help while typing covers exactly the functions the engine knows.
+    let known: std::collections::BTreeSet<&str> = doc::formula::known().collect();
+    let helped: std::collections::BTreeSet<&str> = doc::fnhelp::all().map(|h| h.name).collect();
+    check("functions with no help", &format!("{:?}", known.difference(&helped).collect::<Vec<_>>()), "[]");
+    check("help for functions there aren't", &format!("{:?}", helped.difference(&known).collect::<Vec<_>>()), "[]");
+    check("help lines all read", &format!("{}", doc::fnhelp::all().count()), &format!("{}", known.len()));
+    check("every kind has functions", &format!("{}", (0..doc::fnhelp::KINDS.len()).all(|k| doc::fnhelp::all().any(|h| h.kind == k))), "true");
+    check("names starting VL", &format!("{:?}", doc::fnhelp::starting("vl").iter().map(|h| h.name).collect::<Vec<_>>()), "[\"VLOOKUP\"]");
+    check("SUM before SUMIF", &format!("{:?}", doc::fnhelp::starting("sum").iter().map(|h| h.name).take(3).collect::<Vec<_>>()), "[\"SUM\", \"SUMIF\", \"SUMSQ\"]");
+    let ctx = |f: &str| format!("{:?}", doc::fnhelp::context(f, f.chars().count()));
+    check("typing a name", &ctx("=1+vlo"), "(Some(\"vlo\"), None)");
+    check("in a function's second argument", &ctx("=VLOOKUP(A1,B1:C9,"), "(None, Some((\"VLOOKUP\", 2)))");
+    check("a cell isn't a name", &ctx("=SUM(A1"), "(None, Some((\"SUM\", 0)))");
+    check("inner function wins", &ctx("=IF(SUM(A1:A3,"), "(None, Some((\"SUM\", 1)))");
+    check("words in quotes aren't names", &ctx("=IF(A1=\"sum"), "(None, Some((\"IF\", 0)))");
+}
+
+/// AutoFill (the fill handle): numbers on their best straight line, dates by days or
+/// months, numbered words, day and month names, formulas moved, the rest repeated.
+fn filling() {
+    use doc::fill::Way;
+    let fill = |inputs: &[&str], way: Way, n: u32| -> String {
+        let mut wb = Workbook::new();
+        let along = matches!(way, Way::Down | Way::Up);
+        let start = if matches!(way, Way::Up | Way::Left) { n } else { 0 };
+        for (i, t) in inputs.iter().enumerate() {
+            let (r, c) = if along { (start + i as u32, 1) } else { (1, start + i as u32) };
+            wb.set_input(0, r, c, t);
+        }
+        wb.recalc();
+        let k = inputs.len() as u32;
+        let block = if along { (start, 1, start + k - 1, 1) } else { (1, start, 1, start + k - 1) };
+        wb.fill(0, block, way, n);
+        let cells: Vec<u32> = match way {
+            Way::Down | Way::Right => (k..k + n).collect(),
+            Way::Up | Way::Left => (0..n).rev().collect(),
+        };
+        cells.iter().map(|&i| if along { wb.display(0, i, 1) } else { wb.display(0, 1, i) }).collect::<Vec<_>>().join(" ")
+    };
+    check("fill 1 2 down", &fill(&["1", "2"], Way::Down, 3), "3 4 5");
+    check("fill 1 2 4: the line nearest", &fill(&["1", "2", "4"], Way::Down, 2), "5.333333333 6.833333333");
+    check("fill one number copies", &fill(&["7"], Way::Down, 2), "7 7");
+    check("fill 10 20 right", &fill(&["10", "20"], Way::Right, 2), "30 40");
+    check("fill 5 6 up", &fill(&["5", "6"], Way::Up, 3), "4 3 2");
+    check("fill a date by days", &fill(&["3/30/2026"], Way::Down, 3), "3/31/2026 4/1/2026 4/2/2026");
+    check("fill dates a month apart", &fill(&["1/31/2026", "3/31/2026"], Way::Down, 2), "5/31/2026 7/31/2026");
+    check("fill monthly to a short month", &fill(&["12/31/2025", "1/31/2026"], Way::Down, 1), "2/28/2026");
+    check("fill numbered words", &fill(&["Item 1"], Way::Down, 2), "Item 2 Item 3");
+    check("fill numbered words by 5", &fill(&["Q5", "Q10"], Way::Down, 2), "Q15 Q20");
+    check("fill keeps leading zeros", &fill(&["Room 008"], Way::Down, 2), "Room 009 Room 010");
+    check("fill day names", &fill(&["Fri"], Way::Down, 3), "Sat Sun Mon");
+    check("fill month names by two", &fill(&["January", "March"], Way::Down, 2), "May July");
+    check("fill capitals stay", &fill(&["MONDAY"], Way::Down, 1), "TUESDAY");
+    check("fill words repeat", &fill(&["yes", "no"], Way::Down, 3), "yes no yes");
+    let mut wb = Workbook::new();
+    for (cell, t) in [("A1", "2"), ("A2", "3"), ("A3", "4"), ("B1", "=A1*10")] {
+        let (r, c) = doc::sheet::parse_cell(cell).unwrap();
+        wb.set_input(0, r, c, t);
+    }
+    wb.recalc();
+    wb.fill(0, (0, 1, 0, 1), Way::Down, 2);
+    check("fill a formula down", &format!("{} {} {}", wb.edit_text(0, 2, 1), wb.display(0, 1, 1), wb.display(0, 2, 1)), "=A3*10 30 40");
+}
+
+/// Sizes, underlines, borders, wrapping, row heights, frozen panes and charts: kept in
+/// Excel files, and a chart made from a selection as Excel makes one.
+fn styles_panes_charts(out: Option<&str>) {
+    use doc::chart::{Chart, Kind};
+    let mut wb = Workbook::new();
+    for (cell, t) in [
+        ("A1", "Month"), ("B1", "Sales"), ("C1", "Costs"),
+        ("A2", "Jan"), ("B2", "120"), ("C2", "80"),
+        ("A3", "Feb"), ("B3", "150"), ("C3", "95"),
+        ("A4", "Mar"), ("B4", "170"), ("C4", "90"),
+        ("E1", "A long note that wraps onto more lines"),
+    ] {
+        let (r, c) = doc::sheet::parse_cell(cell).unwrap();
+        wb.set_input(0, r, c, t);
+    }
+    wb.recalc();
+    wb.restyle(0, 0, 0, 0, 2, &|s| {
+        s.size = 14;
+        s.underline = true;
+        s.border = 8;
+    });
+    wb.restyle(0, 1, 1, 3, 1, &|s| {
+        s.strike = true;
+        s.border = 15;
+    });
+    wb.restyle(0, 0, 4, 0, 4, &|s| s.wrap = true);
+    wb.sheets[0].heights.insert(6, 40.0);
+    wb.sheets[0].freeze = (1, 1);
+    let ch = Chart::from_block(&wb, 0, (0, 0, 3, 2), Kind::Column).unwrap();
+    check("chart: series named by the top row", &format!("{:?}", ch.series.iter().map(|s| s.name.as_str()).collect::<Vec<_>>()), "[\"Sheet1!$B$1\", \"Sheet1!$C$1\"]");
+    check("chart: categories from the left column", &ch.series[0].cats, "Sheet1!$A$2:$A$4");
+    check("chart: values", &ch.series[1].vals, "Sheet1!$C$2:$C$4");
+    let data = ch.data(&wb, 0);
+    check("chart: what it shows", &format!("{:?} {:?}", data.cats, data.series[0].1), "[\"Jan\", \"Feb\", \"Mar\"] [Some(120.0), Some(150.0), Some(170.0)]");
+    let mut sc = Chart::from_block(&wb, 0, (1, 1, 3, 2), Kind::Scatter).unwrap();
+    sc.trend = true;
+    sc.title = String::from("Sales & costs");
+    check("scatter: x from the first column", &format!("{} {}", sc.series[0].cats, sc.series[0].vals), "Sheet1!$B$2:$B$4 Sheet1!$C$2:$C$4");
+    wb.sheets[0].charts.push(ch.clone());
+    wb.sheets[0].charts.push(sc.clone());
+    let bytes = doc::xlsx::write(&wb);
+    if let Some(o) = out {
+        std::fs::write(format!("{}/styles-charts.xlsx", o), &bytes).unwrap();
+    }
+    let back = doc::xlsx::read(&bytes).unwrap();
+    let st = |r: u32, c: u32| back.sheets[0].style(r, c);
+    check("size and underline kept", &format!("{} {} {}", st(0, 1).size, st(0, 1).underline, st(0, 1).border), "14 true 8");
+    check("strike and all borders kept", &format!("{} {}", st(2, 1).strike, st(2, 1).border), "true 15");
+    check("wrapping kept", &format!("{}", st(0, 4).wrap), "true");
+    check("row height kept", &format!("{:?}", back.sheets[0].heights.get(&6)), "Some(40.0)");
+    check("frozen pane kept", &format!("{:?}", back.sheets[0].freeze), "(1, 1)");
+    check("two charts kept", &format!("{}", back.sheets[0].charts.len()), "2");
+    let (c0, c1) = (&back.sheets[0].charts[0], &back.sheets[0].charts[1]);
+    check("column chart kept", &format!("{:?} {:?} {:?} {}", c0.kind, c0.from, c0.to, c0.legend), &format!("{:?} {:?} {:?} {}", ch.kind, ch.from, ch.to, ch.legend));
+    check("column chart's series kept", &format!("{}", c0.series == ch.series), "true");
+    check("scatter kept with its trend line and title", &format!("{:?} {} {:?}", c1.kind, c1.trend, c1.title), "Scatter true \"Sales & costs\"");
+    // Rows put in above: the charts and their data move down.
+    let mut moved = back.clone();
+    moved.restructure(0, true, 0, 2);
+    check("chart moves with rows put in", &format!("{:?} {}", moved.sheets[0].charts[0].from, moved.sheets[0].charts[0].series[0].vals), "(2, 4) Sheet1!$B$4:$B$6");
+    check("chart still shows the same", &format!("{:?}", moved.sheets[0].charts[0].data(&moved, 0).series[0].1), "[Some(120.0), Some(150.0), Some(170.0)]");
 }
 
 fn excel_style_sample() -> Vec<u8> {

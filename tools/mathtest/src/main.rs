@@ -3085,6 +3085,37 @@ fn laws_checks() {
     check(&format!("laws: the brake takes out what was gained ({:.6} of 1.000000) and leaves the momentum as it was (to {:.0e}); with nothing gained it does nothing", t.energy() - t2.energy(), dist(t.momentum, t2.momentum)), (t.energy() - t2.energy() - 1.0).abs() < 1e-12 && dist(t.momentum, t2.momentum) < 1e-12 && laws::ease(5.0, 5.0, 1.0, 0.0).is_none() && laws::ease(5.0, 4.0, 1.0, 0.0).is_none(), (k, t2.energy()));
 }
 
+/// A chart's axis: round steps covering the numbers, from zero when Excel would.
+fn scale_checks() {
+    use math::scale::*;
+    let nice: Vec<f64> = [0.8, 1.2, 2.6, 4.0, 6.9, 7.1, 1300.0].iter().map(|&x| nice_num(x, true)).collect();
+    check("scale: nice numbers are 1, 2 or 5 times a power of ten (0.8 1.2 2.6 4 6.9 7.1 1300 -> 1 1 2 5 5 10 1000)", nice == [1.0, 1.0, 2.0, 5.0, 5.0, 10.0, 1000.0], &nice);
+    // The sales chart's axis: 800 to 1900 from zero, about ten steps: 0 to 2000 by 200.
+    let a = value_axis(800.0, 1900.0, 10);
+    let b = value_axis(950.0, 1000.0, 6);
+    let c = value_axis(-35.0, 12.0, 6);
+    println!("      800-1900 -> {:?}; 950-1000 -> {:?} (not from zero: all near the top); -35 to 12 -> {:?}", a, b, c);
+    check("scale: an axis from zero in round steps (800 to 1900: 0 to 2000 by 200)", a == (0.0, 2000.0, 200.0), a);
+    check("scale: numbers crowded near the top aren't stretched down to zero (Excel's 5/6 rule)", b.0 > 900.0 && b.0 <= 950.0 && b.1 >= 1000.0 && b.1 < 1050.0, b);
+    check("scale: an axis across zero covers both sides in round steps", c.0 <= -35.0 && c.1 >= 12.0 && c.2 == 10.0 && c.0 % c.2 == 0.0, c);
+    // Every range from tiny to huge: the ticks cover it, the step is nice, about n of them.
+    let mut worst = 0usize;
+    let mut ok = true;
+    let mut r = 0x1234_5678u64;
+    for _ in 0..10_000 {
+        r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let lo = ((r >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 10f64.powi(((r >> 3) % 12) as i32 - 4);
+        let span = ((r >> 20) % 1000 + 1) as f64 / 100.0 * 10f64.powi(((r >> 7) % 10) as i32 - 3);
+        let (a, b, st) = ticks(lo, lo + span, 8);
+        let k = ((b - a) / st).round() as usize;
+        let mant = st / 10f64.powf(st.log10().floor());
+        ok &= a <= lo + 1e-9 * span && b >= lo + span - 1e-9 * span && [1.0, 2.0, 5.0, 10.0].iter().any(|m| (mant - m).abs() < 1e-6);
+        worst = worst.max(k);
+    }
+    check("scale: 10,000 random ranges: always covered, steps always 1, 2 or 5 times a power of ten, never more than 15 of them", ok && worst <= 15, worst);
+    check("scale: decimals for labels (0.25 -> 2, 5 -> 0, 0.1 -> 1) and how many labels fit (40 of 60 px in 900 px: every 4th)", decimals(0.25) == 2 && decimals(5.0) == 0 && decimals(0.1) == 1 && label_every(40, 60.0, 8.0, 900.0) == 4 && label_every(5, 60.0, 8.0, 900.0) == 1, (decimals(0.25), label_every(40, 60.0, 8.0, 900.0)));
+}
+
 fn check_checks() {
     use math::check::*;
     let nine = b"123456789";
@@ -4075,6 +4106,7 @@ fn main() {
     rigid_more_checks();
     rigid3_checks();
     laws_checks();
+    scale_checks();
     fluid_checks();
     wave_checks();
     par::set_runner(|n, f| (0..n).for_each(f), 1);
