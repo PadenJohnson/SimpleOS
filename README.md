@@ -211,7 +211,11 @@ measured, not estimated.
   the card tables, the boards and the shooter's decks and robots are solid things drawn by
   Solon's own 3D graphics core, and what flies
   about in them (cards when you win, tiles when a mine goes off) is moved by Solon's own
-  physics engine, which also lets you drop and tumble things in the 3D Editor.
+  physics engine, which also lets you drop and tumble things in the 3D Editor. New: the
+  pinball is a physical machine in three dimensions: a steel ball that rolls and spins on a
+  leaning playfield, a ramp it really has to climb (a weak shot rolls back down), a spinner
+  and a gate on hinges, drop targets that sink, a plunger that strikes, a nudge, and a view
+  of the whole machine with its lit backbox.
 - **Today's hardware, used fully.** Every processor core (a video's pictures decode on a core
   of their own), the processor's floating-point and vector unit, all of the computer's memory,
   Solon's own NVIDIA RTX display driver, and sound through speakers, headphones, monitor
