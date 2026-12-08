@@ -647,6 +647,20 @@ smoothed (the picture is drawn four times a fraction of a pixel apart and averag
   walls the ball bounces off), bumpers with their dishes on top, drop targets that sink
   into the table, the slingshots, flippers that swing, the spinner, a chrome ball with its
   shadow, and the milkshake ramp in see-through pink plastic with the ball climbing it.
+  New: the whole machine is now physical in three dimensions, on the 3D physics engine. The
+  ball is a steel ball rolling on a playfield that leans towards you, under glass: it skids
+  when it's struck and then rolls, and takes spin off the rubbers and the flippers. The
+  milkshake ramp is a real ramp, slab by slab: a strong shot climbs it, goes round the
+  hairpin and drops off the lip into the right inlane; a weak one slows, stops and rolls
+  back down. The fries spinner is a plate on an axle that the ball sets spinning (a turn
+  over the top counts), the gate at the top of the plunger lane is a flap on hinges that
+  swings open for a ball going up and shuts against one coming down, the drop targets sink
+  into the table when hit, and the plunger strikes the ball, harder the further it's pulled
+  (a gentle pull drops it into the E-A-T lanes, a full one sends it round the orbit). Nudge
+  the table with N or the Up arrow (it jolts the balls, and three nudges in two seconds
+  bring a tilt warning). The backbox stands behind the playfield with the dot-matrix score
+  in it, and V (or the View button) shows the whole machine from further back, three
+  quarters on: legs, cabinet and backbox.
 - **Starbase Breach**: an original first-person shooter: three station decks with keycard
   doors, secret walls, three weapons, four kinds of robots and the Warden; easy/normal/hard;
   automap; decks unlock as you clear them. The decks are now built in three dimensions
