@@ -81,7 +81,7 @@ extends the desktop), with the choices in Settings for anyone who wants them.
   </tr>
   <tr>
     <td><img src="docs/screenshots/settings.jpg" alt="Settings, choosing a desktop background from five nature photos and five colours"><br><b>Settings</b>: plain choices, like the desktop picture</td>
-    <td><img src="docs/screenshots/games.jpg" alt="Neon Grill, an original pinball table with burger, donut and pie bumpers, a milkshake ramp and a dot-matrix score display"><br><b>Games</b>: Neon Grill, an original pinball table, plus Solitaire, FreeCell, Mines, Sudoku and a shooter</td>
+    <td><img src="docs/screenshots/games.jpg" alt="Neon Grill, an original pinball machine in 3D seen from where the player stands: a cabinet with a checkered trim, chrome rails, burger, donut and pie bumpers, a see-through milkshake ramp and a dot-matrix score display"><br><b>Games</b>: Neon Grill, an original pinball machine, plus Solitaire, FreeCell, Mines, Sudoku and a shooter, all in 3D on Solon's own graphics core and physics engine</td>
   </tr>
 </table>
 
@@ -201,8 +201,9 @@ measured, not estimated.
   whatever is saved past that — without touching the files on it, and can set a fake up at its
   real size so it's safe to use.
 - **Something to play.** Neon Grill Pinball and Starbase Breach (both original), Solitaire,
-  FreeCell, Mines and Sudoku. New: the pinball machine, the card tables and the boards are
-  solid things in three dimensions, drawn by Solon's own 3D graphics core, and what flies
+  FreeCell, Mines and Sudoku. New: all six are in three dimensions: the pinball machine,
+  the card tables, the boards and the shooter's decks and robots are solid things drawn by
+  Solon's own 3D graphics core, and what flies
   about in them (cards when you win, tiles when a mine goes off) is moved by Solon's own
   physics engine, which also lets you drop and tumble things in the 3D Editor.
 - **Today's hardware, used fully.** Every processor core (a video's pictures decode on a core
