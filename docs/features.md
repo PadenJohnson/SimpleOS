@@ -189,30 +189,85 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   between cells), undo, printing and Save as PDF. **Find** (Ctrl+F) selects the next place a
   word is; with "Replace with" filled in (Ctrl+H), Replace changes that one and All every one
   (one Undo puts them all back). Text boxes and drawings made in Word aren't shown yet.
-  Justified paragraphs (new) have their lines chosen for the whole paragraph, so the spaces
-  come out even, squeezed a little where that saves a loose line.
+  Justified paragraphs have their lines chosen for the whole paragraph, so the spaces
+  come out even, squeezed a little where that saves a loose line. New: the toolbar is in
+  tabs and wraps onto another row on a narrow window, so every button is on screen at any
+  size (before, the last ones ran off the right of Writer's own window):
+  - **Home**: everything above, and superscript and subscript (E = mc², H₂O), and line
+    spacing (single, 1.15, 1.5, double) with space after paragraphs on or off.
+  - **Insert**: pictures, tables, page breaks, and **equations**: typed in one line as you'd
+    say them (`x = (-b +- sqrt(b^2 - 4ac))/(2a)`, `sum_(i=1)^n i^2`, `int_0^1 x^2 dx`,
+    `\alpha <= \beta`) and set as a book prints them, with fractions, roots, raised and
+    lowered parts, summation and integral signs with their limits, and brackets that grow;
+    a preview shows it while you type, and a double click on one changes it. They're kept
+    in Word files as Word's own equations (Office Math). **Page number** and **Date** put in
+    fields that keep themselves right, and **Contents** puts in a table of contents listing
+    the Heading 1, 2 and 3 lines with dotted lines to their page numbers: it keeps itself up
+    to date as you write (move a heading to another page and its number follows), and Word
+    sees it as its own table of contents.
+  - **Page**: Letter, A4 or Legal paper, the page turned sideways, margins (normal, narrow,
+    moderate, wide), a header and a footer (`{page}` and `{pages}` in them are the page
+    number and how many), and page numbers at the bottom, bottom right, top right or as
+    "Page 1 of 2". Undo puts any of these back.
+  - **Table** (when the cursor is in one): rows above and below, columns left and right,
+    deleting rows, columns or the table, and **Formula**: `=SUM(ABOVE)`, `=AVERAGE(LEFT)`,
+    `=B2*C2` or any of the spreadsheet's 267 functions, worked out by the spreadsheet's own
+    engine and kept right as the numbers change (Word's table formulas, kept as Word's
+    fields in the file).
+  Symbols the text fonts don't have (∑ ∫ √ ≤ ≥ ≠ ∞ and arrows) come from a maths font now,
+  on screen and in PDFs, in every app.
 - **Spreadsheets**: opens and saves Excel (.xlsx) and CSV files from Solon storage or USB
-  drives. Formulas recalculated as you type, 174 functions: sums and counts (SUM,
-  AVERAGE, SUMIF, SUMIFS, COUNTIFS, SUMPRODUCT), looking things up (VLOOKUP, XLOOKUP, INDEX,
-  MATCH), dates (YEAR, WEEKDAY, EDATE, DATEDIF), text (TEXT, FIND, SUBSTITUTE, TEXTJOIN),
-  statistics (MEDIAN, RANK, STDEV), tests (IF, IFS, IFERROR, ISBLANK) and loans (PMT, FV, PV);
-  trend lines (new: SLOPE, INTERCEPT, RSQ, CORREL, FORECAST, STEYX, and LINEST and TREND for
-  one or several x's, with LINEST's statistics) and matrices (new: MMULT, MINVERSE, MDETERM,
-  TRANSPOSE; a whole matrix inside SUM or INDEX, its first number on its own, as Excel before
-  dynamic arrays); whole columns (A:A) work as ranges. Bold, text and fill colours, number formats (money,
-  percent, dates as the file wrote them: "9 March 1984", "Fri", "2:05 PM"), column widths,
-  several sheets, undo, copy/paste, fill down, and printing. **Sum** adds up the numbers above
+  drives. Formulas recalculated as you type, 267 functions: sums and counts (SUM,
+  AVERAGE, SUMIF, SUMIFS, COUNTIFS, SUMPRODUCT, SUBTOTAL), looking things up (VLOOKUP, XLOOKUP, INDEX,
+  MATCH), dates (YEAR, WEEKDAY, EDATE, DATEDIF, and new: WEEKNUM, ISOWEEKNUM, YEARFRAC,
+  NETWORKDAYS and WORKDAY with holidays), text (TEXT, FIND, SUBSTITUTE, TEXTJOIN, and new:
+  TEXTBEFORE, TEXTAFTER, FIXED, DOLLAR, CHAR, CLEAN), statistics (MEDIAN, RANK, STDEV, and
+  new: MODE, GEOMEAN, SKEW, KURT, COVARIANCE, PERCENTRANK, TRIMMEAN), tests (IF, IFS,
+  IFERROR, ISBLANK) and loans (PMT, FV, PV, and new: CUMIPMT, CUMPRINC, EFFECT, the
+  depreciations SLN, SYD, DB and DDB); whole numbers (new: GCD, LCM, FACT, COMBIN, number
+  bases, Roman numerals); trend lines (SLOPE, INTERCEPT, RSQ, CORREL, FORECAST, STEYX, and
+  LINEST and TREND for one or several x's, with LINEST's statistics, and new: the
+  exponential LOGEST and GROWTH) and matrices (MMULT, MINVERSE, MDETERM, TRANSPOSE; a whole
+  matrix inside SUM or INDEX, its first number on its own, as Excel before dynamic arrays);
+  whole columns (A:A) work as ranges. **New: help while you type a formula**: the functions
+  whose names start with what you've typed are offered (Tab or Enter takes one), and inside
+  a function's brackets what it takes is shown with the part you're typing in bold;
+  **Insert > Function** lists all 267 by kind, each with what it does. Brackets left open
+  are closed for you. The toolbar is in tabs (new), wrapping onto more rows on a narrow
+  window:
+  - **Home**: bold, italic, underline and strikethrough (new), text sizes 8 to 48 (new; the
+    row grows to fit), text and fill colours, borders (new: all, outside, bottom, a thick
+    box, none), alignment, wrapping long text onto more lines in its cell (new), number
+    formats (money, percent, dates as the file wrote them: "9 March 1984", "Fri", "2:05
+    PM"), column widths, and the rows-and-columns menu.
+  - **Insert**: **charts** (new): column, bar, line, area, pie and scatter (x-y) charts of
+    the selected cells (the first row and column of words name the series and the
+    categories, as in Excel), with axes in round steps and, on request, a trend line (the
+    straight line that fits best, with its equation and R²); drag one to move it or its
+    corner to size it, change its kind, title and legend, and it's kept in Excel files as
+    Excel's own chart, and printed whole on a page. Also Function, Sum, today's date, and
+    joining or splitting cells.
+  - **Data**: A-Z and Z-A, Goal Seek, and **Series down / across** (new): the cells you
+    start carried on as a pattern.
+  - **View** (new): keep the top row, the first column, or the rows above and columns left
+    of the cursor in view while the rest scrolls; kept in Excel files.
+  **The fill handle** (new): drag the small square at a selection's corner and what's in it
+  carries on: numbers along the straight line that fits them best (1, 2 makes 3, 4, 5),
+  dates by days or, on the same day of the month, by months, "Item 1" to "Item 2", Mon to
+  Tue, January to February; formulas follow. Drag a column's (or row's) edge to resize it,
+  or double-click it to fit what's in it. Undo and Redo (new), several sheets, copy/paste,
+  Ctrl+D and Ctrl+R to copy down and across, and printing. **Sum** adds up the numbers above
   (or a sum under each selected column); **A-Z** and **Z-A** sort the list the cursor is in by
   its column, keeping each row together and leaving headings and totals where they are;
   **Find** (Ctrl+F) jumps to the next cell with what you type. The right mouse button (or
   "Rows") cuts, copies, pastes, and puts rows and columns in or takes them out, with every
-  formula following the cells it pointed at. Cells joined in Excel stay joined. Charts and
-  pictures in Excel files aren't kept when saving. **Loans, investments and chances** (new):
+  formula (and chart) following the cells it pointed at. Cells joined in Excel stay joined;
+  pictures in Excel files aren't kept when saving. **Loans, investments and chances**:
   NPV, IRR, XNPV, XIRR, RATE, NPER, IPMT and PPMT (the rate worked out backwards), and
   NORM.DIST, NORM.INV, T.DIST, T.INV, CHISQ.DIST, BINOM.DIST, POISSON.DIST, EXPON.DIST,
-  CONFIDENCE, PERCENTILE, QUARTILE, ERF and GAMMALN with their older names: 174 functions in
-  all, each checked against Excel's examples or SciPy's and numpy-financial's answers.
-  **Goal Seek** (new): click a cell with a formula, then Goal Seek, type what it should come
+  CONFIDENCE, PERCENTILE, QUARTILE, ERF and GAMMALN with their older names: each function
+  checked against Excel's examples or SciPy's and numpy-financial's answers.
+  **Goal Seek**: click a cell with a formula, then Goal Seek, type what it should come
   to and which cell may change ("make the payment 200 by changing the rate"): Solon finds the
   number (a loan of 8,000 over 48 months at 200 a month: 9.24% a year) and puts it in; Undo
   takes it back.

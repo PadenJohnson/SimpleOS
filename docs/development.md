@@ -56,11 +56,12 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 | `tools/mediatest` | The players' decoders, frame by frame and sample by sample against FFmpeg (`audio`, `video`, `native`; `alac` compares Apple Lossless at full precision), song tags (`tags`), decoding speed |
 | `tools/videotest` | The H.264 encoder and decoder, AAC, FLAC, MP4 and AVI code against Windows' own codecs |
 | `tools/cdtest` | Audio CDs (a pretend disc, sample by sample, CD-Text); `cdtest udf <image> [folder]` reads a UDF disc image (from `genisoimage -udf`, `mkudffs`) and compares every file with the folder it was made from; `cdtest ntfs <image> [folder]` does the same for an NTFS volume (from `mkntfs -F`, filled through a loop mount); `cdtest drivecheck` runs Disks' "Check real size" (`src/drivecheck.rs`) on thirty pretend drives (genuine, fakes that lose or wrap round, with a write cache, worn, write-protected) and checks each verdict and that every drive is left as it was |
-| `tools/pdftest`, `tools/doctest`, `tools/printtest` | PDF reading and writing, Word/Excel files (with the trend-line, matrix, loan and probability functions and Goal Seek against Excel's own examples, SciPy and numpy-financial), printer languages |
+| `tools/pdftest`, `tools/doctest`, `tools/printtest` | PDF reading and writing, Word/Excel files (the spreadsheet engine: 367 checks, with the trend-line, matrix, loan and probability functions and Goal Seek against Excel's own examples, SciPy and numpy-financial; the functions added for everyday work against Excel's help; filling series; charts, sizes, borders and frozen panes kept in .xlsx files; the formula help covering exactly the functions the engine knows), printer languages |
+| `tools/edittest` | Writer and Spreadsheets themselves (235 checks): every control on screen, in every tab and with every menu and dialog open, at four window sizes (820x520 to 1920x1000), wholly inside the window, not on another, at least 24 pixels and with room for its words; then every tool used by clicking its own button (found by name) or pressing its keys, the result looked for in the document, Word and Excel files saved and read back, a PDF read by Solon's own PDF reader; pictures of each step go in the folder given |
 | `tools/g3dtest` | The 3D graphics core against Vulkan's rasterization rules, pixel by pixel (triangles, lines, points), its ray tracing, materials, path tracer (lamps aimed at and the two ways to a light weighed, against sums worked out by hand) and picture developing against what can be worked out by hand, simplifying meshes, and the 3D Editor's mesh operations and files; with a file name, a picture and how long it takes; `traced out.ppm` path traces a scene and says how many rays a second |
 | `tools/nvtest` | A laptop's second NVIDIA chip: its VBIOS scripts walked and run, and an HDMI monitor lit, against a pretend chip and display engine (needs the chip's VBIOS, which Solon saves on its stick); the EDID reader's timings and refresh rates (24 checks with `light`; `nvtest edid <file>` lists a saved EDID's timings) |
 | `tools/heaptest` | The heap's allocator for big blocks (`src/tlsf.rs`): 1.5 million random allocations, frees and resizes checked block by block and the whole heap walked every 25,000 steps; then timed against the list allocator it replaced, on a heap in pieces |
-| `tools/mathtest` | The mathematics core (`src/math`), 216 checks (`mathtest solid`: only the 39 on solid bodies): the physics engine in the plane (a fall, a bounce, a pendulum, friction on a slope, a tower and a pyramid standing, an elastic collision, Newton's cradle, dominoes, 200 shapes poured; capsules, a flipper, a one-way gate, what's reported as hit) and in space (hulls built from points, masses against counting points, falls, slopes, a tumbling brick against Euler's equations, stacks, collisions, dominoes, 150 shapes poured); the laws both must keep (momentum and turning's momentum when nothing outside pushes, energy never gained, the same thing happening when a scene is moved, turned, listed backwards or measured in millimetres); typing slips forgiven; roots and the distributions; AES against FIPS-197 (and the processor's instructions where the computer has them); a photo's lean; TeX's hyphenation and Knuth and Plass's line breaking; holidays in seventeen countries; sunrise, sunset and the moon against PyEphem; the random numbers' evenness (a die, numbers below n, shuffles); CRC-32, CRC-32C, CRC-16, FNV-1a, XXH64 and SHA-256 against their check values (and timed); look-alike photos' hashes (made smaller, re-saved, brighter, grainier, trimmed) and their groups; linear algebra (inverses, a singular matrix, random systems, a polynomial by least squares, Excel's own SLOPE and LINEST examples); smoothing (a finger's jitter and a quick stroke, the margin, a battery's swings, a copy's time left); pixels mixed side by side and four at a time exactly as one at a time; what changed between two pictures found tile by tile exactly as pixel by pixel (single pixels at tile and picture edges), its rectangles covering just those tiles, fingerprints that change with any one bit of any pixel (and 200,000 random tiles all different), every tile's fingerprint in one pass the same as one by one, and how quick each is on a 1080p screen; sRGB there and back, OKLab against Ottosson's figures, sRGB's white found to be D65 and every light's temperature and tint found again, the light in a picture, a picture's main colours, contrast and a colour brought into range; a Gaussian made of three boxes (its spread, its light kept, its shape; small blurs exact), bytes as floats, no dark fringe round a shape on nothing, a blurred edge's profile; resizing (the same size exactly, fine stripes averaged away, enlarging against the true picture), sampling between pixels, homographies, turning and back sharper than linear, a page's corners found and its true shape from a camera's photo, the largest quadrilateral; Béziers flattened within tolerance, strokes' ends and joins by their area, mitre limits, dashes, smooth lines through points; easing curves and a spring; sound's filters as their formulas, BS.1770's loudness check, the limiter and leveller, rate change, hiss taken out, slower and faster at the same pitch, higher and lower at the same pace, clicks mended and clean music left alone; neighbours found in cells, a rope, a cloth and jelly held together by their links (and a cloth torn), water let go settling unsqueezed, leopard's spots and zebra's stripes growing, Mandelbrot points told apart and four-at-once agreeing with one at a time, the Earth's year and a century of its energy, three bodies round the figure of eight; the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
+| `tools/mathtest` | The mathematics core (`src/math`), 222 checks (`mathtest solid`: only the 39 on solid bodies): the physics engine in the plane (a fall, a bounce, a pendulum, friction on a slope, a tower and a pyramid standing, an elastic collision, Newton's cradle, dominoes, 200 shapes poured; capsules, a flipper, a one-way gate, what's reported as hit) and in space (hulls built from points, masses against counting points, falls, slopes, a tumbling brick against Euler's equations, stacks, collisions, dominoes, 150 shapes poured); the laws both must keep (momentum and turning's momentum when nothing outside pushes, energy never gained, the same thing happening when a scene is moved, turned, listed backwards or measured in millimetres); typing slips forgiven; a chart's axis in round steps (10,000 random ranges covered, from zero as Excel does); roots and the distributions; AES against FIPS-197 (and the processor's instructions where the computer has them); a photo's lean; TeX's hyphenation and Knuth and Plass's line breaking; holidays in seventeen countries; sunrise, sunset and the moon against PyEphem; the random numbers' evenness (a die, numbers below n, shuffles); CRC-32, CRC-32C, CRC-16, FNV-1a, XXH64 and SHA-256 against their check values (and timed); look-alike photos' hashes (made smaller, re-saved, brighter, grainier, trimmed) and their groups; linear algebra (inverses, a singular matrix, random systems, a polynomial by least squares, Excel's own SLOPE and LINEST examples); smoothing (a finger's jitter and a quick stroke, the margin, a battery's swings, a copy's time left); pixels mixed side by side and four at a time exactly as one at a time; what changed between two pictures found tile by tile exactly as pixel by pixel (single pixels at tile and picture edges), its rectangles covering just those tiles, fingerprints that change with any one bit of any pixel (and 200,000 random tiles all different), every tile's fingerprint in one pass the same as one by one, and how quick each is on a 1080p screen; sRGB there and back, OKLab against Ottosson's figures, sRGB's white found to be D65 and every light's temperature and tint found again, the light in a picture, a picture's main colours, contrast and a colour brought into range; a Gaussian made of three boxes (its spread, its light kept, its shape; small blurs exact), bytes as floats, no dark fringe round a shape on nothing, a blurred edge's profile; resizing (the same size exactly, fine stripes averaged away, enlarging against the true picture), sampling between pixels, homographies, turning and back sharper than linear, a page's corners found and its true shape from a camera's photo, the largest quadrilateral; Béziers flattened within tolerance, strokes' ends and joins by their area, mitre limits, dashes, smooth lines through points; easing curves and a spring; sound's filters as their formulas, BS.1770's loudness check, the limiter and leveller, rate change, hiss taken out, slower and faster at the same pitch, higher and lower at the same pace, clicks mended and clean music left alone; neighbours found in cells, a rope, a cloth and jelly held together by their links (and a cloth torn), water let go settling unsqueezed, leopard's spots and zebra's stripes growing, Mandelbrot points told apart and four-at-once agreeing with one at a time, the Earth's year and a century of its energy, three bodies round the figure of eight; the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
 | `tools/nettest` | The local network (`src/net`) against a pretend house: addresses, finding printers, TCP through a cable that loses frames, and that nothing can be sent or heard beyond the link. `house.py` is a real router and IPP printer-scanner in a virtual machine for Solon's emulator to plug into |
 | `tools/wifitest` | The Wi-Fi station (`src/wifi`): the standards' test vectors for its cryptography, beacons and frames (19 checks); `wifitest house 9200` joins a real WPA2 router, hostapd on Linux's simulated radio in `house.py wifi`, and prints over it (26 checks). Start the house first with `QEMU_AARCH64=... python3 tools/nettest/house.py wifi 900`, stop it with `touch ~/.cache/solon-net/stop` |
 | `tools/spell` | Builds the spelling dictionary from SCOWL's word lists |
@@ -349,6 +350,10 @@ Then six more (2026-12-07), each replacing copies or giving the system something
   1,092 of 1,100) and touch screens' drags (a third as wobbly), the battery's time left (a
   battery drawing 8 W and 24 W in turn: 2.2 to 2.9 hours, where the moment's rate says 1.7
   to 5.0), Backup's "about 4 min left" (within 6% for big and small files mixed).
+- `scale` (2026-12-08): round numbers for a chart's axis (Heckbert's nice numbers: steps of
+  1, 2 or 5 times a power of ten, about as many as fit), from zero when the numbers allow it
+  (Excel's rule: all on one side, the smallest under 5/6 of the largest), the decimals the
+  labels need, and every how many labels fit along an axis. Used by Spreadsheets' charts.
 
 And six more the same day, later:
 
@@ -560,6 +565,89 @@ cards cover most of the table). The games' rules were not touched. A harness out
 tree compiles these files with the real canvas, fonts, `g3d` and `math` on the build
 computer, plays moves and writes the pictures, which is how they were shaped without a
 kernel build for every look.
+
+## Writer and Spreadsheets (2026-12-08)
+
+Asked to complete more of the document and worksheet editors, "with maths, making sure most
+of what they can do is usable", the first thing done was to measure usable: a check
+(`tools/edittest`) that every control is on screen, inside the window, not covering
+another, at least 24 pixels square, with its words fitting, at the editors' own window size
+(820 by 520) and three larger ones, in every tab, with every menu and dialog open; and
+that each one does what it says when it's clicked. It found Writer's second toolbar row
+1,214 pixels long: in its own 820-pixel window, and even full screen at 1024, Page break,
+Picture and Table were past the right edge, unreachable. Both editors' toolbars are now in
+tabs (Writer: Home, Insert, Page, and Table in a table; Spreadsheets: Home, Insert, Data,
+View) and wrap onto more rows, a group's buttons (−, the size, +) and the tabs kept
+together; menus are kept inside the window. 235 checks pass, the first 115 of them the
+layout; the rest drive the real editors (the same files the kernel builds, with the
+desktop's shell stubbed) as a person would.
+
+Spreadsheets:
+- **Charts** (`src/doc/chart.rs`, drawn by `src/chartdraw.rs`): a chart is a kind, a
+  title and series of references (`Sheet1!$B$2:$B$9`), so it follows its numbers, and
+  moves with its cells when rows and columns go in or out (the references through the
+  same code formulas use). Made from a selection as Excel makes one: a top row with no
+  plain numbers names the series, a left column of words or dates gives the categories,
+  series run down the columns unless the block is wider than tall. Axes run in round steps
+  (`math::scale`: Heckbert's nice numbers, 1, 2 or 5 times a power of ten, as many as fit
+  at about 40 pixels each) from zero when the numbers are all on one side of it and the
+  smallest is under 5/6 of the largest (Excel's rule); category labels that wouldn't fit
+  are thinned to every n-th. A trend line is `math::linalg::line`'s least-squares line,
+  with "y = 155x + 1125 R² = 0.8833" (checked by hand). Kept in .xlsx files as DrawingML
+  (`xl/drawings`, `xl/charts`, linked through each part's own .rels), which openpyxl reads
+  back with the same kind, series, trend line, title and place; charts Solon doesn't draw
+  come in as the nearest kind. A printed sheet's page breaks move to before a chart that
+  fits on a page, so it prints whole.
+- **Filling** (`src/doc/fill.rs`): the fill handle and Series down/across carry the first
+  cells on: numbers along their least-squares line (1, 2, 4 goes on 5.33, 6.83, as
+  Excel), one date a day at a time, dates on the same day of the month by months (the 31st
+  of a short month its last day), "Item 1" and "Q5, Q10" by their step with leading zeros
+  kept, day and month names in the case they were typed, formulas moved, anything else
+  repeated. Ctrl+D and Ctrl+R copy, as in Excel.
+- **Cells**: italic, underline, strikethrough, sizes, borders and wrapping; rows as tall as
+  their biggest or most wrapped text (worked out from the text, or set by dragging the
+  row's edge); frozen rows and columns. All kept in .xlsx files (Excel's ht, customHeight,
+  pane xSplit/ySplit); openpyxl reads them back.
+- **Functions**: 93 more (267), in `src/doc/formula_more.rs`, a child of the evaluator
+  sharing its arguments' handling: whole numbers, number bases and Roman numerals, more
+  statistics (skewness and kurtosis by Excel's sample formulas, covariances, PERCENTRANK
+  between neighbours), exponential fits (LOGEST and GROWTH: the least-squares line through
+  (x, ln y)), working days with holidays, ISO weeks, YEARFRAC's bases, SUBTOTAL leaving out
+  other subtotals, depreciation (DB's rate rounded to three places, as Excel's), loan sums,
+  ROW and COLUMN of the cell the formula is in. Each against the examples in Excel's own
+  help (where a figure there disagreed with Solon's, it was worked again in Python: Solon
+  was right each time, the help's figure rounded or misremembered). A table of help
+  (`src/doc/fnhelp.rs`: what each takes and does, and its kind) feeds the offers while a
+  formula is typed and the list of functions; doctest checks it covers exactly the names
+  the engine knows, and that every one of them answers (none is #NAME?).
+
+Writer:
+- **Equations** (`src/writer/eq.rs`): the linear form (Word's, with TeX's names) parsed
+  into fractions, scripts, roots, big operators and growing brackets, then laid out as
+  boxes (width, height, depth) of text and lines in points: relations 5/18 of an em apart,
+  binary operators 4/18, the maths axis at 0.26 em, scripts at 70%, a fraction's parts at
+  90% then 80% deeper, tall brackets drawn as strokes. Drawn on screen, into PDFs (a
+  stroked polyline added to the PDF writer) and kept in .docx files as Office Math; ten
+  sample equations go to Office Math and back to the same equation.
+- **Fields**: a character standing for the page number, the number of pages, the date, or
+  a table formula. A formula is worked out by building a workbook from the table (A1 the
+  top-left cell), turning ABOVE, LEFT, BELOW and RIGHT into the range of numbers that way,
+  and asking the spreadsheet's engine, so a table can use any of its functions. Kept as
+  Word's simple fields, read from simple and complex ones (other fields keep their text).
+- **Table of contents**: paragraphs marked as its entries, made again from the headings
+  (with the page each is on in the last layout) after every change, laid out at most three
+  times when the new lines push headings onto other pages; a contents line's tab runs to
+  the margin with dot leaders. Written as Word's TOC field with its TOC Heading and TOC 1-3
+  styles and a right tab with dots, so Word shows it and can update it.
+- **Pages**: paper size, sideways pages (w:orient), margins, a header and a footer (each a
+  line with fields, in its own part), undone like any change.
+- **Symbols**: `fonts/NotoSansMath-Symbols.ttf`, Noto Sans Math cut to its symbol blocks
+  (117 KB of the 1 MB), is where any character the text fonts lack is drawn from, on
+  screen and in PDFs (the text is split into runs by the face that has each character).
+  The fonts' lock isn't re-entrant, so a document's equations are laid out before its text
+  takes the lock.
+python-docx reads the files back: the page size, header and footer with their fields, the
+contents' styles and TOC field, a table with its formula field, an equation as Office Math.
 
 ## Drawing quickly, memory and the graphics card
 
