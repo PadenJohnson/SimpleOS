@@ -570,18 +570,44 @@ A folder in the Applications menu. Best times, wins and the pinball high score a
 little sound effects play through the sound card. Cards move by dragging or with a single
 click.
 
+The pinball, the card games, Mines and Sudoku are drawn in three dimensions now (new), by
+Solon's own 3D graphics core: solid things on a table under a lamp, seen from where the
+player sits, with shadows; and what's thrown about in them (the tiles a mine blows off the
+board, the cards when a game is won) tumbles and lands as solid things do, moved by Solon's
+own physics engine. The rules and the keys are as they were. A board at rest has its edges
+smoothed (the picture is drawn four times a fraction of a pixel apart and averaged).
+
 - **Neon Grill Pinball**: an original 1980s-diner table. A 3D opening shows the whole machine
   lighting up in a dark arcade before the camera swoops down onto the playfield; shaded burger,
   donut and pie bumpers, E-A-T lanes, M-E-N-U drop targets, a fries spinner, a see-through
   milkshake ramp, the kitchen window, glowing lamps, food orders to fill and serve, a two-ball
   lunch rush, a dot-matrix score display and a ball saver. Flippers on Shift or by clicking
   either half of the table. The table's artwork is painted on another core while "Setting up
-  the table" shows, so the pointer and everything else stay lively meanwhile.
+  the table" shows, so the pointer and everything else stay lively meanwhile. The ball, the
+  flippers and everything it hits are now bodies in Solon's own physics engine (new), the
+  one the Experiments and the 3D Editor use. And the table is now a machine in three
+  dimensions (new), seen from where the player stands: a cabinet with a red and white
+  checkered trim and a chrome bar at the front, the playfield's artwork lying flat with its
+  lamps lighting up on it, and standing on it chrome rails and posts (made from the very
+  walls the ball bounces off), bumpers with their dishes on top, drop targets that sink
+  into the table, the slingshots, flippers that swing, the spinner, a chrome ball with its
+  shadow, and the milkshake ramp in see-through pink plastic with the ball climbing it.
 - **Starbase Breach**: an original first-person shooter: three station decks with keycard
   doors, secret walls, three weapons, four kinds of robots and the Warden; easy/normal/hard;
   automap; decks unlock as you clear them.
-- **Solitaire** (draw 1 or 3), **FreeCell**, **Mines** (easy, medium, hard; right-click or
-  "Flag" for flags) and **Sudoku** (puzzles made on the spot, always with one answer; notes).
+- **Solitaire** (draw 1 or 3) and **FreeCell**: the cards are thin solid cards on a felt
+  table (new), a pile as thick as the cards in it. A new game is dealt out from the stock,
+  card after card; a card goes to its place in an arc and turns over about its long edge;
+  one that's dragged is lifted off the table, its shadow showing how high. Win, and the
+  cards are thrown up from their piles and come tumbling down in a heap.
+- **Mines** (easy, medium, hard; right-click or "Flag" for flags): a board of raised tiles
+  (new). A tile uncovered sinks into the board, and those an empty square uncovers with it
+  follow in a ripple; a flag is a little pennant stood on its tile; and a mine going off
+  throws the tiles round it into the air, which tumble and land on the board and the table.
+- **Sudoku** (puzzles made on the spot, always with one answer; notes): a wooden board (new)
+  with the numbers as tiles standing on it, the puzzle's own dark, yours light, one that
+  clashes red. A number put in drops onto its square; the chosen square's tile is lifted;
+  notes are written on the board; and when it's solved a wave runs through the tiles.
 
 ## Calendar, Clock, Contacts, Notes, Paint and Calculator
 
@@ -702,7 +728,14 @@ click.
   picture puts what it shows into Photos. A view left alone has its edges and lines
   smoothed. Undo and redo (48 steps). Open brings in OBJ and STL files from Solon storage; Save writes
   the scene to Models/ as OBJ (Blender and nearly every 3D program open it, with names,
-  colours and what each thing is made of), 3D print as STL. *Waiting for a try on a real PC* (QEMU shows it working).
+  colours and what each thing is made of), 3D print as STL. **Drop** (new, above the view):
+  let go of things and they fall, tumble, knock into each other and come to rest as solid
+  things do (Solon's own physics engine, in three dimensions). What's chosen falls and the
+  rest stands still for it to land on; with nothing chosen everything falls. The ground is
+  the grid (or under the lowest thing, if that's lower). A ball rolls, a box lands flat or
+  tips off an edge, a cylinder stands on its end or rolls on its side; each thing counts
+  as the shape its points enclose (a ring's hole counts as filled). Drop again stops them
+  where they are, and Undo puts everything back. *Waiting for a try on a real PC* (QEMU shows it working).
 
 ## Experiments (new)
 

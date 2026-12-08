@@ -60,7 +60,7 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 | `tools/g3dtest` | The 3D graphics core against Vulkan's rasterization rules, pixel by pixel (triangles, lines, points), its ray tracing, materials, path tracer (lamps aimed at and the two ways to a light weighed, against sums worked out by hand) and picture developing against what can be worked out by hand, simplifying meshes, and the 3D Editor's mesh operations and files; with a file name, a picture and how long it takes; `traced out.ppm` path traces a scene and says how many rays a second |
 | `tools/nvtest` | A laptop's second NVIDIA chip: its VBIOS scripts walked and run, and an HDMI monitor lit, against a pretend chip and display engine (needs the chip's VBIOS, which Solon saves on its stick); the EDID reader's timings and refresh rates (24 checks with `light`; `nvtest edid <file>` lists a saved EDID's timings) |
 | `tools/heaptest` | The heap's allocator for big blocks (`src/tlsf.rs`): 1.5 million random allocations, frees and resizes checked block by block and the whole heap walked every 25,000 steps; then timed against the list allocator it replaced, on a heap in pieces |
-| `tools/mathtest` | The mathematics core (`src/math`), 185 checks: the physics engine (a fall, a bounce, a pendulum, friction on a slope, a tower and a pyramid standing, an elastic collision, Newton's cradle, dominoes, 200 shapes poured); typing slips forgiven; roots and the distributions; AES against FIPS-197 (and the processor's instructions where the computer has them); a photo's lean; TeX's hyphenation and Knuth and Plass's line breaking; holidays in seventeen countries; sunrise, sunset and the moon against PyEphem; the random numbers' evenness (a die, numbers below n, shuffles); CRC-32, CRC-32C, CRC-16, FNV-1a, XXH64 and SHA-256 against their check values (and timed); look-alike photos' hashes (made smaller, re-saved, brighter, grainier, trimmed) and their groups; linear algebra (inverses, a singular matrix, random systems, a polynomial by least squares, Excel's own SLOPE and LINEST examples); smoothing (a finger's jitter and a quick stroke, the margin, a battery's swings, a copy's time left); pixels mixed side by side and four at a time exactly as one at a time; what changed between two pictures found tile by tile exactly as pixel by pixel (single pixels at tile and picture edges), its rectangles covering just those tiles, fingerprints that change with any one bit of any pixel (and 200,000 random tiles all different), every tile's fingerprint in one pass the same as one by one, and how quick each is on a 1080p screen; sRGB there and back, OKLab against Ottosson's figures, sRGB's white found to be D65 and every light's temperature and tint found again, the light in a picture, a picture's main colours, contrast and a colour brought into range; a Gaussian made of three boxes (its spread, its light kept, its shape; small blurs exact), bytes as floats, no dark fringe round a shape on nothing, a blurred edge's profile; resizing (the same size exactly, fine stripes averaged away, enlarging against the true picture), sampling between pixels, homographies, turning and back sharper than linear, a page's corners found and its true shape from a camera's photo, the largest quadrilateral; Béziers flattened within tolerance, strokes' ends and joins by their area, mitre limits, dashes, smooth lines through points; easing curves and a spring; sound's filters as their formulas, BS.1770's loudness check, the limiter and leveller, rate change, hiss taken out, slower and faster at the same pitch, higher and lower at the same pace, clicks mended and clean music left alone; neighbours found in cells, a rope, a cloth and jelly held together by their links (and a cloth torn), water let go settling unsqueezed, leopard's spots and zebra's stripes growing, Mandelbrot points told apart and four-at-once agreeing with one at a time, the Earth's year and a century of its energy, three bodies round the figure of eight; the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
+| `tools/mathtest` | The mathematics core (`src/math`), 211 checks: the physics engine in the plane (a fall, a bounce, a pendulum, friction on a slope, a tower and a pyramid standing, an elastic collision, Newton's cradle, dominoes, 200 shapes poured; capsules, a flipper, a one-way gate, what's reported as hit) and in space (hulls built from points, masses against counting points, falls, slopes, a tumbling brick against Euler's equations, stacks, collisions, dominoes, 150 shapes poured); typing slips forgiven; roots and the distributions; AES against FIPS-197 (and the processor's instructions where the computer has them); a photo's lean; TeX's hyphenation and Knuth and Plass's line breaking; holidays in seventeen countries; sunrise, sunset and the moon against PyEphem; the random numbers' evenness (a die, numbers below n, shuffles); CRC-32, CRC-32C, CRC-16, FNV-1a, XXH64 and SHA-256 against their check values (and timed); look-alike photos' hashes (made smaller, re-saved, brighter, grainier, trimmed) and their groups; linear algebra (inverses, a singular matrix, random systems, a polynomial by least squares, Excel's own SLOPE and LINEST examples); smoothing (a finger's jitter and a quick stroke, the margin, a battery's swings, a copy's time left); pixels mixed side by side and four at a time exactly as one at a time; what changed between two pictures found tile by tile exactly as pixel by pixel (single pixels at tile and picture edges), its rectangles covering just those tiles, fingerprints that change with any one bit of any pixel (and 200,000 random tiles all different), every tile's fingerprint in one pass the same as one by one, and how quick each is on a 1080p screen; sRGB there and back, OKLab against Ottosson's figures, sRGB's white found to be D65 and every light's temperature and tint found again, the light in a picture, a picture's main colours, contrast and a colour brought into range; a Gaussian made of three boxes (its spread, its light kept, its shape; small blurs exact), bytes as floats, no dark fringe round a shape on nothing, a blurred edge's profile; resizing (the same size exactly, fine stripes averaged away, enlarging against the true picture), sampling between pixels, homographies, turning and back sharper than linear, a page's corners found and its true shape from a camera's photo, the largest quadrilateral; Béziers flattened within tolerance, strokes' ends and joins by their area, mitre limits, dashes, smooth lines through points; easing curves and a spring; sound's filters as their formulas, BS.1770's loudness check, the limiter and leveller, rate change, hiss taken out, slower and faster at the same pitch, higher and lower at the same pace, clicks mended and clean music left alone; neighbours found in cells, a rope, a cloth and jelly held together by their links (and a cloth torn), water let go settling unsqueezed, leopard's spots and zebra's stripes growing, Mandelbrot points told apart and four-at-once agreeing with one at a time, the Earth's year and a century of its energy, three bodies round the figure of eight; the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
 | `tools/nettest` | The local network (`src/net`) against a pretend house: addresses, finding printers, TCP through a cable that loses frames, and that nothing can be sent or heard beyond the link. `house.py` is a real router and IPP printer-scanner in a virtual machine for Solon's emulator to plug into |
 | `tools/wifitest` | The Wi-Fi station (`src/wifi`): the standards' test vectors for its cryptography, beacons and frames (19 checks); `wifitest house 9200` joins a real WPA2 router, hostapd on Linux's simulated radio in `house.py wifi`, and prints over it (26 checks). Start the house first with `QEMU_AARCH64=... python3 tools/nettest/house.py wifi 900`, stop it with `touch ~/.cache/solon-net/stop` |
 | `tools/spell` | Builds the spelling dictionary from SCOWL's word lists |
@@ -408,6 +408,120 @@ Then a physics engine (2026-12-07, last):
   momentum to 0.00%, Newton's cradle's last ball up 0.60 m of the first's 0.60, 20
   dominoes down, 200 shapes poured into a box in 6.5 ms a step. Used by: the Experiments'
   "Blocks and balls" (`sim/blocks.rs`).
+
+Then solid things in space, and more for the plane (2026-12-08, last):
+
+- `rigid` grew what a game needs: a line with a rounded thickness (walls, posts, capsules)
+  and polygons with rounded corners; bodies the program moves (`kinematic`: a flipper, a
+  lift) that push without being pushed; gates that stop things one way only; sensors;
+  bodies switched off for a while; a list after each step of what met what, how fast and
+  how hard (`hits`); resistance to rolling; a length unit other than the metre; and where a
+  circle is one of a pair, its touching point found afresh every small step (a ball along a
+  wall made of pieces follows the shape, not the plane it first met). Measured: three logs
+  stacked rest at 0.250, 0.750 and 1.250 m; a ball at 30 m/s inside a ring of 48 walls for
+  3 s never gets past them; a flipper turning at 5 rad/s sends a resting ball off at 4.90
+  m/s (1.5 x 3.27, as two such bodies should) without slowing; a ball with 1 cm of rolling
+  resistance stops after 7.65 m (7.65 by the formula). Neon Grill Pinball runs on it now
+  (walls, posts, targets and slingshots as lines, bumpers as discs, flippers as capsules
+  the game turns, the rules reading `hits`); a robot player's games came out the same
+  length as on the game's old hand-written physics, with no ball stuck or outside the
+  table in 40 games, at 51 microseconds a 10 ms tick.
+- `rigid3`: the same in three dimensions. Balls, and convex solids as their corners, flat
+  faces and edges (`Hull`): `Hull::build` finds them for any points (every plane through
+  three with the rest on one side is a face; points on one plane make one face; a result
+  that doesn't close up, by Euler's formula, is refused), and `Body::solid` makes a body of
+  whatever points it's given: a ball if they lie on one, a slab if they're flat, the hull
+  otherwise, through the points furthest out in 134 directions if there are more than 96
+  (a ring of 576 points: a hull of 130 corners in 35 ms). Mass, centre of mass and moments
+  of inertia exactly, as a sum over tetrahedra (a lopsided hull: within 0.45% of counting
+  400,000 points). Contacts by the separating axis test (Gregorius 2013): faces against
+  the other's furthest corner, and the pairs of edges whose arcs cross on the sphere of
+  directions; a face clipped against the other's sides and four points kept; a ball
+  against anything found afresh every small step. What the first versions got wrong, and
+  what's done instead:
+  - Holding things still by moving them back along the surface (as `rigid` does) made
+    towers tremble and lean (a tower of 8 leaned 10 mm in 10 s when not allowed to sleep):
+    each point's correction tips the box, the next undoes it. Friction is now on the
+    velocities, before anything moves, with the push into the surface taken from the last
+    small step.
+  - That alone lets a box held on a slope creep (3 mm a second): friction at its base
+    tips it a little each small step and the tipping is undone by position, which leaves
+    the middle moved on. So for a pair resting face to face, slow, friction is worked out
+    together with how the weight shifts across the face (two pushes along the surface, a
+    twist, and the change in up to four pushes along the normal, none easing by more than
+    it pressed: seven unknowns by projected Gauss-Seidel). The box then creeps 0.12 mm in
+    ten seconds, and one too tall still tips.
+  - Going through the pairs forwards in one small step and backwards in the next (as is
+    often done, and as `rigid` did with one pass) leaves each small step short of the
+    answer in a different way, and stacks creep: a pyramid of 30 boxes moved 6 mm in ten
+    seconds; in the same order every small step, 0.04 mm. `rigid` does the same now.
+  - Contacts are found once a step, a little ahead; a box landing on a pile at 18 m/s is
+    past what was foreseen by the step's end, and being pushed out of the overlap all at
+    once threw things into the air (150 boxes poured from 17 m flew apart). Overlaps are
+    now undone no faster than `max_push` (3 m/s), which also lets things that start inside
+    each other come apart gently.
+  - Turning: the quaternion is stepped by the exact angle, and a body that isn't the same
+    all round keeps the momentum of its turning exactly from one small step to the next
+    (Buss 2000) instead of an implicit step that lost 1% of its energy in 20 s.
+  Measured (`tools/mathtest`): a 1 s fall 4.908 m (4.905); a bounce of 0.8 from 2 m back to
+  1.28 m (1.28), reported as a hit at 6.27 m/s (6.26); a box sliding down 20 degrees with
+  friction 0.2 0.758 m in a second (0.755), a ball rolling down it 1.199 m (1.198) turning
+  at exactly its speed over its radius; a box sliding at 3 m/s with friction 0.4 stopped
+  after 1.148 m (1.147); a 1 x 2 x 3 brick spun about its middle axis flipping over 3 times
+  in 20 s, first after 2.73 s (Euler's equations by Runge-Kutta: 3 times, first after
+  2.73 s), its turning momentum kept to 2 parts in 100 billion; a box dropped askew from 3
+  m flat and asleep after 1.7 s; a tower of 8 boxes within 0.16 mm and a pyramid of 30
+  within 0.04 mm after 10 s; a 1 kg ball at 2 m/s into a 3 kg ball leaving at -1.000 and
+  1.000 m/s; a ball thrown at a box's edge and corner coming straight back out from them;
+  a pendulum's period 2.838 s (2.837); a 32-sided cylinder standing on its end, staying on
+  a 4-degree slope (its flats are 11 degrees apart) and rolling down a 15-degree one; 12
+  dominoes down; 150 boxes, balls, prisms and pyramids poured into a tray from up to 17 m,
+  none out, a heap 1.2 m high, all asleep after 7 s (up to 918 contacts; about 19 ms a
+  step of 24 small steps while they're all moving, a pyramid of 30 at rest 5 ms, nothing
+  once asleep). Used by: the 3D Editor's Drop, and Mines (the tiles a mine throws up).
+
+## The games in 3D
+
+The pinball table, the card games, Mines and Sudoku are drawn by the 3D graphics core
+(`g3d`) on a shared stage, `src/games/stage.rs`: a camera over a table (`look_down` moves it
+back until a given box just fits), one lamp, and meshes (`block`, `plate`, `drum`, `prism`,
+`bar`, `card`). What the first versions taught, measured on one core of a Raspberry Pi 4
+at 840x600 (the kernel spreads a draw over all four):
+
+- A Mines board drawn the obvious way took 225 ms a picture. Three quarters of that was
+  work per pixel that didn't need doing there: the light is now worked out at each corner
+  (`Matt`, one interpolated vector instead of three: for a flat face it's the same at every
+  pixel anyway), and only chrome keeps the per-pixel stage (`Surface`); pictures are sampled
+  by a bilinear filter in whole numbers from the full-size picture (the core's own sampler,
+  with its smaller copies and slanted surfaces, cost three times as much and the games'
+  pictures are seen nearly face on at about their own size); things are drawn front to
+  back, shadows last, so what's hidden is rejected by depth before it's coloured; and the
+  table itself is the backdrop, not a plane across the whole picture. 45 to 55 ms.
+- Every draw call is spread over the cores, which costs something each time: a board's 480
+  tiles are gathered into one mesh (`Batch`) and drawn at once; their faces (numbers,
+  cards) are parts of one sheet of pictures drawn with the 2D canvas.
+- A shadow is the thing flattened onto the table along the light and drawn dark and
+  see-through with depth written and "nearer only" compared, so overlapping shadows darken
+  a pixel once. Each thing's shadow is that of a plain plate, not of all its faces (a
+  quarter of Sudoku's time went on shadows before). And no depth nudge: at the camera's
+  distance the smallest one lifted shadows over the lowest cards.
+- While nothing moves the picture is drawn four times a fraction of a pixel apart and
+  averaged (`g3d::post::Gather`), so a board at rest has smooth edges; a game says what its
+  picture depends on with one number (`begin(w, h, key)`).
+- The pinball never rests, so what never moves on it (cabinet, playfield, rails, bumpers) is
+  drawn once (four times over, smoothed) and kept with its depths; a frame starts from a
+  copy of that and adds the lit lamps (their pictures laid over the playfield, one draw),
+  targets, flippers, spinner, plunger, balls and the see-through ramp: 11 to 14 ms a
+  picture on one core at 690x720, against 7.5 ms for the flat table it replaces.
+- The pointer: a pixel's line of sight is taken to the table (`on_table`), so a click finds
+  its tile or card through the camera. The card games keep their flat layout in window
+  pixels and show it a card's width to the unit.
+
+Sudoku takes 59 to 65 ms and the card tables 70 to 100 ms a picture on that one core (the
+cards cover most of the table). The games' rules were not touched. A harness outside the
+tree compiles these files with the real canvas, fonts, `g3d` and `math` on the build
+computer, plays moves and writes the pictures, which is how they were shaped without a
+kernel build for every look.
 
 ## Drawing quickly, memory and the graphics card
 
