@@ -60,7 +60,7 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 | `tools/g3dtest` | The 3D graphics core against Vulkan's rasterization rules, pixel by pixel (triangles, lines, points), its ray tracing, materials, path tracer (lamps aimed at and the two ways to a light weighed, against sums worked out by hand) and picture developing against what can be worked out by hand, simplifying meshes, and the 3D Editor's mesh operations and files; with a file name, a picture and how long it takes; `traced out.ppm` path traces a scene and says how many rays a second |
 | `tools/nvtest` | A laptop's second NVIDIA chip: its VBIOS scripts walked and run, and an HDMI monitor lit, against a pretend chip and display engine (needs the chip's VBIOS, which Solon saves on its stick); the EDID reader's timings and refresh rates (24 checks with `light`; `nvtest edid <file>` lists a saved EDID's timings) |
 | `tools/heaptest` | The heap's allocator for big blocks (`src/tlsf.rs`): 1.5 million random allocations, frees and resizes checked block by block and the whole heap walked every 25,000 steps; then timed against the list allocator it replaced, on a heap in pieces |
-| `tools/mathtest` | The mathematics core (`src/math`), 211 checks: the physics engine in the plane (a fall, a bounce, a pendulum, friction on a slope, a tower and a pyramid standing, an elastic collision, Newton's cradle, dominoes, 200 shapes poured; capsules, a flipper, a one-way gate, what's reported as hit) and in space (hulls built from points, masses against counting points, falls, slopes, a tumbling brick against Euler's equations, stacks, collisions, dominoes, 150 shapes poured); typing slips forgiven; roots and the distributions; AES against FIPS-197 (and the processor's instructions where the computer has them); a photo's lean; TeX's hyphenation and Knuth and Plass's line breaking; holidays in seventeen countries; sunrise, sunset and the moon against PyEphem; the random numbers' evenness (a die, numbers below n, shuffles); CRC-32, CRC-32C, CRC-16, FNV-1a, XXH64 and SHA-256 against their check values (and timed); look-alike photos' hashes (made smaller, re-saved, brighter, grainier, trimmed) and their groups; linear algebra (inverses, a singular matrix, random systems, a polynomial by least squares, Excel's own SLOPE and LINEST examples); smoothing (a finger's jitter and a quick stroke, the margin, a battery's swings, a copy's time left); pixels mixed side by side and four at a time exactly as one at a time; what changed between two pictures found tile by tile exactly as pixel by pixel (single pixels at tile and picture edges), its rectangles covering just those tiles, fingerprints that change with any one bit of any pixel (and 200,000 random tiles all different), every tile's fingerprint in one pass the same as one by one, and how quick each is on a 1080p screen; sRGB there and back, OKLab against Ottosson's figures, sRGB's white found to be D65 and every light's temperature and tint found again, the light in a picture, a picture's main colours, contrast and a colour brought into range; a Gaussian made of three boxes (its spread, its light kept, its shape; small blurs exact), bytes as floats, no dark fringe round a shape on nothing, a blurred edge's profile; resizing (the same size exactly, fine stripes averaged away, enlarging against the true picture), sampling between pixels, homographies, turning and back sharper than linear, a page's corners found and its true shape from a camera's photo, the largest quadrilateral; Béziers flattened within tolerance, strokes' ends and joins by their area, mitre limits, dashes, smooth lines through points; easing curves and a spring; sound's filters as their formulas, BS.1770's loudness check, the limiter and leveller, rate change, hiss taken out, slower and faster at the same pitch, higher and lower at the same pace, clicks mended and clean music left alone; neighbours found in cells, a rope, a cloth and jelly held together by their links (and a cloth torn), water let go settling unsqueezed, leopard's spots and zebra's stripes growing, Mandelbrot points told apart and four-at-once agreeing with one at a time, the Earth's year and a century of its energy, three bodies round the figure of eight; the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
+| `tools/mathtest` | The mathematics core (`src/math`), 216 checks (`mathtest solid`: only the 39 on solid bodies): the physics engine in the plane (a fall, a bounce, a pendulum, friction on a slope, a tower and a pyramid standing, an elastic collision, Newton's cradle, dominoes, 200 shapes poured; capsules, a flipper, a one-way gate, what's reported as hit) and in space (hulls built from points, masses against counting points, falls, slopes, a tumbling brick against Euler's equations, stacks, collisions, dominoes, 150 shapes poured); the laws both must keep (momentum and turning's momentum when nothing outside pushes, energy never gained, the same thing happening when a scene is moved, turned, listed backwards or measured in millimetres); typing slips forgiven; roots and the distributions; AES against FIPS-197 (and the processor's instructions where the computer has them); a photo's lean; TeX's hyphenation and Knuth and Plass's line breaking; holidays in seventeen countries; sunrise, sunset and the moon against PyEphem; the random numbers' evenness (a die, numbers below n, shuffles); CRC-32, CRC-32C, CRC-16, FNV-1a, XXH64 and SHA-256 against their check values (and timed); look-alike photos' hashes (made smaller, re-saved, brighter, grainier, trimmed) and their groups; linear algebra (inverses, a singular matrix, random systems, a polynomial by least squares, Excel's own SLOPE and LINEST examples); smoothing (a finger's jitter and a quick stroke, the margin, a battery's swings, a copy's time left); pixels mixed side by side and four at a time exactly as one at a time; what changed between two pictures found tile by tile exactly as pixel by pixel (single pixels at tile and picture edges), its rectangles covering just those tiles, fingerprints that change with any one bit of any pixel (and 200,000 random tiles all different), every tile's fingerprint in one pass the same as one by one, and how quick each is on a 1080p screen; sRGB there and back, OKLab against Ottosson's figures, sRGB's white found to be D65 and every light's temperature and tint found again, the light in a picture, a picture's main colours, contrast and a colour brought into range; a Gaussian made of three boxes (its spread, its light kept, its shape; small blurs exact), bytes as floats, no dark fringe round a shape on nothing, a blurred edge's profile; resizing (the same size exactly, fine stripes averaged away, enlarging against the true picture), sampling between pixels, homographies, turning and back sharper than linear, a page's corners found and its true shape from a camera's photo, the largest quadrilateral; Béziers flattened within tolerance, strokes' ends and joins by their area, mitre limits, dashes, smooth lines through points; easing curves and a spring; sound's filters as their formulas, BS.1770's loudness check, the limiter and leveller, rate change, hiss taken out, slower and faster at the same pitch, higher and lower at the same pace, clicks mended and clean music left alone; neighbours found in cells, a rope, a cloth and jelly held together by their links (and a cloth torn), water let go settling unsqueezed, leopard's spots and zebra's stripes growing, Mandelbrot points told apart and four-at-once agreeing with one at a time, the Earth's year and a century of its energy, three bodies round the figure of eight; the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds]` draws the Experiments' scenes; `mathtest fluid|pond [w h steps threads]` times the solvers |
 | `tools/nettest` | The local network (`src/net`) against a pretend house: addresses, finding printers, TCP through a cable that loses frames, and that nothing can be sent or heard beyond the link. `house.py` is a real router and IPP printer-scanner in a virtual machine for Solon's emulator to plug into |
 | `tools/wifitest` | The Wi-Fi station (`src/wifi`): the standards' test vectors for its cryptography, beacons and frames (19 checks); `wifitest house 9200` joins a real WPA2 router, hostapd on Linux's simulated radio in `house.py wifi`, and prints over it (26 checks). Start the house first with `QEMU_AARCH64=... python3 tools/nettest/house.py wifi 900`, stop it with `touch ~/.cache/solon-net/stop` |
 | `tools/spell` | Builds the spelling dictionary from SCOWL's word lists |
@@ -434,51 +434,65 @@ Then solid things in space, and more for the plane (2026-12-08, last):
   otherwise, through the points furthest out in 134 directions if there are more than 96
   (a ring of 576 points: a hull of 130 corners in 35 ms). Mass, centre of mass and moments
   of inertia exactly, as a sum over tetrahedra (a lopsided hull: within 0.45% of counting
-  400,000 points). Contacts by the separating axis test (Gregorius 2013): faces against
-  the other's furthest corner, and the pairs of edges whose arcs cross on the sphere of
-  directions; a face clipped against the other's sides and four points kept; a ball
-  against anything found afresh every small step. What the first versions got wrong, and
-  what's done instead:
-  - Holding things still by moving them back along the surface (as `rigid` does) made
-    towers tremble and lean (a tower of 8 leaned 10 mm in 10 s when not allowed to sleep):
-    each point's correction tips the box, the next undoes it. Friction is now on the
-    velocities, before anything moves, with the push into the surface taken from the last
-    small step.
-  - That alone lets a box held on a slope creep (3 mm a second): friction at its base
-    tips it a little each small step and the tipping is undone by position, which leaves
-    the middle moved on. So for a pair resting face to face, slow, friction is worked out
-    together with how the weight shifts across the face (two pushes along the surface, a
-    twist, and the change in up to four pushes along the normal, none easing by more than
-    it pressed: seven unknowns by projected Gauss-Seidel). The box then creeps 0.12 mm in
-    ten seconds, and one too tall still tips.
-  - Going through the pairs forwards in one small step and backwards in the next (as is
-    often done, and as `rigid` did with one pass) leaves each small step short of the
-    answer in a different way, and stacks creep: a pyramid of 30 boxes moved 6 mm in ten
-    seconds; in the same order every small step, 0.04 mm. `rigid` does the same now.
-  - Contacts are found once a step, a little ahead; a box landing on a pile at 18 m/s is
-    past what was foreseen by the step's end, and being pushed out of the overlap all at
-    once threw things into the air (150 boxes poured from 17 m flew apart). Overlaps are
-    now undone no faster than `max_push` (3 m/s), which also lets things that start inside
-    each other come apart gently.
-  - Turning: the quaternion is stepped by the exact angle, and a body that isn't the same
-    all round keeps the momentum of its turning exactly from one small step to the next
-    (Buss 2000) instead of an implicit step that lost 1% of its energy in 20 s.
-  Measured (`tools/mathtest`): a 1 s fall 4.908 m (4.905); a bounce of 0.8 from 2 m back to
-  1.28 m (1.28), reported as a hit at 6.27 m/s (6.26); a box sliding down 20 degrees with
-  friction 0.2 0.758 m in a second (0.755), a ball rolling down it 1.199 m (1.198) turning
-  at exactly its speed over its radius; a box sliding at 3 m/s with friction 0.4 stopped
-  after 1.148 m (1.147); a 1 x 2 x 3 brick spun about its middle axis flipping over 3 times
-  in 20 s, first after 2.73 s (Euler's equations by Runge-Kutta: 3 times, first after
-  2.73 s), its turning momentum kept to 2 parts in 100 billion; a box dropped askew from 3
-  m flat and asleep after 1.7 s; a tower of 8 boxes within 0.16 mm and a pyramid of 30
-  within 0.04 mm after 10 s; a 1 kg ball at 2 m/s into a 3 kg ball leaving at -1.000 and
-  1.000 m/s; a ball thrown at a box's edge and corner coming straight back out from them;
-  a pendulum's period 2.838 s (2.837); a 32-sided cylinder standing on its end, staying on
-  a 4-degree slope (its flats are 11 degrees apart) and rolling down a 15-degree one; 12
-  dominoes down; 150 boxes, balls, prisms and pyramids poured into a tray from up to 17 m,
-  none out, a heap 1.2 m high, all asleep after 7 s (up to 918 contacts; about 19 ms a
-  step of 24 small steps while they're all moving, a pyramid of 30 at rest 5 ms, nothing
-  once asleep). Used by: the 3D Editor's Drop, and Mines (the tiles a mine throws up).
+  400,000 points). Where things touch is found by the separating axis test (Gregorius
+  2013): faces against the other's furthest corner, and the pairs of edges whose arcs
+  cross on the sphere of directions; a face clipped against the other's sides and four
+  points kept; a ball against anything found afresh every small step.
+- `contact` and `laws`: the engine in space was first written as the one in the plane is
+  (positions nudged apart, velocities taken from them) and needed four separate cures
+  before it behaved: friction moved onto velocities (towers trembled), a special case for
+  faces at rest (a box on a slope crept 3 mm a second), the pairs gone through in a fixed
+  order (a pyramid drifted 6 mm in ten seconds), and a limit on how fast overlaps were
+  undone (150 boxes poured from 17 m burst apart). The second version states touching
+  as the one problem it is, and none of the four is needed:
+  - `contact`: at every touching point, three pushes (into each other, two along the
+    surface), each found as what ends that point's own closing or slipping, within what
+    it may be: a push into each other never pulls, friction stays within Coulomb's cone
+    and at its limit points straight against the slip. That is going downhill, one push
+    at a time, on the one function whose lowest point is the motion nearest free motion
+    that the contacts allow (Gauss's principle of least constraint), and each small step
+    starts from the last one's answer. A held box is then the answer itself, a tower at
+    rest starts from an answer already right, and overlaps are undone by a well-damped
+    spring worked out exactly for the step (Catto's soft constraints), whose speed a
+    second pass takes off again. Along the surface one number serves both directions (the
+    2 by 2's larger own value): solved as a 2 by 2, friction at its limit pointed aside
+    and sliding boxes were held back a tenth too little.
+  - `laws`: momentum, the momentum of turning, and energy, added up for anything that
+    moves (`Tally`), followed over a run (`Watch`), with a brake for energy the laws
+    don't allow (`ease`). Asked of the engine as tests, they found three faults at once
+    that the measured scenes had not: a pair's two bodies were pushed each at its own
+    point, so the momentum of their turning drifted by a hundredth in six seconds (now at
+    one place half way between, and kept to 14 figures, as Newton's third law says; the
+    plane's engine had the same fault and is 800 times nearer for the same cure, and its
+    pyramid of 55 creeps half as far); the bounce was worked out at the end of the step
+    with the pair as it had turned meanwhile, and perfect bounces gained a thousandth of
+    their energy (now in the small step they meet in); and the first brake counted a body
+    lifted out of an overlap against what the others had gained by falling. The other
+    half of the laws is sameness: the same scene moved 85 m, turned a radian, listed
+    backwards or measured in millimetres ends where it did (to 0.06 mm, 0.06 mm, 8 mm
+    and 14 figures after 2 s). Both engines now keep the brake as a guard (a group whose
+    motion has more energy than it began the step with and gained by falling gives the
+    extra back out of the motion within it, its momentum and its turning's untouched):
+    it doesn't act while all is well (150 shapes poured, a pinball robot's 40 games: not
+    once), and nothing can fly apart on screen whatever is wrong one day.
+  Measured (`tools/mathtest`), first version then second where they differ: a 1 s fall
+  4.908 then 4.915 m (4.905: 8 small steps a step instead of 24); a bounce of 0.8 from 2 m
+  back to 1.28 then 1.27 m (1.28); a box held on a 20 degree slope creeping 0.12 mm then
+  0.00 mm in ten seconds; sliding down it with friction 0.2, 0.758 then 0.759 m in a
+  second (0.755); a ball rolling down it 1.199 then 1.201 m (1.198); a box sliding at 3 m/s
+  with friction 0.4 stopped after 1.148 then 1.146 m (1.147); a 1 x 2 x 3 brick spun about
+  its middle axis flipping over 3 times in 20 s, first after 2.73 s (Euler's equations by
+  Runge-Kutta: the same), its turning momentum kept to 11 figures; a box dropped askew
+  from 3 m flat and asleep after 1.7 then 1.5 s; a tower of 8 boxes with its top 0.16 then
+  1.1 mm low (the spring that undoes overlaps gives a little under load) and leaning 0.05
+  then 0.4 mm, a pyramid of 30 within 0.04 then 0.11 mm, all still; a box into a box with
+  no bounce both going on at 1.000 m/s; a pendulum's period 2.838 s (2.837); a 32-sided
+  cylinder staying on a 4 degree slope (2.0 then 0.1 mm in 3 s) and rolling down a 15
+  degree one; 12 dominoes down; 150 boxes, balls, prisms and pyramids poured into a tray
+  from up to 17 m, none out, all asleep after 7 then 6 s, at about 19 then 9 ms a step
+  while they're all moving (a pyramid of 30: 5 then 3 ms), nothing once asleep. Used by:
+  the 3D Editor's Drop, Mines (the tiles a mine throws up), the card games (the cards
+  when a game is won) and Starbase Breach (a robot's pieces).
 
 ## The games in 3D
 
