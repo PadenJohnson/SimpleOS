@@ -482,8 +482,8 @@ Then solid things in space, and more for the plane (2026-12-08, last):
 
 ## The games in 3D
 
-The pinball table, the card games, Mines and Sudoku are drawn by the 3D graphics core
-(`g3d`) on a shared stage, `src/games/stage.rs`: a camera over a table (`look_down` moves it
+All six games are drawn by the 3D graphics core (`g3d`). The pinball table, the card games,
+Mines and Sudoku share a stage, `src/games/stage.rs`: a camera over a table (`look_down` moves it
 back until a given box just fits), one lamp, and meshes (`block`, `plate`, `drum`, `prism`,
 `bar`, `card`). What the first versions taught, measured on one core of a Raspberry Pi 4
 at 840x600 (the kernel spreads a draw over all four):
@@ -516,6 +516,18 @@ at 840x600 (the kernel spreads a draw over all four):
 - The pointer: a pixel's line of sight is taken to the table (`on_table`), so a click finds
   its tile or card through the camera. The card games keep their flat layout in window
   pixels and show it a card's width to the unit.
+
+Starbase Breach (`games/shooter3d.rs`) uses the core directly: the deck is one mesh (a
+wall face wherever something solid meets open floor, a floor and a ceiling square over
+every open place), every square showing its part of one sheet of the game's 64-pixel
+textures (the nearest pixel, as they were meant to be seen). Each frame the squares in
+front of the player are sorted nearest first and drawn in one call, so a room behind a
+wall is rejected by depth before it's coloured; the light is the ray caster's (dimmer
+with distance, walls facing up and down the map a little darker), worked out at each
+corner. Robots and pick-ups are boxes, drums and balls gathered into one mesh a colour,
+lit facing the player. About 12 ms a picture on one core at 512 by 333 (the ray caster
+drew 320 across). A robot's pieces are bodies in a small `rigid3` world with a floor;
+one that gets into a wall square is sent back the way it came.
 
 Sudoku takes 59 to 65 ms and the card tables 70 to 100 ms a picture on that one core (the
 cards cover most of the table). The games' rules were not touched. A harness outside the

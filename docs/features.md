@@ -570,8 +570,8 @@ A folder in the Applications menu. Best times, wins and the pinball high score a
 little sound effects play through the sound card. Cards move by dragging or with a single
 click.
 
-The pinball, the card games, Mines and Sudoku are drawn in three dimensions now (new), by
-Solon's own 3D graphics core: solid things on a table under a lamp, seen from where the
+All six games are drawn in three dimensions now (new), by Solon's own 3D graphics core. In
+the pinball, the card games, Mines and Sudoku that means solid things on a table under a lamp, seen from where the
 player sits, with shadows; and what's thrown about in them (the tiles a mine blows off the
 board, the cards when a game is won) tumbles and lands as solid things do, moved by Solon's
 own physics engine. The rules and the keys are as they were. A board at rest has its edges
@@ -594,7 +594,14 @@ smoothed (the picture is drawn four times a fraction of a pixel apart and averag
   shadow, and the milkshake ramp in see-through pink plastic with the ball climbing it.
 - **Starbase Breach**: an original first-person shooter: three station decks with keycard
   doors, secret walls, three weapons, four kinds of robots and the Warden; easy/normal/hard;
-  automap; decks unlock as you clear them.
+  automap; decks unlock as you clear them. The decks are now built in three dimensions
+  (new) and drawn by Solon's 3D graphics core instead of ray cast in columns: every wall,
+  floor and ceiling panel a textured surface, doors that slide into the wall, and the
+  robots, pick-ups, barrels and lamps put together from solid shapes (a drone is a ball
+  with a ring and a red eye; a Hulk walks on two legs) and lit by the lamp you carry. A
+  robot destroyed flies apart, its pieces tumbling across the floor (Solon's own physics
+  engine) and lying where they land. The picture is half the window's size each way,
+  doubled (it was a third or less).
 - **Solitaire** (draw 1 or 3) and **FreeCell**: the cards are thin solid cards on a felt
   table (new), a pile as thick as the cards in it. A new game is dealt out from the stock,
   card after card; a card goes to its place in an arc and turns over about its long edge;
@@ -778,8 +785,9 @@ the list down the left; each has its own buttons along the top:
   turn it off.
 - **Blocks and balls** (new, on Solon's own physics engine: rigid bodies): a tower of blocks
   to knock down with a ball, a pyramid of 55, a row of dominoes, a rope bridge that sags
-  under falling crates, Newton's cradle and a shower of shapes. Pick anything up and throw
-  it; a click on space drops a new shape there. Things slide, tip, stack, bounce and come to
+  under falling crates, Newton's cradle and a shower of shapes (balls, boxes, many-sided
+  blocks and, new, round-ended logs). Pick anything up and throw it; a click on space drops
+  a new shape there. Things slide, tip, stack, bounce and come to
   rest as they would: a box on a slope steeper than its friction allows slides at the speed
   the textbook gives, a pendulum keeps its period, the cradle's last ball swings out as high
   as the first fell (all checked by `tools/mathtest`). Still things fall asleep (shown a
