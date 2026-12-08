@@ -2908,6 +2908,183 @@ fn rigid3_checks() {
     check(&format!("rigid3: 150 boxes, balls, prisms and pyramids poured into a tray: {} out of it, the heap {:.2} m high, {} still awake after {:.0} s; up to {} contacts, {:.1} ms a step. 60 started inside each other: {} out, the fastest in the first half second {:.1} m/s, {} awake after {:.0} s", p.0, p.1, p.2, p.3, p.4, p.5, c.0, c.6, c.2, c.3), p.0 == 0 && p.1 < 3.0 && p.2 == 0 && c.0 == 0 && c.6 < 8.0 && c.2 == 0, (p, c));
 }
 
+/// The laws anything that moves must keep (`math::laws`), asked of the solid bodies in
+/// space: nothing from nothing, nothing gained, rest stays rest, and the same thing
+/// happening wherever the scene stands, whichever way it faces, in whatever order its
+/// bodies are listed and in whatever units it's measured.
+fn laws_checks() {
+    use math::laws::{self, Watch};
+    use math::rigid3::{self as r3, Body, World, V3};
+    use std::f64::consts::TAU;
+    let dt = 1.0 / 60.0;
+    let dist = |a: V3, b: V3| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+    let mut seed = 0x0DDB_A11C_0FFE_E123u64;
+    let mut rnd = move || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let hex: Vec<V3> = (0..6).flat_map(|k| { let a = k as f64 * TAU / 6.0; [[0.3 * a.cos(), 0.3 * a.sin(), -0.25], [0.3 * a.cos(), 0.3 * a.sin(), 0.25]] }).collect();
+
+    // ---- nothing from nothing: 16 boxes, balls and prisms thrown at each other with nothing
+    // outside pushing. Momentum and turning's momentum are kept; bouncing perfectly without
+    // friction, so is the energy (as near as bounces worked out a step at a time allow), and
+    // with friction and duller bounces it only goes down.
+    let mut closed = |friction: f64, bounce: f64| {
+        let mut w = World::new([0.0; 3]);
+        w.sleeps = false;
+        for k in 0..16 {
+            let at = [(k % 4) as f64 * 1.6 - 2.4 + 0.3 * rnd(), (k / 4) as f64 * 1.6 - 2.4 + 0.3 * rnd(), 2.0 * rnd() - 1.0];
+            let vel = [-at[0] * 0.9 + rnd() - 0.5, -at[1] * 0.9 + rnd() - 0.5, -at[2] * 0.9 + rnd() - 0.5];
+            let b = match k % 3 {
+                0 => Body::block([0.6, 0.5, 0.4], 1.0),
+                1 => Body::ball(0.3, 1.0),
+                _ => Body::solid(&hex, 1.0).unwrap(),
+            };
+            w.add(b.at(at).turned(r3::about([rnd() - 0.5, rnd() - 0.5, rnd() - 0.5], TAU * rnd())).moving(vel, [2.0 * rnd() - 1.0, 2.0 * rnd() - 1.0, 2.0 * rnd() - 1.0]).surface(friction, bounce));
+        }
+        let mut watch = Watch::new();
+        watch.see(w.tally());
+        let scale = w.bodies.iter().map(|b| b.mass() * 2.0).sum::<f64>();
+        let mut hits = 0;
+        for _ in 0..360 {
+            w.step(dt);
+            hits += w.hits.len();
+            watch.see(w.tally());
+        }
+        (watch.momentum_drift(scale), watch.turning_drift(scale), watch.energy_kept(), watch.worst_gain, hits, w.stats.braked)
+    };
+    let perfect = closed(0.0, 1.0);
+    let dull = closed(0.5, 0.3);
+    check(&format!("laws: 16 solids thrown together with nothing outside pushing, 6 s: bouncing perfectly ({} meetings) momentum kept to {:.0e}, turning's to {:.0e}, {:.1}% of the energy left, never a gain over {:.0e}; with friction and duller bounces ({} meetings) momentum to {:.0e}, turning's to {:.0e}, {:.0}% of the energy left, no gain over {:.0e}, and the brake never acted (bouncing perfectly it acted {} times, on gains of under a thousandth, and took nothing from either momentum)", perfect.4, perfect.0, perfect.1, perfect.2 * 100.0, perfect.3, dull.4, dull.0, dull.1, dull.2 * 100.0, dull.3, perfect.5), perfect.0 < 1e-9 && dull.0 < 1e-9 && perfect.1 < 1e-9 && dull.1 < 1e-9 && perfect.2 > 0.9 && perfect.2 < 1.0005 && dull.2 < 1.0 && perfect.3 < 2e-3 && dull.3 < 1e-4 && perfect.5 <= 8 && dull.5 == 0 && perfect.4 > 10, (perfect, dull));
+
+    // ---- nothing gained: 150 shapes poured into a tray (the last land at 18 m/s): from one
+    // step to the next the energy (of motion and of height together) never rises.
+    let wedge: Vec<V3> = vec![[-0.3, -0.3, -0.2], [0.3, -0.3, -0.2], [0.3, 0.3, -0.2], [-0.3, 0.3, -0.2], [0.0, 0.0, 0.4]];
+    let mut w = World::new([0.0, 0.0, -9.81]);
+    w.sleeps = false;
+    w.add(Body::floor([0.0, 0.0, 1.0]));
+    for (x, y, sx, sy) in [(-3.1, 0.0, 0.2, 6.4), (3.1, 0.0, 0.2, 6.4), (0.0, -3.1, 6.4, 0.2), (0.0, 3.1, 6.4, 0.2)] {
+        w.add(Body::block([sx, sy, 60.0], 1.0).fixed().at([x, y, 30.0]));
+    }
+    for k in 0..150 {
+        let at = [(k % 3) as f64 * 1.4 - 1.4 + 0.4 * rnd() - 0.2, (k / 3 % 3) as f64 * 1.4 - 1.4 + 0.4 * rnd() - 0.2, 1.0 + (k / 9) as f64];
+        let b = match k % 4 {
+            0 => Body::block([0.5, 0.5, 0.5], 1.0),
+            1 => Body::ball(0.28, 1.0).rolling(0.01),
+            2 => Body::solid(&hex, 1.0).unwrap(),
+            _ => Body::solid(&wedge, 1.0).unwrap(),
+        };
+        w.add(b.at(at).turned(r3::about([rnd() - 0.5, rnd() - 0.5, rnd() - 0.5], TAU * rnd())));
+    }
+    let mut watch = Watch::new();
+    watch.see(w.tally());
+    for _ in 0..480 {
+        w.step(dt);
+        watch.see(w.tally());
+    }
+    check(&format!("laws: 150 shapes poured from up to 17 m, 8 s: the most the energy rose in one step was {:.1e} of what there was to gain from; {:.1}% of it is left (the rest went in rubbing and landing); the brake never acted", watch.worst_gain, watch.energy_kept() * 100.0), watch.worst_gain < 1e-3 && w.stats.braked == 0, (watch.worst_gain, w.stats.braked, w.stats.shed));
+
+    // ---- the same wherever, whichever way, in whatever order and units. Four small scenes
+    // side by side whose ends don't hang on a hair (a tumbling pile's do: there the least
+    // difference in rounding grows to metres, whatever is done): a box dropped askew, a
+    // ball rolled into a resting box, a box set down on another, a box sliding to a stop.
+    // Then the same moved 40 m one way and 70 another, turned a radian about the upright,
+    // measured in millimetres, listed backwards, and stepped twice as finely. Each time
+    // every body should end where it did (moved, turned or measured likewise).
+    #[derive(Clone, Copy)]
+    struct Thing { ball: bool, at: V3, turn: [f64; 4], vel: V3 }
+    let lie = r3::LEVEL;
+    let things = [
+        Thing { ball: false, at: [-6.0, 0.0, 1.5], turn: r3::about([1.0, 0.4, 0.2], 0.5), vel: [0.0; 3] },
+        Thing { ball: true, at: [-2.5, 0.0, 0.3], turn: lie, vel: [2.0, 0.0, 0.0] },
+        Thing { ball: false, at: [-0.5, 0.05, 0.2], turn: lie, vel: [0.0; 3] },
+        Thing { ball: false, at: [3.0, 0.0, 0.2], turn: lie, vel: [0.0; 3] },
+        Thing { ball: false, at: [3.1, 0.05, 0.62], turn: r3::about([0.0, 0.0, 1.0], 0.3), vel: [0.0; 3] },
+        Thing { ball: false, at: [6.0, -2.0, 0.2], turn: lie, vel: [1.0, 2.5, 0.0] },
+    ];
+    // (How a place is changed, how a turning is, the unit, the order, the step.)
+    let run = |shift: V3, about_z: f64, unit: f64, backwards: bool, halve: bool| -> Vec<V3> {
+        let q = r3::about([0.0, 0.0, 1.0], about_z);
+        let place = |p: V3| { let t = r3::turn(q, p); [(t[0] + shift[0]) * unit, (t[1] + shift[1]) * unit, (t[2] + shift[2]) * unit] };
+        let mut w = World::with_unit([0.0, 0.0, -9.81 * unit], unit);
+        w.sleeps = false;
+        w.add(Body::floor([0.0, 0.0, 1.0]).at([0.0, 0.0, shift[2] * unit]));
+        let order: Vec<usize> = if backwards { (0..things.len()).rev().collect() } else { (0..things.len()).collect() };
+        let mut index = vec![0; things.len()];
+        for &k in &order {
+            let t = things[k];
+            let density = 1.0 / (unit * unit * unit);
+            let b = if t.ball { Body::ball(0.3 * unit, density) } else { Body::block([0.6 * unit, 0.5 * unit, 0.4 * unit], density) };
+            let v = r3::turn(q, t.vel);
+            index[k] = w.add(b.at(place(t.at)).turned(r3::q_mul(q, t.turn)).moving([v[0] * unit, v[1] * unit, v[2] * unit], [0.0; 3]));
+        }
+        let (steps, step) = if halve { (240, dt / 2.0) } else { (120, dt) };
+        for _ in 0..steps {
+            w.step(step);
+        }
+        // Back to the first scene's own places.
+        let back = r3::about([0.0, 0.0, 1.0], -about_z);
+        (0..things.len()).map(|k| { let p = w.bodies[index[k]].pos; r3::turn(back, [p[0] / unit - shift[0], p[1] / unit - shift[1], p[2] / unit - shift[2]]) }).collect()
+    };
+    let base = run([0.0; 3], 0.0, 1.0, false, false);
+    let apart = |other: &Vec<V3>| base.iter().zip(other).map(|(a, b)| dist(*a, *b)).fold(0.0, f64::max);
+    let moved = apart(&run([40.0, -70.0, 25.0], 0.0, 1.0, false, false));
+    let turned = apart(&run([0.0; 3], 1.0, 1.0, false, false));
+    let millimetres = apart(&run([0.0; 3], 0.0, 1000.0, false, false));
+    let backwards = apart(&run([0.0; 3], 0.0, 1.0, true, false));
+    let halved = apart(&run([0.0; 3], 0.0, 1.0, false, true));
+    let went = base.iter().zip(&things).map(|(p, t)| dist(*p, t.at)).fold(0.0, f64::max);
+    check(&format!("laws: four small scenes after 2 s (the thing that went furthest, {:.1} m) end where they did when the whole is moved 85 m (within {:.1e} m), turned a radian ({:.1e} m), measured in millimetres ({:.1e} m) and listed backwards ({:.1e} m); with steps half as long, within {:.1} mm", went, moved, turned, millimetres, backwards, halved * 1000.0), moved < 1e-3 && turned < 1e-3 && millimetres < 1e-3 && backwards < 1e-2 && halved < 0.05 && went > 1.0, (moved, turned, millimetres, backwards, halved));
+
+    // ---- the same laws asked of the engine in the plane (`rigid`, still on its older way:
+    // positions nudged, velocities taken from them).
+    {
+        use math::rigid as r2;
+        let part = |b: &r2::Body| {
+            let (m, i) = (if b.inv_mass > 0.0 { 1.0 / b.inv_mass } else { 0.0 }, if b.inv_inertia > 0.0 { 1.0 / b.inv_inertia } else { 0.0 });
+            laws::Part { mass: m, pos: [b.pos[0], b.pos[1], 0.0], vel: [b.vel[0], b.vel[1], 0.0], turning: [0.0, 0.0, i * b.spin], turning_energy: 0.5 * i * b.spin * b.spin }
+        };
+        let mut closed2 = |friction: f64, bounce: f64| {
+            let mut w = r2::World::new([0.0, 0.0]);
+            w.sleeps = false;
+            for k in 0..16 {
+                let at = [(k % 4) as f64 * 1.6 - 2.4 + 0.3 * rnd(), (k / 4) as f64 * 1.6 - 2.4 + 0.3 * rnd()];
+                let vel = [-at[0] * 0.9 + rnd() - 0.5, -at[1] * 0.9 + rnd() - 0.5];
+                let b = match k % 3 {
+                    0 => r2::Body::rect(0.6, 0.4, 1.0),
+                    1 => r2::Body::circle(0.3, 1.0),
+                    _ => r2::Body::capsule(0.6, 0.15, 1.0),
+                };
+                w.add(b.at(at[0], at[1]).turned(TAU * rnd()).moving(vel, 2.0 * rnd() - 1.0).surface(friction, bounce));
+            }
+            let mut watch = Watch::new();
+            let tally = |w: &r2::World| laws::tally(w.bodies.iter().filter(|b| b.inv_mass > 0.0).map(part), [0.0; 3]);
+            watch.see(tally(&w));
+            let scale = w.bodies.iter().map(|b| 2.0 / b.inv_mass).sum::<f64>();
+            let mut hits = 0;
+            for _ in 0..360 {
+                w.step(dt);
+                hits += w.hits.len();
+                watch.see(tally(&w));
+            }
+            (watch.momentum_drift(scale), watch.turning_drift(scale), watch.energy_kept(), watch.worst_gain, hits)
+        };
+        let perfect = closed2(0.0, 1.0);
+        let dull = closed2(0.5, 0.3);
+        check(&format!("laws, in the plane: 16 shapes thrown together, 6 s: bouncing perfectly ({} meetings) momentum kept to {:.0e}, turning's to {:.0e}, {:.1}% of the energy left, the worst gain in a step {:.1e}; with friction and duller bounces ({} meetings) momentum to {:.0e}, turning's to {:.0e}, {:.0}% of the energy left, the worst gain {:.1e}", perfect.4, perfect.0, perfect.1, perfect.2 * 100.0, perfect.3, dull.4, dull.0, dull.1, dull.2 * 100.0, dull.3), perfect.0 < 1e-9 && dull.0 < 1e-9 && perfect.2 < 1.02 && dull.2 < 1.0, (perfect, dull));
+    }
+
+    // ---- the brake itself: a group that has gained energy gives exactly that much back,
+    // and its momentum is untouched.
+    let parts = [laws::Part { mass: 2.0, pos: [0.0; 3], vel: [3.0, 0.0, 0.0], turning: [0.0, 0.0, 0.5], turning_energy: 0.25 }, laws::Part { mass: 1.0, pos: [1.0, 0.0, 0.0], vel: [-1.0, 2.0, 0.0], turning: [0.0; 3], turning_energy: 0.0 }];
+    let t = laws::tally(parts, [0.0; 3]);
+    let k = laws::ease(t.energy() - 1.0, t.energy(), t.inner(), 0.0).unwrap();
+    let v = [t.momentum[0] / t.mass, t.momentum[1] / t.mass, 0.0];
+    let eased = parts.map(|p| laws::Part { vel: [v[0] + (p.vel[0] - v[0]) * k, v[1] + (p.vel[1] - v[1]) * k, 0.0], turning: [0.0, 0.0, p.turning[2] * k], turning_energy: p.turning_energy * k * k, ..p });
+    let t2 = laws::tally(eased, [0.0; 3]);
+    check(&format!("laws: the brake takes out what was gained ({:.6} of 1.000000) and leaves the momentum as it was (to {:.0e}); with nothing gained it does nothing", t.energy() - t2.energy(), dist(t.momentum, t2.momentum)), (t.energy() - t2.energy() - 1.0).abs() < 1e-12 && dist(t.momentum, t2.momentum) < 1e-12 && laws::ease(5.0, 5.0, 1.0, 0.0).is_none() && laws::ease(5.0, 4.0, 1.0, 0.0).is_none(), (k, t2.energy()));
+}
+
 fn check_checks() {
     use math::check::*;
     let nine = b"123456789";
@@ -3584,6 +3761,16 @@ fn bench_pond(w: usize, h: usize, steps: usize) {
 fn main() {
     // `mathtest tilt in.ppm...`: how far each photo leans (math::hough), at the editor's size.
     let args: Vec<String> = std::env::args().collect();
+    // `mathtest solid`: only the solid bodies (the two engines and the laws they must keep).
+    if args.get(1).map(|s| s.as_str()) == Some("solid") {
+        rigid_checks();
+        rigid_more_checks();
+        rigid3_checks();
+        laws_checks();
+        let (bad, n) = unsafe { (BAD, CHECKS) };
+        println!("{} checks, {} failed", n, bad);
+        std::process::exit(if bad == 0 { 0 } else { 1 });
+    }
     if args.get(1).map(|s| s.as_str()) == Some("tilt") {
         for f in &args[2..] {
             let (w, h, px) = read_ppm(f);
@@ -3887,6 +4074,7 @@ fn main() {
     rigid_checks();
     rigid_more_checks();
     rigid3_checks();
+    laws_checks();
     fluid_checks();
     wave_checks();
     par::set_runner(|n, f| (0..n).for_each(f), 1);
