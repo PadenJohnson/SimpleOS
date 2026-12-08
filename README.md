@@ -201,7 +201,10 @@ measured, not estimated.
   whatever is saved past that — without touching the files on it, and can set a fake up at its
   real size so it's safe to use.
 - **Something to play.** Neon Grill Pinball and Starbase Breach (both original), Solitaire,
-  FreeCell, Mines and Sudoku.
+  FreeCell, Mines and Sudoku. New: the pinball machine, the card tables and the boards are
+  solid things in three dimensions, drawn by Solon's own 3D graphics core, and what flies
+  about in them (cards when you win, tiles when a mine goes off) is moved by Solon's own
+  physics engine, which also lets you drop and tumble things in the 3D Editor.
 - **Today's hardware, used fully.** Every processor core (a video's pictures decode on a core
   of their own), the processor's floating-point and vector unit, all of the computer's memory,
   Solon's own NVIDIA RTX display driver, and sound through speakers, headphones, monitor
