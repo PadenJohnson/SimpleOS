@@ -2354,6 +2354,560 @@ fn rigid_checks() {
     check(&format!("rigid: 200 shapes poured into a box: {:.1} ms a step of 1/60 s (24 small steps, 2 passes), {} of 200 inside it after 5 s", ms, inside), inside == 200 && ms < 16.0, (ms, inside));
 }
 
+fn rigid_more_checks() {
+    use math::rigid::{Body, Joint, Link, World};
+    let g = 9.81f64;
+    // A capsule's mass and inertia against counting (a million random points).
+    let cap = Body::capsule(1.0, 0.25, 1.0);
+    let mut r = math::rand::Rng::new(11);
+    let (mut inside, mut second) = (0u32, 0.0f64);
+    let n = 1_000_000;
+    for _ in 0..n {
+        let p = [(r.unit() - 0.5) * 1.5, (r.unit() - 0.5) * 0.5];
+        if cap.contains(p) {
+            inside += 1;
+            second += p[0] * p[0] + p[1] * p[1];
+        }
+    }
+    let area = inside as f64 / n as f64 * 0.75;
+    let inertia = second / n as f64 * 0.75;
+    check(&format!("rigid: a capsule's mass {:.4} and inertia {:.5} (counted: {:.4} and {:.5})", cap.mass(), 1.0 / cap.inv_inertia, area, inertia), (cap.mass() - area).abs() < 0.003 && (1.0 / cap.inv_inertia - inertia).abs() < 0.001, ());
+    // Three logs stacked between two posts: at rest, each a diameter above the last.
+    let mut w = World::new([0.0, -g]);
+    w.add(Body::segment([-5.0, 0.0], [5.0, 0.0], 0.0));
+    w.add(Body::segment([-1.3, 0.0], [-1.3, 3.0], 0.0));
+    w.add(Body::segment([1.3, 0.0], [1.3, 3.0], 0.0));
+    let logs: Vec<usize> = (0..3).map(|k| w.add(Body::capsule(2.0, 0.25, 1.0).at(0.0, 0.3 + 0.6 * k as f64))).collect();
+    for _ in 0..300 {
+        w.step(1.0 / 60.0);
+    }
+    let ys: Vec<f64> = logs.iter().map(|&i| w.bodies[i].pos[1]).collect();
+    let flat = logs.iter().all(|&i| w.bodies[i].angle.abs() < 0.01 && w.bodies[i].asleep);
+    check(&format!("rigid: three logs (capsules) stacked on a line come to rest at {:.3}, {:.3}, {:.3} m (0.25, 0.75, 1.25), asleep", ys[0], ys[1], ys[2]), flat && (ys[0] - 0.25).abs() < 0.005 && (ys[1] - 0.75).abs() < 0.01 && (ys[2] - 1.25).abs() < 0.015, ys);
+    // A ball against a wall's end: it leaves as off a point (worked out by hand: 4.33, 2.5),
+    // within the degree that a small step's 1.7 mm of travel turns the normal.
+    let mut w = World::new([0.0, 0.0]);
+    w.add(Body::segment([0.0, 0.0], [1.0, 0.0], 0.0).surface(0.0, 1.0));
+    let ball = w.add(Body::circle(0.1, 1.0).at(1.05, 1.0).moving([0.0, -5.0], 0.0).surface(0.0, 1.0));
+    for _ in 0..60 {
+        w.step(1.0 / 120.0);
+    }
+    let v = w.bodies[ball].vel;
+    check(&format!("rigid: a ball glancing off a wall's end leaves at ({:.2}, {:.2}) (off a point: 4.33, 2.50)", v[0], v[1]), (v[0] - 4.33).abs() < 0.1 && (v[1] - 2.5).abs() < 0.1, v);
+    // A ball going round inside a ring of 48 walls at 30 m/s for 3 s (14 laps): it never gets
+    // out, and keeps its speed (the walls bounce fully).
+    let mut w = World::new([0.0, 0.0]);
+    let ring = 1.0;
+    for k in 0..48 {
+        let (a0, a1) = (k as f64 / 48.0 * core::f64::consts::TAU, (k + 1) as f64 / 48.0 * core::f64::consts::TAU);
+        w.add(Body::segment([ring * a0.cos(), ring * a0.sin()], [ring * a1.cos(), ring * a1.sin()], 0.0).surface(0.0, 1.0));
+    }
+    let ball = w.add(Body::circle(0.05, 1.0).at(0.9, 0.0).moving([0.0, 30.0], 0.0).surface(0.0, 1.0));
+    let mut furthest = 0.0f64;
+    for _ in 0..300 {
+        w.step(1.0 / 100.0);
+        let p = w.bodies[ball].pos;
+        furthest = furthest.max((p[0] * p[0] + p[1] * p[1]).sqrt());
+    }
+    let sp = w.bodies[ball].vel;
+    let sp = (sp[0] * sp[0] + sp[1] * sp[1]).sqrt();
+    check(&format!("rigid: a ball at 30 m/s inside a ring of 48 walls for 3 s stays in (furthest {:.3} m of 0.95) at {:.1} m/s", furthest, sp), furthest < 0.951 && (sp - 30.0).abs() < 0.6, (furthest, sp));
+    // A flipper (moved by the program) sweeping up at 5 rad/s into a ball at rest 0.6 m out:
+    // the ball leaves at (1 + bounce) times the flipper's speed there, the flipper as it was.
+    let mut w = World::new([0.0, 0.0]);
+    let flip = w.add(Body::segment([0.0, 0.0], [1.0, 0.0], 0.05).kinematic().moving([0.0, 0.0], 5.0).surface(0.0, 0.5));
+    let ball = w.add(Body::circle(0.1, 1.0).at(0.6, 0.3).surface(0.0, 0.0));
+    let mut hit_speed = 0.0f64;
+    for _ in 0..40 {
+        w.step(1.0 / 200.0);
+        for h in &w.hits {
+            hit_speed = hit_speed.max(h.speed);
+        }
+    }
+    let v = w.bodies[ball].vel;
+    let out = (v[0] * v[0] + v[1] * v[1]).sqrt();
+    // (They meet when the flipper has turned 0.238 rad: the ball is then 0.654 m out along
+    // it, where the flipper's side moves at 5 x 0.654 = 3.27 m/s.)
+    check(&format!("rigid: a flipper at 5 rad/s sends a resting ball off at {:.2} m/s (1.5 x 3.27 = 4.90), itself still at {:.1} rad/s; the hit reported at {:.2} m/s (3.27)", out, w.bodies[flip].spin, hit_speed), (out - 4.90).abs() < 0.05 && w.bodies[flip].spin == 5.0 && (hit_speed - 3.27).abs() < 0.05, (v, hit_speed));
+    // A gate that stops only what comes down: a ball thrown up passes, and lands on it.
+    let mut w = World::new([0.0, -g]);
+    let mut gate = Body::segment([-1.0, 2.0], [1.0, 2.0], 0.0);
+    gate.one_way = Some([0.0, -1.0]);
+    w.add(gate);
+    w.add(Body::segment([-5.0, 0.0], [5.0, 0.0], 0.0));
+    let ball = w.add(Body::circle(0.1, 1.0).at(0.0, 0.5).moving([0.0, 8.0], 0.0));
+    let mut top = 0.0f64;
+    for _ in 0..300 {
+        w.step(1.0 / 100.0);
+        top = top.max(w.bodies[ball].pos[1]);
+    }
+    let rest = w.bodies[ball].pos[1];
+    check(&format!("rigid: a ball thrown up through a one-way gate rises to {:.2} m and comes to rest on it at {:.3} m (2.1)", top, rest), top > 3.0 && (rest - 2.1).abs() < 0.005, (top, rest));
+    // What a step reports: a 2 kg ball dropped 1.25 m lands at 4.95 m/s; with a bounce of
+    // 0.5 the push is m v (1 + 0.5) = 14.9. A sensor reports and doesn't stop; a body
+    // switched off does neither.
+    let mut w = World::new([0.0, -g]);
+    w.add(Body::segment([-5.0, 0.0], [5.0, 0.0], 0.0).surface(0.5, 0.5));
+    let sensor = w.add(Body::rect(4.0, 0.2, 1.0).fixed().sensor().at(0.0, 0.8));
+    let off = w.add(Body::rect(4.0, 0.2, 1.0).fixed().at(0.0, 0.5));
+    w.bodies[off].off = true;
+    let rb = (2.0 / core::f64::consts::PI).sqrt() * 0.2;
+    let ball = w.add(Body::circle(rb, 2.0 / (core::f64::consts::PI * rb * rb)).at(0.0, 1.25 + rb).surface(0.5, 0.0));
+    let (mut landed, mut sensed, mut seen_off) = ((0.0f64, 0.0f64), false, false);
+    for _ in 0..80 {
+        w.step(1.0 / 100.0);
+        for h in &w.hits {
+            let other = if h.a == ball { h.b } else { h.a };
+            if other == sensor {
+                sensed = true;
+            } else if other == off {
+                seen_off = true;
+            } else if h.speed > landed.0 {
+                landed = (h.speed, h.push);
+            }
+        }
+    }
+    check(&format!("rigid: a 2 kg ball dropped 1.25 m is reported landing at {:.2} m/s with a push of {:.1} (4.95 and 14.9); the sensor on its way reports it, the body switched off doesn't", landed.0, landed.1), (landed.0 - 4.95).abs() < 0.1 && (landed.1 - 14.9).abs() < 0.6 && sensed && !seen_off, (landed, sensed, seen_off));
+    // Rolling resistance: a ball of radius 0.25 m rolling at 2 m/s with 1 cm of it stops in
+    // v^2 / (2 x roll g / 1.5 r) = 7.65 m.
+    let mut w = World::new([0.0, -g]);
+    w.add(Body::segment([-5.0, 0.0], [50.0, 0.0], 0.0).surface(0.8, 0.0));
+    let ball = w.add(Body::circle(0.25, 1.0).at(0.0, 0.25).moving([2.0, 0.0], -8.0).surface(0.8, 0.0).rolling(0.01));
+    for _ in 0..1500 {
+        w.step(1.0 / 100.0);
+    }
+    let x = w.bodies[ball].pos[0];
+    check(&format!("rigid: a rolling ball with 1 cm of rolling resistance stops after {:.2} m (7.65 by the formula), asleep", x), (x - 7.65).abs() < 0.3 && w.bodies[ball].asleep, x);
+    // A body taken away: the joints that follow it still hold their bodies.
+    let mut w = World::new([0.0, -g]);
+    let extra = w.add(Body::circle(0.1, 1.0).at(5.0, 5.0));
+    let a0 = 5f64.to_radians();
+    let bob = w.add(Body::circle(0.1, 1.0).at(2.0 * a0.sin(), 5.0 - 2.0 * a0.cos()));
+    w.join(Joint::new(Link::Rod(2.0), bob, [0.0, 0.0], None, [0.0, 5.0]));
+    w.remove(extra);
+    let mut worst = 0.0f64;
+    for _ in 0..300 {
+        w.step(1.0 / 100.0);
+        let p = w.bodies[0].pos;
+        worst = worst.max((((p[0]).powi(2) + (p[1] - 5.0).powi(2)).sqrt() - 2.0).abs());
+    }
+    check(&format!("rigid: with a body taken away, the pendulum after it keeps its rod ({:.1} mm off at most)", worst * 1000.0), w.bodies.len() == 1 && worst < 0.002, worst);
+}
+
+/// Solid things in space (`math::rigid3`): the hulls it builds, the masses it works out, and
+/// what its bodies do against the formulas.
+fn rigid3_checks() {
+    use math::rigid3::{self as r3, Body, Hull, Joint, Link, Shape, World, V3};
+    use std::f64::consts::{PI, TAU};
+    let g = 9.81f64;
+    let up: V3 = [0.0, 0.0, 1.0];
+    let down: V3 = [0.0, 0.0, -g];
+    let dt = 1.0 / 60.0;
+    let dist = |a: V3, b: V3| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+    let len = |a: V3| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    let dot = |a: V3, b: V3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mut seed = 0x1234_5678_9ABC_DEF0u64;
+    let mut rnd = move || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+
+    // ---- hulls
+    let count = |h: &Hull| (h.pts.len(), h.faces.len(), h.edges.len());
+    let cube = Hull::block([2.0, 2.0, 2.0]);
+    let tet = Hull::build(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]).unwrap();
+    let cyl_pts: Vec<V3> = (0..32).flat_map(|k| { let a = k as f64 * TAU / 32.0; [[a.cos(), a.sin(), -1.0], [a.cos(), a.sin(), 1.0]] }).collect();
+    let cyl = Hull::build(&cyl_pts).unwrap();
+    // A box with points inside it, on its faces and along its edges: only its corners stay.
+    let mut pts = cube.pts.clone();
+    pts.extend([[0.0, 0.0, 0.0], [0.5, 0.2, -0.3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.3, 1.0, 0.4], [-1.0, -1.0, 0.5]]);
+    let cube2 = Hull::build(&pts).unwrap();
+    // Sixty points on a sphere: all triangles (faces = 2 corners - 4, edges = 3 corners - 6).
+    let ball_pts: Vec<V3> = (0..60).map(|_| { let (z, a) = (2.0 * rnd() - 1.0, TAU * rnd()); let r = (1.0 - z * z).sqrt(); [r * a.cos(), r * a.sin(), z] }).collect();
+    let rough = Hull::build(&ball_pts).unwrap();
+    let flat = Hull::build(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.5, 0.5, 0.0]]);
+    let ok = count(&cube) == (8, 6, 12) && count(&tet) == (4, 4, 6) && count(&cyl) == (64, 34, 96) && count(&cube2) == (8, 6, 12) && count(&rough) == (60, 116, 174) && flat.is_none();
+    // Every face's corners go anticlockwise seen from outside, and every corner is behind every face.
+    let sound = |h: &Hull| {
+        (0..h.faces.len()).all(|f| {
+            let l = h.corners(f);
+            let n = h.faces[f].normal;
+            let (a, b, c) = (h.pts[l[0] as usize], h.pts[l[1] as usize], h.pts[l[2] as usize]);
+            let (e1, e2) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+            let cr = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+            dot(cr, n) > 0.0 && h.pts.iter().all(|&p| dot(n, p) - h.faces[f].offset < 1e-6)
+        })
+    };
+    check(&format!("rigid3: hulls: a box {:?}, a tetrahedron {:?}, a 32-sided cylinder {:?}, a box with 6 points more {:?}, 60 points on a sphere {:?} (corners, faces, edges); flat points make none", count(&cube), count(&tet), count(&cyl), count(&cube2), count(&rough)), ok && [&cube, &tet, &cyl, &cube2, &rough].iter().all(|h| sound(h)), ());
+
+    // ---- mass
+    let brick = Body::block([1.0, 2.0, 3.0], 2.0);
+    let bi = brick.inertia();
+    let (tv, tc, _) = tet.mass_props();
+    // A lopsided hull against counting points inside it (400 000 of them).
+    let lop: Vec<V3> = (0..24).map(|_| [3.0 * rnd() + 1.0, 2.0 * rnd() - 0.5, 1.5 * rnd()]).collect();
+    let lh = Hull::build(&lop).unwrap();
+    let (lv, lc, li) = lh.mass_props();
+    let (mut n_in, mut sum, mut sq) = (0u32, [0.0f64; 3], [0.0f64; 3]);
+    let total = 400_000;
+    let mut inside: Vec<V3> = Vec::new();
+    for _ in 0..total {
+        let p = [3.0 * rnd() + 1.0, 2.0 * rnd() - 0.5, 1.5 * rnd()];
+        if lh.faces.iter().all(|f| dot(f.normal, p) <= f.offset) {
+            n_in += 1;
+            for k in 0..3 { sum[k] += p[k]; }
+            inside.push(p);
+        }
+    }
+    let mv_ = 9.0 * n_in as f64 / total as f64;
+    let mc: V3 = core::array::from_fn(|k| sum[k] / n_in as f64);
+    for p in &inside {
+        let d = [p[0] - mc[0], p[1] - mc[1], p[2] - mc[2]];
+        sq[0] += d[1] * d[1] + d[2] * d[2];
+        sq[1] += d[0] * d[0] + d[2] * d[2];
+        sq[2] += d[0] * d[0] + d[1] * d[1];
+    }
+    let mi: V3 = core::array::from_fn(|k| sq[k] * 9.0 / total as f64);
+    let worst = ((lv - mv_) / mv_).abs().max(dist(lc, mc) / 3.0).max((0..3).map(|k| ((li[k][k] - mi[k]) / mi[k]).abs()).fold(0.0, f64::max));
+    check(&format!("rigid3: a 1 x 2 x 3 box of density 2 weighs {:.3} with moments {:.3}, {:.3}, {:.3} (12; 13, 10, 5); a tetrahedron's volume {:.5} (1/6), its middle at {:.3}; a lopsided hull within {:.2}% of counting points", brick.mass(), bi[0][0], bi[1][1], bi[2][2], tv, tc[0], worst * 100.0), (brick.mass() - 12.0).abs() < 1e-9 && (bi[0][0] - 13.0).abs() < 1e-9 && (bi[1][1] - 10.0).abs() < 1e-9 && (bi[2][2] - 5.0).abs() < 1e-9 && bi[0][1].abs() < 1e-9 && (tv - 1.0 / 6.0).abs() < 1e-12 && dist(tc, [0.25; 3]) < 1e-12 && worst < 0.01, (bi, tv, tc, worst));
+
+    // ---- what the 3D Editor's things become
+    let uv: Vec<V3> = (1..16).flat_map(|r| (0..32).map(move |s| { let (t, a) = (PI * r as f64 / 16.0, TAU * s as f64 / 32.0); [1.5 * t.sin() * a.cos() + 4.0, 1.5 * t.sin() * a.sin(), 1.5 * t.cos()] })).chain([[4.0, 0.0, 1.5], [4.0, 0.0, -1.5]]).collect();
+    let b_uv = Body::solid(&uv, 1.0).unwrap();
+    let b_cyl = Body::solid(&cyl_pts, 1.0).unwrap();
+    let b_flat = Body::solid(&[[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]], 1.0).unwrap();
+    let ring: Vec<V3> = (0..48).flat_map(|i| (0..12).map(move |j| { let (a, b) = (TAU * i as f64 / 48.0, TAU * j as f64 / 12.0); [(1.0 + 0.25 * b.cos()) * a.cos(), (1.0 + 0.25 * b.cos()) * a.sin(), 0.25 * b.sin()] })).collect();
+    let t0 = Instant::now();
+    let b_ring = Body::solid(&ring, 1.0).unwrap();
+    let ring_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let egg: Vec<V3> = uv.iter().map(|p| [p[0] - 4.0, p[1] * 0.5, p[2] * 2.0]).collect();
+    let b_egg = Body::solid(&egg, 1.0).unwrap();
+    let corners = |b: &Body| match &b.shape { Shape::Hull(h) => h.pts.len(), _ => 0 };
+    let is_ball = matches!(b_uv.shape, Shape::Ball(r) if (r - 1.5).abs() < 1e-9);
+    let slab_ok = match &b_flat.shape { Shape::Hull(h) => h.pts.len() == 8 && h.faces.len() == 6, _ => false };
+    // Its own origin is remembered: put it somewhere, and that's where it says it is.
+    let mut moved = Body::solid(&lop, 1.0).unwrap();
+    let q = r3::from_euler_xyz([0.3, -0.7, 1.9]);
+    moved.put([1.0, 2.0, 3.0], q);
+    let (o, _) = moved.frame();
+    let was = lop[5];
+    let now = moved.world([was[0] + moved.origin[0], was[1] + moved.origin[1], was[2] + moved.origin[2]]);
+    let want = { let t = r3::turn(q, was); [t[0] + 1.0, t[1] + 2.0, t[2] + 3.0] };
+    check(&format!("rigid3: the 3D Editor's shapes: a UV sphere becomes a ball, a cylinder a hull of {} corners (not a ball), a flat square a slab, an egg a hull of {} corners, a ring (576 points) a hull of {} in {:.1} ms; a body put somewhere says so to {:.0e}", corners(&b_cyl), corners(&b_egg), corners(&b_ring), ring_ms, dist(now, want).max(dist(o, [1.0, 2.0, 3.0]))), is_ball && dist(b_uv.origin, [-4.0, 0.0, 0.0]) < 1e-9 && corners(&b_cyl) == 64 && slab_ok && corners(&b_egg) > 40 && corners(&b_ring) > 40 && corners(&b_ring) <= 134 && dist(now, want) < 1e-9 && dist(o, [1.0, 2.0, 3.0]) < 1e-9, (is_ball, slab_ok));
+
+    // ---- turning: Euler angles there and back, and against the matrices
+    let mut worst = 0.0f64;
+    for _ in 0..200 {
+        let e = [TAU * rnd() - PI, 3.0 * rnd() - 1.5, TAU * rnd() - PI];
+        let back = r3::to_euler_xyz(r3::from_euler_xyz(e));
+        worst = worst.max(dist(e, back));
+        // Rz Ry Rx applied to a vector by hand.
+        let v = [0.3, -1.1, 0.7];
+        let rx = [v[0], v[1] * e[0].cos() - v[2] * e[0].sin(), v[1] * e[0].sin() + v[2] * e[0].cos()];
+        let ry = [rx[0] * e[1].cos() + rx[2] * e[1].sin(), rx[1], -rx[0] * e[1].sin() + rx[2] * e[1].cos()];
+        let rz = [ry[0] * e[2].cos() - ry[1] * e[2].sin(), ry[0] * e[2].sin() + ry[1] * e[2].cos(), ry[2]];
+        worst = worst.max(dist(rz, r3::turn(r3::from_euler_xyz(e), v)));
+    }
+    check(&format!("rigid3: turning about x, y, z as the 3D Editor does, there and back and against the matrices: within {:.0e}", worst), worst < 1e-9, worst);
+
+    // ---- falling and bouncing
+    let mut w = World::new(down);
+    let ball = w.add(Body::ball(0.25, 1.0).at([0.0, 0.0, 10.0]));
+    for _ in 0..60 { w.step(dt); }
+    let fell = 10.0 - w.bodies[ball].pos[2];
+    let mut w = World::new(down);
+    w.add(Body::floor(up).surface(0.5, 0.8));
+    let ball = w.add(Body::ball(0.25, 1.0).at([0.0, 0.0, 2.25]).surface(0.5, 0.8));
+    let (mut peak, mut hit, mut speed) = (0.0f64, false, 0.0f64);
+    for _ in 0..240 {
+        w.step(dt);
+        for h in &w.hits { speed = speed.max(h.speed); }
+        let v = w.bodies[ball].vel[2];
+        if v > 0.5 { hit = true; }
+        if hit { peak = peak.max(w.bodies[ball].pos[2] - 0.25); }
+        if hit && v < -0.5 { break; }
+    }
+    check(&format!("rigid3: a fall of 1 s is {:.3} m (4.905); a ball bouncing back by 0.8 from 2 m rises to {:.2} m (1.28), and is reported to have hit at {:.2} m/s (6.26)", fell, peak, speed), (fell - 4.905).abs() < 0.05 && (peak - 1.28).abs() < 0.08 && (speed - 6.26).abs() < 0.15, (fell, peak, speed));
+
+    // ---- a slope of 20 degrees: friction 0.5 holds a box (tan 20 = 0.36); with 0.2 it
+    // slides at g (sin 20 - 0.2 cos 20) = 1.51 m/s2; a ball rolls at 5/7 g sin 20 = 2.40.
+    let th = 20f64.to_radians();
+    let n: V3 = [th.sin(), 0.0, th.cos()];
+    let along: V3 = [th.cos(), 0.0, -th.sin()];
+    let slide = |mu: f64, from: usize, to: usize| -> f64 {
+        let mut w = World::new(down);
+        w.sleeps = false;
+        w.add(Body::floor(n).surface(mu, 0.0));
+        let at: V3 = core::array::from_fn(|k| n[k] * 0.5);
+        let b = w.add(Body::block([1.0, 1.0, 1.0], 1.0).at(at).turned(r3::facing(n)).surface(mu, 0.0));
+        let mut start = at;
+        for k in 0..to {
+            if k == from { start = w.bodies[b].pos; }
+            w.step(dt);
+        }
+        dot([w.bodies[b].pos[0] - start[0], w.bodies[b].pos[1] - start[1], w.bodies[b].pos[2] - start[2]], along)
+    };
+    // (Held: how far it creeps in ten seconds, never asleep.)
+    let (held, slid) = (slide(0.5, 30, 630), slide(0.2, 0, 60));
+    let mut w = World::new(down);
+    w.add(Body::floor(n).surface(0.6, 0.0));
+    let at: V3 = core::array::from_fn(|k| n[k] * 0.25);
+    let b = w.add(Body::ball(0.25, 1.0).at(at).surface(0.6, 0.0));
+    for _ in 0..60 { w.step(dt); }
+    let rolled = dot([w.bodies[b].pos[0] - at[0], w.bodies[b].pos[1] - at[1], w.bodies[b].pos[2] - at[2]], along);
+    let (v, spin) = (len(w.bodies[b].vel), len(w.bodies[b].spin));
+    check(&format!("rigid3: on a 20-degree slope a box with friction 0.5 creeps {:.4} mm in ten seconds and with 0.2 slides {:.3} m in one (0.755); a ball rolls {:.3} m (1.198) turning at {:.2} rad/s for its {:.2} m/s (v/r: {:.2})", held * 1000.0, slid, rolled, spin, v, v / 0.25), held.abs() < 0.0005 && (slid - 0.755).abs() < 0.03 && (rolled - 1.198).abs() < 0.03 && (spin - v / 0.25).abs() < 0.05 * spin, (held, slid, rolled));
+
+    // ---- sliding to a stop: 3 m/s with friction 0.4 goes v2 / (2 mu g) = 1.147 m.
+    let mut w = World::new(down);
+    w.add(Body::floor(up).surface(0.4, 0.0));
+    let b = w.add(Body::block([1.0, 1.0, 0.4], 1.0).at([0.0, 0.0, 0.2]).moving([3.0, 0.0, 0.0], [0.0; 3]).surface(0.4, 0.0));
+    for _ in 0..180 { w.step(dt); }
+    let went = w.bodies[b].pos[0];
+    check(&format!("rigid3: a box sliding at 3 m/s with friction 0.4 stops after {:.3} m (1.147), flat ({:.2} mm off the floor's height) and asleep", went, (w.bodies[b].pos[2] - 0.2).abs() * 1000.0), (went - 1.147).abs() < 0.04 && (w.bodies[b].pos[2] - 0.2).abs() < 0.001 && w.bodies[b].asleep, went);
+
+    // ---- tumbling free: a 1 x 2 x 3 brick spun about its middle axis flips over and over
+    // (the tennis racket theorem), keeping its momentum of turning and its energy; spun
+    // about its longest or shortest it stays.
+    let tumble = |axis: usize| {
+        let mut w = World::new([0.0; 3]);
+        let mut spin = [0.02, 0.02, 0.02];
+        spin[axis] = 5.0;
+        let b = w.add(Body::block([1.0, 2.0, 3.0], 2.0).moving([0.0; 3], spin));
+        let (l0, e0) = (w.bodies[b].spin_momentum(), w.energy());
+        let (mut flips, mut was, mut least, mut first) = (0, 1.0f64, 1.0f64, 0.0f64);
+        for k in 0..1200 {
+            w.step(dt);
+            let m = w.bodies[b].matrix();
+            let ax = [m[0][axis], m[1][axis], m[2][axis]];
+            let s = w.bodies[b].spin;
+            let along = dot(s, ax) / len(s);
+            least = least.min(along);
+            if along * was < 0.0 && along.abs() > 0.5 {
+                flips += 1;
+                was = along;
+                if flips == 1 { first = (k + 1) as f64 * dt; }
+            }
+        }
+        let l1 = w.bodies[b].spin_momentum();
+        (flips, least, dist(l0, l1) / len(l0), (w.energy() - e0).abs() / e0, first)
+    };
+    // Euler's equations for the same brick (moments 13, 10, 5), by Runge-Kutta in steps of
+    // 0.1 ms: when its spin along the middle axis first turns over, and how often.
+    let (ref_first, ref_flips) = {
+        let f = |w: V3| -> V3 { [(10.0 - 5.0) / 13.0 * w[1] * w[2], (5.0 - 13.0) / 10.0 * w[2] * w[0], (13.0 - 10.0) / 5.0 * w[0] * w[1]] };
+        let mut w: V3 = [0.02, 5.0, 0.02];
+        let h = 1e-4;
+        let (mut first, mut flips, mut was) = (0.0f64, 0, 1.0f64);
+        for k in 0..200_000 {
+            let k1 = f(w);
+            let k2 = f(core::array::from_fn(|i| w[i] + 0.5 * h * k1[i]));
+            let k3 = f(core::array::from_fn(|i| w[i] + 0.5 * h * k2[i]));
+            let k4 = f(core::array::from_fn(|i| w[i] + h * k3[i]));
+            w = core::array::from_fn(|i| w[i] + h / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]));
+            let along = w[1] / len(w);
+            if along * was < 0.0 && along.abs() > 0.5 {
+                flips += 1;
+                was = along;
+                if flips == 1 { first = (k + 1) as f64 * h; }
+            }
+        }
+        (first, flips)
+    };
+    let (mid, long, short) = (tumble(1), tumble(0), tumble(2));
+    check(&format!("rigid3: a brick spun about its middle axis flips {} times in 20 s, first after {:.2} s (Euler's equations: {} times, first after {:.2} s); about the others it stays (never under {:.3} and {:.3} of its spin along them); momentum of turning kept to {:.0e}, energy to {:.3}%", mid.0, mid.4, ref_flips, ref_first, long.1, short.1, mid.2.max(long.2).max(short.2), mid.3.max(long.3).max(short.3) * 100.0), mid.0 == ref_flips && (mid.4 - ref_first).abs() < 0.05 && long.0 == 0 && short.0 == 0 && long.1 > 0.99 && short.1 > 0.99 && mid.2.max(long.2).max(short.2) < 1e-9 && mid.3.max(long.3).max(short.3) < 0.002, (mid, long, short));
+
+    // ---- a box dropped askew lands flat and falls asleep
+    let mut w = World::new(down);
+    w.add(Body::floor(up));
+    let b = w.add(Body::block([1.0, 1.0, 1.0], 1.0).at([0.0, 0.0, 3.0]).turned(r3::about([1.0, 1.0, 0.2], 0.6)));
+    let mut steps = 0;
+    while steps < 600 && !w.bodies[b].asleep { w.step(dt); steps += 1; }
+    let m = w.bodies[b].matrix();
+    let level = (0..3).map(|k| m[2][k].abs()).fold(0.0, f64::max);
+    check(&format!("rigid3: a box dropped askew from 3 m lies flat ({:.2} mm from resting height, {:.3} degrees from level) and is asleep after {:.1} s", (w.bodies[b].pos[2] - 0.5).abs() * 1000.0, level.min(1.0).acos().to_degrees(), steps as f64 * dt), w.bodies[b].asleep && (w.bodies[b].pos[2] - 0.5).abs() < 0.001 && level > 0.99999, (w.bodies[b].pos, level));
+
+    // ---- a tower of 8 boxes, and a pyramid of 30 (16, 9, 4, 1): they stand, and sleep
+    let mut w = World::new(down);
+    w.add(Body::floor(up));
+    let tower: Vec<usize> = (0..8).map(|k| w.add(Body::block([1.0, 1.0, 1.0], 1.0).at([0.0, 0.0, 0.5 + k as f64 * 1.001]))).collect();
+    for _ in 0..600 { w.step(dt); }
+    let lean = tower.iter().map(|&i| (w.bodies[i].pos[0].powi(2) + w.bodies[i].pos[1].powi(2)).sqrt()).fold(0.0, f64::max);
+    let sunk = (w.bodies[tower[7]].pos[2] - 7.5).abs();
+    let tower_asleep = tower.iter().all(|&i| w.bodies[i].asleep);
+    let mut w = World::new(down);
+    w.add(Body::floor(up));
+    let mut pyr: Vec<(usize, V3)> = Vec::new();
+    for layer in 0..4 {
+        let side = 4 - layer;
+        for i in 0..side {
+            for j in 0..side {
+                let at = [(i as f64 - (side - 1) as f64 / 2.0) * 1.05, (j as f64 - (side - 1) as f64 / 2.0) * 1.05, 0.5 + layer as f64 * 1.0005];
+                pyr.push((w.add(Body::block([1.0, 1.0, 1.0], 1.0).at(at)), at));
+            }
+        }
+    }
+    let t0 = Instant::now();
+    let mut awake_steps = 0;
+    for _ in 0..600 {
+        w.step(dt);
+        if w.stats.awake > 0 { awake_steps += 1; }
+    }
+    let pyr_ms = t0.elapsed().as_secs_f64() * 1000.0 / awake_steps.max(1) as f64;
+    let moved = pyr.iter().map(|&(i, at)| dist(w.bodies[i].pos, [at[0], at[1], at[2] - (at[2] - 0.5) * 0.0005 / 1.0005])).fold(0.0, f64::max);
+    let pyr_asleep = pyr.iter().all(|&(i, _)| w.bodies[i].asleep);
+    check(&format!("rigid3: a tower of 8 boxes stands 10 s (leaning {:.2} mm, its top {:.2} mm from where it should be) and sleeps; a pyramid of 30 moves {:.2} mm at most and sleeps ({:.2} ms a step while awake)", lean * 1000.0, sunk * 1000.0, moved * 1000.0, pyr_ms), lean < 0.005 && sunk < 0.005 && tower_asleep && moved < 0.01 && pyr_asleep, (lean, sunk, moved, tower_asleep, pyr_asleep));
+
+    // ---- collisions: two balls head on, all bounce: a 1 kg ball at 2 m/s into a 3 kg ball at
+    // rest leaves at -1 and 1; two boxes face to face with no bounce go on together.
+    let mut w = World::new([0.0; 3]);
+    let r1 = (3.0 / (4.0 * PI)).cbrt() * 0.5;
+    let a = w.add(Body::ball(r1, 8.0).at([-2.0, 0.0, 0.0]).moving([2.0, 0.0, 0.0], [0.0; 3]).surface(0.0, 1.0));
+    let b = w.add(Body::ball(r1, 24.0).at([0.0, 0.0, 0.0]).surface(0.0, 1.0));
+    for _ in 0..120 { w.step(dt); }
+    let (va, vb) = (w.bodies[a].vel[0], w.bodies[b].vel[0]);
+    let mut w = World::new([0.0; 3]);
+    let a = w.add(Body::block([1.0, 1.0, 1.0], 1.0).at([-2.0, 0.0, 0.0]).moving([2.0, 0.0, 0.0], [0.0; 3]).surface(0.0, 0.0));
+    let b = w.add(Body::block([1.0, 1.0, 1.0], 1.0).at([0.0, 0.0, 0.0]).surface(0.0, 0.0));
+    let p0 = w.momentum();
+    for _ in 0..120 { w.step(dt); }
+    let p1 = w.momentum();
+    let (ba, bb) = (w.bodies[a].vel[0], w.bodies[b].vel[0]);
+    check(&format!("rigid3: a 1 kg ball at 2 m/s into a 3 kg ball: they leave at {:.3} and {:.3} m/s (-1 and 1); a box into a box with no bounce: both go on at {:.3} and {:.3} (1 and 1), momentum kept to {:.0e}", va, vb, ba, bb, dist(p0, p1)), (va + 1.0).abs() < 0.02 && (vb - 1.0).abs() < 0.02 && (ba - 1.0).abs() < 0.01 && (bb - 1.0).abs() < 0.01 && dist(p0, p1) < 1e-9, (va, vb, ba, bb));
+
+    // ---- a ball against a box's edge and corner: pushed away along the line from the
+    // nearest point of the box.
+    let poke = |at: V3| -> V3 {
+        let mut w = World::new([0.0; 3]);
+        w.add(Body::block([2.0, 2.0, 2.0], 1.0).fixed());
+        let b = w.add(Body::ball(0.5, 1.0).at(at).moving([-at[0] + at[0].signum(), -at[1] + at[1].signum() * (at[1].abs() > 1.0) as u8 as f64, -at[2] + at[2].signum()], [0.0; 3]).surface(0.0, 1.0));
+        for _ in 0..90 { w.step(dt); }
+        let v = w.bodies[b].vel;
+        let l = len(v);
+        [v[0] / l, v[1] / l, v[2] / l]
+    };
+    let e = poke([2.0, 0.0, 2.0]);
+    let c = poke([2.0, 2.0, 2.0]);
+    let s2 = 0.5f64.sqrt();
+    let s3 = (1.0f64 / 3.0).sqrt();
+    check(&format!("rigid3: a ball thrown at a box's edge comes back along ({:.3}, {:.3}, {:.3}) and at its corner along ({:.3}, {:.3}, {:.3}): straight out from them", e[0], e[1], e[2], c[0], c[1], c[2]), dist(e, [s2, 0.0, s2]) < 0.01 && dist(c, [s3, s3, s3]) < 0.01, (e, c));
+
+    // ---- a pendulum on a rod (2 m: 2.837 s), swinging in space
+    let mut w = World::new(down);
+    let a0 = 5f64.to_radians();
+    let bob = w.add(Body::ball(0.1, 1.0).at([2.0 * a0.sin() * 0.6, 2.0 * a0.sin() * 0.8, 5.0 - 2.0 * a0.cos()]));
+    w.join(Joint::new(Link::Rod(2.0), bob, [0.0; 3], None, [0.0, 0.0, 5.0]));
+    let h = 1.0 / 240.0;
+    let (mut crossings, mut first, mut last, mut prev, mut t) = (0, 0.0f64, 0.0f64, w.bodies[bob].pos[0], 0.0f64);
+    while t < 30.0 {
+        w.step(h);
+        t += h;
+        let x = w.bodies[bob].pos[0];
+        if prev > 0.0 && x <= 0.0 {
+            crossings += 1;
+            if crossings == 1 { first = t; }
+            last = t;
+        }
+        prev = x;
+    }
+    let period = (last - first) / (crossings - 1).max(1) as f64;
+    check(&format!("rigid3: a pendulum's period {:.3} s (2.837)", period), (period - 2.837).abs() < 0.03, period);
+
+    // ---- a lift (moved by the program) carries a box up 1 m in a second
+    let mut w = World::new(down);
+    let lift = w.add(Body::block([2.0, 2.0, 0.2], 1.0).kinematic().at([0.0, 0.0, 0.0]).moving([0.0, 0.0, 1.0], [0.0; 3]));
+    let b = w.add(Body::block([1.0, 1.0, 1.0], 1.0).at([0.0, 0.0, 0.6]));
+    for _ in 0..60 { w.step(dt); }
+    let rose = w.bodies[b].pos[2] - 0.6;
+    w.bodies[lift].vel = [0.0; 3];
+    check(&format!("rigid3: a lift going up at 1 m/s carries a box up {:.3} m in a second (1)", rose), (rose - 1.0).abs() < 0.01 && (w.bodies[lift].pos[2] - 1.0).abs() < 1e-9, rose);
+
+    // ---- a cylinder: on its end it stands; on its side on a slope of 5 degrees it rolls
+    let mut w = World::new(down);
+    w.add(Body::floor(up));
+    let stand = w.add(Body::solid(&cyl_pts, 1.0).unwrap().at([0.0, 0.0, 1.0]));
+    for _ in 0..300 { w.step(dt); }
+    let stood = dist(w.bodies[stand].pos, [0.0, 0.0, 1.0]);
+    let stand_asleep = w.bodies[stand].asleep;
+    // (Its sides are flats 11.25 degrees apart: on a slope under half that it stays put, on a
+    // steeper one it rolls, slower than a smooth cylinder's 2/3 g sin a, losing a little
+    // at each flat.)
+    let roll = |deg: f64| -> f64 {
+        let th = deg.to_radians();
+        let n: V3 = [th.sin(), 0.0, th.cos()];
+        let mut w = World::new(down);
+        w.sleeps = false;
+        w.add(Body::floor(n));
+        let apothem = (PI / 32.0).cos();
+        let at: V3 = core::array::from_fn(|k| n[k] * apothem);
+        // Lying along y, a flat on the slope.
+        let turn = r3::q_mul(r3::facing(n), r3::q_mul(r3::about([1.0, 0.0, 0.0], PI / 2.0), r3::about([0.0, 0.0, 1.0], PI / 32.0)));
+        let c = w.add(Body::solid(&cyl_pts, 1.0).unwrap().at(at).turned(turn));
+        for _ in 0..180 { w.step(dt); }
+        let p = w.bodies[c].pos;
+        (p[0] - at[0]) * th.cos() - (p[2] - at[2]) * th.sin()
+    };
+    let (stays, rolls) = (roll(4.0), roll(15.0));
+    let smooth = 0.5 * (2.0 / 3.0) * g * 15f64.to_radians().sin() * 9.0;
+    check(&format!("rigid3: a 32-sided cylinder stands on its end ({:.2} mm moved, asleep); on its side it stays on a 4-degree slope ({:.2} mm in 3 s) and rolls {:.2} m down a 15-degree one (a smooth one would: {:.2})", stood * 1000.0, stays * 1000.0, rolls, smooth), stood < 0.002 && stand_asleep && stays.abs() < 0.005 && rolls > 0.6 * smooth && rolls < 1.02 * smooth, (stood, stays, rolls));
+
+    // ---- dominoes: twelve in a row; the first is pushed and the last falls
+    let mut w = World::new(down);
+    w.add(Body::floor(up));
+    let row: Vec<usize> = (0..12).map(|k| w.add(Body::block([0.12, 0.5, 1.0], 1.0).at([k as f64 * 0.5, 0.0, 0.5]).surface(0.5, 0.0))).collect();
+    for _ in 0..30 { w.step(dt); }
+    let slept_first = row.iter().filter(|&&i| w.bodies[i].asleep).count();
+    w.bodies[row[0]].spin = [0.0, 2.5, 0.0];
+    w.bodies[row[0]].vel = [1.25, 0.0, 0.0];
+    w.wake(row[0]);
+    for _ in 0..480 { w.step(dt); }
+    let fallen = row.iter().filter(|&&i| w.bodies[i].matrix()[2][2] < 0.6).count();
+    check(&format!("rigid3: twelve dominoes: {} fall after the first is pushed ({} were asleep before it)", fallen, slept_first), fallen == 12, fallen);
+
+    // ---- 150 things poured into a tray (the last from 17 m up, landing at 18 m/s): none gets
+    // out or under, and they come to rest. And 60 started inside each other: they come
+    // apart no faster than they're allowed, instead of being shot out.
+    let hex: Vec<V3> = (0..6).flat_map(|k| { let a = k as f64 * TAU / 6.0; [[0.3 * a.cos(), 0.3 * a.sin(), -0.25], [0.3 * a.cos(), 0.3 * a.sin(), 0.25]] }).collect();
+    let wedge: Vec<V3> = vec![[-0.3, -0.3, -0.2], [0.3, -0.3, -0.2], [0.3, 0.3, -0.2], [-0.3, 0.3, -0.2], [0.0, 0.0, 0.4]];
+    let mut pour = |count: usize, crowded: bool| {
+        let mut w = World::new(down);
+        w.add(Body::floor(up));
+        for (x, y, sx, sy) in [(-3.1, 0.0, 0.2, 6.4), (3.1, 0.0, 0.2, 6.4), (0.0, -3.1, 6.4, 0.2), (0.0, 3.1, 6.4, 0.2)] {
+            w.add(Body::block([sx, sy, 60.0], 1.0).fixed().at([x, y, 30.0]));
+        }
+        let mut things = Vec::new();
+        for k in 0..count {
+            let at = if crowded { [2.0 * rnd() - 1.0, 2.0 * rnd() - 1.0, 0.5 + 1.5 * rnd()] } else { [(k % 3) as f64 * 1.4 - 1.4 + 0.4 * rnd() - 0.2, (k / 3 % 3) as f64 * 1.4 - 1.4 + 0.4 * rnd() - 0.2, 1.0 + (k / 9) as f64] };
+            let turn = r3::about([rnd() - 0.5, rnd() - 0.5, rnd() - 0.5], TAU * rnd());
+            let b = match k % 4 {
+                0 => Body::block([0.5, 0.5, 0.5], 1.0),
+                1 => Body::ball(0.28, 1.0).rolling(0.01),
+                2 => Body::solid(&hex, 1.0).unwrap(),
+                _ => Body::solid(&wedge, 1.0).unwrap(),
+            };
+            things.push(w.add(b.at(at).turned(turn)));
+        }
+        let t0 = Instant::now();
+        let (mut steps, mut most_contacts, mut fastest) = (0, 0, 0.0f64);
+        while steps < 1500 {
+            w.step(dt);
+            steps += 1;
+            most_contacts = most_contacts.max(w.stats.contacts);
+            if steps <= 30 {
+                fastest = things.iter().map(|&i| len(w.bodies[i].vel)).fold(fastest, f64::max);
+            }
+            if steps > 300 && w.stats.awake == 0 { break; }
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / steps as f64;
+        let out = things.iter().filter(|&&i| { let p = w.bodies[i].pos; p[2] < 0.05 || p[0].abs() > 3.0 || p[1].abs() > 3.0 || !p[2].is_finite() }).count();
+        let top = things.iter().map(|&i| w.bodies[i].pos[2]).fold(0.0, f64::max);
+        (out, top, w.stats.awake, steps as f64 * dt, most_contacts, ms, fastest)
+    };
+    let p = pour(150, false);
+    let c = pour(60, true);
+    check(&format!("rigid3: 150 boxes, balls, prisms and pyramids poured into a tray: {} out of it, the heap {:.2} m high, {} still awake after {:.0} s; up to {} contacts, {:.1} ms a step. 60 started inside each other: {} out, the fastest in the first half second {:.1} m/s, {} awake after {:.0} s", p.0, p.1, p.2, p.3, p.4, p.5, c.0, c.6, c.2, c.3), p.0 == 0 && p.1 < 3.0 && p.2 == 0 && c.0 == 0 && c.6 < 8.0 && c.2 == 0, (p, c));
+}
+
 fn check_checks() {
     use math::check::*;
     let nine = b"123456789";
@@ -3331,6 +3885,8 @@ fn main() {
     typeset_checks();
     holiday_checks();
     rigid_checks();
+    rigid_more_checks();
+    rigid3_checks();
     fluid_checks();
     wave_checks();
     par::set_runner(|n, f| (0..n).for_each(f), 1);
