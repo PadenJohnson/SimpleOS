@@ -2,8 +2,10 @@
 //! captured space station (Docking Bay, Reactor Deck, Command Core): keycard doors, secret
 //! walls, three weapons, four kinds of robots and the Warden at the end.
 //!
-//! A raycaster drawn at a low internal resolution and scaled up. Per-pixel work is integer;
-//! floats are only used per column / per row / per object.
+//! The decks are squares on a grid, and the game moves, sees and fights on the grid; what's
+//! shown is built of them in three dimensions (`shooter3d.rs`: walls, floors, doors, and
+//! robots and pick-ups made of solid shapes) and drawn by Solon's 3D graphics core, at half
+//! the window's size each way and doubled.
 
 use alloc::format;
 use alloc::string::String;
@@ -14,7 +16,9 @@ use super::{rand_below, GameAction, Sfx, Sound};
 use crate::gfx::{rgb, Canvas, Rect, Size};
 
 const TEX: usize = 64;
-const IW: usize = 320;
+
+#[path = "shooter3d.rs"]
+mod view3d;
 
 // ---- levels ----------------------------------------------------------------------------------
 // Walls: # metal, % tech, = computer bank. D door, R red door, B blue door, S secret wall,
@@ -153,14 +157,6 @@ impl Img {
             }
         }
     }
-    fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, t: i32, c: u32) {
-        let n = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
-        for k in 0..=n {
-            let x = x0 + (x1 - x0) * k / n;
-            let y = y0 + (y1 - y0) * k / n;
-            self.rect(x - t / 2, y - t / 2, t.max(1), t.max(1), c);
-        }
-    }
 }
 
 fn sq(v: f32) -> f32 {
@@ -265,11 +261,6 @@ fn make_flat(floor: bool) -> Img {
 }
 
 // Sprite numbers.
-const SP_DRONE: usize = 0;
-const SP_CRAWLER: usize = 1;
-const SP_HULK: usize = 2;
-const SP_WARDEN: usize = 3;
-const SP_DEBRIS: usize = 4;
 const SP_HEALTH: usize = 5;
 const SP_BIGHEALTH: usize = 6;
 const SP_ARMOUR: usize = 7;
@@ -281,142 +272,6 @@ const SP_SCATTER: usize = 12;
 const SP_PULSE: usize = 13;
 const SP_BARREL: usize = 14;
 const SP_LAMP: usize = 15;
-const SP_BOLT: usize = 16;
-const SP_BLAST: usize = 17;
-
-fn make_sprites() -> Vec<Img> {
-    let mut v = Vec::new();
-    // Seeker drone: a sphere with fins and a red eye.
-    let mut s = Img::new(64, 64);
-    s.rect(6, 28, 52, 6, rgb(80, 90, 110));
-    s.disc(32, 31, 18, rgb(150, 160, 180));
-    s.disc(28, 26, 8, rgb(200, 210, 225));
-    s.disc(32, 33, 7, rgb(40, 0, 0));
-    s.disc(32, 33, 4, rgb(255, 60, 40));
-    v.push(s);
-    // Skitter: a low body on six legs.
-    let mut s = Img::new(64, 64);
-    for k in 0..3 {
-        let x = 16 + k * 14;
-        s.line(x, 46, x - 10, 62, 3, rgb(60, 70, 60));
-        s.line(x + 4, 46, x + 14, 62, 3, rgb(60, 70, 60));
-    }
-    s.disc(32, 46, 14, rgb(90, 120, 80));
-    s.rect(18, 46, 28, 8, rgb(70, 96, 64));
-    s.disc(26, 42, 3, rgb(160, 255, 120));
-    s.disc(38, 42, 3, rgb(160, 255, 120));
-    v.push(s);
-    // Hulk: a bulky mech with an arm cannon.
-    let mut s = Img::new(64, 64);
-    s.rect(20, 18, 24, 28, rgb(130, 100, 70));
-    s.rect(24, 6, 16, 12, rgb(110, 84, 60));
-    s.rect(27, 10, 10, 3, rgb(255, 200, 60));
-    s.rect(10, 20, 10, 22, rgb(100, 80, 60));
-    s.rect(44, 22, 14, 8, rgb(70, 70, 80));
-    s.rect(56, 24, 6, 4, rgb(255, 120, 40));
-    s.rect(22, 46, 8, 18, rgb(90, 70, 50));
-    s.rect(34, 46, 8, 18, rgb(90, 70, 50));
-    v.push(s);
-    // Warden: a towering guardian with three eyes.
-    let mut s = Img::new(64, 64);
-    s.rect(14, 14, 36, 36, rgb(90, 50, 130));
-    s.rect(8, 22, 8, 26, rgb(200, 160, 60));
-    s.rect(48, 22, 8, 26, rgb(200, 160, 60));
-    s.disc(32, 12, 12, rgb(120, 70, 170));
-    for x in [24, 32, 40] {
-        s.disc(x, 12, 3, rgb(255, 230, 90));
-    }
-    s.rect(20, 50, 10, 14, rgb(70, 40, 100));
-    s.rect(34, 50, 10, 14, rgb(70, 40, 100));
-    s.rect(24, 26, 16, 4, rgb(255, 230, 90));
-    v.push(s);
-    // Debris.
-    let mut s = Img::new(64, 64);
-    let mut seed = 5u32;
-    for _ in 0..30 {
-        let (x, y) = (8 + (noise(&mut seed) % 48) as i32, 52 + (noise(&mut seed) % 11) as i32);
-        s.rect(x, y, 2 + (noise(&mut seed) % 6) as i32, 2 + (noise(&mut seed) % 3) as i32, [rgb(70, 70, 80), rgb(110, 110, 120), rgb(255, 140, 40)][(noise(&mut seed) % 3) as usize]);
-    }
-    v.push(s);
-    // Health (green cross box), big health.
-    for big in [false, true] {
-        let mut s = Img::new(64, 64);
-        let (w, h) = if big { (34, 22) } else { (24, 16) };
-        let (x, y) = (32 - w / 2, 63 - h);
-        s.rect(x, y, w, h, rgb(235, 240, 235));
-        s.rect(30, y + 3, 4, h - 6, rgb(40, 180, 70));
-        s.rect(32 - (h - 6) / 2, y + h / 2 - 2, h - 6, 4, rgb(40, 180, 70));
-        v.push(s);
-    }
-    // Armour: a blue shield.
-    let mut s = Img::new(64, 64);
-    s.rect(22, 40, 20, 14, rgb(60, 120, 220));
-    for k in 0..10 {
-        s.rect(22 + k, 54 + k / 2, 20 - 2 * k, 1, rgb(60, 120, 220));
-    }
-    s.rect(30, 42, 4, 14, rgb(170, 210, 255));
-    v.push(s);
-    // Shells, cells.
-    let mut s = Img::new(64, 64);
-    s.rect(20, 50, 24, 13, rgb(140, 90, 40));
-    for x in [23, 29, 35] {
-        s.rect(x, 44, 4, 8, rgb(220, 60, 40));
-        s.rect(x, 44, 4, 2, rgb(230, 200, 80));
-    }
-    v.push(s);
-    let mut s = Img::new(64, 64);
-    s.rect(24, 44, 16, 19, rgb(40, 80, 160));
-    s.rect(28, 41, 8, 3, rgb(160, 170, 180));
-    s.rect(27, 48, 10, 10, rgb(110, 230, 255));
-    v.push(s);
-    // Keycards.
-    for col in [rgb(220, 40, 40), rgb(40, 110, 240)] {
-        let mut s = Img::new(64, 64);
-        s.rect(24, 48, 16, 12, col);
-        s.rect(26, 50, 6, 3, rgb(240, 240, 240));
-        s.rect(26, 55, 12, 2, shade(col, 140));
-        v.push(s);
-    }
-    // Weapon pickups.
-    let mut s = Img::new(64, 64);
-    s.rect(14, 52, 34, 5, rgb(90, 90, 100));
-    s.rect(14, 57, 10, 5, rgb(120, 80, 50));
-    s.rect(44, 51, 6, 7, rgb(60, 60, 70));
-    v.push(s);
-    let mut s = Img::new(64, 64);
-    s.rect(12, 50, 40, 7, rgb(60, 80, 110));
-    s.rect(14, 57, 8, 6, rgb(50, 60, 80));
-    s.rect(50, 52, 6, 3, rgb(110, 230, 255));
-    s.rect(24, 47, 14, 3, rgb(110, 230, 255));
-    v.push(s);
-    // Barrel.
-    let mut s = Img::new(64, 64);
-    s.rect(20, 30, 24, 34, rgb(220, 120, 30));
-    s.rect(20, 36, 24, 3, rgb(150, 80, 20));
-    s.rect(20, 56, 24, 3, rgb(150, 80, 20));
-    s.disc(32, 47, 5, rgb(30, 30, 30));
-    s.disc(32, 47, 2, rgb(250, 220, 60));
-    v.push(s);
-    // Light pillar.
-    let mut s = Img::new(64, 64);
-    s.rect(26, 4, 12, 60, rgb(70, 76, 86));
-    s.rect(28, 8, 8, 44, rgb(200, 240, 255));
-    s.rect(24, 58, 16, 6, rgb(50, 54, 62));
-    v.push(s);
-    // Enemy bolt, explosion.
-    let mut s = Img::new(64, 64);
-    s.disc(32, 32, 9, rgb(255, 90, 50));
-    s.disc(32, 32, 5, rgb(255, 230, 160));
-    v.push(s);
-    let mut s = Img::new(64, 64);
-    s.disc(32, 34, 26, rgb(255, 120, 30));
-    s.disc(32, 34, 17, rgb(255, 200, 60));
-    s.disc(32, 34, 8, rgb(255, 250, 220));
-    v.push(s);
-    v
-}
-
-// ---- the game ----------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -531,10 +386,8 @@ pub struct Shooter {
     textures: Vec<Img>,
     floor: Img,
     ceiling: Img,
-    sprites: Vec<Img>,
-    frame: Vec<u32>,
-    zbuf: Vec<f32>,
-    ih: usize,
+    /// The deck in three dimensions, as it's shown.
+    view: Option<view3d::View3d>,
     ticks: u64,
 }
 
@@ -588,10 +441,7 @@ impl Shooter {
             textures: make_textures(),
             floor: make_flat(true),
             ceiling: make_flat(false),
-            sprites: make_sprites(),
-            frame: Vec::new(),
-            zbuf: Vec::new(),
-            ih: 0,
+            view: None,
             ticks: 0,
         };
         s.load(0);
@@ -610,6 +460,9 @@ impl Shooter {
         self.things.clear();
         self.bolts.clear();
         self.blasts.clear();
+        if let Some(v) = self.view.as_mut() {
+            v.reset();
+        }
         self.keys = [false; 2];
         self.kills = (0, 0);
         self.items = (0, 0);
@@ -1258,241 +1111,28 @@ impl Shooter {
 
     // ---- drawing -------------------------------------------------------------------------------
 
-    fn render(&mut self) {
-        let (w, h) = (IW, self.ih);
-        let mut frame_buf = core::mem::take(&mut self.frame);
-        let frame = &mut frame_buf;
-        let (dirx, diry) = (libm::cosf(self.angle), libm::sinf(self.angle));
-        let (plx, ply) = (-diry * 0.66, dirx * 0.66);
-        let half = h / 2;
-        // Floor and ceiling.
-        for y in half + 1..h {
-            let p = (y - half) as f32;
-            let rowdist = half as f32 / p;
-            let (r0x, r0y) = (dirx - plx, diry - ply);
-            let (r1x, r1y) = (dirx + plx, diry + ply);
-            let sx = (rowdist * (r1x - r0x) / w as f32 * 65536.0) as i64;
-            let sy = (rowdist * (r1y - r0y) / w as f32 * 65536.0) as i64;
-            let mut fx = ((self.x + rowdist * r0x) * 65536.0) as i64;
-            let mut fy = ((self.y + rowdist * r0y) * 65536.0) as i64;
-            let k = (255.0 - rowdist * 26.0).clamp(50.0, 255.0) as u32;
-            let (frow, crow) = (y * w, (h - 1 - y) * w);
-            for x in 0..w {
-                let tx = ((fx >> 10) & 63) as usize;
-                let ty = ((fy >> 10) & 63) as usize;
-                frame[frow + x] = shade(self.floor.px[ty * 64 + tx], k);
-                frame[crow + x] = shade(self.ceiling.px[ty * 64 + tx], k);
-                fx += sx;
-                fy += sy;
-            }
-        }
-        // Walls.
-        for x in 0..w {
-            let cam = 2.0 * x as f32 / w as f32 - 1.0;
-            let (rx, ry) = (dirx + plx * cam, diry + ply * cam);
-            let (mut mapx, mut mapy) = (self.x as i32, self.y as i32);
-            let ddx = if rx == 0.0 { 1e30 } else { (1.0 / rx).abs() };
-            let ddy = if ry == 0.0 { 1e30 } else { (1.0 / ry).abs() };
-            let (stepx, mut sidex) = if rx < 0.0 { (-1, (self.x - mapx as f32) * ddx) } else { (1, (mapx as f32 + 1.0 - self.x) * ddx) };
-            let (stepy, mut sidey) = if ry < 0.0 { (-1, (self.y - mapy as f32) * ddy) } else { (1, (mapy as f32 + 1.0 - self.y) * ddy) };
-            let mut dist = 30.0;
-            let mut tex = 0usize;
-            let mut texx = 0.0f32;
-            let mut side = 0;
-            for _ in 0..64 {
-                if sidex < sidey {
-                    sidex += ddx;
-                    mapx += stepx;
-                    side = 0;
-                } else {
-                    sidey += ddy;
-                    mapy += stepy;
-                    side = 1;
-                }
-                let c = self.cell(mapx, mapy);
-                if c == EMPTY {
-                    continue;
-                }
-                if is_door(c) {
-                    // The door sits in the middle of its cell.
-                    let (d, other) = if side == 0 { (sidex - ddx * 0.5, sidey) } else { (sidey - ddy * 0.5, sidex) };
-                    if d > other {
-                        continue;
-                    }
-                    let along = if side == 0 { self.y + d * ry } else { self.x + d * rx };
-                    let frac = along - libm::floorf(along);
-                    let open = self.door_open(mapx, mapy);
-                    if frac < open {
-                        continue;
-                    }
-                    dist = d;
-                    texx = frac - open;
-                    tex = 3 + (c - DOOR) as usize;
-                    break;
-                }
-                dist = if side == 0 { sidex - ddx } else { sidey - ddy };
-                let along = if side == 0 { self.y + dist * ry } else { self.x + dist * rx };
-                texx = along - libm::floorf(along);
-                tex = match c {
-                    EXIT => 6,
-                    SECRET => 0,
-                    c => (c - WALL0) as usize,
-                };
-                break;
-            }
-            let dist = dist.max(0.05);
-            self.zbuf[x] = dist;
-            let lh = (h as f32 / dist) as i64;
-            let top = half as i64 - lh / 2;
-            let t = &self.textures[tex.min(self.textures.len() - 1)];
-            let tx = ((texx * 64.0) as usize).min(63);
-            let k = ((255.0 - dist * 24.0).clamp(50.0, 255.0) as u32) * if side == 1 { 200 } else { 256 } / 256;
-            let step = (64 << 16) / lh.max(1);
-            let y0 = top.max(0);
-            let y1 = (top + lh).min(h as i64);
-            let mut tpos = (y0 - top) * step;
-            for y in y0..y1 {
-                let ty = ((tpos >> 16) as usize).min(63);
-                frame[y as usize * w + x] = shade(t.px[ty * 64 + tx], k);
-                tpos += step;
-            }
-        }
-        // Sprites, far to near.
-        let mut list: Vec<(f32, f32, usize, f32, f32, u32)> = Vec::new(); // x, y, sprite, scale, lift, tint
-        for e in &self.enemies {
-            let (sp, scale, lift) = if e.dead > 0 {
-                (SP_DEBRIS, 1.0, 0.0)
-            } else {
-                match e.kind {
-                    Kind::Drone => (SP_DRONE, 0.55, 0.25 + 0.04 * libm::sinf(self.ticks as f32 * 0.1)),
-                    Kind::Crawler => (SP_CRAWLER, 0.7, 0.0),
-                    Kind::Hulk => (SP_HULK, 1.05, 0.0),
-                    Kind::Warden => (SP_WARDEN, 1.5, 0.0),
-                }
-            };
-            let tint = if e.dead == 0 && e.flash > 0 { 1 } else { 0 };
-            list.push((e.x, e.y, sp, scale, lift, tint));
-        }
-        for t in &self.things {
-            if !t.taken {
-                let scale = if t.sprite == SP_LAMP { 1.0 } else { 0.7 };
-                list.push((t.x, t.y, t.sprite, scale, 0.0, 0));
-            }
-        }
-        for b in &self.bolts {
-            list.push((b.x, b.y, SP_BOLT, 0.3, 0.35, 2));
-        }
-        for b in &self.blasts {
-            list.push((b.0, b.1, SP_BLAST, 1.0, 0.0, 2));
-        }
-        list.sort_by(|a, b| {
-            let da = sq(a.0 - self.x) + sq(a.1 - self.y);
-            let db = sq(b.0 - self.x) + sq(b.1 - self.y);
-            db.partial_cmp(&da).unwrap_or(core::cmp::Ordering::Equal)
-        });
-        let inv = 1.0 / (plx * diry - dirx * ply);
-        for (sx, sy, sp, scale, lift, tint) in list {
-            let (rx, ry) = (sx - self.x, sy - self.y);
-            let tx = inv * (diry * rx - dirx * ry);
-            let ty = inv * (-ply * rx + plx * ry);
-            if ty <= 0.1 {
-                continue;
-            }
-            let screen_x = (w as f32 / 2.0) * (1.0 + tx / ty);
-            let full = h as f32 / ty;
-            let size = (full * scale) as i64;
-            if size <= 0 {
-                continue;
-            }
-            let floor_y = half as f32 + full / 2.0;
-            let bottom = (floor_y - lift * full) as i64;
-            let top = bottom - size;
-            let left = screen_x as i64 - size / 2;
-            let img = &self.sprites[sp];
-            let k = (255.0 - ty * 24.0).clamp(60.0, 255.0) as u32;
-            let step = (64 << 16) / size;
-            for x in left.max(0)..(left + size).min(w as i64) {
-                if ty >= self.zbuf[x as usize] {
-                    continue;
-                }
-                let u = (((x - left) * step) >> 16) as usize;
-                let mut vpos = (top.max(0) - top) * step;
-                for y in top.max(0)..bottom.min(h as i64) {
-                    let v = ((vpos >> 16) as usize).min(63);
-                    vpos += step;
-                    let p = img.px[v * 64 + u.min(63)];
-                    if p >> 24 == 0 {
-                        continue;
-                    }
-                    let c = match tint {
-                        1 => 0xFFFFFF,
-                        2 => p & 0xFF_FFFF,
-                        _ => shade(p & 0xFF_FFFF, k),
-                    };
-                    frame[y as usize * w + x as usize] = c;
-                }
-            }
-        }
-        // The weapon.
-        let bob = libm::sinf(self.bob) * h as f32 * 0.02;
-        let (gx, gy) = (w as i32 / 2 + (bob * 1.5) as i32, h as i32 - (h as i32 / 5) + bob.abs() as i32);
-        let px = |frame: &mut Vec<u32>, x: i32, y: i32, ww: i32, hh: i32, c: u32| {
-            for yy in y.max(0)..(y + hh).min(h as i32) {
-                for xx in x.max(0)..(x + ww).min(w as i32) {
-                    frame[yy as usize * w + xx as usize] = c;
-                }
-            }
-        };
-        let u = (h as i32 / 60).max(1);
-        if self.muzzle > 0 {
-            let c = if self.kit.weapon == 2 { rgb(120, 230, 255) } else { rgb(255, 220, 120) };
-            px(frame, gx - 5 * u, gy - 12 * u, 10 * u, 8 * u, c);
-        }
-        match self.kit.weapon {
-            0 => {
-                px(frame, gx - 3 * u, gy - 6 * u, 6 * u, 18 * u, rgb(90, 96, 110));
-                px(frame, gx - 2 * u, gy - 5 * u, 4 * u, 3 * u, rgb(255, 120, 60));
-                px(frame, gx - 5 * u, gy + 6 * u, 10 * u, 12 * u, rgb(60, 64, 74));
-            }
-            1 => {
-                px(frame, gx - 6 * u, gy - 6 * u, 5 * u, 22 * u, rgb(80, 80, 90));
-                px(frame, gx + u, gy - 6 * u, 5 * u, 22 * u, rgb(80, 80, 90));
-                px(frame, gx - 8 * u, gy + 8 * u, 16 * u, 12 * u, rgb(120, 80, 50));
-            }
-            _ => {
-                px(frame, gx - 4 * u, gy - 8 * u, 8 * u, 24 * u, rgb(60, 80, 110));
-                px(frame, gx - 3 * u, gy - 4 * u, 6 * u, 6 * u, rgb(110, 230, 255));
-                px(frame, gx - 7 * u, gy + 8 * u, 14 * u, 12 * u, rgb(50, 60, 80));
-            }
-        }
-        // Hurt / pick-up flashes.
-        if self.hurt > 0 || self.glow > 0 {
-            let (c, a) = if self.hurt > 0 { (rgb(255, 0, 0), self.hurt as u32 * 6) } else { (rgb(255, 230, 120), self.glow as u32 * 4) };
-            for p in frame.iter_mut() {
-                *p = crate::gfx::mix(*p, c, a.min(120));
-            }
-        }
-        self.frame = frame_buf;
-    }
-
     pub fn draw(&mut self, c: &mut Canvas, r: Rect) {
         c.fill_rect(r.x, r.y, r.w, r.h, 0);
         let hud = 64;
         let view = Rect::new(r.x, r.y, r.w, r.h - hud);
-        let scale = ((view.w as usize) / IW).max(1);
-        let ih = ((view.h as usize) / scale).max(60).min(400);
-        if self.ih != ih {
-            self.ih = ih;
-            self.frame = vec![0; IW * ih];
-            self.zbuf = vec![0.0; IW];
-        }
         if matches!(self.state, State::Title) {
             self.draw_title(c, r);
             return;
         }
-        self.render();
+        // The deck in 3D, at half the size each way (a third on a very big window), doubled.
+        let scale = if view.w >= 1500 { 3 } else if view.w >= 560 { 2 } else { 1 };
+        let (iw, ih) = ((view.w as usize / scale).max(16), (view.h.max(16) as usize / scale).max(16));
+        let mut v3 = self.view.take().unwrap_or_else(view3d::View3d::new);
+        v3.render(self, iw, ih);
+        // Hurt / pick-up flashes.
+        if self.hurt > 0 || self.glow > 0 {
+            let (col, a) = if self.hurt > 0 { (rgb(255, 0, 0), self.hurt as u32 * 6) } else { (rgb(255, 230, 120), self.glow as u32 * 4) };
+            for p in v3.px.iter_mut() {
+                *p = crate::gfx::mix(*p, col, a.min(120));
+            }
+        }
         // Scale up into the window.
-        let ox = r.x + (view.w - (IW * scale) as i32) / 2;
+        let ox = r.x + (view.w - (iw * scale) as i32) / 2;
         let oy = r.y + (view.h - (ih * scale) as i32) / 2;
         let cw = c.w as i32;
         for y in 0..ih {
@@ -1501,7 +1141,7 @@ impl Shooter {
                 if yy < r.y || yy >= view.y + view.h || yy >= c.h as i32 {
                     continue;
                 }
-                let row = &self.frame[y * IW..(y + 1) * IW];
+                let row = &v3.px[y * iw..(y + 1) * iw];
                 let base = (yy * cw) as usize;
                 for (x, &p) in row.iter().enumerate() {
                     let xx = ox + (x * scale) as i32;
@@ -1513,8 +1153,9 @@ impl Shooter {
                 }
             }
         }
+        self.view = Some(v3);
         // Crosshair.
-        let (cx, cy) = (ox + (IW * scale) as i32 / 2, oy + (ih * scale) as i32 / 2);
+        let (cx, cy) = (ox + (iw * scale) as i32 / 2, oy + (ih * scale) as i32 / 2);
         c.fill_rect(cx - 8, cy, 5, 2, rgb(255, 255, 255));
         c.fill_rect(cx + 4, cy, 5, 2, rgb(255, 255, 255));
         c.fill_rect(cx, cy - 8, 2, 5, rgb(255, 255, 255));
@@ -1672,6 +1313,14 @@ impl Shooter {
     pub fn on_release(&mut self) -> bool {
         self.held &= !K_FIRE;
         false
+    }
+
+    /// (For trying it out: the player put somewhere, looking some way.)
+    #[allow(dead_code)]
+    pub fn peek(&mut self, x: f32, y: f32, angle: f32) {
+        self.x = x;
+        self.y = y;
+        self.angle = angle;
     }
 
     pub fn on_key(&mut self, sc: u8, sfx: &mut Sfx) -> Option<GameAction> {

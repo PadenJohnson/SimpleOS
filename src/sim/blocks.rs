@@ -169,9 +169,11 @@ impl BlocksScene {
     fn drop_at(&mut self, p: [f64; 2]) {
         let c = self.colour();
         let size = 0.3 + self.rng.unit() * 0.4;
-        let b = match self.rng.below(3) {
+        let b = match self.rng.below(4) {
             0 => Body::circle(size, 1.0).surface(0.5, 0.3),
             1 => Body::rect(size * 2.0, size * 1.4, 1.0),
+            // (A log: a line with a rounded thickness.)
+            2 => Body::capsule(size * 2.4, size * 0.45, 1.0),
             _ => {
                 let n = 3 + self.rng.below(4) as usize;
                 let pts: Vec<[f64; 2]> = (0..n).map(|i| {
@@ -261,6 +263,15 @@ impl Scene for BlocksScene {
                     // A line to show it turning.
                     let e = px(b.world([r * 0.8, 0.0]));
                     pic.line(c.0, c.1, e.0, e.1, 2.0, edge, 200);
+                }
+                Shape::Poly { pts, radius, .. } if pts.len() == 2 => {
+                    // A log: a thick line with round ends, and a thin one along it to show
+                    // it turning.
+                    let (p, q) = (px(b.world(pts[0])), px(b.world(pts[1])));
+                    let w = (2.0 * radius / k) as f32;
+                    pic.line(p.0, p.1, q.0, q.1, w, edge, 256);
+                    pic.line(p.0, p.1, q.0, q.1, (w - 3.0).max(1.0), fill, 256);
+                    pic.line(p.0, p.1, q.0, q.1, 1.5, edge, 120);
                 }
                 Shape::Poly { .. } => {
                     let cs: Vec<(f32, f32)> = b.corners().into_iter().map(px).collect();
