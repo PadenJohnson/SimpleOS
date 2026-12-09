@@ -1538,6 +1538,22 @@ the line still there and typing going on. Test: `./test.sh --internal sata:<a li
 image> --cmdline open=Writer ...` twice with the same image: the first run clicks the power
 button and Hibernate (QEMU exits), the second must log `hibernate: back`.
 
+**First try on a real PC (Latitude E6530, 2026-12-09, build 4cc14bb).** Writer open, then
+Hibernate: it switched off, and switched on again it came back: the saved Solon carried on,
+set its devices up again (USB, the disks, sound, the touchpad), and took F12 and S from the
+keyboard to save its log. But the screen flashed and stayed dark. The log said why: `intel:
+panel back after deep sleep`. Coming back had run deep sleep's steps for lighting the
+panel (PLLs, the FDI link trained again, the pipe, the port, panel power), which are for a
+chip that was reset; after a start from power-off the firmware has lit the panel already,
+and doing them to a picture that's showing took it apart. Now `intel::after_sleep` looks
+first: pipe on, plane on, panel power on means lit, and it leaves the panel as it is,
+putting back only the brightness (its registers, and the firmware's level through
+`backlight::set`). Also after coming back: the blitter's way to the screen is checked
+afresh as at start (`intelgt::screen_target`; the processor draws if it doesn't hold), the
+network card is started again (its power was cut), and a person's PIN is asked for as after
+sleep. The same Solon also failed nowhere else that the log shows; whether the picture now
+comes back is for the next try.
+
 Not done: ARM; a computer with too little free memory to hold the copy (it says so); doing
 it by itself when a laptop's battery is nearly empty; and the hardware cases only a real PC
 shows (a firmware that lays memory out differently from one start to the next would make

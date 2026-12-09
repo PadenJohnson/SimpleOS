@@ -1290,8 +1290,10 @@ you grab, stir and pour things where they are:
   notices the next time it starts, says so, and sleeps lightly from then on; its log from
   just before sleeping is in SLEEPLOG.TXT on the stick, and the keyboard lights tell how far
   waking got (see the real PC guide).
-- **Hibernate** (new; PCs with Solon storage; works in the test emulator, not yet tried on a
-  real PC): in the power menu, between Sleep and Restart. Everything in memory is saved to
+- **Hibernate** (new; PCs with Solon storage; works in the test emulator; on a Latitude
+  E6530 Solon came back with everything as it was, keyboard and all, but the screen stayed
+  dark, which is mended and still to be seen there): in the power menu, between Sleep and
+  Restart. Everything in memory is saved to
   Solon storage and the computer switches itself off completely: no battery is used, and a
   flat battery or a pulled plug loses nothing. The next time it's switched on, Solon starts
   as usual until it finds what it saved, puts it back, and you're where you left off, with
