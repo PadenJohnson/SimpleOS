@@ -63,6 +63,39 @@ pub fn text_width(s: &str, size: Size, bold: bool) -> i32 {
     crate::font::width(s, ui_face(bold), size.px())
 }
 
+/// Keep the end of a long path: "...DCIM / 100CANON".
+pub fn ellipsize_left(s: &str, max_px: i32, size: Size, bold: bool) -> alloc::string::String {
+    if text_width(s, size, bold) <= max_px {
+        return alloc::string::String::from(s);
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut start = 0;
+    while start < chars.len() {
+        let tail: alloc::string::String = chars[start..].iter().collect();
+        if text_width(&tail, size, bold) + text_width("...", size, bold) <= max_px {
+            return alloc::string::String::from("...") + &tail;
+        }
+        start += 1;
+    }
+    alloc::string::String::from("...")
+}
+
+/// Cut a name down to `max_px` wide, ending in "..." if shortened.
+pub fn ellipsize(s: &str, max_px: i32, size: Size, bold: bool) -> alloc::string::String {
+    if text_width(s, size, bold) <= max_px {
+        return alloc::string::String::from(s);
+    }
+    let mut out = alloc::string::String::new();
+    for ch in s.chars() {
+        out.push(ch);
+        if text_width(&out, size, bold) + text_width("...", size, bold) > max_px {
+            out.pop();
+            break;
+        }
+    }
+    out + "..."
+}
+
 /// A mark in a canvas pixel's top byte: this pixel is part of a picture (a photo, a video's
 /// frame, the desktop's background, an icon, a game's scene) and keeps its own colours when
 /// the screen's colours are changed (`Canvas::filter`: Dark, Stronger). Pictures set it

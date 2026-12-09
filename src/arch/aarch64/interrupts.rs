@@ -73,11 +73,11 @@ pub fn sleep_ms(ms: u64) {
 /// A register snapshot taken by the exception vectors.
 #[repr(C)]
 pub struct Frame {
-    x: [u64; 29],
+    pub(crate) x: [u64; 29],
     _pad: u64,
-    elr: u64,
-    spsr: u64,
-    q: [u128; 32],
+    pub(crate) elr: u64,
+    pub(crate) spsr: u64,
+    pub(crate) q: [u128; 32],
 }
 
 // The vectors: 16 entries of 0x80 bytes (current level with SP_EL0, with SP_ELx, lower level
@@ -182,8 +182,18 @@ extern "C" {
 
 #[no_mangle]
 extern "C" fn solon_exception(kind: u64, frame: &mut Frame) {
+    // Out of an app (the vectors for "a lower level": `user.rs`): an interrupt is seen to
+    // as ever; then it's for the application layer to say whether the app goes on. (A
+    // fault there is the app's alone, and never gets to the crash screen below.)
+    if kind >= 8 {
+        if kind & 3 == 1 {
+            irq(true);
+        }
+        crate::user::from_app(kind & 3, frame);
+        return;
+    }
     match kind & 3 {
-        1 => irq(),
+        1 => irq(false),
         0 => {
             let (esr, far): (u64, u64);
             unsafe {
@@ -226,7 +236,8 @@ fn gicc_w(off: u64, v: u32) {
     unsafe { core::ptr::write_volatile((GICC.load(Relaxed) + off) as *mut u32, v) };
 }
 
-fn irq() {
+/// `in_app`: it came while an app ran (at EL0).
+fn irq(in_app: bool) {
     if GICC.load(Relaxed) == 0 {
         return;
     }
@@ -246,9 +257,9 @@ fn irq() {
     if id < 1020 {
         gicc_w(0x10, iar);
     }
-    // Watched work that has gone on too long is abandoned from here (the interrupt is
-    // already answered; this doesn't return then).
-    if id == TIMER_IRQ {
+    // Watched work of Solon's own that has gone on too long is abandoned from here (the
+    // interrupt is already answered; this doesn't return then).
+    if id == TIMER_IRQ && !in_app {
         crate::guard::check_overdue();
     }
 }

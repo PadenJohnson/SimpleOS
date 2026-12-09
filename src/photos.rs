@@ -269,38 +269,8 @@ fn shrink_owned(img: Image, max_w: usize, max_h: usize) -> Image {
     }
 }
 
-/// Keep the end of a long path: "...DCIM / 100CANON".
-pub fn ellipsize_left(s: &str, max_px: i32, size: Size, bold: bool) -> String {
-    if text_width(s, size, bold) <= max_px {
-        return String::from(s);
-    }
-    let chars: Vec<char> = s.chars().collect();
-    let mut start = 0;
-    while start < chars.len() {
-        let tail: String = chars[start..].iter().collect();
-        if text_width(&tail, size, bold) + text_width("...", size, bold) <= max_px {
-            return String::from("...") + &tail;
-        }
-        start += 1;
-    }
-    String::from("...")
-}
-
-/// Cut a name down to `max_px` wide, ending in "..." if shortened.
-pub fn ellipsize(s: &str, max_px: i32, size: Size, bold: bool) -> String {
-    if text_width(s, size, bold) <= max_px {
-        return String::from(s);
-    }
-    let mut out = String::new();
-    for ch in s.chars() {
-        out.push(ch);
-        if text_width(&out, size, bold) + text_width("...", size, bold) > max_px {
-            out.pop();
-            break;
-        }
-    }
-    out + "..."
-}
+// (Cutting text to a width: `gfx::ellipsize` and `gfx::ellipsize_left`, known here too.)
+pub use crate::gfx::{ellipsize, ellipsize_left};
 
 impl Photos {
     /// An empty library. Photos are kept at no more than `max_w` x `max_h` (the screen size).

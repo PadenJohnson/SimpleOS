@@ -12,9 +12,9 @@ extern crate alloc;
 
 #[macro_use]
 mod serial; // must come first so kprintln! is visible to later modules
+mod appabi;
 mod backup;
 mod bootscreen;
-mod calculator;
 mod editor3d;
 mod g3d;
 mod math;
@@ -172,6 +172,7 @@ mod scan;
 mod textedit;
 mod textfield;
 mod usb;
+mod user;
 mod html;
 mod reader;
 mod epub;
@@ -484,6 +485,8 @@ extern "C" fn kernel_main() -> ! {
 
     bootscreen::step(&screen, 18, 26, "Getting the keyboard and mouse ready...");
     interrupts::init(!boot_option("legacytimer"));
+    // The application layer: apps that run as programs of their own.
+    user::init();
     ps2::set_bounds(w, h);
     // PS/2 keyboards and mice are a PC thing (ARM computers have USB ones only).
     #[cfg(target_arch = "x86_64")]
@@ -776,8 +779,10 @@ extern "C" fn kernel_main() -> ! {
     sleep::AVAILABLE.store(deep, Relaxed);
     desktop.set_deep_sleep(deep, !display::vbe_present());
     desktop.set_hibernate(cfg!(target_arch = "x86_64") && acpi.is_some() && !boot_option("nohibernate"));
-    // Boot option "failtest=<how>:<app>" (how: panic, fault or hang; the app's name with
-    // underscores for spaces): that app fails that way when it next draws itself.
+    // Boot option "failtest=<how>:<app>" (how: panic, fault or hang, and for an app that runs
+    // separately also kernel, greedy, forbidden, stack, nonsense; several with commas between;
+    // the app's name with underscores for spaces): that app fails that way when it next
+    // draws itself.
     if let Some((how, name)) = boot_words.split_whitespace().find_map(|w| w.strip_prefix("failtest=")).and_then(|t| t.split_once(':')) {
         if let Some(app) = desktop::app_named(&name.replace('_', " ")) {
             desktop.set_fail_test(how, app);

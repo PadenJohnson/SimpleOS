@@ -828,6 +828,8 @@ pub struct Desktop {
     failed_apps: Vec<App>,
     /// Boot option "failtest": the app to fail, and how.
     fail_test: Option<(App, u8)>,
+    /// More ways for that app to fail, one after another (it's opened again after each).
+    fail_more: Vec<u8>,
     files: Files,
     disks: DiskMgr,
     copy: Option<CopyJob>,
@@ -835,7 +837,8 @@ pub struct Desktop {
     /// Writer, PDF and the Text Editor.
     doc_apps: Vec<(App, alloc::boxed::Box<dyn crate::docshell::DocApp>)>,
     movie: MovieApp,
-    calculator: crate::calculator::Calculator,
+    /// The Calculator runs separately: a program of its own (`user.rs`, `apps/calculator`).
+    calculator: crate::user::Hosted,
     viewer3d: crate::viewer3d::Viewer3d,
     lab: crate::lab::Lab,
     editor3d: crate::editor3d::Editor3d,
@@ -1113,13 +1116,14 @@ impl Desktop {
             hibernate_ok: false,
             failed_apps: Vec::new(),
             fail_test: None,
+            fail_more: Vec::new(),
             files: Files::new(),
             disks: DiskMgr::new(),
             copy: None,
             docs: DocsApp::new(),
             doc_apps: crate::docapps::all(),
             movie: MovieApp::new(),
-            calculator: crate::calculator::Calculator::new(),
+            calculator: crate::user::Hosted::new("Calculator", crate::user::programs::CALCULATOR),
             viewer3d: crate::viewer3d::Viewer3d::new(),
             lab: crate::lab::Lab::new(),
             editor3d: crate::editor3d::Editor3d::new(),
@@ -2246,12 +2250,52 @@ impl Desktop {
         }
         for app in core::mem::take(&mut self.failed_apps) {
             kprintln!("desktop: {} was closed after failing ({})", app.name(), crate::guard::last());
-            self.windows.retain(|w| w.app != app);
-            self.order.retain(|a| *a != app);
-            self.fresh_state(app);
-            self.toast = Some((format!("{} stopped working and was closed. Everything else is as it was.", app.name()), now + 12 * HZ));
+            self.close_after_failing(app, now);
         }
         true
+    }
+
+    /// `app` failed: its window goes, it starts fresh the next time, and a notice says so.
+    fn close_after_failing(&mut self, app: App, now: u64) {
+        self.windows.retain(|w| w.app != app);
+        self.order.retain(|a| *a != app);
+        self.fresh_state(app);
+        self.toast = Some((format!("{} stopped working and was closed. Everything else is as it was.", app.name()), now + 12 * HZ));
+        // (Boot option "failtest" with more ways to fail: open again for the next.)
+        if let Some(next) = self.fail_more.pop() {
+            self.fail_test = Some((app, next));
+            self.open(app);
+        }
+    }
+
+    /// Apps that run separately (`user.rs`: programs of their own, each in its own memory)
+    /// get their turn, and what came of it is seen to: a new picture drawn, a key the app
+    /// had no use for acted on, the window closed if the program ended. One that went wrong
+    /// was stopped by Solon before this hears of it; nothing of the desktop's was in its reach.
+    fn tick_hosted(&mut self, now: u64) -> bool {
+        let app = App::Calculator;
+        if !self.calculator.lively() {
+            return false;
+        }
+        let Some(turn) = self.guarded(app, |d| d.calculator.tick()) else { return true };
+        let mut redraw = turn.redraw && self.is_open(app);
+        if turn.passed.contains(&0x01) && self.is_open(app) {
+            // (Esc with nothing to clear: the window closes, as it always has.)
+            self.close_app(app);
+            redraw = true;
+        }
+        match turn.ended {
+            Some(why) if why.is_empty() => {
+                self.close_app(app);
+                redraw = true;
+            }
+            Some(_) => {
+                self.close_after_failing(app, now);
+                redraw = true;
+            }
+            None => {}
+        }
+        redraw
     }
 
     /// A new state for `app`. The old one is left where it is, never dropped: it may be half
@@ -2264,7 +2308,8 @@ impl Desktop {
         match app {
             App::Files => swap(&mut self.files, Files::new()),
             App::Movie => swap(&mut self.movie, MovieApp::new()),
-            App::Calculator => swap(&mut self.calculator, crate::calculator::Calculator::new()),
+            // (A program of its own: ending it gives all its memory back.)
+            App::Calculator => self.calculator.closed(),
             App::Viewer3d => swap(&mut self.viewer3d, crate::viewer3d::Viewer3d::new()),
             App::Lab => swap(&mut self.lab, crate::lab::Lab::new()),
             App::Editor3d => swap(&mut self.editor3d, crate::editor3d::Editor3d::new()),
@@ -2303,27 +2348,45 @@ impl Desktop {
     /// next time it draws itself. `how`: "panic", "fault" (reads where there's no memory)
     /// or "hang" (never returns).
     pub fn set_fail_test(&mut self, how: &str, app: App) {
-        self.fail_test = Some((app, match how {
-            "fault" => 1,
-            "hang" => 2,
-            _ => 0,
-        }));
+        // (Several ways, with commas between: one after another, the app opened again after each.)
+        let mut ways: Vec<u8> = how
+            .split(',')
+            .map(|h| match h {
+                "fault" => 1,
+                "hang" => 2,
+                "kernel" => 3,
+                "greedy" => 4,
+                "forbidden" => 5,
+                "stack" => 6,
+                "nonsense" => 7,
+                _ => 0,
+            })
+            .rev()
+            .collect();
+        self.fail_test = ways.pop().map(|w| (app, w));
+        self.fail_more = ways;
     }
 
     fn draw_body_in(&mut self, c: &mut Canvas, app: App, body: Rect) {
         if let Some((_, how)) = self.fail_test.filter(|t| t.0 == app) {
             self.fail_test = None;
-            kprintln!("desktop: fail test: {} fails now (kind {})", app.name(), how);
-            match how {
-                0 => panic!("fail test asked for on the boot command line"),
-                1 => {
-                    let nowhere = core::hint::black_box(8usize) as *const u64;
-                    let v = unsafe { core::ptr::read_volatile(nowhere) };
-                    kprintln!("desktop: fail test: read {:#x} where nothing should be", v);
+            if app == App::Calculator {
+                // A program of its own: it goes wrong itself, in its own memory (and has more
+                // ways to: `appabi::event::TEST`).
+                self.calculator.test(how as i32);
+            } else {
+                kprintln!("desktop: fail test: {} fails now (kind {})", app.name(), how);
+                match how {
+                    1 => {
+                        let nowhere = core::hint::black_box(8usize) as *const u64;
+                        let v = unsafe { core::ptr::read_volatile(nowhere) };
+                        kprintln!("desktop: fail test: read {:#x} where nothing should be", v);
+                    }
+                    2 => loop {
+                        core::hint::spin_loop();
+                    },
+                    _ => panic!("fail test asked for on the boot command line"),
                 }
-                _ => loop {
-                    core::hint::spin_loop();
-                },
             }
         }
         match app {
@@ -2536,7 +2599,7 @@ impl Desktop {
 
     pub fn busy(&self) -> bool {
         // (Something fading in is drawn again each tick until it's all there.)
-        !self.appear.is_empty() || self.photos.needs_loading() || self.job.is_some() || self.copy.is_some() || self.disks.busy() || self.movie.exporting() || self.backup.busy() || self.import.busy() || self.slideshow.as_ref().map_or(false, |s| s.busy())
+        !self.appear.is_empty() || self.calculator.lively() || self.photos.needs_loading() || self.job.is_some() || self.copy.is_some() || self.disks.busy() || self.movie.exporting() || self.backup.busy() || self.import.busy() || self.slideshow.as_ref().map_or(false, |s| s.busy())
     }
 
     /// How many ticks the main loop may sleep when nothing has just happened (the timer is set
@@ -2740,6 +2803,7 @@ impl Desktop {
     /// Periodic work: USB plug/unplug and input, loading the next photo. Returns true to redraw.
     pub fn tick(&mut self, now: u64) -> bool {
         let mut redraw = self.close_failed(now);
+        redraw |= self.tick_hosted(now);
         redraw |= self.tick_power(now);
         redraw |= self.tick_night(now);
         // Something fading in: drawn again until it's all there.
@@ -5495,6 +5559,10 @@ impl Desktop {
     }
 
     fn close_app(&mut self, app: App) {
+        // (A program of its own ends with its window, and its memory is Solon's again.)
+        if app == App::Calculator {
+            self.calculator.closed();
+        }
         if app == App::Recorder {
             self.recorder.closed();
         }

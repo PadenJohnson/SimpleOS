@@ -48,6 +48,9 @@ const VEC_KEYBOARD: u8 = IRQ_BASE + 1;
 const VEC_LAPIC_SPURIOUS: u8 = 0xFF;
 /// Wakes a core that halted for lack of work (processors without MONITOR/MWAIT).
 const VEC_WAKE: u8 = 0xF0;
+/// An app's call into Solon, and the end of its turn (`user.rs`).
+const VEC_APP_CALL: u8 = 0x80;
+const VEC_APP_TURN: u8 = 0x81;
 
 /// Timer ticks since boot (HZ per second).
 /// What the rest of Solon uses to hold off interrupts, sleep until one, and so on (the ARM
@@ -157,6 +160,8 @@ static TSS: Lazy<TaskStateSegment> = Lazy::new(|| {
     let mut tss = TaskStateSegment::new();
     let start = VirtAddr::from_ptr(core::ptr::addr_of!(DF_STACK));
     tss.interrupt_stack_table[DOUBLE_FAULT_IST as usize] = start + EMERGENCY_STACK as u64;
+    // Where the processor puts its stack when something brings it out of an app (ring 3).
+    tss.privilege_stack_table[0] = VirtAddr::new(crate::user::trap_stack_top());
     tss
 });
 
@@ -165,6 +170,10 @@ static GDT: Lazy<(GlobalDescriptorTable, Selectors)> = Lazy::new(|| {
     let code = gdt.append(Descriptor::kernel_code_segment());
     let data = gdt.append(Descriptor::kernel_data_segment());
     let tss = gdt.append(Descriptor::tss_segment(&TSS));
+    // Ring 3's segments, for apps that run separately (`user.rs`, which knows their places).
+    let user_data = gdt.append(Descriptor::user_data_segment());
+    let user_code = gdt.append(Descriptor::user_code_segment());
+    assert!(user_data.0 == crate::user::USER_SS && user_code.0 == crate::user::USER_CS);
     (gdt, Selectors { code, data, tss })
 });
 
@@ -206,6 +215,13 @@ static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
     idt[VEC_TIMER].set_handler_fn(timer);
     idt[VEC_KEYBOARD].set_handler_fn(keyboard);
     idt[VEC_MOUSE].set_handler_fn(mouse);
+    // The two ways an app comes back into Solon of its own accord (`user.rs`): the only
+    // entries ring 3 may use.
+    let (call, turn) = crate::user::gates();
+    unsafe {
+        idt[VEC_APP_CALL].set_handler_addr(VirtAddr::new(call)).set_privilege_level(x86_64::PrivilegeLevel::Ring3);
+        idt[VEC_APP_TURN].set_handler_addr(VirtAddr::new(turn)).set_privilege_level(x86_64::PrivilegeLevel::Ring3);
+    }
     idt
 });
 
@@ -650,6 +666,7 @@ fn eoi(irq: u8) {
 }
 
 extern "x86-interrupt" fn breakpoint(frame: InterruptStackFrame) {
+    crate::user::fault(&frame, "BREAKPOINT", None);
     kprintln!("BREAKPOINT\n{:#?}", frame);
 }
 
@@ -698,14 +715,16 @@ extern "x86-interrupt" fn general_protection(mut frame: InterruptStackFrame, cod
         unsafe { frame.as_mut().update(|f| f.instruction_pointer += 2u64) };
         return;
     }
+    crate::user::fault(&frame, "GENERAL PROTECTION FAULT", None);
     panic!("GENERAL PROTECTION FAULT (code {:#x})\n{:#?}", code, frame);
 }
 
 extern "x86-interrupt" fn page_fault(frame: InterruptStackFrame, code: PageFaultErrorCode) {
+    crate::user::fault(&frame, "PAGE FAULT", Some(Cr2::read_raw()));
     panic!("PAGE FAULT at {:?}, {:?}\n{:#?}", Cr2::read(), code, frame);
 }
 
-extern "x86-interrupt" fn timer(_frame: InterruptStackFrame) {
+extern "x86-interrupt" fn timer(mut frame: InterruptStackFrame) {
     if TICKLESS.load(Ordering::Relaxed) {
         sync_ticks();
     } else {
@@ -717,9 +736,12 @@ extern "x86-interrupt" fn timer(_frame: InterruptStackFrame) {
     // processor without MONITOR/MWAIT) is told.
     #[cfg(target_arch = "x86_64")]
     crate::smp::on_tick();
-    // Watched work that has gone on too long is abandoned from here (the interrupt is
-    // already answered; this doesn't return then).
-    crate::guard::check_overdue();
+    // An app whose turn is over is sent back into Solon (`user.rs`). Otherwise: watched
+    // work of Solon's own that has gone on too long is abandoned from here (the interrupt
+    // is already answered; this doesn't return then).
+    if !crate::user::on_tick(&mut frame) {
+        crate::guard::check_overdue();
+    }
 }
 
 /// A halted core's wake-up call: nothing to do but take it.
@@ -814,18 +836,21 @@ extern "x86-interrupt" fn nmi(_frame: InterruptStackFrame) {
     note_stray("NMI");
 }
 
-extern "x86-interrupt" fn debug(_frame: InterruptStackFrame) {
+extern "x86-interrupt" fn debug(frame: InterruptStackFrame) {
+    crate::user::fault(&frame, "DEBUG TRAP", None);
     note_stray("debug");
 }
 
 macro_rules! fatal {
     ($name:ident, $msg:expr) => {
         extern "x86-interrupt" fn $name(frame: InterruptStackFrame) {
+            crate::user::fault(&frame, $msg, None);
             panic!("{}\n{:#?}", $msg, frame);
         }
     };
     ($name:ident, $msg:expr, code) => {
         extern "x86-interrupt" fn $name(frame: InterruptStackFrame, code: u64) {
+            crate::user::fault(&frame, $msg, None);
             panic!("{} (code {:#x})\n{:#?}", $msg, code, frame);
         }
     };
@@ -837,12 +862,22 @@ fatal!(bound_range, "BOUND RANGE EXCEEDED");
 fatal!(invalid_opcode, "INVALID INSTRUCTION");
 fatal!(device_not_available, "FPU NOT AVAILABLE");
 fatal!(x87_floating_point, "x87 FLOATING POINT ERROR");
-fatal!(simd_floating_point, "SIMD FLOATING POINT ERROR");
 fatal!(virtualization, "VIRTUALIZATION EXCEPTION");
 fatal!(invalid_tss, "INVALID TSS", code);
 fatal!(segment_not_present, "SEGMENT NOT PRESENT", code);
 fatal!(stack_segment_fault, "STACK SEGMENT FAULT", code);
 fatal!(alignment_check, "ALIGNMENT CHECK", code);
+
+extern "x86-interrupt" fn simd_floating_point(frame: InterruptStackFrame) {
+    crate::user::fault(&frame, "SIMD FLOATING POINT ERROR", None);
+    // In Solon itself, but with an app's floating-point settings still the processor's (an
+    // interrupt came while the app ran, and the app had asked to be stopped on inexact
+    // sums and the like): Solon's own settings, and the instruction once more.
+    if crate::user::calm() {
+        return;
+    }
+    panic!("SIMD FLOATING POINT ERROR\n{:#?}", frame);
+}
 
 extern "x86-interrupt" fn machine_check(frame: InterruptStackFrame) -> ! {
     panic!("MACHINE CHECK (the processor reported a hardware error)\n{:#?}", frame);

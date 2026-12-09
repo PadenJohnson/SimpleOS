@@ -178,6 +178,20 @@ impl Keys {
         Some(key)
     }
 
+    /// The state as one number, for an app that runs separately and keeps it between keys
+    /// (the bits are `appabi::key`'s: Shift 1, Ctrl 2, Alt 4, Caps Lock 8, AltGr 16, the
+    /// 0xE0 prefix 32, "as labelled" 64, an accent that waits from bit 8 up).
+    pub fn bits(&self) -> u64 {
+        self.shift as u64 | (self.ctrl as u64) << 1 | (self.alt as u64) << 2 | (self.caps as u64) << 3 | (self.altgr as u64) << 4 | (self.e0 as u64) << 5 | (self.as_labelled as u64) << 6 | (self.dead as u64) << 8
+    }
+
+    /// The state from `bits`' number (anything that isn't one makes a plain state).
+    pub fn from_bits(v: u64) -> Keys {
+        let bit = |n: u32| v >> n & 1 != 0;
+        let dead = char::from_u32((v >> 8) as u32).filter(|c| ('\u{300}'..'\u{370}').contains(c)).unwrap_or('\0');
+        Keys { shift: bit(0), ctrl: bit(1), alt: bit(2), caps: bit(3), altgr: bit(4), e0: bit(5), as_labelled: bit(6), dead }
+    }
+
     /// `ch` as typed: an accent that waits is kept for the next key; a letter after one is
     /// the two together (the letter alone where Unicode has no such letter; the accent
     /// itself with a space, or typed twice).
