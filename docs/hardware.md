@@ -676,8 +676,17 @@ pulled). Registers are first written through `wrmsr_safe` (a refused write leave
 they were). Not in a virtual machine. After deep sleep everything is applied again. Boot
 option `nospeedcontrol` leaves the firmware's speed. The log: `speed: ...` at start, and once
 a minute how the first core's choices went ("% the lowest, % the top"), beside the minute's
-measured clock and power. **None of it can be tried in QEMU, and none has run on a real
-processor yet.**
+measured clock and power. None of it can be tried in QEMU.
+
+**On the Latitude E6530 (i7-3740QM, 2026-12-09)**: ratios 12 to 27 with the boost to 37; the
+firmware had asked for 27 on every core (2.7 GHz, never more). Asked for 37, the first core
+ran at 3,488 MHz (ratio 35, the boost with several cores awake); the lowest ratio asked for at
+start still read 2,691 MHz (other cores were busy starting up, and the fastest request wins).
+In use: a minute of light clicking averaged 2,038 to 2,105 MHz while awake (63 to 65% of the
+choices the lowest, a quarter the top), a game and a film 3,518 to 3,619 MHz. The other three
+kinds haven't run on a real processor yet. To tell what idling costs now, the log also says
+each minute how deeply the first core and the package slept (`cpu: this core awake ...`, from
+the processor's residency counters).
 
 **Timer** (`interrupts::idle_for`, `Desktop::quiet_ticks`). The main loop used to be woken by a
 steady 100 Hz tick. With the local APIC timer (and on ARM the generic timer) the first core,
@@ -695,7 +704,11 @@ counter (ARM: the timer's own counter), so it's right however long the sleep was
 that counter's rate is steady (or in a virtual machine); not with the old PIT. Boot option
 `notickless`: a steady tick, counted. Measured in QEMU, a minute with a note open and nothing
 happening: 775 timer wake-ups with the PC's PS/2 keyboard and mouse (6,000 before), 2,015 on
-the ARM machine with its USB keyboard and mouse. The log says each minute
+the ARM machine with its USB keyboard and mouse. On the E6530's first try the timer never
+slept longer than a tick: the local network was on (over Wi-Fi), which counted as "going on".
+Now a network that's joined, has its address and has nothing under way (no connection open,
+no printer still being asked, the Printers app closed) counts as one more device that has to
+be asked (three ticks). The log says each minute
 (`timer: woke the processor ... times`). Truly long sleeps wait for interrupts from USB
 controllers (message-signalled interrupts), which Solon doesn't use yet.
 

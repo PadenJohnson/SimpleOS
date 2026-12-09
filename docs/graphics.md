@@ -241,8 +241,11 @@ way Linux's i915 driver drives them there (its "legacy ring" submission, MIT lic
 video engine's commands as Intel's VA-API driver gives them (intel-vaapi-driver, MIT
 licence).
 
-1. **Starting them**: the chip kept awake (forcewake: Ivy Bridge's multi-threaded register if
-   the firmware enabled it, else Sandy Bridge's); each engine's ring stopped and emptied, its
+1. **Starting them**: each engine's ring stopped and emptied, its registers reached while the
+   chip is held awake (forcewake: Ivy Bridge's multi-threaded register if the firmware
+   enabled it, else Sandy Bridge's; held only while Solon reads or writes those registers, so
+   the graphics can sleep between jobs: held all the time it would keep the whole package out
+   of its deep idle states); its
    status page given (where it writes each finished job's number), the ring started. Their
    memory sits in the upper half of the graphics translation table's range (the firmware's
    picture, the pointer and a second monitor's pictures are near its start), cached in the
@@ -298,9 +301,20 @@ None of this can be tried in QEMU (it has no Intel graphics). Boot option `noeng
 the engines alone; `tryengines` tries them again after a failed trial; `fakeengines` (for
 QEMU) has the processor play the blitter, carrying out its commands as the chip would, so the
 rest (the desktop kept in the engines' memory, the rectangles, the waiting) can be tried: a
-session's screenshots were the same as without it, but for the clock's minute. **Not yet
-tried on a real PC**: the log's `intelgt:`, `intelvd:` and `video:` lines say what each engine
-did, and Settings > Display says which engines are used.
+session's screenshots were the same as without it, but for the clock's minute.
+
+**Tried on the Latitude E6530 (Ivy Bridge, HD 4000, 1920x1080) on 2026-12-09, build c2b9d62**:
+forcewake by the multi-threaded register; the blitter's rectangles right pixel for pixel, 4
+MiB copied in 1.8 ms (2,340 MB/s); the firmware's picture found on pipe A (GPU address 0,
+7,680 bytes a row, its table entries uncached: 0xcda00001), the strip the blitter copied the
+same as the processor's view, and the desktop put on the screen by the blitter from then on
+(a redraw with the Applications menu open: 2 ms, 1 ms of it sending); the video engine's six
+test pictures the same as Solon's own decoder's, 109 us a picture, tiled memory not swizzled;
+all of it started in 253 ms, and the trial passed. Still to be tried there: a real H.264 film
+through the video engine (the stick only had a VP9 one, which that chip's engine can't
+decode), deep sleep with the engines, and Sandy Bridge. The log's `intelgt:`, `intelvd:` and
+`video:` lines say what each engine did (once a minute also whether the graphics sleep
+between jobs), and Settings > Display says which engines are used.
 
 ## Laptops with two graphics chips (src/nvidia/optimus.rs)
 
