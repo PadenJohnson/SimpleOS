@@ -972,6 +972,11 @@ you grab, stir and pour things where they are:
   on; on older ones (a 2012 laptop's among them) Solon picks, a hundred times a second, and a
   key or a click asks for full speed at once. On the battery it leans towards saving.
   Settings > This PC says which.
+- **More by the graphics chip** (new; Intel Ivy Bridge; written, not yet tried on a real PC):
+  its render engine puts the desktop on the screen when it's shown enlarged (bigger text, a
+  lower resolution) and draws the 3D Viewer's models; videos go on the display's overlay
+  plane, which converts and enlarges them itself while the desktop's controls and menus
+  stay on top. Each only after a test at start-up; otherwise everything is as before.
 - **The timer no longer ticks when nothing happens** (new): Solon used to be woken a hundred
   times a second to look whether anything needed doing. Now, when the desktop is quiet, it
   sets its timer for when it next needs to look (a tenth of a second ahead, a quarter with the

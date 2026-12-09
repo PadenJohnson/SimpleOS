@@ -41,7 +41,8 @@ So Solon grows support a feature and a card family at a time, starting with what
 | **Multiple monitors** | Same driver: more pipes and ports | Same, per card | Same, older cards |
 | **Faster drawing** (the card copies and fills) | Blitter: **started** (Sandy and Ivy Bridge, see below) | SDMA engine | Older cards' 2D engine |
 | **Video decoding** (the card's video engine) | H.264 on Ivy Bridge: **started** (see below) | UVD/VCN | NVDEC (firmware-limited) |
-| **3D** | Very large (shader compiler, command streams); not planned soon | Same | Same, and firmware-limited |
+| **Compositing and 3D** (the render engine) | **Started** on Ivy Bridge (see below): scaled and blended rectangles, depth-tested textured triangles; Solon's own shaders stay on the processor (running them on the chip needs a shader compiler) | Same | Same, and firmware-limited |
+| **Video on an overlay plane** | **Started** on Ivy Bridge (see below) | - | - |
 
 Each driver step starts read-only: the driver reads the card's current state and logs it (so
 a report from your PC shows what Solon sees, without risk), then takes over mode setting,
@@ -315,6 +316,66 @@ through the video engine (the stick only had a VP9 one, which that chip's engine
 decode), deep sleep with the engines, and Sandy Bridge. The log's `intelgt:`, `intelvd:` and
 `video:` lines say what each engine did (once a minute also whether the graphics sleep
 between jobs), and Settings > Display says which engines are used.
+
+## The render engine, compositing, 3D and the overlay plane (2026-12-09)
+
+Written after the blitter and the video engine worked on the E6530; **none of this has run
+on a real PC yet** (QEMU has none of it). All Ivy Bridge only so far.
+
+**The render engine** (`src/intelrender.rs`, its ring in `intelgt.rs`). The chip's third
+engine runs its 3D pipeline. It's started like the other two, after the settings Linux's
+i915 gives Ivy Bridge's render engine first (its workaround lists: the L3 cache's control,
+early culling off, explicit translation flushes and the rest). Jobs are flushed and
+signalled with PIPE_CONTROL, as i915's gen7_emit_flush_rcs and gen7_emit_breadcrumb_rcs do.
+Each job carries its whole state the way the X driver's UXA composite code sets it up for
+this chip (xf86-video-intel, MIT licence): every stage but the pixel shader bypassed (corners
+arrive in screen coordinates), the surfaces and their binding table, samplers, blending, a
+depth buffer for 3D, and as the pixel shader one of that driver's small pre-assembled
+programs (kept in `intelrender.rs` with their licence): coordinates plain or divided
+through for perspective, the picture fetched, optionally a second picture ("mask") whose
+opacity multiplies it, the result written.
+
+- **`rects`**: rectangles of one picture into another at any scale (nearest or bilinear),
+  copied or blended by their opacity. **The desktop goes on the screen this way** when it's
+  shown at another size than it's drawn at (bigger text: each pixel repeated; a lower
+  resolution: smoothly), from the kept picture in the engines' memory: the processor no
+  longer scales. (At its own size the blitter still copies; with the night light warming
+  pixels on the way, the processor does it all, as before.) This is the first piece of a
+  compositor: one layer. Windows as layers of their own, moved and faded by the chip, need
+  the desktop to keep each window's picture apart, which it doesn't yet.
+- **`triangles`**: corners with a depth and picture coordinates divided through by their
+  distance (right in perspective), optionally times a brightness looked up along a ramp
+  (the light worked out at the corners), hidden surfaces by a 32-bit depth buffer; corners
+  given once and named by number; a second pass over the same depth can add highlights.
+  **The 3D Viewer draws models with it**: the light at each corner on the processor (all
+  cores), the filling in by the chip; a model that pokes behind the eye or far off the
+  picture is drawn by the processor that time. Solon's other 3D (the games' stage, the
+  Experiments, the 3D Editor) uses shaders written in Rust, run for every pixel: the chip
+  can't run those, and stays unused there until Solon can turn its shaders into the chip's
+  own code.
+- **Tests at start-up**: a 64x64 copy that must be exact; half-opaque white over black
+  (mid grey, to a step or two); two pixels stretched to a ramp (each sampled column as
+  worked out); then triangles: a square in perspective whose picture must land where the
+  division says, a nearer square that must win whichever is drawn first, the picture at
+  half brightness, and a second pass by numbered corners adding it again. Only what passes
+  is used (`intelrender: rectangles work`, `triangles work`).
+
+**The overlay plane** (`intel::overlay_*`, used by Videos). Each pipe can lay one more
+picture into its main one: the sprite plane. It takes video as decoders make it (YUV 4:2:2,
+two bytes a pixel), converts it to RGB and enlarges it as the picture goes to the screen.
+Videos copies each decoded frame into the plane's hidden frame (two frames, shown in turn:
+never half copied) and the display engine does the rest, where before the processor
+converted and scaled every pixel and then sent the result. Where the video shows is decided
+pixel by pixel by a key colour (a dark purple nothing else uses): the player paints its
+picture's rectangle in it once, and its controls, menus and other windows cover the video
+like anything else. Programmed as i915's ivb_sprite code does (stride, position, size, the
+scaler, the key, the control word, then the surface address, which arms it for the next
+refresh); the low-power watermarks are off while it's on and the pipe's sprite level is set.
+It's trusted only if the plane says within 50 ms that it shows the frame. Used when the
+desktop is shown as it is on the one screen and nothing reads the desktop's picture (the
+Recording Studio, the magnifier; a screenshot has the video drawn into the picture for that
+moment); for videos up to 2048 wide, not shrunk below half. Otherwise, and on every other
+chip, videos are drawn as before.
 
 ## Laptops with two graphics chips (src/nvidia/optimus.rs)
 
