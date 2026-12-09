@@ -84,7 +84,7 @@ impl Page {
             Page::DateTime => "Date & time",
             Page::Display => "Display",
             Page::Sound => "Sound",
-            Page::Mouse => "Mouse",
+            Page::Mouse => "Mouse & keyboard",
             Page::Bluetooth => "Bluetooth",
             Page::Spelling => "Spelling",
             Page::Kids => "Kids",
@@ -99,7 +99,7 @@ impl Page {
             Page::DateTime => "Clock, date, time",
             Page::Display => "Screens, resolution",
             Page::Sound => "Speakers, reading aloud",
-            Page::Mouse => "Pointer, clicks",
+            Page::Mouse => "Pointer, clicks, keyboard layout",
             Page::Bluetooth => "Keyboards, mice, sound",
             Page::Spelling => "Language, your words",
             Page::Kids => "Kids mode, grown-up PIN",
@@ -131,6 +131,10 @@ enum Drop {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Act {
     None,
+    /// Show (or put away) the list of keyboard layouts to choose from: the second layout's?
+    LayoutList(bool),
+    /// A layout chosen from that list (for the second layout, 0 is "None").
+    LayoutPick(u8),
     Page(Page),
     BgPicker,
     Size(usize),
@@ -375,6 +379,9 @@ pub struct SettingsApp {
     bg_picker: bool,
     /// The region whose towns Date & time lists (None: the chosen town's).
     region: Option<usize>,
+    /// The keyboard layouts are listed to choose from (Mouse & keyboard): for the second
+    /// layout?
+    pick_layout: Option<bool>,
     /// How far the page is scrolled.
     scroll: i32,
     /// Previews of the built-in photos, and of the user's own desktop picture.
@@ -414,7 +421,7 @@ const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
 impl SettingsApp {
     pub fn new() -> SettingsApp {
         let thumbs = PHOTOS.iter().filter_map(|p| crate::image::decode(p.2).ok()).collect();
-        let mut s = SettingsApp { page: Page::Appearance, t: (2026, 1, 1, 0, 0), edited: false, month: (2026, 1), open: None, bg_picker: false, region: None, scroll: 0, thumbs, custom_thumb: None, all_outputs: false, remove_ask: None };
+        let mut s = SettingsApp { page: Page::Appearance, t: (2026, 1, 1, 0, 0), edited: false, month: (2026, 1), open: None, bg_picker: false, pick_layout: None, region: None, scroll: 0, thumbs, custom_thumb: None, all_outputs: false, remove_ask: None };
         s.reload_time();
         s
     }
@@ -498,6 +505,33 @@ impl SettingsApp {
                 let row = ui.row("Touchpad speed", &help, ROW + 8);
                 ui.speed_slider(row, s.pad_speed, true);
                 ui.end_card();
+                ui.card("Keyboard");
+                let names: Vec<&str> = crate::keys::layout_names().collect();
+                let second = if s.keyboard2 == 0 { "None" } else { names.get(s.keyboard2 as usize - 1).copied().unwrap_or("None") };
+                for (label, help, now, which) in [("Layout", "The country the keyboard is from", names.get(s.keyboard as usize).copied().unwrap_or(names[0]), false), ("Second layout", "Alt+Shift switches between the two", second, true)] {
+                    let row = ui.row(label, help, ROW + 8);
+                    let w = text_width(now, Size::Small, true) + 36;
+                    ui.button(Rect::new(row.x + row.w - w, row.y + (row.h - 36) / 2, w, 36), now, self.pick_layout == Some(which), Act::LayoutList(which));
+                }
+                ui.row("Accents and AltGr", "Accent key first, then the letter. AltGr: right Alt", ROW + 8);
+                ui.end_card();
+                // The layouts to choose from, in the page (it scrolls): as many side by side as fit.
+                if let Some(which) = self.pick_layout {
+                    ui.card(if which { "Choose the second layout" } else { "Choose the layout" });
+                    let all: Vec<&str> = if which { core::iter::once("None").chain(names.iter().copied()).collect() } else { names.clone() };
+                    let chosen = if which { s.keyboard2 as usize } else { s.keyboard as usize };
+                    let mut k = 0;
+                    while k < all.len() {
+                        let row = ui.row("", "", ROW - 12);
+                        let cols = (row.w / 180).clamp(1, 4) as usize;
+                        let w = (row.w - (cols as i32 - 1) * 8) / cols as i32;
+                        for c in 0..cols.min(all.len() - k) {
+                            ui.button(Rect::new(row.x + c as i32 * (w + 8), row.y + (row.h - 34) / 2, w, 34), all[k + c], k + c == chosen, Act::LayoutPick((k + c) as u8));
+                        }
+                        k += cols;
+                    }
+                    ui.end_card();
+                }
                 ui.card("Tips");
                 ui.row("Right-click the desktop", "for quick ways to the background, display and other settings", ROW + 8);
                 ui.row("Right-click a word marked in red", "for spelling suggestions (or press F7)", ROW + 8);
@@ -1680,6 +1714,16 @@ impl SettingsApp {
                 }
             }
             Act::PointerAccel => n.pointer_accel = !n.pointer_accel,
+            Act::LayoutList(second) => {
+                self.pick_layout = if self.pick_layout == Some(second) { None } else { Some(second) };
+                return SettingsAction::Redraw;
+            }
+            Act::LayoutPick(i) => {
+                match self.pick_layout.take() {
+                    Some(true) => n.keyboard2 = i,
+                    _ => n.keyboard = i,
+                }
+            }
             Act::Scroll(i) => n.scroll = i,
             Act::PointerSize(i) => n.pointer = i,
             Act::PointerDark(v) => n.pointer_dark = v,

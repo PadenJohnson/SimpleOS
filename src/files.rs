@@ -1,6 +1,8 @@
 //! Files app: browse Solon storage, the Recycle bin and USB drives; organize Solon storage
 //! (new folder, rename, move, delete to the Recycle bin); copy between USB drives and
-//! Solon storage. USB drives are only ever added to, never changed.
+//! Solon storage. USB drives are only ever added to, never changed. ZIP archives are unpacked
+//! into a new folder of Solon storage (from there or from a USB drive), and a file or folder
+//! of Solon storage is packed into one.
 
 use alloc::format;
 use alloc::string::String;
@@ -8,6 +10,7 @@ use alloc::vec::Vec;
 
 use crate::desktop::App;
 use crate::disk::human;
+use crate::doc::zip;
 use crate::fs::{DirEntry, FsError};
 use crate::gfx::{rgb, text_width, Canvas, Rect, Size};
 use crate::icons;
@@ -59,6 +62,8 @@ pub enum FilesAction {
     /// Something went to the Recycle bin (the notice offers Undo): the message, and its name
     /// in the bin.
     Recycled { msg: String, bin_name: String },
+    /// A ZIP to unpack or make, a step a tick like a copy: the job, and what to say meanwhile.
+    Job(CopyJob, String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,6 +78,8 @@ enum NameFor {
 enum PickFor {
     Move,
     Copy,
+    /// Where in Solon storage a USB drive's ZIP is unpacked.
+    Unpack,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,6 +87,7 @@ enum Confirm {
     Recycle,
     DeleteForever,
     EmptyBin,
+    Unpack,
 }
 
 struct Picker {
@@ -260,13 +268,29 @@ impl Files {
         let m = Self::main(r);
         Rect::new(m.x + 12, m.y + 8, 64, 32)
     }
-    fn tool(r: Rect, i: usize) -> Rect {
-        let m = Self::main(r);
-        Rect::new(m.x + 12 + i as i32 * 138, m.y + HEADER_H + 6, 130, 34)
+    /// How many of `n` tools fit side by side (each at least 96 wide).
+    fn tool_cols(r: Rect, n: usize) -> usize {
+        (((Self::main(r).w - 16) / 104).max(1) as usize).min(n.max(1))
     }
-    fn list_area(r: Rect) -> Rect {
+    /// The `i`th of `n` tools: in a second row where the window is too narrow for all in one.
+    fn tool(r: Rect, i: usize, n: usize) -> Rect {
         let m = Self::main(r);
-        Rect::new(m.x, m.y + HEADER_H + TOOL_H, m.w, m.h - HEADER_H - TOOL_H)
+        let cols = Self::tool_cols(r, n);
+        let w = ((m.w - 16) / cols as i32 - 8).min(130);
+        Rect::new(m.x + 12 + (i % cols) as i32 * (w + 8), m.y + HEADER_H + 6 + (i / cols) as i32 * 40, w, 34)
+    }
+    /// The toolbar's height: a row, or as many as this place's tools take in this window.
+    fn tool_h(&self, r: Rect) -> i32 {
+        let n: usize = match self.place {
+            Place::Library => 6,
+            _ => 3,
+        };
+        TOOL_H + (n.div_ceil(Self::tool_cols(r, n)) as i32 - 1) * 40
+    }
+    fn list_area(&self, r: Rect) -> Rect {
+        let m = Self::main(r);
+        let top = HEADER_H + self.tool_h(r);
+        Rect::new(m.x, m.y + top, m.w, m.h - top)
     }
     /// Rows show a round tick to pick them (one click opens; not in the Recycle bin, where a
     /// click only picks).
@@ -275,7 +299,7 @@ impl Files {
     }
 
     fn row(&self, r: Rect, i: usize) -> Rect {
-        let a = Self::list_area(r);
+        let a = self.list_area(r);
         Rect::new(a.x + 10, a.y + 6 + i as i32 * ROW_H - self.scroll, a.w - 20, ROW_H - 4)
     }
     fn dialog(r: Rect, tall: bool) -> Rect {
@@ -305,17 +329,20 @@ impl Files {
     /// Toolbar buttons: (label, enabled) for the current place.
     fn tools(&self, usb: &Usb) -> Vec<(&'static str, bool)> {
         let sel = self.selected.is_some();
+        let zip = self.selected_entry().is_some_and(|e| is_zip(&e));
         match self.place {
             Place::Library => Vec::from([
                 ("New folder", true),
                 ("Rename", sel),
                 ("Move", sel),
                 ("Copy to USB", sel && !copy_targets(usb).is_empty()),
+                // (A ZIP is unpacked; anything else is packed into one.)
+                (if zip { "Unpack" } else { "Make ZIP" }, sel),
                 ("Delete", sel),
             ]),
             Place::Bin => Vec::from([("Restore", sel), ("Delete forever", sel), ("Empty bin", !self.entries.is_empty())]),
-            Place::Usb { drive, .. } if usb.is_disc(drive) => Vec::from([("Copy to Solon", sel), ("Eject", true)]),
-            Place::Usb { .. } => Vec::from([("Copy to Solon", sel)]),
+            Place::Usb { drive, .. } if usb.is_disc(drive) => Vec::from([("Copy to Solon", sel), ("Unpack", zip), ("Eject", true)]),
+            Place::Usb { .. } => Vec::from([("Copy to Solon", sel), ("Unpack", zip)]),
         }
     }
 
@@ -391,13 +418,14 @@ impl Files {
 
         // Toolbar
         if storage.library.is_some() || matches!(self.place, Place::Usb { .. }) {
-            for (i, (label, enabled)) in self.tools(usb).iter().enumerate() {
-                button(c, Self::tool(r, i), label, false, *enabled);
+            let tools = self.tools(usb);
+            for (i, (label, enabled)) in tools.iter().enumerate() {
+                button(c, Self::tool(r, i, tools.len()), label, false, *enabled);
             }
         }
 
         // List
-        let a = Self::list_area(r);
+        let a = self.list_area(r);
         if storage.library.is_none() && matches!(self.place, Place::Library | Place::Bin) {
             c.text_centered(a.x + a.w / 2, a.y + 60, "Solon storage isn't set up yet.", Size::Medium, true, INK);
             c.text_centered(a.x + a.w / 2, a.y + 92, "Open the Disks app (or Import) to set it up.", Size::Small, false, DIM);
@@ -502,13 +530,22 @@ impl Files {
             }
             Dialog::Pick(p) => (
                 true,
-                String::from(if p.purpose == PickFor::Move { "Move to..." } else { "Copy to..." }),
+                String::from(match p.purpose {
+                    PickFor::Move => "Move to...",
+                    PickFor::Copy => "Copy to...",
+                    PickFor::Unpack => "Unpack into...",
+                }),
                 String::new(),
-                if p.purpose == PickFor::Move { "Move here" } else { "Copy here" },
+                match p.purpose {
+                    PickFor::Move => "Move here",
+                    PickFor::Copy => "Copy here",
+                    PickFor::Unpack => "Unpack here",
+                },
             ),
             Dialog::Confirm(Confirm::Recycle) => (false, String::from("Delete?"), String::from("It goes to the Recycle bin, where you can restore it."), "Delete"),
             Dialog::Confirm(Confirm::DeleteForever) => (false, String::from("Delete forever?"), String::from("This can't be undone."), "Delete forever"),
             Dialog::Confirm(Confirm::EmptyBin) => (false, String::from("Empty the Recycle bin?"), String::from("Everything in it is deleted for good. This can't be undone."), "Empty bin"),
+            Dialog::Confirm(Confirm::Unpack) => (false, String::from("Unpack this ZIP?"), String::from("Its files go into a new folder here, named after it."), "Unpack"),
             Dialog::Message(m) => (false, String::from("Files"), m.clone(), "OK"),
         };
         c.fill_rect_alpha(r.x, r.y, r.w, r.h, 0, 110);
@@ -518,7 +555,24 @@ impl Files {
         c.round_rect(d.x, d.y, d.w, d.h, 12, rgb(255, 255, 255));
         c.text(d.x + 24, d.y + 20, &title, Size::Medium, true, INK);
         if !body.is_empty() {
-            c.text(d.x + 24, d.y + 60, &body, Size::Small, false, DIM);
+            // On as many lines as it takes (three at most, where nothing else is under it).
+            let room = if matches!(self.dialog, Dialog::Message(_) | Dialog::Confirm(_)) { 3 } else { 1 };
+            let (mut rest, mut y) = (body.as_str(), d.y + 60);
+            for line in 0..room {
+                let mut cut = rest.len();
+                while line + 1 < room && text_width(&rest[..cut], Size::Small, false) > d.w - 48 {
+                    match rest[..cut].rfind(' ') {
+                        Some(k) => cut = k,
+                        None => break,
+                    }
+                }
+                c.text(d.x + 24, y, &crate::photos::ellipsize(&rest[..cut], d.w - 48, Size::Small, false), Size::Small, false, DIM);
+                rest = rest[cut..].trim_start();
+                if rest.is_empty() {
+                    break;
+                }
+                y += 22;
+            }
         }
         match &self.dialog {
             Dialog::Name(_, f) => f.draw(c, Rect::new(d.x + 24, d.y + 88, d.w - 48, 38)),
@@ -678,6 +732,10 @@ impl Files {
             })
         } else if is_photo(&e.name) {
             self.photos_here(&e)
+        } else if is_zip(&e) {
+            // A ZIP is opened by unpacking it (after asking).
+            self.selected = Some(i);
+            self.tool_action("Unpack", storage, usb)
         } else {
             self.dialog = Dialog::Message(String::from("Solon can't open this kind of file yet."));
             FilesAction::Redraw
@@ -707,6 +765,25 @@ impl Files {
                     usb.eject(drive);
                 }
             }
+            ("Unpack", Some(e)) if is_zip(&e) => match self.place {
+                Place::Library => self.dialog = Dialog::Confirm(Confirm::Unpack),
+                Place::Usb { .. } if storage.library.is_none() => self.dialog = Dialog::Message(String::from("Set up Solon storage first (in the Disks app).")),
+                Place::Usb { .. } => self.open_picker(PickFor::Unpack, Place::Library, storage, usb),
+                Place::Bin => {}
+            },
+            ("Make ZIP", Some(e)) => {
+                let Some(dir) = self.path.last().cloned() else { return FilesAction::None };
+                return match CopyJob::pack(e, dir, storage, usb) {
+                    Ok(job) => {
+                        let msg = format!("Packing \"{}\"...", job.top_name);
+                        FilesAction::Job(job, msg)
+                    }
+                    Err(why) => {
+                        self.dialog = Dialog::Message(why);
+                        FilesAction::Redraw
+                    }
+                };
+            }
             ("Delete", Some(_)) => self.dialog = Dialog::Confirm(Confirm::Recycle),
             ("Delete forever", Some(_)) => self.dialog = Dialog::Confirm(Confirm::DeleteForever),
             ("Empty bin", _) => self.dialog = Dialog::Confirm(Confirm::EmptyBin),
@@ -728,6 +805,21 @@ impl Files {
             _ => return FilesAction::None,
         }
         FilesAction::Redraw
+    }
+
+    /// Start unpacking the ZIP `archive` (in the place shown) into a new folder of `dest` in
+    /// Solon storage; or say why it can't be.
+    fn unpack(&mut self, archive: DirEntry, dest: DirEntry, storage: &mut Storage, usb: &mut Usb) -> FilesAction {
+        match CopyJob::unpack(self.place, archive, dest, storage, usb) {
+            Ok(job) => {
+                let msg = format!("Unpacking \"{}\"...", job.top_name);
+                FilesAction::Job(job, msg)
+            }
+            Err(why) => {
+                self.dialog = Dialog::Message(why);
+                FilesAction::Redraw
+            }
+        }
     }
 
     /// The OK button of the open dialog.
@@ -795,6 +887,10 @@ impl Files {
                 None => return FilesAction::Redraw,
             },
             Dialog::Confirm(Confirm::EmptyBin) => storage.empty_bin(usb).map(|n| format!("Recycle bin emptied ({} item{})", n, if n == 1 { "" } else { "s" })).map_err(|e| e.message()),
+            Dialog::Confirm(Confirm::Unpack) => match (sel, parent) {
+                (Some(e), Some(dir)) => return self.unpack(e, dir, storage, usb),
+                _ => return FilesAction::Redraw,
+            },
             Dialog::Pick(p) => {
                 let Some(item) = sel else { return FilesAction::Redraw };
                 let dest = match p.selected {
@@ -810,6 +906,7 @@ impl Files {
                         }
                     }
                     PickFor::Copy => return FilesAction::Copy(CopySpec { from: self.place, item, to: p.place, dest }),
+                    PickFor::Unpack => return self.unpack(item, dest, storage, usb),
                 }
             }
         };
@@ -892,12 +989,13 @@ impl Files {
             self.refresh(storage, usb);
             return FilesAction::Redraw;
         }
-        for (i, (label, enabled)) in self.tools(usb).iter().enumerate() {
-            if *enabled && Self::tool(r, i).contains(x, y) {
+        let tools = self.tools(usb);
+        for (i, (label, enabled)) in tools.iter().enumerate() {
+            if *enabled && Self::tool(r, i, tools.len()).contains(x, y) {
                 return self.tool_action(label, storage, usb);
             }
         }
-        if Self::list_area(r).contains(x, y) {
+        if self.list_area(r).contains(x, y) {
             if let Some(i) = (0..self.entries.len()).find(|&i| self.row(r, i).contains(x, y)) {
                 // With one click opening things, the round tick at the row's left picks it
                 // (for Rename, Move, Delete) without opening it.
@@ -925,7 +1023,7 @@ impl Files {
     }
 
     pub fn scroll_info(&self, r: Rect) -> Option<(Rect, i32, i32)> {
-        let a = Self::list_area(r);
+        let a = self.list_area(r);
         matches!(self.dialog, Dialog::None).then(|| (a, (self.entries.len() as i32 * ROW_H + 12 - a.h).max(0), self.scroll))
     }
     pub fn set_scroll(&mut self, v: i32) {
@@ -934,7 +1032,7 @@ impl Files {
 
 
     pub fn on_wheel(&mut self, delta: i8, r: Rect) -> bool {
-        let a = Self::list_area(r);
+        let a = self.list_area(r);
         let max = (self.entries.len() as i32 * ROW_H + 12 - a.h).max(0);
         let old = self.scroll;
         self.scroll = (self.scroll + delta as i32 * 3 * ROW_H).clamp(0, max);
@@ -977,7 +1075,7 @@ impl Files {
                 };
                 self.selected = Some(next);
                 let rr = self.row(r, next);
-                let a = Self::list_area(r);
+                let a = self.list_area(r);
                 if rr.y < a.y {
                     self.scroll -= a.y - rr.y + 6;
                 } else if rr.y + rr.h > a.y + a.h {
@@ -1021,6 +1119,18 @@ impl Files {
 }
 
 // ---- copying between USB drives and Solon storage ------------------------------------
+
+fn is_zip(e: &DirEntry) -> bool {
+    !e.is_dir && e.name.len() > 4 && e.name.is_char_boundary(e.name.len() - 4) && e.name[e.name.len() - 4..].eq_ignore_ascii_case(".zip")
+}
+
+/// Part of a file, wherever it is.
+fn read_span(storage: &mut Storage, usb: &mut Usb, place: Place, file: &DirEntry, offset: u64, len: usize) -> Result<Vec<u8>, FsError> {
+    match place {
+        Place::Library | Place::Bin => storage.read_part(usb, file, offset, len),
+        Place::Usb { drive, vol } => usb.read_span(drive, vol, file, offset, len),
+    }
+}
 
 fn list_any(storage: &mut Storage, usb: &mut Usb, place: Place, dir: &DirEntry) -> Result<Vec<DirEntry>, FsError> {
     match place {
@@ -1067,6 +1177,40 @@ pub struct CopyJob {
     stop: bool,
     /// A big file from a phone being copied a piece at a time: (space, source, next offset).
     stream: Option<(crate::fs::Pending, DirEntry, u64)>,
+    /// Not a copy: a ZIP being unpacked or made.
+    zip: Option<ZipWork>,
+}
+
+/// A ZIP being unpacked (a member a step) or made (a file a step).
+enum ZipWork {
+    Unpack {
+        archive: DirEntry,
+        members: alloc::collections::VecDeque<zip::Member>,
+        /// The new folder everything goes into, and the folders made in it so far, by path
+        /// (lower case).
+        top: DirEntry,
+        folders: alloc::collections::BTreeMap<String, DirEntry>,
+        /// Files made so far, by path (lower case): an archive can name one twice.
+        files: alloc::collections::BTreeSet<String>,
+        /// Members left out because they need a password.
+        locked: usize,
+    },
+    Pack {
+        /// What's still to go in: (the file or folder, its path in the archive).
+        queue: alloc::collections::VecDeque<(DirEntry, String)>,
+        writer: Option<zip::Writer>,
+        dest: DirEntry,
+        name: String,
+        /// Why it was given up, if it was.
+        gave_up: Option<&'static str>,
+    },
+}
+
+/// The most that's read into memory at once for a ZIP (a member, or the archive being made):
+/// a third of what's free, 1 GiB at most.
+fn zip_room() -> u64 {
+    let (size, used) = crate::memory::heap_use();
+    ((size.saturating_sub(used) / 3) as u64).min(1 << 30)
 }
 
 impl CopyJob {
@@ -1074,15 +1218,194 @@ impl CopyJob {
         let top_name = spec.item.name.clone();
         let mut queue = alloc::collections::VecDeque::new();
         queue.push_back((spec.item, spec.dest));
-        CopyJob { from: spec.from, to: spec.to, queue, copied: 0, skipped: 0, failed: 0, top_name, stop: false, stream: None }
+        CopyJob { from: spec.from, to: spec.to, queue, copied: 0, skipped: 0, failed: 0, top_name, stop: false, stream: None, zip: None }
+    }
+
+    fn zip_job(from: Place, top_name: String, work: ZipWork) -> CopyJob {
+        CopyJob { from, to: Place::Library, queue: alloc::collections::VecDeque::new(), copied: 0, skipped: 0, failed: 0, top_name, stop: false, stream: None, zip: Some(work) }
+    }
+
+    /// Unpack the ZIP `archive` (in `from`) into a new folder, named after it, of `dest` in
+    /// Solon storage. Its directory is read here; Err says why it can't be unpacked.
+    pub fn unpack(from: Place, archive: DirEntry, dest: DirEntry, storage: &mut Storage, usb: &mut Usb) -> Result<CopyJob, String> {
+        let io = |e: FsError| String::from(e.message());
+        let tail_len = archive.size.min(zip::TAIL);
+        let tail = read_span(storage, usb, from, &archive, archive.size - tail_len, tail_len as usize).map_err(io)?;
+        let not_zip = |why: &'static str| match why {
+            "Not a zip file" => String::from("This isn't a ZIP file Solon can read (it may be damaged, or another kind of archive under that name)."),
+            "The file is too big" => String::from("This ZIP is too big for Solon to unpack."),
+            _ => String::from("This ZIP is damaged: its list of contents can't be read."),
+        };
+        let d = zip::find_directory(&tail, archive.size).map_err(not_zip)?;
+        if d.len > zip_room() {
+            return Err(String::from("This ZIP lists more files than fit in this computer's memory."));
+        }
+        let dir = match d.at >= archive.size - tail_len {
+            true => tail[(d.at - (archive.size - tail_len)) as usize..][..d.len as usize].to_vec(),
+            false => read_span(storage, usb, from, &archive, d.at, d.len as usize).map_err(io)?,
+        };
+        let all = zip::members(&dir, d.count).map_err(not_zip)?;
+        let locked = all.iter().filter(|m| m.encrypted && !m.is_dir).count();
+        let members: alloc::collections::VecDeque<zip::Member> = all.into_iter().filter(|m| !m.encrypted || m.is_dir).collect();
+        if members.iter().all(|m| m.is_dir) {
+            return Err(String::from(if locked > 0 { "This ZIP is locked with a password. Solon can't unpack those." } else { "This ZIP is empty." }));
+        }
+        let need: u64 = members.iter().map(|m| m.size).sum();
+        if need > storage.free_bytes() {
+            return Err(format!("Not enough room in Solon storage: unpacked, this ZIP is {}, and {} is free.", human(need), human(storage.free_bytes())));
+        }
+        // The new folder: the archive's name without ".zip".
+        let existing = storage.list(usb, &dest).map_err(io)?;
+        let name = free_folder_name(&existing, archive.name[..archive.name.len() - 4].trim_end_matches(['.', ' ']));
+        let top = storage.mkdir_in(usb, &dest, &name).map_err(io)?;
+        kprintln!("files: unpacking \"{}\" ({} members, {} unpacked) into \"{}\"", archive.name, members.len(), human(need), name);
+        Ok(CopyJob::zip_job(from, archive.name.clone(), ZipWork::Unpack { archive, members, top, folders: alloc::collections::BTreeMap::new(), files: alloc::collections::BTreeSet::new(), locked }))
+    }
+
+    /// Pack `item` (a file or folder of Solon storage, in `dir`) into a ZIP beside it.
+    pub fn pack(item: DirEntry, dir: DirEntry, storage: &mut Storage, usb: &mut Usb) -> Result<CopyJob, String> {
+        let existing = storage.list(usb, &dir).map_err(|e| String::from(e.message()))?;
+        // "Trip.zip" for the folder "Trip" or the file "Trip.jpg"; "Trip (2).zip" if taken.
+        let stem = match item.name.rfind('.') {
+            Some(i) if i > 0 && !item.is_dir => &item.name[..i],
+            _ => &item.name[..],
+        };
+        let taken = |n: &str| existing.iter().any(|e| e.name.eq_ignore_ascii_case(n));
+        let name = core::iter::once(format!("{}.zip", stem)).chain((2..).map(|k| format!("{} ({}).zip", stem, k))).find(|n| !taken(n)).unwrap();
+        let mut queue = alloc::collections::VecDeque::new();
+        queue.push_back((item.clone(), item.name.clone()));
+        kprintln!("files: packing \"{}\" into \"{}\"", item.name, name);
+        Ok(CopyJob::zip_job(Place::Library, item.name, ZipWork::Pack { queue, writer: Some(zip::Writer::new(crate::rtc::fat_timestamp())), dest: dir, name, gave_up: None }))
     }
 
     pub fn finished(&self) -> bool {
-        (self.queue.is_empty() && self.stream.is_none()) || self.stop
+        match &self.zip {
+            Some(ZipWork::Unpack { members, .. }) => members.is_empty() || self.stop,
+            Some(ZipWork::Pack { writer, .. }) => writer.is_none(),
+            None => (self.queue.is_empty() && self.stream.is_none()) || self.stop,
+        }
+    }
+
+    /// The next member of a ZIP unpacked, or the next file packed into one.
+    fn zip_step(&mut self, storage: &mut Storage, usb: &mut Usb) {
+        let from = self.from;
+        match self.zip.as_mut().unwrap() {
+            ZipWork::Unpack { archive, members, top, folders, files, .. } => {
+                let Some(m) = members.pop_front() else { return };
+                let Some(path) = zip::safe_path(&m.name) else {
+                    // (Nothing usable in its name, or it points out of the folder.)
+                    self.skipped += 1;
+                    return;
+                };
+                // The folder it goes in, made on the way (a folder's own entry: all of it).
+                let (folder_path, file_name) = match (m.is_dir, path.rfind('/')) {
+                    (true, _) => (&path[..], None),
+                    (false, Some(i)) => (&path[..i], Some(&path[i + 1..])),
+                    (false, None) => ("", Some(&path[..])),
+                };
+                let r: Result<(), FsError> = (|| {
+                    let mut dir = top.clone();
+                    let mut so_far = String::new();
+                    for part in folder_path.split('/').filter(|p| !p.is_empty()) {
+                        so_far.push('/');
+                        so_far.push_str(&part.to_lowercase());
+                        dir = match folders.get(&so_far) {
+                            Some(d) => d.clone(),
+                            None => {
+                                let made = storage.mkdir_in(usb, &dir, part)?;
+                                folders.insert(so_far.clone(), made.clone());
+                                made
+                            }
+                        };
+                    }
+                    let Some(file_name) = file_name else { return Ok(()) };
+                    if !files.insert(path.to_lowercase()) {
+                        self.skipped += 1;
+                        return Ok(());
+                    }
+                    if m.size.max(m.packed) > zip_room() {
+                        kprintln!("files: \"{}\" is too big to unpack in this computer's memory ({})", m.name, human(m.size));
+                        self.failed += 1;
+                        return Ok(());
+                    }
+                    let local = read_span(storage, usb, from, archive, m.local, zip::LOCAL)?;
+                    let data = zip::data_start(&m, &local).and_then(|at| {
+                        let packed = read_span(storage, usb, from, archive, at, m.packed as usize).map_err(|_| "it can't be read")?;
+                        zip::unpack(&m, &packed, true)
+                    });
+                    match data {
+                        Ok(bytes) => {
+                            storage.create_in(usb, &dir, file_name, &bytes)?;
+                            self.copied += 1;
+                        }
+                        Err(why) => {
+                            kprintln!("files: \"{}\" not unpacked: {}", m.name, why);
+                            self.failed += 1;
+                        }
+                    }
+                    Ok(())
+                })();
+                if let Err(e) = r {
+                    kprintln!("files: unpacking \"{}\" failed: {:?}", m.name, e);
+                    self.failed += 1;
+                    if matches!(e, FsError::Full | FsError::ReadOnly) {
+                        self.failed += members.iter().filter(|m| !m.is_dir).count();
+                        self.stop = true;
+                    }
+                }
+            }
+            ZipWork::Pack { queue, writer, dest, name, gave_up } => {
+                let Some(w) = writer.as_mut() else { return };
+                let Some((src, path)) = queue.pop_front() else {
+                    // Everything is in: the archive goes into Solon storage in one piece.
+                    let bytes = writer.take().unwrap().finish();
+                    match storage.create_in(usb, dest, name, &bytes) {
+                        Ok(_) => kprintln!("files: \"{}\" made ({})", name, human(bytes.len() as u64)),
+                        Err(e) => {
+                            kprintln!("files: writing \"{}\" failed: {:?}", name, e);
+                            *gave_up = Some(if matches!(e, FsError::Full) { "Solon storage is full" } else { "it couldn't be written" });
+                        }
+                    }
+                    return;
+                };
+                let r: Result<(), FsError> = (|| {
+                    if src.is_dir {
+                        let inside = storage.list(usb, &src)?;
+                        if inside.is_empty() {
+                            w.add_folder(&path);
+                        }
+                        for child in inside {
+                            let p = format!("{}/{}", path, child.name);
+                            queue.push_back((child, p));
+                        }
+                        return Ok(());
+                    }
+                    // (The archive is put together in memory.)
+                    if w.len() as u64 + src.size > zip_room() || !w.fits(src.size) {
+                        *gave_up = Some("it's too much to pack at once on this computer");
+                        return Ok(());
+                    }
+                    let data = storage.read_file(usb, &src)?;
+                    w.add(&path, &data);
+                    self.copied += 1;
+                    Ok(())
+                })();
+                if let Err(e) = r {
+                    kprintln!("files: packing \"{}\" failed: {:?}", src.name, e);
+                    self.failed += 1;
+                }
+                if gave_up.is_some() {
+                    *writer = None;
+                }
+            }
+        }
     }
 
     /// Copy the next item. Folders are created (under a free name) and their contents queued.
     pub fn step(&mut self, storage: &mut Storage, usb: &mut Usb) {
+        if self.zip.is_some() {
+            return self.zip_step(storage, usb);
+        }
         if let Some((pending, src, off)) = self.stream.take() {
             let Place::Usb { drive, .. } = self.from else { return };
             let r = usb.read_part(drive, &src, off, crate::phone::PIECE).and_then(|part| {
@@ -1144,6 +1467,30 @@ impl CopyJob {
     }
 
     pub fn summary(&self) -> String {
+        let files = |n: usize| format!("{} file{}", n, if n == 1 { "" } else { "s" });
+        match &self.zip {
+            Some(ZipWork::Unpack { top, locked, .. }) => {
+                let mut msg = format!("Unpacked {} into \"{}\"", files(self.copied), top.name);
+                if self.failed > 0 {
+                    msg += &format!("; {} couldn't be unpacked", files(self.failed));
+                }
+                if *locked > 0 {
+                    msg += &format!("; {} left out (locked with a password)", files(*locked));
+                }
+                if self.skipped > 0 {
+                    msg += &format!("; {} left out (a name that can't be used, or there twice)", files(self.skipped));
+                }
+                return msg;
+            }
+            Some(ZipWork::Pack { name, gave_up, .. }) => {
+                return match gave_up {
+                    Some(why) => format!("\"{}\" wasn't made: {}", name, why),
+                    None if self.failed > 0 => format!("Made \"{}\" with {}; {} couldn't be read", name, files(self.copied), files(self.failed)),
+                    None => format!("Made \"{}\" with {}", name, files(self.copied)),
+                };
+            }
+            None => {}
+        }
         let dest = match self.to {
             Place::Usb { .. } => "the USB drive",
             _ => "Solon storage",

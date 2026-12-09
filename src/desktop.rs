@@ -689,6 +689,7 @@ pub struct Desktop {
     find_hits: Vec<crate::search::Hit>,
     /// Alt is held (Alt+Print Screen takes the window in front).
     alt_held: bool,
+    shift_held: bool,
     /// Ctrl held (the window in front alone can't be drawn again after a shortcut).
     ctrl_held: bool,
     /// Counts changes to the settings (for `frame_key`).
@@ -1017,6 +1018,7 @@ impl Desktop {
             find_index: None,
             find_hits: Vec::new(),
             alt_held: false,
+            shift_held: false,
             ctrl_held: false,
             settings_rev: 0,
             glide_only: false,
@@ -1297,6 +1299,7 @@ impl Desktop {
         if n != old {
             self.settings_rev += 1;
         }
+        crate::keys::set_layouts(n.keyboard as usize, n.keyboard2.checked_sub(1).map(usize::from));
         crate::ps2::set_pointer(settings::pointer_percent(n.pointer_speed), settings::pointer_percent(n.pad_speed), n.pointer_accel, settings::SCROLL_SPEEDS[n.scroll.min(settings::SCROLL_SPEEDS.len() - 1)].1);
         // The refresh rate wanted: a monitor Solon lit itself changes to it at once where its
         // driver can (Intel), else when it's next lit.
@@ -3853,6 +3856,11 @@ impl Desktop {
                 kprintln!("files: copy \"{}\" from {:?} to {:?} \"{}\"", spec.item.name, spec.from, spec.to, spec.dest.name);
                 let job = CopyJob::new(spec);
                 self.toast = Some((format!("Copying \"{}\"...", job.top_name), now + 600 * HZ));
+                self.copy = Some(job);
+                true
+            }
+            FilesAction::Job(job, msg) => {
+                self.toast = Some((msg, now + 600 * HZ));
                 self.copy = Some(job);
                 true
             }
@@ -7368,6 +7376,22 @@ impl Desktop {
             self.find_index = None;
         }
         match sc {
+            // Alt and Shift together (either pressed while the other is held): the other
+            // keyboard layout, where two are chosen in Settings.
+            0x38 | 0x2A | 0x36 if !self.ctrl_held && (if sc == 0x38 { self.shift_held } else { self.alt_held }) => {
+                if sc == 0x38 {
+                    self.alt_held = true;
+                } else {
+                    self.shift_held = true;
+                }
+                if let Some(name) = crate::keys::switch_layout() {
+                    kprintln!("keys: layout {}", name);
+                    self.toast = Some((format!("Keyboard: {}", name), Self::now() + 2 * HZ));
+                    return true;
+                }
+            }
+            0x2A | 0x36 => self.shift_held = true,
+            0xAA | 0xB6 => self.shift_held = false,
             0x38 => self.alt_held = true,
             0xB8 => self.alt_held = false,
             0x1D => self.ctrl_held = true,

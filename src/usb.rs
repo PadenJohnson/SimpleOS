@@ -2001,6 +2001,11 @@ fn keyboard_report(prev: &[u8; 8], now: &[u8; 8]) {
     for (bit, &sc) in MODS.iter().enumerate() {
         let (was, is) = (prev[0] >> bit & 1, now[0] >> bit & 1);
         if was != is {
+            // (The right Alt with the prefix a PS/2 keyboard gives it: it's AltGr on most
+            // layouts, which the left one isn't.)
+            if bit == 6 {
+                ps2::inject(ps2::Event::Key(0xE0));
+            }
             ps2::inject(ps2::Event::Key(if is == 1 { sc } else { sc | 0x80 }));
         }
     }
@@ -2111,6 +2116,18 @@ impl Usb {
 
     pub fn is_phone(&self, drive: u32) -> bool {
         self.phones.iter().any(|p| p.id == drive)
+    }
+
+    /// Part of a file on a drive's volume, or on a phone.
+    pub fn read_span(&mut self, drive: u32, vol: usize, file: &DirEntry, offset: u64, len: usize) -> Result<Vec<u8>, FsError> {
+        if self.is_phone(drive) {
+            return self.read_part(drive, file, offset, len);
+        }
+        let Usb { hcs, drives, optical, cards, .. } = self;
+        let d = drives.iter_mut().find(|d| d.id == drive).ok_or(FsError::Io)?;
+        let v = d.volumes.get_mut(vol).ok_or(FsError::Io)?;
+        let mut disk = Disk::of(hcs, optical, cards, &mut d.media);
+        v.read_part(&mut disk, file, offset, len)
     }
 
     /// Part of a file on a phone (big files are copied a piece at a time).

@@ -116,6 +116,7 @@ mod interrupts;
 #[cfg(target_arch = "aarch64")]
 #[path = "arch/aarch64/interrupts.rs"]
 mod interrupts;
+mod keymaps;
 mod keys;
 mod library;
 mod memory;
@@ -650,6 +651,19 @@ extern "C" fn kernel_main() -> ! {
     // The system's random numbers (games, shuffles, RAND): seeded from the processor's cycle
     // counter, the clock and when the computer started.
     math::rand::seed(cpu::timestamp() ^ (rtc::fat_timestamp() as u64) << 20 ^ cpu::now_us().rotate_left(40));
+    // Boot options "keyboard=<layout>" and "keyboard2=<layout>" (underscores for spaces, as
+    // "keyboard=German" or "keyboard2=Russian"): those layouts, as if chosen in Settings.
+    {
+        let words = EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).unwrap_or("");
+        let named = |key: &str| words.split_whitespace().find_map(|w| w.strip_prefix(key)).map(|n| n.replace('_', " ")).and_then(|n| keys::layout_names().position(|l| l.eq_ignore_ascii_case(&n)));
+        if let Some(i) = named("keyboard=") {
+            settings.keyboard = i as u8;
+        }
+        if let Some(i) = named("keyboard2=") {
+            settings.keyboard2 = i as u8 + 1;
+        }
+    }
+    keys::set_layouts(settings.keyboard as usize, settings.keyboard2.checked_sub(1).map(usize::from));
     ps2::set_pointer(settings::pointer_percent(settings.pointer_speed), settings::pointer_percent(settings.pad_speed), settings.pointer_accel, settings::SCROLL_SPEEDS[settings.scroll.min(settings::SCROLL_SPEEDS.len() - 1)].1);
     display::REFRESH.store(settings.refresh, core::sync::atomic::Ordering::Relaxed);
     nvidia::evo::REFRESH.store(settings.refresh, core::sync::atomic::Ordering::Relaxed);

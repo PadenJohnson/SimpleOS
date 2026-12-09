@@ -176,6 +176,10 @@ pub struct Settings {
     pub pointer_speed: u8,
     pub pad_speed: u8,
     pub pointer_accel: bool,
+    /// The keyboard's layout (its place in `keymaps::LAYOUTS`), and a second one switched to
+    /// with Alt+Shift (0: none; else its place plus one).
+    pub keyboard: u8,
+    pub keyboard2: u8,
     pub scroll: usize,
     /// The refresh rate wanted for monitors Solon switches on itself, in hundredths of a
     /// hertz (0: each monitor's own choice).
@@ -296,6 +300,8 @@ impl Settings {
             pointer_speed: 10,
             pad_speed: 10,
             pointer_accel: false,
+            keyboard: 0,
+            keyboard2: 0,
             scroll: 1,
             refresh: 0,
             place: 0,
@@ -384,6 +390,7 @@ impl Settings {
         t += &format!("colours={}\nbold_text={}\nmagnifier={}\n", self.colours, self.bold_text as u8, self.magnifier);
         t += &format!("kids={}\nkids_pin={}\nkids_apps={}\n", self.kids as u8, self.kids_pin, self.kids_apps);
         t += &format!("kids_break={}\nbedtime={}\n", self.kids_break, self.bedtime);
+        t += &format!("keyboard={}\nkeyboard2={}\n", self.keyboard, self.keyboard2);
         t += &format!("deep_idle={}\nengines={}\n", self.deep_idle, self.engines);
         t += &format!("local_network={}\n", self.local_network as u8);
         t += &format!("bass={}\ntreble={}\nvoices={}\neven={}\n", self.bass, self.treble, self.voices as u8, self.even as u8);
@@ -470,6 +477,8 @@ impl Settings {
                 }
                 "pad_speed" if (1..=20).contains(&n) => s.pad_speed = n as u8,
                 "pointer_accel" if n <= 1 => s.pointer_accel = n == 1,
+                "keyboard" if n < 250 => s.keyboard = n as u8,
+                "keyboard2" if n < 250 => s.keyboard2 = n as u8,
                 "scroll" if n < SCROLL_SPEEDS.len() => s.scroll = n,
                 "refresh" if n <= 100_000 => s.refresh = n as u32,
                 "place" if n <= crate::places::PLACES.len() => s.place = n as u16,

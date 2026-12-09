@@ -148,7 +148,10 @@ impl Osk {
                 let ch = if (self.shift || self.caps) && !self.symbols { ch.to_ascii_uppercase() } else { ch };
                 let Some((sc, shifted)) = scancode(ch) else { return OskAction::None };
                 self.shift = false;
-                OskAction::Keys(if shifted { alloc::vec![0x2A, sc, sc | 0x80, 0xAA] } else { tap(sc) })
+                // (Marked so it types what the key here says, whatever layout the real
+                // keyboard has.)
+                let mark = crate::keys::AS_LABELLED;
+                OskAction::Keys(if shifted { alloc::vec![0x2A, mark, sc, sc | 0x80, 0xAA] } else { alloc::vec![mark, sc, sc | 0x80] })
             }
             K::Shift => {
                 // Once: the next key; again: every key (caps); again: off.

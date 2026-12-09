@@ -542,9 +542,14 @@ impl Device {
             if now.contains(&1) {
                 now = self.keys.clone(); // "too many keys": keep what we had
             }
+            // (The right Alt, usage E6, with the prefix a PS/2 keyboard gives it: it's AltGr
+            // on most layouts, which the left one isn't.)
             for &k in &self.keys {
                 if !now.contains(&k) {
                     if let Some(sc) = key_scancode(k) {
+                        if k == 0xE6 {
+                            out.push(Out::Key(0xE0));
+                        }
                         out.push(Out::Key(sc | 0x80));
                     }
                 }
@@ -552,6 +557,9 @@ impl Device {
             for &k in &now {
                 if !self.keys.contains(&k) {
                     if let Some(sc) = key_scancode(k) {
+                        if k == 0xE6 {
+                            out.push(Out::Key(0xE0));
+                        }
                         out.push(Out::Key(sc));
                     }
                 }
