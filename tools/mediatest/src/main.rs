@@ -71,6 +71,81 @@ mod smp {
     }
 }
 
+/// A few threads for the work the kernel spreads over its cores (a picture's tile columns
+/// in VP9): as tools/mathtest's. `MT_THREADS=1` decodes on the calling thread alone.
+mod pool {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::{Condvar, Mutex, Once};
+
+    struct Job {
+        f: *const (dyn Fn(usize) + Sync),
+        n: usize,
+    }
+    unsafe impl Send for Job {}
+    static JOB: Mutex<(u64, Option<Job>)> = Mutex::new((0, None));
+    static WAKE: Condvar = Condvar::new();
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    static DONE: AtomicUsize = AtomicUsize::new(0);
+    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    static START: Once = Once::new();
+
+    fn work(f: &(dyn Fn(usize) + Sync), n: usize) {
+        loop {
+            let i = NEXT.fetch_add(1, SeqCst);
+            if i >= n {
+                break;
+            }
+            f(i);
+            DONE.fetch_add(1, SeqCst);
+        }
+    }
+
+    pub fn run(n: usize, f: &(dyn Fn(usize) + Sync)) {
+        START.call_once(|| {
+            for _ in 0..3 {
+                std::thread::spawn(|| {
+                    let mut seen = 0;
+                    loop {
+                        let (f, n) = {
+                            let mut g = JOB.lock().unwrap();
+                            while g.0 == seen || g.1.is_none() {
+                                seen = g.0.max(seen);
+                                if g.1.is_none() {
+                                    seen = g.0;
+                                }
+                                g = WAKE.wait(g).unwrap();
+                            }
+                            seen = g.0;
+                            ACTIVE.fetch_add(1, SeqCst);
+                            let j = g.1.as_ref().unwrap();
+                            (j.f, j.n)
+                        };
+                        work(unsafe { &*f }, n);
+                        ACTIVE.fetch_sub(1, SeqCst);
+                    }
+                });
+            }
+        });
+        let f: &'static (dyn Fn(usize) + Sync) = unsafe { std::mem::transmute(f) };
+        NEXT.store(0, SeqCst);
+        DONE.store(0, SeqCst);
+        {
+            let mut g = JOB.lock().unwrap();
+            g.0 += 1;
+            g.1 = Some(Job { f, n });
+        }
+        WAKE.notify_all();
+        work(f, n);
+        while DONE.load(SeqCst) < n {
+            std::hint::spin_loop();
+        }
+        JOB.lock().unwrap().1 = None;
+        while ACTIVE.load(SeqCst) != 0 {
+            std::hint::spin_loop();
+        }
+    }
+}
+
 /// The kernel's clock (how long decoding takes).
 mod cpu {
     pub fn now_us() -> u64 {
@@ -112,6 +187,9 @@ fn reader(path: &str) -> (impl FnMut(u64, usize) -> Option<Vec<u8>>, u64) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if std::env::var("MT_THREADS").map_or(true, |v| v != "1") {
+        math::par::set_runner(pool::run, 4);
+    }
     match args.get(1).map(|s| s.as_str()) {
         Some("info") => info(&args[2]),
         Some("video") => video(&args[2], &args[3], args.get(4).and_then(|s| s.parse().ok()).unwrap_or(usize::MAX)),
