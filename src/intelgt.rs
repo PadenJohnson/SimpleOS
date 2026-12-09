@@ -755,21 +755,29 @@ fn wake(ivb: bool) -> Option<(u32, u32)> {
     ok.then_some((0xA18C, 0x130090))
 }
 
-/// For the log each minute: whether the graphics sleep between jobs (the chip's own "render
-/// standby", RC6: its control register, and the state it's in right now).
+/// For the log each minute: how much of that minute the graphics slept between jobs (the
+/// chip's own "render standby", RC6), from the chip's counter of its time in standby, and
+/// whether the firmware allowed standby at all (its control register).
 pub fn idle_line() -> Option<String> {
     WAKE.lock().as_ref()?;
     if FAKE.load(Relaxed) {
         return None;
     }
+    // The counter and the state first, and without waking the chip (they aren't in the part
+    // that sleeps): reading the control register below wakes it, and it would then be found
+    // awake every time. The counter steps every 1.28 microseconds spent in standby.
+    static LAST: Mutex<Option<(u32, u64)>> = Mutex::new(None);
+    let (state, count, now) = (r(0x138060), r(0x138108), crate::cpu::now_us());
+    let asleep = LAST.lock().replace((count, now)).map(|(c0, t0)| (count.wrapping_sub(c0) as u64 * 128 / now.saturating_sub(t0).max(1)).min(100));
     let control = {
         let _awake = Awake::new();
         r(0xA090)
     };
-    // (Read after letting go: what the chip does when left alone. Bits 2:0: 0 awake, 6 the
-    // deep standby.)
-    let state = r(0x138060);
-    Some(format!("graphics standby: control {:#x} ({}), state now {:#x}", control, if control & (1 << 31 | 1 << 18) != 0 { "RC6 allowed" } else { "the firmware left RC6 off" }, state))
+    let allowed = if control & (1 << 31 | 1 << 18) != 0 { "RC6 allowed" } else { "the firmware left RC6 off" };
+    Some(match asleep {
+        Some(pc) => format!("graphics standby: in standby {}% of the last minute (control {:#x}: {}; state {:#x}, counter {:#x})", pc, control, allowed, state, count),
+        None => format!("graphics standby: control {:#x} ({}); state {:#x}, counter {:#x}", control, allowed, state, count),
+    })
 }
 
 /// Set up the engines, each tried on a job with a known answer (after `intel::init`).

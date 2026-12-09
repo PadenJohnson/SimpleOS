@@ -14,7 +14,7 @@ mod tab;
 use crate::media::dec::{Pic as OutPic, VideoDec};
 use crate::video::h264d::Frame;
 use alloc::collections::VecDeque;
-use alloc::rc::Rc;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use prob::{Counts, Probs};
@@ -37,17 +37,61 @@ pub struct MvRef {
 
 const ZERO_MVREF: MvRef = MvRef { mv: [Mv { x: 0, y: 0 }; 2], rf: [0, 0] };
 
+/// A vector that the workers of a picture's tile columns all hold, and write at once: each
+/// only at the places of its own columns (the contexts above a column, a superblock's filter
+/// levels, the picture's pixels and motion vectors there), which is what keeps them apart.
+/// Between pictures, and in a picture with one tile column, only one decoder touches it.
+pub struct Sv<T>(Arc<SvCell<T>>);
+struct SvCell<T>(core::cell::UnsafeCell<Vec<T>>);
+// SAFETY: see `Sv`: the holders write disjoint places, and read only their own or what was
+// finished before they started.
+unsafe impl<T: Send> Send for SvCell<T> {}
+unsafe impl<T: Send> Sync for SvCell<T> {}
+
+impl<T> Sv<T> {
+    pub fn new(v: Vec<T>) -> Sv<T> {
+        Sv(Arc::new(SvCell(core::cell::UnsafeCell::new(v))))
+    }
+}
+impl<T> Default for Sv<T> {
+    fn default() -> Sv<T> {
+        Sv::new(Vec::new())
+    }
+}
+impl<T> Clone for Sv<T> {
+    /// Another holder of the same vector (not a copy of it).
+    fn clone(&self) -> Sv<T> {
+        Sv(self.0.clone())
+    }
+}
+impl<T> core::ops::Deref for Sv<T> {
+    type Target = [T];
+    #[inline(always)]
+    fn deref(&self) -> &[T] {
+        // SAFETY: as above.
+        unsafe { &*self.0 .0.get() }
+    }
+}
+impl<T> core::ops::DerefMut for Sv<T> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut [T] {
+        // SAFETY: as above.
+        unsafe { &mut *self.0 .0.get() }
+    }
+}
+
 /// A decoded picture with what later pictures need from it.
+#[derive(Clone)]
 pub struct Pic {
-    pub y: Vec<u16>,
-    pub u: Vec<u16>,
-    pub v: Vec<u16>,
+    pub y: Sv<u16>,
+    pub u: Sv<u16>,
+    pub v: Sv<u16>,
     pub stride: usize,
     pub uv_stride: usize,
     pub w: usize,
     pub h: usize,
-    pub seg: Vec<u8>,
-    pub mv: Vec<MvRef>,
+    pub seg: Sv<u8>,
+    pub mv: Sv<MvRef>,
 }
 
 /// The VP9 boolean (range) decoder.
@@ -253,22 +297,22 @@ pub struct Vp9Dec {
     coef: Vec<u8>,
     counts: Counts,
     // Above contexts.
-    above_partition: Vec<u8>,
-    above_mode: Vec<u8>,
-    above_y_nnz: Vec<u8>,
-    above_uv_nnz: [Vec<u8>; 2],
-    above_skip: Vec<u8>,
-    above_txfm: Vec<u8>,
-    above_segpred: Vec<u8>,
-    above_intra: Vec<u8>,
-    above_comp: Vec<u8>,
-    above_ref: Vec<u8>,
-    above_filter: Vec<u8>,
-    above_mv: Vec<[Mv; 2]>,
-    intra_pred: [Vec<u16>; 3],
+    above_partition: Sv<u8>,
+    above_mode: Sv<u8>,
+    above_y_nnz: Sv<u8>,
+    above_uv_nnz: [Sv<u8>; 2],
+    above_skip: Sv<u8>,
+    above_txfm: Sv<u8>,
+    above_segpred: Sv<u8>,
+    above_intra: Sv<u8>,
+    above_comp: Sv<u8>,
+    above_ref: Sv<u8>,
+    above_filter: Sv<u8>,
+    above_mv: Sv<[Mv; 2]>,
+    intra_pred: [Sv<u16>; 3],
     /// Scratch space for motion compensation.
     mc_buf: Vec<u16>,
-    lflvl: Vec<Filter>,
+    lflvl: Sv<Filter>,
     // Left contexts and tile state.
     left_y_nnz: [u8; 16],
     left_mode: [u8; 16],
@@ -296,10 +340,10 @@ pub struct Vp9Dec {
     uveob: [[u16; 64]; 2],
     // Pictures.
     cur: Option<Pic>,
-    refs: [Option<Rc<Pic>>; 8],
-    last: Option<Rc<Pic>>,
-    segmap_ref: Option<Rc<Pic>>,
-    mvpair_ref: Option<Rc<Pic>>,
+    refs: [Option<Arc<Pic>>; 8],
+    last: Option<Arc<Pic>>,
+    segmap_ref: Option<Arc<Pic>>,
+    mvpair_ref: Option<Arc<Pic>>,
     full_range: bool,
     bt709: bool,
     /// Bits per sample (8, 10 or 12) and the colour space code (5 = BT.2020).
@@ -310,6 +354,12 @@ pub struct Vp9Dec {
     pub(super) mvstep: [[i32; 2]; 3],
     out: VecDeque<Frame>,
     error: bool,
+    /// A decoder for each tile column of a picture that has several, so the columns are
+    /// decoded on a core each (`lend`): they hold the same picture and context rows as this
+    /// one and write only their own columns of them. And, in such a worker, that its tile's
+    /// data ended early.
+    tw: Vec<Vp9Dec>,
+    stopped: bool,
 }
 
 const BLANK_FILTER: Filter = Filter { level: [0; 64], mask: [[[[0; 4]; 8]; 2]; 2] };
@@ -332,21 +382,21 @@ impl Vp9Dec {
             p: Probs::defaults(),
             coef: vec![0; 576 * 11],
             counts: Counts::new(),
-            above_partition: Vec::new(),
-            above_mode: Vec::new(),
-            above_y_nnz: Vec::new(),
-            above_uv_nnz: [Vec::new(), Vec::new()],
-            above_skip: Vec::new(),
-            above_txfm: Vec::new(),
-            above_segpred: Vec::new(),
-            above_intra: Vec::new(),
-            above_comp: Vec::new(),
-            above_ref: Vec::new(),
-            above_filter: Vec::new(),
-            above_mv: Vec::new(),
-            intra_pred: [Vec::new(), Vec::new(), Vec::new()],
+            above_partition: Sv::default(),
+            above_mode: Sv::default(),
+            above_y_nnz: Sv::default(),
+            above_uv_nnz: [Sv::default(), Sv::default()],
+            above_skip: Sv::default(),
+            above_txfm: Sv::default(),
+            above_segpred: Sv::default(),
+            above_intra: Sv::default(),
+            above_comp: Sv::default(),
+            above_ref: Sv::default(),
+            above_filter: Sv::default(),
+            above_mv: Sv::default(),
+            intra_pred: [Sv::default(), Sv::default(), Sv::default()],
             mc_buf: vec![0; recon::MC_SCRATCH],
-            lflvl: Vec::new(),
+            lflvl: Sv::default(),
             left_y_nnz: [0; 16],
             left_mode: [0; 16],
             left_mv: [[Mv::default(); 2]; 16],
@@ -384,6 +434,8 @@ impl Vp9Dec {
             mvstep: [[0; 2]; 3],
             out: VecDeque::new(),
             error: false,
+            tw: Vec::new(),
+            stopped: false,
         }
     }
 
@@ -398,11 +450,11 @@ impl Vp9Dec {
         self.cols = w.div_ceil(8);
         self.rows = h.div_ceil(8);
         let n8 = self.sb_cols * 8;
-        self.intra_pred = [vec![0; n8 * 8 + 64], vec![0; n8 * 4 + 64], vec![0; n8 * 4 + 64]];
-        self.above_y_nnz = vec![0; self.sb_cols * 16 + 16];
-        self.above_mode = vec![0; self.sb_cols * 16 + 16];
-        self.above_mv = vec![[Mv::default(); 2]; self.sb_cols * 16 + 16];
-        self.above_uv_nnz = [vec![0; self.sb_cols * 16 + 16], vec![0; self.sb_cols * 16 + 16]];
+        self.intra_pred = [Sv::new(vec![0; n8 * 8 + 64]), Sv::new(vec![0; n8 * 4 + 64]), Sv::new(vec![0; n8 * 4 + 64])];
+        self.above_y_nnz = Sv::new(vec![0; self.sb_cols * 16 + 16]);
+        self.above_mode = Sv::new(vec![0; self.sb_cols * 16 + 16]);
+        self.above_mv = Sv::new(vec![[Mv::default(); 2]; self.sb_cols * 16 + 16]);
+        self.above_uv_nnz = [Sv::new(vec![0; self.sb_cols * 16 + 16]), Sv::new(vec![0; self.sb_cols * 16 + 16])];
         for v in [
             &mut self.above_partition,
             &mut self.above_skip,
@@ -413,9 +465,11 @@ impl Vp9Dec {
             &mut self.above_ref,
             &mut self.above_filter,
         ] {
-            *v = vec![0; n8 + 8];
+            *v = Sv::new(vec![0; n8 + 8]);
         }
-        self.lflvl = vec![BLANK_FILTER; self.sb_cols];
+        // (Two rows of superblocks' worth: a row's are still being filtered by while the next
+        // row's are written.)
+        self.lflvl = Sv::new(vec![BLANK_FILTER; self.sb_cols * 2]);
     }
 
     fn update_prob(c: &mut Rac, p: u8) -> u8 {
@@ -539,7 +593,7 @@ impl Vp9Dec {
                 if h.refidx.iter().any(|&r| self.refs[r].is_none()) {
                     return Err(None);
                 }
-                let size_of = |r: &Option<Rc<Pic>>| r.as_ref().map(|p| (p.w, p.h)).unwrap_or((1, 1));
+                let size_of = |r: &Option<Arc<Pic>>| r.as_ref().map(|p| (p.w, p.h)).unwrap_or((1, 1));
                 if g.flag() {
                     (w, hh) = size_of(&self.refs[h.refidx[0]]);
                 } else if g.flag() {
@@ -933,15 +987,15 @@ impl Vp9Dec {
         let rows = self.sb_rows * 64 + 16;
         let n = self.sb_cols * self.sb_rows * 64;
         Pic {
-            y: vec![0; stride * rows],
-            u: vec![1 << (self.bpp - 1); uv_stride * rows / 2],
-            v: vec![1 << (self.bpp - 1); uv_stride * rows / 2],
+            y: Sv::new(vec![0; stride * rows]),
+            u: Sv::new(vec![1 << (self.bpp - 1); uv_stride * rows / 2]),
+            v: Sv::new(vec![1 << (self.bpp - 1); uv_stride * rows / 2]),
             stride,
             uv_stride,
             w: self.w,
             h: self.hgt,
-            seg: vec![0; n],
-            mv: vec![ZERO_MVREF; n],
+            seg: Sv::new(vec![0; n]),
+            mv: Sv::new(vec![ZERO_MVREF; n]),
         }
     }
 
@@ -1001,7 +1055,7 @@ impl Vp9Dec {
             let (pc, cc) = &mut self.prob_ctx[fc];
             prob::adapt_probs(pc, cc, &self.p, &self.counts, h.keyframe, h.intraonly, self.last_keyframe, h.comppredmode, h.txfmmode == TX_SWITCHABLE, h.filtermode == FILTER_SWITCHABLE, h.highprecisionmvs);
         }
-        let pic = Rc::new(self.cur.take().unwrap());
+        let pic = Arc::new(self.cur.take().unwrap());
         for i in 0..8 {
             if h.refreshrefmask & (1 << i) != 0 {
                 self.refs[i] = Some(pic.clone());
@@ -1013,6 +1067,108 @@ impl Vp9Dec {
         self.last = Some(pic);
     }
 
+    /// The workers (one for each of `n` tile columns) given this picture's state: what the
+    /// header set, the probabilities, the references, and the picture and context rows
+    /// themselves (the same ones, not copies).
+    fn lend(&mut self, n: usize) {
+        while self.tw.len() < n {
+            self.tw.push(Vp9Dec::new());
+        }
+        for w in self.tw[..n].iter_mut() {
+            w.h = self.h;
+            w.last_keyframe = self.last_keyframe;
+            (w.w, w.hgt, w.sb_cols, w.sb_rows, w.cols, w.rows) = (self.w, self.hgt, self.sb_cols, self.sb_rows, self.cols, self.rows);
+            w.p = self.p;
+            w.coef.clone_from(&self.coef);
+            w.counts = Counts::new();
+            w.above_partition = self.above_partition.clone();
+            w.above_mode = self.above_mode.clone();
+            w.above_y_nnz = self.above_y_nnz.clone();
+            w.above_uv_nnz = self.above_uv_nnz.clone();
+            w.above_skip = self.above_skip.clone();
+            w.above_txfm = self.above_txfm.clone();
+            w.above_segpred = self.above_segpred.clone();
+            w.above_intra = self.above_intra.clone();
+            w.above_comp = self.above_comp.clone();
+            w.above_ref = self.above_ref.clone();
+            w.above_filter = self.above_filter.clone();
+            w.above_mv = self.above_mv.clone();
+            w.intra_pred = self.intra_pred.clone();
+            w.lflvl = self.lflvl.clone();
+            w.cur = self.cur.clone();
+            w.refs = self.refs.clone();
+            w.last = self.last.clone();
+            w.segmap_ref = self.segmap_ref.clone();
+            w.mvpair_ref = self.mvpair_ref.clone();
+            (w.full_range, w.bt709, w.bpp, w.colorspace) = (self.full_range, self.bt709, self.bpp, self.colorspace);
+            (w.mvscale, w.mvstep) = (self.mvscale, self.mvstep);
+            w.error = false;
+            w.stopped = false;
+        }
+    }
+
+    /// The picture done (or given up): what the workers counted added to this decoder's
+    /// counts, and their hold on the pictures let go.
+    fn gather(&mut self, n: usize) {
+        for w in self.tw[..n].iter_mut() {
+            self.counts.add(&w.counts);
+            self.error |= w.error;
+            w.cur = None;
+            w.refs = Default::default();
+            w.last = None;
+            w.segmap_ref = None;
+            w.mvpair_ref = None;
+            w.tiles.clear();
+        }
+    }
+
+    /// One tile column's superblocks in the row of superblocks at `row`: columns `cs` up to
+    /// `ce` (its range coder is `tiles[tc]`). False if its data ended early.
+    fn decode_tile_row(&mut self, row: usize, cs: usize, ce: usize) -> bool {
+        self.tile_col_start = cs;
+        self.left_partition = [0; 8];
+        self.left_skip = [0; 8];
+        if self.h.keyframe || self.h.intraonly {
+            self.left_mode = [2; 16];
+        } else {
+            self.left_mode[..8].iter_mut().for_each(|v| *v = 10);
+        }
+        self.left_y_nnz = [0; 16];
+        self.left_uv_nnz = [[0; 16]; 2];
+        self.left_segpred = [0; 8];
+        let set = self.filter_set(row);
+        let mut col = cs;
+        while col < ce {
+            self.lflvl[set + (col >> 3)].mask = [[[[0; 4]; 8]; 2]; 2];
+            if self.tiles[self.tc].is_end() {
+                return false;
+            }
+            self.decode_sb(row, col, set + (col >> 3), 0);
+            col += 8;
+        }
+        true
+    }
+
+    /// Where the filter levels of the row of superblocks at `row` start in `lflvl` (rows take
+    /// its two halves in turn).
+    fn filter_set(&self, row: usize) -> usize {
+        ((row >> 3) & 1) * self.sb_cols
+    }
+
+    /// The loop filter over the row of superblocks at `row`, once every tile column's part
+    /// of it is decoded and its last line kept for the next row's intra prediction.
+    fn filter_row(&mut self, row: usize) {
+        if self.h.filter_level == 0 {
+            return;
+        }
+        let set = self.filter_set(row);
+        let mut col = 0;
+        while col < self.cols {
+            self.loopfilter_sb(set + (col >> 3), row, col);
+            col += 8;
+        }
+    }
+
     fn decode_tiles(&mut self, mut data: &[u8]) {
         let tile_cols = 1usize << self.h.log2_tile_cols;
         let tile_rows = 1usize << self.h.log2_tile_rows;
@@ -1021,6 +1177,18 @@ impl Vp9Dec {
             let e = ((idx + 1) * n) >> log2;
             (s.min(n) << 3, e.min(n) << 3)
         };
+        // Several tile columns and several cores: each column on a core of its own. Nothing
+        // in a tile column depends on another's (the contexts, the motion vectors looked at
+        // and the pixels predicted from all stay inside it), so the pictures are the same
+        // as decoded one column after another.
+        let spread = tile_cols > 1 && crate::math::par::threads() > 1;
+        if spread {
+            self.lend(tile_cols);
+        }
+        let (log2_cols, sb_cols) = (self.h.log2_tile_cols, self.sb_cols);
+        // (Spread over the cores, a row is filtered while the next is decoded: this is the
+        // row still to be filtered.)
+        let mut unfiltered: Option<usize> = None;
         for tile_row in 0..tile_rows {
             let (rs, re) = tile_off(tile_row, self.h.log2_tile_rows, self.sb_rows);
             self.tiles.clear();
@@ -1029,47 +1197,70 @@ impl Vp9Dec {
                     data.len()
                 } else {
                     if data.len() < 4 {
-                        return;
+                        break;
                     }
                     let s = u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize;
                     data = &data[4..];
                     s
                 };
                 if size > data.len() || size == 0 {
-                    return;
+                    break;
                 }
                 let mut rc = Rac::new(&data[..size]);
                 if rc.bit() {
-                    return;
+                    break;
                 }
                 self.tiles.push(rc);
                 data = &data[size..];
             }
+            if self.tiles.len() < tile_cols {
+                break;
+            }
+            if spread {
+                for (w, rc) in self.tw.iter_mut().zip(self.tiles.drain(..)) {
+                    w.tiles.clear();
+                    w.tiles.push(rc);
+                    w.tc = 0;
+                }
+            }
             let mut row = rs;
-            while row < re {
-                for tile_col in 0..tile_cols {
-                    let (cs, ce) = tile_off(tile_col, self.h.log2_tile_cols, self.sb_cols);
-                    self.tile_col_start = cs;
-                    self.left_partition = [0; 8];
-                    self.left_skip = [0; 8];
-                    if self.h.keyframe || self.h.intraonly {
-                        self.left_mode = [2; 16];
-                    } else {
-                        self.left_mode[..8].iter_mut().for_each(|v| *v = 10);
-                    }
-                    self.left_y_nnz = [0; 16];
-                    self.left_uv_nnz = [[0; 16]; 2];
-                    self.left_segpred = [0; 8];
-                    self.tc = tile_col;
-                    let mut col = cs;
-                    while col < ce {
-                        self.lflvl[col >> 3].mask = [[[[0; 4]; 8]; 2]; 2];
-                        if self.tiles[tile_col].is_end() {
-                            return;
+            let mut ended = false;
+            while row < re && !ended {
+                if spread {
+                    let tw = crate::math::par::Shared(self.tw.as_mut_ptr());
+                    let me = crate::math::par::Shared(self as *mut Vp9Dec);
+                    let above = unfiltered.take();
+                    crate::math::par::run(tile_cols + above.is_some() as usize, &|part| {
+                        let (tw, me) = (&tw, &me);
+                        if part < tile_cols {
+                            // SAFETY: each part has its own worker; what the workers share
+                            // they write only in their own tile's columns (see `Sv`).
+                            let w = unsafe { &mut *tw.0.add(part) };
+                            let (cs, ce) = tile_off(part, log2_cols, sb_cols);
+                            if !w.stopped && !w.decode_tile_row(row, cs, ce) {
+                                w.stopped = true;
+                            }
+                        } else if let Some(r) = above {
+                            // SAFETY: this part alone uses the decoder itself while the
+                            // workers run, to filter the row above theirs. That row's pixels
+                            // and filter levels are finished, and the workers' row is
+                            // predicted from its kept last line, not from the picture.
+                            unsafe { &mut *me.0 }.filter_row(r);
                         }
-                        self.decode_sb(row, col, col >> 3, 0);
-                        col += 8;
+                    });
+                    ended = self.tw[..tile_cols].iter().any(|w| w.stopped);
+                } else {
+                    for tile_col in 0..tile_cols {
+                        let (cs, ce) = tile_off(tile_col, log2_cols, sb_cols);
+                        self.tc = tile_col;
+                        if !self.decode_tile_row(row, cs, ce) {
+                            ended = true;
+                            break;
+                        }
                     }
+                }
+                if ended {
+                    break;
                 }
                 // Keep the unfiltered last line for the next row's intra prediction.
                 let cur = self.cur.as_ref().unwrap();
@@ -1082,15 +1273,22 @@ impl Vp9Dec {
                     self.intra_pred[1][..n].copy_from_slice(&cur.u[c0..c0 + n]);
                     self.intra_pred[2][..n].copy_from_slice(&cur.v[c0..c0 + n]);
                 }
-                if self.h.filter_level != 0 {
-                    let mut col = 0;
-                    while col < self.cols {
-                        self.loopfilter_sb(col >> 3, row, col);
-                        col += 8;
-                    }
+                if spread {
+                    unfiltered = Some(row);
+                } else {
+                    self.filter_row(row);
                 }
                 row += 8;
             }
+            if ended {
+                break;
+            }
+        }
+        if let Some(r) = unfiltered {
+            self.filter_row(r);
+        }
+        if spread {
+            self.gather(tile_cols);
         }
     }
 

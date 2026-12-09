@@ -344,7 +344,7 @@ impl Vp9Dec {
         let bpp = self.bpp;
         let (row, col) = (self.row, self.col);
         let ri = [b.rf[0], b.rf[1]];
-        let refs: [Option<alloc::rc::Rc<Pic>>; 2] = [self.refs[self.h.refidx[b.rf[0]]].clone(), if b.comp { self.refs[self.h.refidx[b.rf[1]]].clone() } else { None }];
+        let refs: [Option<alloc::sync::Arc<Pic>>; 2] = [self.refs[self.h.refidx[b.rf[0]]].clone(), if b.comp { self.refs[self.h.refidx[b.rf[1]]].clone() } else { None }];
         let nref = if b.comp { 2 } else { 1 };
         if (0..nref).any(|i| self.mvscale[ri[i]][0] < 0) {
             return; // a reference of a size that can't be used

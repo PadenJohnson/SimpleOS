@@ -104,12 +104,17 @@ pub fn threads() -> usize {
 /// others) waiting for work: background tasks go to them first.
 static IDLE_FAST: AtomicUsize = AtomicUsize::new(0);
 
+/// How long a worker core that just had work waits for more before it sleeps (microseconds).
+const LINGER_US: u64 = 100;
+
 /// A worker core's life: jobs and tasks done as they come, asleep on the bell between.
 /// `efficiency`: this is a hybrid processor's efficiency core: it leaves a background task (a
 /// video being decoded) to a performance core that's waiting, if there is one.
 fn worker_loop(efficiency: bool) -> ! {
     // (The policy for the processor's speed this core last applied: `cpuspeed`.)
     let mut speed_seen = 0u64;
+    // (This core just had work.)
+    let mut lately = false;
     loop {
         if PARK.load(SeqCst) {
             // Deep sleep: stop here; the core is started afresh afterwards.
@@ -133,7 +138,24 @@ fn worker_loop(efficiency: bool) -> ! {
             IN_TASKS.fetch_sub(1, SeqCst);
             worked = true;
         }
-        if !worked {
+        if worked {
+            lately = true;
+            continue;
+        }
+        if lately {
+            // Work comes in bursts (a job after a job: a picture's rows of tiles, a window's
+            // parts): wait a moment for the next before sleeping. Going to sleep deeply and
+            // waking again costs more than the moment does.
+            lately = false;
+            let until = crate::cpu::now_us() + LINGER_US;
+            while BELL.load(SeqCst) == seen && crate::cpu::now_us() < until {
+                core::hint::spin_loop();
+            }
+            if BELL.load(SeqCst) != seen {
+                continue;
+            }
+        }
+        {
             if !efficiency {
                 IDLE_FAST.fetch_add(1, SeqCst);
             }

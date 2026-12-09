@@ -145,7 +145,55 @@ pub struct Counts {
     pub eob: alloc::vec::Vec<[u32; 2]>,
 }
 
+/// Counts added together (each tile column's worker keeps its own while it decodes).
+trait Tally {
+    fn tally(&mut self, o: &Self);
+}
+impl Tally for u32 {
+    fn tally(&mut self, o: &u32) {
+        *self += *o;
+    }
+}
+impl<T: Tally, const N: usize> Tally for [T; N] {
+    fn tally(&mut self, o: &[T; N]) {
+        self.iter_mut().zip(o).for_each(|(a, b)| a.tally(b));
+    }
+}
+impl Tally for MvCounts {
+    fn tally(&mut self, o: &MvCounts) {
+        self.sign.tally(&o.sign);
+        self.classes.tally(&o.classes);
+        self.class0.tally(&o.class0);
+        self.bits.tally(&o.bits);
+        self.class0_fp.tally(&o.class0_fp);
+        self.fp.tally(&o.fp);
+        self.class0_hp.tally(&o.class0_hp);
+        self.hp.tally(&o.hp);
+    }
+}
+
 impl Counts {
+    /// `o`'s counts added to these.
+    pub fn add(&mut self, o: &Counts) {
+        self.y_mode.tally(&o.y_mode);
+        self.uv_mode.tally(&o.uv_mode);
+        self.filter.tally(&o.filter);
+        self.mv_mode.tally(&o.mv_mode);
+        self.intra.tally(&o.intra);
+        self.comp.tally(&o.comp);
+        self.single_ref.tally(&o.single_ref);
+        self.comp_ref.tally(&o.comp_ref);
+        self.tx32p.tally(&o.tx32p);
+        self.tx16p.tally(&o.tx16p);
+        self.tx8p.tally(&o.tx8p);
+        self.skip.tally(&o.skip);
+        self.mv_joint.tally(&o.mv_joint);
+        self.mv_comp.tally(&o.mv_comp);
+        self.partition.tally(&o.partition);
+        self.coef.iter_mut().zip(&o.coef).for_each(|(a, b)| a.tally(b));
+        self.eob.iter_mut().zip(&o.eob).for_each(|(a, b)| a.tally(b));
+    }
+
     pub fn new() -> Counts {
         let z = MvCounts { sign: [0; 2], classes: [0; 11], class0: [0; 2], bits: [[0; 2]; 10], class0_fp: [[0; 4]; 2], fp: [0; 4], class0_hp: [0; 2], hp: [0; 2] };
         Counts {
