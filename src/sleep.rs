@@ -372,11 +372,29 @@ extern "C" fn resume_rest() {
     crate::cpu::after_sleep();
 }
 
-/// Sleep. Returns Ok once awake again (devices still to be set up), Err if the computer didn't
-/// go to sleep. The other cores must be stopped and the devices quiet; interrupts are off
-/// throughout.
-pub fn suspend(acpi: &crate::power::Acpi) -> Result<(), &'static str> {
-    let stack_top = low_page().ok_or("no wake-up memory")? + 0x1000 - 16;
+/// For hibernation: the processor's state put aside as for sleep, then `copy` called (it
+/// puts the memory aside as it is at this moment) and its answer given back in Some. When
+/// that memory is put back later, by another start of Solon that then jumps to
+/// `resume_entry`, this returns a second time, with None. The other cores must be stopped
+/// and the devices quiet; interrupts are off throughout.
+pub fn checkpoint<T>(copy: impl FnOnce() -> T) -> Option<T> {
+    capture();
+    save_msrs();
+    crate::cpu::before_sleep();
+    if unsafe { save_ctx(&raw mut SOLON_SLEEP_CTX) } != 0 {
+        return None;
+    }
+    Some(copy())
+}
+
+/// Where another start of Solon jumps to after putting a hibernated memory back, and the
+/// page table that was in use when it was put aside (`checkpoint`).
+pub fn resume_point() -> (u64, u64) {
+    (resume_entry as *const () as usize as u64, unsafe { (*(&raw const SOLON_SLEEP_CTX)).cr3 })
+}
+
+/// The control registers and descriptor tables as they are, into the saved state.
+fn capture() {
     unsafe {
         let ctx = &mut *(&raw mut SOLON_SLEEP_CTX);
         core::arch::asm!("mov {}, cr0", out(reg) ctx.cr0);
@@ -400,6 +418,14 @@ pub fn suspend(acpi: &crate::power::Acpi) -> Result<(), &'static str> {
         ctx.ds = ds as u64;
         ctx.tr = tr as u64;
     }
+}
+
+/// Sleep. Returns Ok once awake again (devices still to be set up), Err if the computer didn't
+/// go to sleep. The other cores must be stopped and the devices quiet; interrupts are off
+/// throughout.
+pub fn suspend(acpi: &crate::power::Acpi) -> Result<(), &'static str> {
+    let stack_top = low_page().ok_or("no wake-up memory")? + 0x1000 - 16;
+    capture();
     save_msrs();
     let low = prepare_trampoline(resume_entry as *const () as usize as u64, stack_top).ok_or("no wake-up code")?;
     crate::cpu::before_sleep();

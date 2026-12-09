@@ -246,6 +246,11 @@ fn irq() {
     if id < 1020 {
         gicc_w(0x10, iar);
     }
+    // Watched work that has gone on too long is abandoned from here (the interrupt is
+    // already answered; this doesn't return then).
+    if id == TIMER_IRQ {
+        crate::guard::check_overdue();
+    }
 }
 
 /// Tickless (see the PC's `interrupts`): `TICKS` follows the processor's counter, which is the

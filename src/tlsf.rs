@@ -145,6 +145,28 @@ impl Tlsf {
         self.size += end - start;
     }
 
+    /// Every free block's room that holds nothing: (address, bytes). (Its first 16 bytes are
+    /// the free list's links, which are left out; the block's header is before it.) For
+    /// hibernation, which doesn't save what's in memory nobody is using.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
+    pub fn for_each_free(&self, mut f: impl FnMut(usize, usize)) {
+        for row in self.heads.iter() {
+            for &head in row.iter() {
+                let mut b = head;
+                while !b.is_null() {
+                    // SAFETY: the lists hold this Tlsf's own free blocks.
+                    unsafe {
+                        let room = (*b).room();
+                        if room > 16 {
+                            f(Block::payload(b) as usize + 16, room - 16);
+                        }
+                        b = (*b).next_free;
+                    }
+                }
+            }
+        }
+    }
+
     /// Room in free blocks (bytes) and the size of everything handed over.
     #[allow(dead_code)] // (for tools/heaptest)
     pub fn free_bytes(&self) -> usize {

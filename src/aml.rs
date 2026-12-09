@@ -18,7 +18,6 @@ use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::panic::PanicInfo;
 use core::ptr::{read_volatile, write_volatile, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
 
@@ -317,162 +316,6 @@ impl RegionHandler for Ec {
     }
 }
 
-// ---- a panic in the firmware's code comes back here -----------------------------------------
-
-pub mod guard {
-    use core::panic::PanicInfo;
-    use core::sync::atomic::{AtomicU32, Ordering::SeqCst};
-
-    /// The callee-saved registers, stack pointer and return address of `call_saving`.
-    #[repr(C)]
-    struct Jump([u64; 24]);
-
-    static mut JUMP: Jump = Jump([0; 24]);
-    /// The core running guarded code (its APIC ID), or none.
-    static CORE: AtomicU32 = AtomicU32::new(u32::MAX);
-
-    #[cfg(target_arch = "x86_64")]
-    fn core_id() -> u32 {
-        core::arch::x86_64::__cpuid(1).ebx >> 24
-    }
-    #[cfg(target_arch = "aarch64")]
-    fn core_id() -> u32 {
-        let mpidr: u64;
-        unsafe { core::arch::asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack, preserves_flags)) };
-        (mpidr & 0xFF_FFFF) as u32
-    }
-
-    /// Save where to come back to, then call `f(arg)`. Returns 0 when `f` returns, 1 when a
-    /// panic inside it jumped back (`jump_back`).
-    #[cfg(target_arch = "x86_64")]
-    #[unsafe(naked)]
-    unsafe extern "C" fn call_saving(jump: *mut Jump, f: extern "C" fn(*mut u8), arg: *mut u8) -> u64 {
-        core::arch::naked_asm!(
-            "mov [rdi], rbx",
-            "mov [rdi + 8], rbp",
-            "mov [rdi + 16], r12",
-            "mov [rdi + 24], r13",
-            "mov [rdi + 32], r14",
-            "mov [rdi + 40], r15",
-            "lea rax, [rsp + 8]",
-            "mov [rdi + 48], rax",
-            "mov rax, [rsp]",
-            "mov [rdi + 56], rax",
-            "sub rsp, 8", // keep the stack lined up to 16 bytes for the call
-            "mov rax, rsi",
-            "mov rdi, rdx",
-            "call rax",
-            "add rsp, 8",
-            "xor eax, eax",
-            "ret",
-        )
-    }
-
-    /// Return from `call_saving` once more, with 1, abandoning everything called since.
-    #[cfg(target_arch = "x86_64")]
-    #[unsafe(naked)]
-    unsafe extern "C" fn jump_back(jump: *const Jump) -> ! {
-        core::arch::naked_asm!(
-            "mov rbx, [rdi]",
-            "mov rbp, [rdi + 8]",
-            "mov r12, [rdi + 16]",
-            "mov r13, [rdi + 24]",
-            "mov r14, [rdi + 32]",
-            "mov r15, [rdi + 40]",
-            "mov rsp, [rdi + 48]",
-            "mov eax, 1",
-            "jmp qword ptr [rdi + 56]",
-        )
-    }
-
-    /// The same on 64-bit ARM: x19-x30, the stack pointer and d8-d15 (what a call keeps).
-    #[cfg(target_arch = "aarch64")]
-    #[unsafe(naked)]
-    unsafe extern "C" fn call_saving(jump: *mut Jump, f: extern "C" fn(*mut u8), arg: *mut u8) -> u64 {
-        core::arch::naked_asm!(
-            "stp x19, x20, [x0, #0]",
-            "stp x21, x22, [x0, #16]",
-            "stp x23, x24, [x0, #32]",
-            "stp x25, x26, [x0, #48]",
-            "stp x27, x28, [x0, #64]",
-            "stp x29, x30, [x0, #80]",
-            "mov x9, sp",
-            "str x9, [x0, #96]",
-            "stp d8, d9, [x0, #104]",
-            "stp d10, d11, [x0, #120]",
-            "stp d12, d13, [x0, #136]",
-            "stp d14, d15, [x0, #152]",
-            "stp x29, x30, [sp, #-16]!",
-            "mov x9, x1",
-            "mov x0, x2",
-            "blr x9",
-            "ldp x29, x30, [sp], #16",
-            "mov x0, #0",
-            "ret",
-        )
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    #[unsafe(naked)]
-    unsafe extern "C" fn jump_back(jump: *const Jump) -> ! {
-        core::arch::naked_asm!(
-            "ldp x19, x20, [x0, #0]",
-            "ldp x21, x22, [x0, #16]",
-            "ldp x23, x24, [x0, #32]",
-            "ldp x25, x26, [x0, #48]",
-            "ldp x27, x28, [x0, #64]",
-            "ldp x29, x30, [x0, #80]",
-            "ldr x9, [x0, #96]",
-            "mov sp, x9",
-            "ldp d8, d9, [x0, #104]",
-            "ldp d10, d11, [x0, #120]",
-            "ldp d12, d13, [x0, #136]",
-            "ldp d14, d15, [x0, #152]",
-            "mov x0, #1",
-            "ret",
-        )
-    }
-
-    /// Run `f`; None if it panicked. What it was doing is abandoned, not cleaned up (memory
-    /// leaks and its locks stay taken), so whatever it worked on must not be used again.
-    /// One core at a time.
-    pub fn run<R, F: FnOnce() -> R>(f: F) -> Option<R> {
-        struct Slot<F, R> {
-            f: Option<F>,
-            r: Option<R>,
-        }
-        extern "C" fn call<F: FnOnce() -> R, R>(p: *mut u8) {
-            let slot = unsafe { &mut *(p as *mut Slot<F, R>) };
-            if let Some(f) = slot.f.take() {
-                slot.r = Some(f());
-            }
-        }
-        let mut slot = Slot { f: Some(f), r: None };
-        CORE.store(core_id(), SeqCst);
-        let panicked = unsafe { call_saving(&raw mut JUMP, call::<F, R>, &mut slot as *mut Slot<F, R> as *mut u8) };
-        CORE.store(u32::MAX, SeqCst);
-        if panicked != 0 {
-            None
-        } else {
-            slot.r.take()
-        }
-    }
-
-    /// From the panic handler: if this core is in `run`, go back there.
-    pub fn catch(info: &PanicInfo) {
-        if CORE.load(SeqCst) == core_id() {
-            CORE.store(u32::MAX, SeqCst);
-            kprintln!("battery: the firmware's code stopped Solon's ACPI interpreter: {}", info);
-            unsafe { jump_back(&raw const JUMP) }
-        }
-    }
-}
-
-/// For the panic handler.
-pub fn catch_panic(info: &PanicInfo) {
-    guard::catch(info);
-}
-
 // ---- reading the batteries in the background ----------------------------------------------
 
 struct Machine {
@@ -590,7 +433,7 @@ fn first_reading() {
     let t0 = crate::cpu::now_us();
     let rsdp = RSDP.load(SeqCst);
     let crash = CRASH_TEST.load(SeqCst);
-    match guard::run(|| {
+    match crate::guard::run("the firmware's battery code", || {
         if crash {
             panic!("battery crash test requested on the boot command line");
         }
@@ -745,7 +588,7 @@ pub fn poll(now: u64) {
 }
 
 fn next_reading() {
-    let r = guard::run(|| {
+    let r = crate::guard::run("the firmware's battery code", || {
         let mut g = MACHINE.lock();
         let m = g.as_mut()?;
         laptop_work(m);
@@ -941,7 +784,7 @@ pub fn sleep_method(name: &'static str, state: u64) {
     static DONE: AtomicBool = AtomicBool::new(false);
     DONE.store(false, SeqCst);
     let task: crate::smp::Task = Box::new(move || {
-        let r = guard::run(|| {
+        let r = crate::guard::run("the firmware's battery code", || {
             let g = MACHINE.lock();
             let m = g.as_ref()?;
             // The lid wakes the computer: armed before sleeping, disarmed after.

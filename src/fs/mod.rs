@@ -659,6 +659,23 @@ impl Volume {
             _ => Err(FsError::ReadOnly),
         }
     }
+    /// Write over part of a file where it already is on the disk (whole clusters; see
+    /// `ExFat::overwrite_part`). Only on exFAT, which Solon storage is.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
+    pub fn overwrite_part(&mut self, dev: &mut dyn BlockDev, file: &DirEntry, offset: u64, data: &[u8]) -> Result<(), FsError> {
+        match &mut self.fs {
+            FsImpl::ExFat(e) => e.overwrite_part(&mut self.io, dev, file, offset, data),
+            _ => Err(FsError::ReadOnly),
+        }
+    }
+    /// How big a cluster is on an exFAT volume (0: another kind).
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
+    pub fn cluster_bytes(&self) -> u64 {
+        match &self.fs {
+            FsImpl::ExFat(e) => e.cluster_bytes(),
+            _ => 0,
+        }
+    }
     /// Give back the space of a file started with `begin_file` that won't be finished.
     pub fn abort_file(&mut self, dev: &mut dyn BlockDev, p: Pending) -> Result<(), FsError> {
         match (&mut self.fs, p.inner) {

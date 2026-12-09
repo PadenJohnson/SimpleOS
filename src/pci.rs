@@ -315,6 +315,17 @@ pub fn scan() -> Vec<Device> {
 /// firmware doesn't always put it back. (domain, bus, dev, func, the 16 dwords).
 static SAVED: spin::Mutex<Vec<(u8, u8, u8, u8, [u32; 16])>> = spin::Mutex::new(Vec::new());
 
+/// Every device told to stop reading and writing memory by itself (its bus mastering off),
+/// before the memory under it is replaced (a hibernated one put back). `restore_all`, in the
+/// Solon that's put back, switches them on again as it knew them.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
+pub fn quiet_all() {
+    for d in scan() {
+        let cmd = d.read(4);
+        d.write(4, cmd & !0x4 & 0xFFFF);
+    }
+}
+
 pub fn save_all() {
     let mut v = Vec::new();
     for d in scan() {

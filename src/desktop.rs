@@ -822,6 +822,12 @@ pub struct Desktop {
     /// again afterwards).
     deep_ok: bool,
     deep_choose: bool,
+    /// This computer can hibernate (main.rs says).
+    hibernate_ok: bool,
+    /// Apps whose turn failed since the last tick (`guarded`).
+    failed_apps: Vec<App>,
+    /// Boot option "failtest": the app to fail, and how.
+    fail_test: Option<(App, u8)>,
     files: Files,
     disks: DiskMgr,
     copy: Option<CopyJob>,
@@ -884,7 +890,17 @@ pub enum PowerRequest {
     ShutDown,
     /// Deep sleep (S3): main.rs stops the devices, sleeps, and sets them up again.
     DeepSleep,
+    /// Everything in memory saved to Solon storage and the computer switched off; the next
+    /// start carries on from here (main.rs and hibernate.rs).
+    Hibernate,
 }
+
+/// The file Hibernate saves into (hibernate.rs, on PCs).
+#[cfg(target_arch = "x86_64")]
+const HIBERNATE_FILE: &str = crate::hibernate::FILE;
+#[cfg(not(target_arch = "x86_64"))]
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
+const HIBERNATE_FILE: &str = "Hibernate.sys";
 
 /// Copying photos from a USB drive into the library, one file per tick.
 struct ImportJob {
@@ -1094,6 +1110,9 @@ impl Desktop {
             bt_shown: None,
             deep_ok: false,
             deep_choose: false,
+            hibernate_ok: false,
+            failed_apps: Vec::new(),
+            fail_test: None,
             files: Files::new(),
             disks: DiskMgr::new(),
             copy: None,
@@ -1170,7 +1189,7 @@ impl Desktop {
     /// Something only the main loop can do (rescale the display, restart, shut down).
     pub fn take_request(&mut self) -> Option<PowerRequest> {
         let r = self.request.take();
-        if matches!(r, Some(PowerRequest::DeepSleep | PowerRequest::ShutDown | PowerRequest::Restart)) {
+        if matches!(r, Some(PowerRequest::DeepSleep | PowerRequest::Hibernate | PowerRequest::ShutDown | PowerRequest::Restart)) {
             // A drive whose real size is being checked gets back what was in its empty space first.
             self.disks.wind_up(&mut self.usb);
         }
@@ -1974,6 +1993,7 @@ impl Desktop {
             match (0..labels.len() as i32).find(|&i| self.power_item(i).contains(x, y)).map(|i| labels[i as usize]) {
                 Some("Switch person") => self.ask_who(),
                 Some("Sleep") => self.sleep("the power menu"),
+                Some("Hibernate") => self.request = Some(PowerRequest::Hibernate),
                 Some("Restart") => self.confirm = Some(PowerRequest::Restart),
                 Some("Shut down") => self.confirm = Some(PowerRequest::ShutDown),
                 _ => {}
@@ -1985,6 +2005,68 @@ impl Desktop {
             return Some(true);
         }
         None
+    }
+
+    /// This computer can hibernate (a PC).
+    pub fn set_hibernate(&mut self, ok: bool) {
+        self.hibernate_ok = ok;
+    }
+
+    /// The file hibernation saves into, with at least `room` bytes (made now if need be,
+    /// before anything is put aside), or why there can't be one.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
+    pub fn hibernate_file(&mut self, room: u64) -> Result<crate::fs::DirEntry, String> {
+        if self.storage.cluster_bytes() == 0 {
+            return Err(String::from("There's no Solon storage to save into"));
+        }
+        let have = self.storage.root_entry(&mut self.usb, HIBERNATE_FILE).map_or(0, |e| e.size);
+        if have < room && self.storage.free_bytes() + have < room + (64 << 20) {
+            return Err(format!("Solon storage needs {} free to hibernate", crate::disk::human(room + (64 << 20))));
+        }
+        self.storage.reserve_root_file(&mut self.usb, HIBERNATE_FILE, room).map_err(|e| String::from(e.message()))
+    }
+
+    /// Back from hibernation: its file isn't needed any more.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
+    pub fn forget_hibernate(&mut self) {
+        let _ = self.storage.remove_root_file(&mut self.usb, HIBERNATE_FILE);
+    }
+
+    /// Solon storage as it is now (hibernation checks it's the same when it comes back).
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
+    pub fn storage_mark(&mut self) -> [u64; 2] {
+        self.storage.mark(&mut self.usb)
+    }
+
+    /// The saved memory into its file, where the file already lies on the disk.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
+    pub fn write_hibernate(&mut self, file: &crate::fs::DirEntry, image: &[u8], progress: &mut dyn FnMut(usize)) -> bool {
+        let step = (4usize << 20).next_multiple_of(self.storage.cluster_bytes().max(1) as usize);
+        // (The first piece last: the mark that says "come back to this" is in it.)
+        let pieces = image.len().div_ceil(step);
+        for k in (0..pieces).rev() {
+            let part = &image[k * step..((k + 1) * step).min(image.len())];
+            // (Whole clusters: the last piece is filled up.)
+            let mut whole;
+            let part = if part.len() % self.storage.cluster_bytes() as usize != 0 {
+                whole = part.to_vec();
+                whole.resize(part.len().next_multiple_of(self.storage.cluster_bytes() as usize), 0);
+                &whole[..]
+            } else {
+                part
+            };
+            if self.storage.overwrite_part(&mut self.usb, file, (k * step) as u64, part).is_err() {
+                return false;
+            }
+            progress((pieces - k) * 100 / pieces);
+        }
+        true
+    }
+
+    /// Say something for a few seconds (main.rs: why hibernation didn't happen, or that
+    /// it's back).
+    pub fn say(&mut self, msg: &str) {
+        self.toast = Some((String::from(msg), Self::now() + 8 * HZ));
     }
 
     /// Stop USB controllers before the computer is switched off.
@@ -2112,7 +2194,7 @@ impl Desktop {
                 }
             }
         }
-        matches!(self.videos.tick(now, &mut self.storage, &mut self.usb, visible), VideosAction::Redraw)
+        self.guarded(App::Videos, |d| matches!(d.videos.tick(now, &mut d.storage, &mut d.usb, visible), VideosAction::Redraw)).unwrap_or(true)
     }
 
     /// For a video-only redraw: the part of the Videos window that changed (to send to the
@@ -2127,7 +2209,109 @@ impl Desktop {
 
     /// An app's inside: what the app draws, and the scroll bar the desktop puts over it (the
     /// clip already set to `body`).
+    /// An app's turn (drawing itself, a click, a key, its tick's worth) with a line drawn
+    /// round it (`guard`): if it fails or never ends, only that app is lost. It's closed
+    /// and given a fresh state at the next tick (`close_failed`); until then it isn't
+    /// called again.
+    fn guarded<R>(&mut self, app: App, f: impl FnOnce(&mut Desktop) -> R) -> Option<R> {
+        if self.failed_apps.contains(&app) {
+            return None;
+        }
+        let r = crate::guard::run_watched(app.name(), || f(self));
+        if r.is_none() {
+            self.failed_apps.push(app);
+        }
+        r
+    }
+
+    /// Apps that failed since the last tick: their windows go, their state is made anew
+    /// (the old one is left where it is: it may be half changed), and a notice says so.
+    fn close_failed(&mut self, now: u64) -> bool {
+        if self.failed_apps.is_empty() {
+            return false;
+        }
+        for app in core::mem::take(&mut self.failed_apps) {
+            kprintln!("desktop: {} was closed after failing ({})", app.name(), crate::guard::last());
+            self.windows.retain(|w| w.app != app);
+            self.order.retain(|a| *a != app);
+            self.fresh_state(app);
+            self.toast = Some((format!("{} stopped working and was closed. Everything else is as it was.", app.name()), now + 12 * HZ));
+        }
+        true
+    }
+
+    /// A new state for `app`. The old one is left where it is, never dropped: it may be half
+    /// changed, and what it holds half owned. (Apps that share one state with others, or
+    /// need more than a plain start, keep theirs: their window is closed all the same.)
+    fn fresh_state(&mut self, app: App) {
+        fn swap<T>(slot: &mut T, new: T) {
+            core::mem::forget(core::mem::replace(slot, new));
+        }
+        match app {
+            App::Files => swap(&mut self.files, Files::new()),
+            App::Movie => swap(&mut self.movie, MovieApp::new()),
+            App::Calculator => swap(&mut self.calculator, crate::calculator::Calculator::new()),
+            App::Viewer3d => swap(&mut self.viewer3d, crate::viewer3d::Viewer3d::new()),
+            App::Lab => swap(&mut self.lab, crate::lab::Lab::new()),
+            App::Editor3d => swap(&mut self.editor3d, crate::editor3d::Editor3d::new()),
+            App::Printers => swap(&mut self.printers_app, crate::printers::PrintersApp::new()),
+            App::Backup => swap(&mut self.backup, crate::backup::BackupApp::new()),
+            App::PhotoFrame => swap(&mut self.frame_app, crate::frame::FrameApp::new()),
+            App::Calendar => swap(&mut self.calendar, crate::calendar::CalendarApp::new()),
+            App::Clock => swap(&mut self.clock_app, crate::clock::ClockApp::new()),
+            App::Recorder => swap(&mut self.recorder, crate::recorder::Recorder::new()),
+            App::Camera => swap(&mut self.camera, crate::camera::Camera::new()),
+            App::Studio => swap(&mut self.studio, crate::studio::Studio::new()),
+            App::Notes => swap(&mut self.notes, crate::notes::NotesApp::new()),
+            App::Contacts => swap(&mut self.contacts, crate::contacts::ContactsApp::new()),
+            App::Videos => swap(&mut self.videos, VideosApp::new()),
+            App::Music => swap(&mut self.music, MusicApp::new()),
+            App::Books => swap(&mut self.books, BooksApp::new()),
+            App::Mail => swap(&mut self.mail, MailApp::new()),
+            App::Encyclopedia => swap(&mut self.wiki, WikiApp::new()),
+            App::Guide => swap(&mut self.guide, crate::guide::GuideApp::new()),
+            App::SoundEditor => swap(&mut self.sound_edit, SoundEditor::new()),
+            App::Settings => swap(&mut self.settings_app, SettingsApp::new()),
+            App::Import => swap(&mut self.import, Import::new()),
+            App::Disks => swap(&mut self.disks, DiskMgr::new()),
+            _ => {}
+        }
+    }
+
     fn draw_body(&mut self, c: &mut Canvas, app: App, body: Rect) {
+        if self.guarded(app, |d| d.draw_body_in(c, app, body)).is_none() {
+            // (Its window, for this one picture: plain.)
+            c.fill_rect(body.x, body.y, body.w, body.h, rgb(244, 245, 247));
+        }
+    }
+
+    /// Boot option "failtest=<how>:<app>" (for trying `guard`): the app fails that way the
+    /// next time it draws itself. `how`: "panic", "fault" (reads where there's no memory)
+    /// or "hang" (never returns).
+    pub fn set_fail_test(&mut self, how: &str, app: App) {
+        self.fail_test = Some((app, match how {
+            "fault" => 1,
+            "hang" => 2,
+            _ => 0,
+        }));
+    }
+
+    fn draw_body_in(&mut self, c: &mut Canvas, app: App, body: Rect) {
+        if let Some((_, how)) = self.fail_test.filter(|t| t.0 == app) {
+            self.fail_test = None;
+            kprintln!("desktop: fail test: {} fails now (kind {})", app.name(), how);
+            match how {
+                0 => panic!("fail test asked for on the boot command line"),
+                1 => {
+                    let nowhere = core::hint::black_box(8usize) as *const u64;
+                    let v = unsafe { core::ptr::read_volatile(nowhere) };
+                    kprintln!("desktop: fail test: read {:#x} where nothing should be", v);
+                }
+                _ => loop {
+                    core::hint::spin_loop();
+                },
+            }
+        }
         match app {
             App::Photos => self.photos.draw(c, body),
             App::Import => self.import.draw(c, body, &self.usb, &self.storage_view),
@@ -2541,7 +2725,8 @@ impl Desktop {
 
     /// Periodic work: USB plug/unplug and input, loading the next photo. Returns true to redraw.
     pub fn tick(&mut self, now: u64) -> bool {
-        let mut redraw = self.tick_power(now);
+        let mut redraw = self.close_failed(now);
+        redraw |= self.tick_power(now);
         redraw |= self.tick_night(now);
         // Something fading in: drawn again until it's all there.
         redraw |= !self.appear.is_empty();
@@ -2719,18 +2904,18 @@ impl Desktop {
         // Video editor: playback, previews, thumbnails, saving, exporting.
         if let Some(win) = self.windows.iter().find(|w| w.app == App::Movie) {
             let visible = !win.minimized;
-            let a = self.movie.tick(now, &mut self.storage, &mut self.usb, visible);
+            let Some(a) = self.guarded(App::Movie, |d| d.movie.tick(now, &mut d.storage, &mut d.usb, visible)) else { return true };
             redraw |= self.movie_action(a, now);
         }
         // Music plays on with its window minimized or behind others.
         if let Some(win) = self.windows.iter().find(|w| w.app == App::Music) {
             let visible = !win.minimized;
-            let a = self.music.tick(now, &mut self.storage, &mut self.usb, visible);
+            let Some(a) = self.guarded(App::Music, |d| d.music.tick(now, &mut d.storage, &mut d.usb, visible)) else { return true };
             redraw |= self.music_action(a, now) && visible;
         }
         // Books: read the shelf's titles and covers, one book at a time.
         if self.is_open(App::Books) && self.books.busy() {
-            redraw |= self.books.tick(&mut self.storage, &mut self.usb);
+            redraw |= self.guarded(App::Books, |d| d.books.tick(&mut d.storage, &mut d.usb)).unwrap_or(true);
         }
         redraw |= self.tick_screen_time(now);
         // "Show me": the ring pulses until it times out.
@@ -2751,17 +2936,17 @@ impl Desktop {
         }
         if let Some(win) = self.windows.iter().find(|w| w.app == App::SoundEditor) {
             let visible = !win.minimized;
-            let a = self.sound_edit.tick(now, &mut self.storage, &mut self.usb, visible);
+            let Some(a) = self.guarded(App::SoundEditor, |d| d.sound_edit.tick(now, &mut d.storage, &mut d.usb, visible)) else { return true };
             redraw |= self.edit_action(a);
         }
-        if let Some(win) = self.windows.iter().find(|w| w.app == App::Lab) {
-            redraw |= self.lab.tick(now, !win.minimized);
+        if let Some(shown) = self.windows.iter().find(|w| w.app == App::Lab).map(|w| !w.minimized) {
+            redraw |= self.guarded(App::Lab, |d| d.lab.tick(now, shown)).unwrap_or(true);
         }
-        if let Some(win) = self.windows.iter().find(|w| w.app == App::Viewer3d) {
-            redraw |= self.viewer3d.tick(now, !win.minimized);
+        if let Some(shown) = self.windows.iter().find(|w| w.app == App::Viewer3d).map(|w| !w.minimized) {
+            redraw |= self.guarded(App::Viewer3d, |d| d.viewer3d.tick(now, shown)).unwrap_or(true);
         }
         if self.is_open(App::Editor3d) {
-            redraw |= self.editor3d.tick(now);
+            redraw |= self.guarded(App::Editor3d, |d| d.editor3d.tick(now)).unwrap_or(true);
         }
         // (Videos ticks on its own: `tick_videos`.)
         // Started in a resolution being tried? Ask whether to keep it; go back if nobody answers.
@@ -5494,11 +5679,14 @@ impl Desktop {
     /// The power menu's choices (kids mode: only Sleep), and "Switch person" when more than
     /// one person uses the computer.
     fn power_labels(&self) -> &'static [&'static str] {
-        match (self.settings.kids, self.people.several()) {
-            (true, false) => &["Sleep"],
-            (true, true) => &["Switch person", "Sleep"],
-            (false, false) => &["Sleep", "Restart", "Shut down"],
-            (false, true) => &["Switch person", "Sleep", "Restart", "Shut down"],
+        // (Hibernate where this computer can: a PC with Solon storage to save into.)
+        match (self.settings.kids, self.people.several(), self.hibernate_ok && self.storage.cluster_bytes() != 0) {
+            (true, false, _) => &["Sleep"],
+            (true, true, _) => &["Switch person", "Sleep"],
+            (false, false, false) => &["Sleep", "Restart", "Shut down"],
+            (false, true, false) => &["Switch person", "Sleep", "Restart", "Shut down"],
+            (false, false, true) => &["Sleep", "Hibernate", "Restart", "Shut down"],
+            (false, true, true) => &["Switch person", "Sleep", "Hibernate", "Restart", "Shut down"],
         }
     }
 
@@ -6380,6 +6568,10 @@ impl Desktop {
     }
 
     fn app_wheel(&mut self, app: App, wheel: i8, x: i32, y: i32, body: Rect) -> bool {
+        self.guarded(app, |d| d.app_wheel_in(app, wheel, x, y, body)).unwrap_or(true)
+    }
+
+    fn app_wheel_in(&mut self, app: App, wheel: i8, x: i32, y: i32, body: Rect) -> bool {
         match app {
             App::Photos => self.photos.on_wheel(wheel, body),
             App::Import => self.import.on_wheel(wheel, body, &self.usb),
@@ -6502,6 +6694,10 @@ impl Desktop {
     }
 
     fn app_press(&mut self, app: App, x: i32, y: i32, body: Rect, now: u64) -> bool {
+        self.guarded(app, |d| d.app_press_in(app, x, y, body, now)).unwrap_or(true)
+    }
+
+    fn app_press_in(&mut self, app: App, x: i32, y: i32, body: Rect, now: u64) -> bool {
         let mut redraw = false;
         if let Some((area, max, scroll)) = self.scroll_info(app, body) {
             if max > 0 && crate::scrollbar::hit(area).contains(x, y) {
@@ -6745,6 +6941,10 @@ impl Desktop {
 
     /// A key for an app. None = the app didn't want it.
     fn app_key(&mut self, app: App, sc: u8, body: Rect) -> Option<bool> {
+        self.guarded(app, |d| d.app_key_in(app, sc, body)).unwrap_or(Some(true))
+    }
+
+    fn app_key_in(&mut self, app: App, sc: u8, body: Rect) -> Option<bool> {
         match app {
             App::Photos => self.photos.on_key(sc, body).map(|r| r | self.photo_action()),
             App::Import => self.import.on_key(sc, body, &mut self.usb, &self.storage_view).map(|a| self.apply(a)),

@@ -150,12 +150,35 @@ unsafe impl GlobalAlloc for Heap {
     }
 }
 
+/// Whether any of the heap's locks is held right now (by this core's interrupted work, or
+/// another core's): `guard` doesn't abandon work that may be in the middle of the heap.
+pub fn heap_locked() -> bool {
+    ALLOCATOR.big.is_locked() || ALLOCATOR.small.iter().any(|l| l.is_locked())
+}
+
 /// The heap's size and how much of it is in use (bytes).
 pub fn heap_use() -> (usize, usize) {
     (ALLOCATOR.size.load(Relaxed), ALLOCATOR.used.load(Relaxed))
 }
 
 static HHDM: AtomicU64 = AtomicU64::new(0);
+
+/// Where the heap and the pool below 4 GiB are in physical memory: (base, bytes); (0, 0): none.
+static POOLS: Mutex<[(u64, u64); 2]> = Mutex::new([(0, 0); 2]);
+
+/// The memory the two allocators hand out: (physical base, bytes) each.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
+pub fn pools() -> [(u64, u64); 2] {
+    *POOLS.lock()
+}
+
+/// Every stretch of the pools that holds nothing (free blocks' insides): (address as the
+/// kernel sees it, bytes). Hibernation leaves these out. Nothing may be allocating meanwhile.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
+pub fn free_spans(mut f: impl FnMut(usize, usize)) {
+    ALLOCATOR.big.lock().for_each_free(&mut f);
+    LOW.lock().for_each_free(&mut f);
+}
 
 /// Older devices can only reach the first 4 GiB (32-bit addresses: the IDE disk controller's
 /// bus master). On a PC with lots of memory the heap lies above that, so a little of the
@@ -177,6 +200,7 @@ pub fn init(entries: &[&Entry], hhdm_offset: u64) -> (usize, u64) {
         ALLOCATOR.big.lock().add_region((best.base + hhdm_offset) as *mut u8, size);
     }
     ALLOCATOR.size.store(size, Relaxed);
+    POOLS.lock()[0] = (best.base, best.length);
     if best.base + best.length <= FOUR_GIB {
         HEAP_LOW.store(true, Relaxed);
     } else if let Some(low) = usable
@@ -185,6 +209,7 @@ pub fn init(entries: &[&Entry], hhdm_offset: u64) -> (usize, u64) {
     {
         let take = low.length.min(LOW_POOL) as usize;
         unsafe { LOW.lock().add_region((low.base + hhdm_offset) as *mut u8, take) };
+        POOLS.lock()[1] = (low.base, take as u64);
     }
     (size, total)
 }

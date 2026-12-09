@@ -292,6 +292,8 @@ impl Storage {
 
     /// Run `f` with the library volume and its (writable) device.
     fn with<R>(&mut self, usb: &mut Usb, f: impl FnOnce(&mut Volume, &mut dyn BlockDev) -> Result<R, FsError>) -> Result<R, FsError> {
+        // (Reading and writing disks is slow by nature: a sign of life for `guard`.)
+        crate::guard::alive();
         let lib = self.library.as_mut().ok_or(FsError::ReadOnly)?;
         match lib.backend {
             Backend::Internal(i) => {
@@ -533,6 +535,70 @@ impl Storage {
         })
         .ok()
         .flatten()
+    }
+
+    /// The library as it is now, for telling later whether it was changed: its free room,
+    /// and a check sum of the names and sizes at its top.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
+    pub fn mark(&mut self, usb: &mut Usb) -> [u64; 2] {
+        let free = self.free_bytes();
+        let mut sum = 0xcbf2_9ce4_8422_2325u64;
+        let list = self.with(usb, |vol, d| {
+            let root = vol.root();
+            vol.list(d, &root)
+        });
+        let mut names: Vec<(String, u64)> = list.unwrap_or_default().into_iter().map(|e| (e.name, e.size)).collect();
+        names.sort();
+        for (name, size) in names {
+            sum = crate::math::check::fnv1a(sum, name.as_bytes());
+            sum = crate::math::check::fnv1a(sum, &size.to_le_bytes());
+        }
+        [free, sum]
+    }
+
+    /// A file at the top of the library, if it's there.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
+    pub fn root_entry(&mut self, usb: &mut Usb, name: &str) -> Option<DirEntry> {
+        self.with(usb, |vol, d| {
+            let root = vol.root();
+            vol.find(d, &root, name)
+        })
+        .ok()
+        .flatten()
+        .filter(|e| !e.is_dir)
+    }
+
+    /// A file of at least `len` bytes at the top of the library whose contents don't matter
+    /// yet: they're written over where they are with `overwrite_part` (hibernation's file).
+    /// One that's there and big enough is kept; else it's made anew.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
+    pub fn reserve_root_file(&mut self, usb: &mut Usb, name: &str, len: u64) -> Result<DirEntry, FsError> {
+        if let Some(e) = self.root_entry(usb, name) {
+            if e.size >= len {
+                return Ok(e);
+            }
+            self.remove_root_file(usb, name)?;
+        }
+        self.with(usb, |vol, d| {
+            let cb = vol.cluster_bytes();
+            if cb == 0 {
+                return Err(FsError::ReadOnly);
+            }
+            let root = vol.root();
+            let p = vol.begin_file(d, &root, name, len.next_multiple_of(cb))?;
+            vol.finish_file(d, p)
+        })
+    }
+
+    /// Write over part of a file where it already is (whole clusters).
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
+    pub fn overwrite_part(&mut self, usb: &mut Usb, file: &DirEntry, offset: u64, data: &[u8]) -> Result<(), FsError> {
+        self.with(usb, |vol, d| vol.overwrite_part(d, file, offset, data))
+    }
+
+    /// How big a cluster of the library is (0: no library, or not exFAT).
+    pub fn cluster_bytes(&self) -> u64 {
+        self.library.as_ref().map_or(0, |l| l.vol.cluster_bytes())
     }
 
     /// Remove a file at the top of the library, if it's there.

@@ -1173,6 +1173,7 @@ impl Usb {
     // ---- file access for the apps -------------------------------------------------
 
     pub fn list(&mut self, drive: u32, vol: usize, dir: &DirEntry) -> Result<Vec<DirEntry>, FsError> {
+        crate::guard::alive();
         if let Some(p) = self.phones.iter_mut().find(|p| p.id == drive) {
             return p.list(&mut self.hcs, vol, dir);
         }
@@ -1184,6 +1185,7 @@ impl Usb {
     }
 
     pub fn read_file(&mut self, drive: u32, vol: usize, file: &DirEntry) -> Result<Vec<u8>, FsError> {
+        crate::guard::alive();
         let data = if let Some(p) = self.phones.iter_mut().find(|p| p.id == drive) {
             p.read_file(&mut self.hcs, file)?
         } else {
@@ -2120,6 +2122,7 @@ impl Usb {
 
     /// Part of a file on a drive's volume, or on a phone.
     pub fn read_span(&mut self, drive: u32, vol: usize, file: &DirEntry, offset: u64, len: usize) -> Result<Vec<u8>, FsError> {
+        crate::guard::alive();
         if self.is_phone(drive) {
             return self.read_part(drive, file, offset, len);
         }

@@ -103,7 +103,7 @@ impl ExFat {
         self.root_cluster
     }
 
-    fn cluster_bytes(&self) -> u64 {
+    pub(crate) fn cluster_bytes(&self) -> u64 {
         1u64 << (self.sector_shift + self.cluster_shift)
     }
 
@@ -319,6 +319,32 @@ impl ExFat {
         self.read_clusters(io, dev, &part, &mut out)?;
         let skip = (offset - first as u64 * cb) as usize;
         Ok(out[skip..skip + (end - offset) as usize].to_vec())
+    }
+
+    /// Write `data` over part of a file's contents, where they already are on the disk: the
+    /// file keeps its size and its place, and nothing but those sectors is written (no
+    /// bookkeeping changes). `offset` and the length must be whole clusters. For a file
+    /// that's kept to be written over (hibernation's).
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
+    pub fn overwrite_part(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, f: &DirEntry, offset: u64, data: &[u8]) -> Result<(), FsError> {
+        let cb = self.cluster_bytes();
+        let end = offset + data.len() as u64;
+        if offset % cb != 0 || data.len() as u64 % cb != 0 || end > f.size.next_multiple_of(cb) {
+            return Err(FsError::Io);
+        }
+        let (first, last) = ((offset / cb) as usize, (end / cb) as usize);
+        let part: Vec<u32> = if f.contiguous {
+            if !self.valid(f.first_cluster) || f.first_cluster as u64 + last as u64 > self.clusters as u64 + 2 {
+                return Err(FsError::Corrupt);
+            }
+            (first as u32..last as u32).map(|k| f.first_cluster + k).collect()
+        } else {
+            self.chain_part(io, dev, f.first_cluster, first, last)?
+        };
+        if part.len() < last - first {
+            return Err(FsError::Corrupt);
+        }
+        self.write_clusters(io, dev, &part, data)
     }
 
     // ---- writing ----------------------------------------------------------------------

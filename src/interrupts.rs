@@ -717,6 +717,9 @@ extern "x86-interrupt" fn timer(_frame: InterruptStackFrame) {
     // processor without MONITOR/MWAIT) is told.
     #[cfg(target_arch = "x86_64")]
     crate::smp::on_tick();
+    // Watched work that has gone on too long is abandoned from here (the interrupt is
+    // already answered; this doesn't return then).
+    crate::guard::check_overdue();
 }
 
 /// A halted core's wake-up call: nothing to do but take it.

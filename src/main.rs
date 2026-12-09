@@ -42,6 +42,8 @@ mod battery;
 // registers differ between PCs (x86-64) and 64-bit ARM computers (the Raspberry Pi): each
 // has its own version of these modules, with the same functions.
 #[cfg(target_arch = "x86_64")]
+mod hibernate;
+#[cfg(target_arch = "x86_64")]
 mod sleep;
 #[cfg(target_arch = "aarch64")]
 #[path = "arch/aarch64/sleep.rs"]
@@ -99,6 +101,7 @@ mod media;
 mod fs;
 mod games;
 mod gfx;
+mod guard;
 mod gpu;
 mod hda;
 mod hc;
@@ -382,6 +385,8 @@ extern "C" fn kernel_main() -> ! {
     // Free memory below 1 MB, for the code that wakes the computer from deep sleep.
     let low: alloc::vec::Vec<(u64, u64)> = mmap.entries().iter().filter(|e| e.entry_type == limine::memory_map::EntryType::USABLE && e.base < 0x10_0000).map(|e| (e.base, e.length)).collect();
     sleep::init(&low);
+    #[cfg(target_arch = "x86_64")]
+    hibernate::init(mmap.entries());
     kprintln!("cpu: floating-point and vector unit {}", cpu::simd_text());
     // AES by the processor's own instructions where it has them (checked first).
     let aes_hw = math::aes::set_hardware(cpu::aes());
@@ -641,6 +646,13 @@ extern "C" fn kernel_main() -> ! {
         aml::start(rsdp, cmdline);
     }
 
+    // A memory put aside by Hibernate: carried on from, instead of starting afresh (this
+    // doesn't come back if it works).
+    #[cfg(target_arch = "x86_64")]
+    let hibernate_note = if boot_option("nohibernate") { None } else { come_back(&mut storage, &mut usb, &screen) };
+    #[cfg(not(target_arch = "x86_64"))]
+    let hibernate_note: Option<&'static str> = None;
+
     // Settings (saved in the library), then the display scale they ask for.
     bootscreen::step(&screen, 80, 86, "Opening your settings...");
     let mut settings = match storage.read_root_file(&mut usb, "Settings.txt") {
@@ -763,6 +775,17 @@ extern "C" fn kernel_main() -> ! {
     let deep = power::s3_possible(acpi.as_ref()) && sleep::low_page().is_some() && screen_back && !boot_option("nodeepsleep");
     sleep::AVAILABLE.store(deep, Relaxed);
     desktop.set_deep_sleep(deep, !display::vbe_present());
+    desktop.set_hibernate(cfg!(target_arch = "x86_64") && acpi.is_some() && !boot_option("nohibernate"));
+    // Boot option "failtest=<how>:<app>" (how: panic, fault or hang; the app's name with
+    // underscores for spaces): that app fails that way when it next draws itself.
+    if let Some((how, name)) = boot_words.split_whitespace().find_map(|w| w.strip_prefix("failtest=")).and_then(|t| t.split_once(':')) {
+        if let Some(app) = desktop::app_named(&name.replace('_', " ")) {
+            desktop.set_fail_test(how, app);
+        }
+    }
+    if let Some(why) = hibernate_note {
+        desktop.say(&alloc::format!("Solon started afresh: {}. What was open when it hibernated wasn't brought back.", why));
+    }
     desktop.check_deep_sleep();
     // Deep idle states for the cores (see cpu.rs), tried carefully: marked in the settings
     // as "being tried" before they're switched on, and as working a minute later. A start
@@ -1241,6 +1264,47 @@ extern "C" fn kernel_main() -> ! {
                 }
                 { redraw = true; body_only = false; }
             }
+            #[cfg(not(target_arch = "x86_64"))]
+            Some(PowerRequest::Hibernate) => {}
+            #[cfg(target_arch = "x86_64")]
+            Some(PowerRequest::Hibernate) => {
+                cursor.hide(&screen);
+                let notice = |line: &str| message(&screen, view.logical(scale), scale, view.dst, "Hibernating...", line);
+                notice("Saving everything that's open");
+                let fb = [memory::phys_of(screen.base_addr() as *const u8), screen.width as u64, screen.height as u64, screen.pitch() as u64];
+                let outcome = match acpi.as_ref() {
+                    Some(a) => hibernate_now(&mut desktop, a, fb, &notice),
+                    None => Err(alloc::string::String::from("This computer can't be switched off by Solon")),
+                };
+                match outcome {
+                    Ok(()) => {
+                        // Back, on another day perhaps: as after deep sleep.
+                        if display::vbe_present() {
+                            let _ = display::vbe_switch(view.res.0 as u32, view.res.1 as u32);
+                        }
+                        if !intel::after_sleep() {
+                            kprintln!("hibernate: the screen didn't come back; saving the log and restarting");
+                            desktop.save_diagnostics();
+                            power::restart(acpi.as_ref());
+                        }
+                        intelgt::after_sleep();
+                        cpuspeed::after_sleep();
+                        ps2::set_leds(0);
+                        desktop.wake("back from hibernation");
+                        desktop.say("Back where you left off");
+                    }
+                    Err(why) => {
+                        kprintln!("hibernate: didn't happen: {}", why);
+                        desktop.say(&alloc::format!("Hibernate didn't happen: {}", why));
+                    }
+                }
+                screen.clear();
+                screen.invalidate();
+                if let Some(s2) = &second {
+                    s2.invalidate();
+                }
+                { redraw = true; body_only = false; }
+            }
             Some(req @ (PowerRequest::ShutDown | PowerRequest::Restart)) => {
                 // Switched off in the ordinary way while deep idle was still on trial: that
                 // says nothing against it, so the next start tries again.
@@ -1409,6 +1473,109 @@ extern "C" fn kernel_main() -> ! {
             if let Some(s2) = &second {
                 place_pointer(&mut cursor2, s2, &lay, 1, mx, my, full_of(s2));
             }
+        }
+    }
+}
+
+/// A memory put aside by Hibernate, if Solon storage holds one: read back and carried on
+/// from (this doesn't return then). Otherwise None, or why the one there wasn't used (it's
+/// then marked used, so it isn't tried at every start).
+#[cfg(target_arch = "x86_64")]
+fn come_back(storage: &mut library::Storage, usb: &mut usb::Usb, screen: &Screen) -> Option<&'static str> {
+    let file = storage.root_entry(usb, hibernate::FILE)?;
+    let cluster = storage.cluster_bytes().max(4096) as usize;
+    let mut first = storage.read_part(usb, &file, 0, cluster).ok().filter(|f| f.len() == cluster)?;
+    if !hibernate::waiting(&first) {
+        // (One that was used, or never finished: its room is given back.)
+        let _ = storage.remove_root_file(usb, hibernate::FILE);
+        return None;
+    }
+    kprintln!("hibernate: a saved memory is waiting in {} ({} MiB)", hibernate::FILE, file.size >> 20);
+    bootscreen::step(screen, 82, 86, "Picking up where you left off...");
+    let t0 = cpu::now_us();
+    let same = hibernate::Same { screen: [memory::phys_of(screen.base_addr() as *const u8), screen.width as u64, screen.height as u64, screen.pitch() as u64], disk: storage.mark(usb) };
+    let head = first.clone();
+    let loaded = hibernate::load(&head, same, &mut |at, into| match storage.read_part(usb, &file, at, into.len()) {
+        Ok(v) if v.len() == into.len() => {
+            into.copy_from_slice(&v);
+            true
+        }
+        _ => false,
+    });
+    // Used, whichever way: it's never tried twice.
+    let used = hibernate::used_up(&head);
+    first[..used.len()].copy_from_slice(&used);
+    let marked = storage.overwrite_part(usb, &file, 0, &first).is_ok();
+    match loaded {
+        Ok(l) if marked => {
+            kprintln!("hibernate: {} MiB read back in {} ms; carrying on from where Solon was {} s ago", l.pages * 4096 >> 20, (cpu::now_us() - t0) / 1000, (rtc::unix_seconds() as u64).saturating_sub(l.when));
+            usb.shutdown();
+            smp::reset_others();
+            cpu_irq::disable();
+            pci::quiet_all();
+            hibernate::enter(l)
+        }
+        Ok(_) => {
+            kprintln!("hibernate: the file couldn't be marked used; starting afresh");
+            Some("its file couldn't be written to")
+        }
+        Err(why) => {
+            kprintln!("hibernate: not carried on from: {}", why);
+            let _ = storage.remove_root_file(usb, hibernate::FILE);
+            Some(why)
+        }
+    }
+}
+
+/// Hibernate: the file made ready, everything quiet as for deep sleep, memory put aside,
+/// then awake again to write it into the file and switch off. Ok(()) is what the next start
+/// returns here with, having put the memory back; Err is why it didn't happen now.
+#[cfg(target_arch = "x86_64")]
+fn hibernate_now(desktop: &mut Desktop, acpi: &power::Acpi, screen: [u64; 4], notice: &dyn Fn(&str)) -> Result<(), alloc::string::String> {
+    use alloc::string::String;
+    let t0 = cpu::now_us();
+    // The file first, and the log (nothing may be written to Solon storage after the copy:
+    // its bookkeeping must be as the saved memory knows it).
+    let room = hibernate::room_needed();
+    let file = desktop.hibernate_file(room)?;
+    desktop.save_last_log();
+    let mut aside = hibernate::Aside::new(room).ok_or_else(|| alloc::format!("{} of memory would have to be free to save the rest", disk::human(room)))?;
+    let same = hibernate::Same { screen, disk: desktop.storage_mark() };
+    desktop.prepare_deep_sleep();
+    intel::before_sleep();
+    let mut taken: Option<Result<usize, &'static str>> = Some(Err("a core was still busy"));
+    if smp::park_all(3000) {
+        pci::save_all();
+        cpu_irq::disable();
+        // (Returns twice: now, with the copy made; and when the next start has put the
+        // memory back, with None.)
+        taken = sleep::checkpoint(|| hibernate::copy(&mut aside, same));
+        interrupts::resume();
+        pci::restore_all();
+        power::after_wake(acpi);
+        cpu_irq::enable();
+    }
+    smp::restart_all();
+    desktop.after_deep_sleep();
+    match taken {
+        None => {
+            kprintln!("hibernate: back (devices ready again)");
+            // (Its file's room is given back, now that things may be written again.)
+            desktop.forget_hibernate();
+            Ok(())
+        }
+        Some(Err(why)) => Err(String::from(why)),
+        Some(Ok(len)) => {
+            kprintln!("hibernate: {} MiB put aside in {} ms; writing it to {}", len >> 20, (cpu::now_us() - t0) / 1000, hibernate::FILE);
+            let image = aside.image(len);
+            if !desktop.write_hibernate(&file, image, &mut |pc| notice(&alloc::format!("Saving everything that's open: {}%", pc))) {
+                return Err(String::from("its file couldn't be written"));
+            }
+            kprintln!("hibernate: written in {} ms altogether; switching off", (cpu::now_us() - t0) / 1000);
+            notice("Turning off");
+            desktop.prepare_power_off();
+            power::shutdown(Some(acpi));
+            Err(String::from("the computer didn't switch itself off (it's saved: switch it off by hand)"))
         }
     }
 }
@@ -1753,8 +1920,9 @@ fn halt() -> ! {
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    // The firmware's battery code running on a worker core goes back there instead.
-    aml::catch_panic(info);
+    // Inside work that's drawn a line round (an app's turn, the firmware's battery code on a
+    // worker core): back to the line, and only that work is lost (`guard`).
+    guard::catch(info);
     kprintln!("KERNEL PANIC: {}", info);
     crash::show(info);
     halt()

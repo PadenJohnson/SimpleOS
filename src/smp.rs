@@ -206,7 +206,11 @@ fn help(s: &Slot) -> usize {
                 if i >= n {
                     break;
                 }
-                f(i);
+                // (A part that fails is given up, with a line in the log: the job ends, short
+                // of that part's work, instead of everything stopping.)
+                if crate::guard::run("part of a shared job", || f(i)).is_none() {
+                    kprintln!("smp: part {} of a job of {} failed and was given up", i, n);
+                }
                 did += 1;
                 s.done.fetch_add(1, SeqCst);
             }
@@ -266,6 +270,8 @@ pub fn run(n: usize, f: &(dyn Fn(usize) + Sync)) {
     while s.done.load(SeqCst) < n {
         core::hint::spin_loop();
     }
+    // (Work spread over the cores is a sign of life for whoever watches this core's work.)
+    crate::guard::alive();
     // Close the job, then wait until no core can still be holding `f`.
     s.open.store(false, SeqCst);
     while s.active.load(SeqCst) != 0 {
@@ -454,6 +460,17 @@ mod pc {
     }
 
     // ---- deep sleep ------------------------------------------------------------------------------
+
+    /// Every other core reset and left waiting to be started (INIT): whatever it was doing,
+    /// it runs nothing more. Before this Solon's memory is replaced by a hibernated one, whose
+    /// `restart_all` starts the cores again.
+    pub fn reset_others() {
+        let ids = AP_IDS.lock().clone();
+        for id in ids {
+            crate::interrupts::send_ipi(id, 0x4500);
+        }
+        wait_us(10_000);
+    }
 
     /// Start the worker cores again (after deep sleep, or after parking them for one that didn't
     /// happen): INIT, then STARTUP at the wake-up code, one core at a time.
