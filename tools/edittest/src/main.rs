@@ -68,6 +68,9 @@ mod imgfmt;
 #[path = "../../../src/pdf/mod.rs"]
 #[allow(dead_code)]
 mod pdf;
+#[path = "../../../src/keymaps.rs"]
+#[allow(dead_code)]
+mod keymaps;
 #[path = "../../../src/keys.rs"]
 #[allow(dead_code)]
 mod keys;
@@ -133,7 +136,9 @@ mod clicks {
 #[allow(dead_code)]
 mod drive;
 mod writer_checks;
+mod key_checks;
 mod sheet_checks;
+mod zip_checks;
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("glyphcheck") {
@@ -157,5 +162,7 @@ fn main() {
     let mut t = drive::Tally::new(&out);
     writer_checks::run(&mut t);
     sheet_checks::run(&mut t);
+    key_checks::run(&mut t);
+    zip_checks::run(&mut t);
     t.finish();
 }
