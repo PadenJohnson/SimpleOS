@@ -39,7 +39,8 @@ So Solon grows support a feature and a card family at a time, starting with what
 | Recognise the card, efficient framebuffer use | Done | Done | Done |
 | **Screen modes** (any resolution and refresh rate, instantly, native, no scaling) | Display engine driver for Skylake (2015) to current, from Intel's public manuals | AtomBIOS mode setting (the card's own scripts), GCN to Vega (2012-2019); RDNA later and harder | Volta/Turing/Ampere/Ada display engine without firmware, as nouveau did: **started** (see below) |
 | **Multiple monitors** | Same driver: more pipes and ports | Same, per card | Same, older cards |
-| **Faster drawing** (the card copies and fills) | Blitter / render engine commands | SDMA engine | Older cards' 2D engine |
+| **Faster drawing** (the card copies and fills) | Blitter: **started** (Sandy and Ivy Bridge, see below) | SDMA engine | Older cards' 2D engine |
+| **Video decoding** (the card's video engine) | H.264 on Ivy Bridge: **started** (see below) | UVD/VCN | NVDEC (firmware-limited) |
 | **3D** | Very large (shader compiler, command streams); not planned soon | Same | Same, and firmware-limited |
 
 Each driver step starts read-only: the driver reads the card's current state and logs it (so
@@ -229,6 +230,77 @@ L tries again. **Tried on the Latitude E6530 (HD 4000, LVDS panel on pipe A) on 
 monitor on its VGA socket was lit and the desktop spread onto it.** Its HDMI socket is not
 the Intel chip's (see the next section). The HDMI path and the other generations haven't run
 on real hardware yet (QEMU has no Intel graphics).
+
+## The Intel chip's own engines (src/intelgt.rs, src/intelvd.rs)
+
+Besides the display engine, Intel's graphics have engines that take commands from memory: the
+blitter (copies and fills rectangles), the video engine ("Quick Sync": decodes H.264, MPEG-2,
+VC-1 and JPEG on these chips) and the render engine (3D). Since 2026-12-08 Solon drives the
+first two on **Sandy Bridge and Ivy Bridge** (2011-2012: the Latitude E6530's HD 4000), the
+way Linux's i915 driver drives them there (its "legacy ring" submission, MIT licence) and the
+video engine's commands as Intel's VA-API driver gives them (intel-vaapi-driver, MIT
+licence).
+
+1. **Starting them**: the chip kept awake (forcewake: Ivy Bridge's multi-threaded register if
+   the firmware enabled it, else Sandy Bridge's); each engine's ring stopped and emptied, its
+   status page given (where it writes each finished job's number), the ring started. Their
+   memory sits in the upper half of the graphics translation table's range (the firmware's
+   picture, the pointer and a second monitor's pictures are near its start), cached in the
+   last-level cache the processor and the graphics share, so neither has to flush its caches
+   for the other. A job that doesn't finish within its time stops that engine for good: its
+   registers (head, tail, ACTHD, IPEHR, INSTDONE, the error and fault registers) go to the
+   log, the engine is reset (GDRST), and Solon does that work itself again.
+2. **The blitter's test**: two rectangles filled and one copied in memory, every pixel then
+   checked; a 4 MiB copy timed (the log gives its MB/s).
+3. **The blitter puts the desktop on the screen**: Solon keeps the last picture it sent, to
+   send only what changed. Kept in the engines' memory, the changed rows are copied to the
+   screen by the blitter as a few rectangles (rows close together make one), so the
+   processor no longer writes the graphics memory itself (write-combined writes across the
+   chip's memory bridge: the slow part). Only when the firmware's picture is found to be the
+   one a pipe's plane shows (linear, 32-bit, the same row length), its table entries aren't
+   marked cached (the display engine doesn't read the cache), and a strip of the screen the
+   blitter copies matches what the processor reads there. Not when the desktop is scaled
+   (bigger text or a lower resolution: the processor scales), nor while the night light warms
+   the pixels on the way (where the display engine's colour tables don't do it). Before the
+   processor draws on the screen itself (the pointer, the magnifier) it waits for the
+   blitter's last copy.
+4. **The video engine decodes H.264** (Ivy Bridge; Sandy Bridge's commands differ and aren't
+   done): Solon's decoder still reads the parameter sets and slice headers, builds the
+   reference lists, marks references and orders the pictures; the engine decodes the
+   macroblocks and filters them into its own surfaces (NV12, Y-tiled), which Solon reads
+   back into its planes. Its test: a short clip made by Solon's own encoder (160x96, two
+   slices a picture, a key frame and five P frames) decoded by the engine and by Solon's
+   decoder must give the same pictures, byte for byte, with the chip's swizzling of tiled
+   memory as its registers say or else the other way. Then **every video** the engine plays
+   is decoded by both for its first 48 pictures: if one picture differs, or the engine fails,
+   Solon's own decoder carries straight on from there (it has decoded everything so far), and
+   the log says which picture and where. Progressive 8-bit 4:2:0 video (what Solon's decoder
+   plays), up to 4096x4096.
+
+5. **A careful first start** (as for the processor's deep idle states): before the engines
+   are started the settings note "being tried", and "working" 20 seconds after the desktop is
+   up. A start that hung, or was switched off within those seconds (a screen that looked
+   wrong), is found by the next start, which leaves the engines alone from then on and says
+   so in the log. Switching off in the ordinary way during the trial counts for nothing. The
+   note is about one revision of the engine code (`intelgt::REV`): changed code gets a careful
+   first start of its own. Needs Solon storage (somewhere to keep the note); without it the
+   engines aren't tried.
+
+What could be checked without the chip was: the decoder's side of the engine's interface
+(`tools/videotest accel`: five x264 streams from 640x368 to 1920x1080 with CABAC, B frames in
+a pyramid, temporal direct, weighted prediction, several slices a picture and custom scaling
+matrices, 432 pictures, decoded through a stand-in engine that checks every reference list
+and surface it's given: the same pictures as decoded plainly, and those the same as FFmpeg's;
+the streams with custom matrices showed up an old mistake in Solon's decoder, now fixed), and
+the blitter's use by the screen (below).
+
+None of this can be tried in QEMU (it has no Intel graphics). Boot option `noengines` leaves
+the engines alone; `tryengines` tries them again after a failed trial; `fakeengines` (for
+QEMU) has the processor play the blitter, carrying out its commands as the chip would, so the
+rest (the desktop kept in the engines' memory, the rectangles, the waiting) can be tried: a
+session's screenshots were the same as without it, but for the clock's minute. **Not yet
+tried on a real PC**: the log's `intelgt:`, `intelvd:` and `video:` lines say what each engine
+did, and Settings > Display says which engines are used.
 
 ## Laptops with two graphics chips (src/nvidia/optimus.rs)
 

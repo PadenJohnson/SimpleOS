@@ -28,7 +28,10 @@ hardware, but haven't been confirmed on a real PC yet.
   test emulator; a key typed in Notes 3.4 ms instead of 11.8). On Intel graphics (Sandy
   Bridge to Broadwell; not yet tried on hardware) the graphics chip does more itself: the
   night light by its colour tables, the pointer on its own plane, and the second monitor
-  shown without tearing.
+  shown without tearing. On Sandy and Ivy Bridge (new, not yet tried on hardware) the chip's
+  blitter puts the desktop on the screen: the processor no longer writes the graphics memory
+  itself, only once the blitter passed its start-up test (filled and copied rectangles checked
+  pixel by pixel, a strip of the screen copied that must match).
 - **Scrolling glides** (new): the mouse wheel moves a list smoothly to its place instead of
   jumping (a spring: another turn of the wheel before it gets there carries on from where it
   is, a little faster), in every app with a scroll bar.
@@ -314,6 +317,14 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   and 7.1 E-AC-3 play their main 5.1 part.
 - All with Solon's own decoders, checked against FFmpeg frame by frame and sample by sample
   (tools/mediatest). Not yet: WMV/VC-1, AV1, RealVideo.
+- Fixed: H.264 videos whose scaling matrices come with the picture's settings but not the
+  sequence's (x264's `cqm=jvt`, some broadcast and disc encoders) were decoded with flat
+  matrices where the standard says its default ones: a badly wrong picture (12.7 dB against
+  FFmpeg). Now exact, as the others.
+- H.264 decoded by the graphics chip's video engine (new; Intel Ivy Bridge, "Quick Sync"; not
+  yet tried on hardware): only once it decoded a test clip exactly as Solon's own decoder does,
+  and each video's first 48 pictures are decoded both ways and compared; if one differs,
+  Solon's own decoder carries straight on.
 - A classic to try it with: Steamboat Willie (1928), public domain in the US since 2024 (still
   under copyright in some countries, such as Germany; Mickey Mouse is a Disney trademark).
   `tools/get-steamboat-willie.sh` downloads the 1080p VP9 version from Wikimedia Commons and
