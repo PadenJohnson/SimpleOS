@@ -90,7 +90,7 @@ extends the desktop), with the choices in Settings for anyone who wants them.
 SimpleOS doesn't sit on top of another system. There's no Linux underneath, no C library and
 no background services: the kernel, the desktop and all 37 apps are one file to start (one
 program, with an engine on top where an app can run as a program of its own; the
-Calculator and the games do). Nothing is installed, nothing runs in the background, and it stays out of
+Calculator, the games and the Recording Studio do). Nothing is installed, nothing runs in the background, and it stays out of
 the way. The figures below are
 measured, not estimated.
 
@@ -187,9 +187,10 @@ measured, not estimated.
   is a program of its own, with its own memory and none of Solon's, as on Windows, macOS
   and Linux. Each runs alongside the desktop on a core of its own and can share its work
   out over all of them; whatever goes wrong in it, only it is closed, and all its memory
-  is back at once. The Calculator and all six games run on it, unchanged to look at and
-  play (works in the test emulator on the PC and ARM builds; not yet tried on a real
-  computer).
+  is back at once. The Calculator, all six games and the Recording Studio run on it,
+  unchanged to look at and use; the studio is the only program allowed to see the screen,
+  hear the microphone and see the camera (works in the test emulator on the PC and ARM
+  builds; not yet tried on a real computer).
 - **Laptops looked after.** Battery, brightness keys, deep sleep when the lid closes, touchpads with
   tap and two-finger scrolling (new: the pointer holds still under a resting finger), Bluetooth keyboards, mice, headphones and speakers, and a safe shutdown before the
   battery runs out.
@@ -326,7 +327,7 @@ options, the host tools and the release hook.
 | Path | What it is |
 |---|---|
 | [`src/`](src) | The kernel: start-up, drivers, the desktop and the built-in apps, in Rust ([a map of it](src/README.md)) |
-| [`apps/`](apps) | Apps that run separately from the kernel, as programs of their own (the Calculator and the games), and the library they're built with |
+| [`apps/`](apps) | Apps that run separately from the kernel, as programs of their own (the Calculator, the games and the Recording Studio), and the library they're built with |
 | [`docs/`](docs) | The feature list, guides for real PCs and for development, driver notes, screenshots |
 | [`tools/`](tools) | The USB image builder, a disk image tool, and tests that check Solon's code against FFmpeg and others |
 | [`assets/`](assets) | Built-in desktop photos (CC0) and the spelling dictionary |
