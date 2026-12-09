@@ -74,8 +74,24 @@ pub struct Program {
     pub memory_mib: usize,
     /// The files in Solon storage it may read and write (in the storage's top folder).
     pub files: &'static [&'static str],
+    /// What else it may do (`right`).
+    pub rights: u32,
     /// What its window shows before its first picture.
     pub background: u32,
+}
+
+/// What a program may do beyond its own window (`Program::rights`).
+pub mod right {
+    /// See the desktop's picture, the windows on it, the pointer and clicks.
+    pub const SCREEN: u32 = 1;
+    /// Hear the computer's own sound and the microphones.
+    pub const SOUND_IN: u32 = 2;
+    /// See the camera's pictures.
+    pub const CAMERA: u32 = 4;
+    /// Be told of Ctrl+Alt+R and Ctrl+Alt+P wherever they're pressed.
+    pub const HOTKEYS: u32 = 8;
+    /// Save big files into Videos > Recordings, a piece at a time.
+    pub const VIDEOS: u32 = 16;
 }
 
 /// The separate apps' programs, built from `apps/` along with the kernel (`build.rs`).
@@ -88,6 +104,7 @@ pub mod programs {
         image: include_bytes!(concat!(env!("SOLON_APPS"), "/calculator")),
         memory_mib: 64,
         files: &[],
+        rights: 0,
         background: rgb(246, 247, 250),
     };
 
@@ -97,7 +114,19 @@ pub mod programs {
         image: include_bytes!(concat!(env!("SOLON_APPS"), "/games")),
         memory_mib: 1024,
         files: &["Games.txt"],
+        rights: 0,
         background: rgb(16, 18, 26),
+    };
+
+    /// The Recording Studio: the only program that may see the screen, hear the computer
+    /// and the microphones, see the camera, and save recordings.
+    pub static STUDIO: Program = Program {
+        name: "Recording Studio",
+        image: include_bytes!(concat!(env!("SOLON_APPS"), "/studio")),
+        memory_mib: 4096,
+        files: &[],
+        rights: super::right::SCREEN | super::right::SOUND_IN | super::right::CAMERA | super::right::HOTKEYS | super::right::VIDEOS,
+        background: rgb(30, 32, 38),
     };
 }
 
@@ -357,6 +386,26 @@ enum After {
 enum DeskCall {
     Read { name: String, buf: u64, room: u64 },
     Write { name: String, data: Vec<u8> },
+    SaveBegin { name: String, total: u64, buf: u64, room: u64 },
+    SavePart { handle: u64, at: u64, data: Vec<u8> },
+    SaveEnd { handle: u64, keep: bool },
+}
+
+/// The desktop's picture as an app with the screen right sees it: its main screen, kept up
+/// to date where it changed, what changed since the app last took it, the windows and the
+/// pointer.
+struct ScreenCopy {
+    px: Vec<u32>,
+    w: usize,
+    h: usize,
+    /// Where the main screen is on the desktop's picture.
+    origin: (i32, i32),
+    map: crate::math::diff::TileMap,
+    /// The app is to take all of it; this copy is to be made afresh.
+    full: bool,
+    stale: bool,
+    windows: Vec<(u16, String, Rect)>,
+    pointer: (i32, i32),
 }
 
 /// A program running separately: what only the core running it touches.
@@ -424,6 +473,21 @@ struct Link {
     ended: Mutex<Option<String>>,
     /// Ticks in a row no core was free for it.
     refused: AtomicU64,
+    /// What it does that the desktop should know (`appabi::status`).
+    status: AtomicU64,
+    /// The screen, if it has asked for it (the screen right).
+    screen_on: AtomicBool,
+    screen: Mutex<ScreenCopy>,
+    /// The computer's sound, the microphone and the camera it listens to or watches (to be
+    /// let go when it ends), and what it hasn't taken yet.
+    desk_on: AtomicBool,
+    mic_on: AtomicBool,
+    camera_on: AtomicBool,
+    camera_seen: AtomicU64,
+    desk_left: Mutex<VecDeque<(u64, Vec<i16>)>>,
+    mic_left: Mutex<Vec<i16>>,
+    /// Files it's saving (handles are places here), kept on the first core's side.
+    saves: Mutex<Vec<Option<crate::fs::Pending>>>,
     /// Keys it had no use for, for the desktop.
     passed: Mutex<Vec<u8>>,
 }
@@ -465,7 +529,9 @@ impl Process {
     fn start(name: &'static str, program: &'static Program, arg: u64) -> Result<Process, &'static str> {
         let none = "there wasn't the memory to start it";
         let heap_before = crate::memory::heap_use().1;
-        let mut mem = Memory::new(program.memory_mib << 20).ok_or(none)?;
+        // (Its program's share, but never more than three quarters of Solon's heap.)
+        let share = (program.memory_mib << 20).min(crate::memory::heap_use().0 / 4 * 3);
+        let mut mem = Memory::new(share).ok_or(none)?;
         let entry = load(program.image, &mut mem)?;
         mem.add(layout::STACK_TOP - layout::STACK, layout::STACK, true, false).ok_or(none)?;
         if !show_fonts(&mut mem) {
@@ -662,7 +728,218 @@ impl Process {
                 return After::Desk;
             }
             call::PARALLEL => return self.parallel(link, a, b, c.min(PARTS), one_core),
+            call::TIME => {
+                let ((y, mo, da), (hh, mi, ss)) = (crate::rtc::date(), crate::rtc::time());
+                self.regs.answer2((y as u64) << 16 | (mo as u64) << 8 | da as u64, (hh as u64) << 16 | (mi as u64) << 8 | ss as u64);
+            }
+            call::STATUS => {
+                link.status.store(a & (crate::appabi::status::BUSY | crate::appabi::status::RECORDING), SeqCst);
+                self.regs.answer(0);
+            }
+            n if (call::SCREEN_ON..=call::SAVE_END).contains(&n) => return self.with_rights(link, n, a, b, c, d),
             other => return self.stop(format!("it asked Solon for something there isn't (call {})", other)),
+        }
+        After::Run
+    }
+
+    /// The calls only a program with the right may make (`right`): refused (`call::NONE`)
+    /// for any other.
+    fn with_rights(&mut self, link: &Link, n: u64, a: u64, b: u64, c: u64, d: u64) -> After {
+        let needs = match n {
+            call::SCREEN_ON | call::SCREEN | call::WINDOWS | call::POINTER_PICTURE => right::SCREEN,
+            call::DESK_ON | call::TAKE_DESK | call::MIC_ON | call::MIC_OFF | call::TAKE_MIC | call::INPUTS => right::SOUND_IN,
+            call::CAMERA_ON | call::TAKE_CAMERA => right::CAMERA,
+            _ => right::VIDEOS,
+        };
+        if self.program.rights & needs == 0 {
+            self.regs.answer(call::NONE);
+            return After::Run;
+        }
+        let bad = |p: &mut Process, what: &str| p.stop(format!("it asked for {} to be put where it has no memory", what));
+        match n {
+            call::SCREEN_ON => {
+                link.screen_on.store(a != 0, SeqCst);
+                link.screen.lock().full = true;
+                self.regs.answer(0);
+            }
+            call::SCREEN => {
+                let mem = self.mem.lock();
+                let mut sc = link.screen.lock();
+                let (w, h) = (sc.w, sc.h);
+                if w * h > b as usize {
+                    drop(sc);
+                    drop(mem);
+                    self.regs.answer(call::NONE);
+                    return After::Run;
+                }
+                let mut rects = if sc.full { alloc::vec![(0, 0, w, h)] } else { sc.map.rects() };
+                if rects.len() > d as usize {
+                    rects = alloc::vec![(0, 0, w, h)];
+                }
+                let mut ok = true;
+                for &(x, y, rw, rh) in &rects {
+                    for row in y..(y + rh).min(h) {
+                        let src = &sc.px[row * w + x..row * w + (x + rw).min(w)];
+                        let bytes = unsafe { core::slice::from_raw_parts(src.as_ptr() as *const u8, src.len() * 4) };
+                        ok &= mem.write(a + ((row * w + x) * 4) as u64, bytes);
+                    }
+                }
+                let quads: Vec<u8> = rects.iter().flat_map(|&(x, y, rw, rh)| [x as u32, y as u32, rw as u32, rh as u32]).flat_map(|v| v.to_le_bytes()).collect();
+                ok &= mem.write(c, &quads);
+                sc.map.clear();
+                sc.full = false;
+                drop(sc);
+                drop(mem);
+                if !ok {
+                    return bad(self, "the screen");
+                }
+                self.regs.answer2(rects.len() as u64, (w as u64) << 32 | h as u64);
+            }
+            call::WINDOWS => {
+                let mut t = String::new();
+                for (id, name, r) in &link.screen.lock().windows {
+                    t += &format!("{}\t{}\t{}\t{}\t{}\t{}\n", id, r.x, r.y, r.w, r.h, name);
+                }
+                let n = t.len().min(b as usize);
+                if !self.mem.lock().write(a, &t.as_bytes()[..n]) {
+                    return bad(self, "the windows");
+                }
+                self.regs.answer(n as u64);
+            }
+            call::POINTER_PICTURE => {
+                let (img, hx, hy, size) = crate::cursor::recording_arrow((a as usize).clamp(1, 3));
+                let n = img.len().min(c as usize);
+                let bytes = unsafe { core::slice::from_raw_parts(img.as_ptr() as *const u8, n * 4) };
+                if !self.mem.lock().write(b, bytes) {
+                    return bad(self, "the pointer's picture");
+                }
+                self.regs.answer2(256 << 32 | 256, (hx as u64) << 40 | (hy as u64) << 20 | size as u64);
+            }
+            call::DESK_ON => {
+                link.desk_on.store(a != 0, SeqCst);
+                crate::hda::tap_on(a != 0);
+                self.regs.answer(0);
+            }
+            call::TAKE_DESK => {
+                let mut left = link.desk_left.lock();
+                left.extend(crate::hda::tap_take());
+                let mut out = Vec::new();
+                while let Some((at, pcm)) = left.front() {
+                    if out.len() + 12 + pcm.len() * 2 > b as usize {
+                        break;
+                    }
+                    out.extend_from_slice(&at.to_le_bytes());
+                    out.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+                    out.extend(pcm.iter().flat_map(|v| v.to_le_bytes()));
+                    left.pop_front();
+                }
+                // (Nobody taking it: only the last few seconds are kept.)
+                while left.len() > 400 {
+                    left.pop_front();
+                }
+                drop(left);
+                if !self.mem.lock().write(a, &out) {
+                    return bad(self, "the computer's sound");
+                }
+                self.regs.answer(out.len() as u64);
+            }
+            call::MIC_ON => {
+                let r = crate::hda::record_start(a as u32);
+                link.mic_on.store(r.is_ok(), SeqCst);
+                let (t, ok) = match &r {
+                    Ok(name) => (name.as_str(), true),
+                    Err(why) => (*why, false),
+                };
+                let n = t.len().min(c as usize);
+                if !self.mem.lock().write(b, &t.as_bytes()[..n]) {
+                    return bad(self, "the microphone's name");
+                }
+                self.regs.answer(if ok { n as u64 } else { call::NONE });
+            }
+            call::MIC_OFF => {
+                if link.mic_on.swap(false, SeqCst) {
+                    crate::hda::record_stop();
+                }
+                self.regs.answer(0);
+            }
+            call::TAKE_MIC => {
+                let mut left = link.mic_left.lock();
+                left.extend(crate::hda::record_take());
+                let n = left.len().min(b as usize);
+                let bytes: Vec<u8> = left[..n].iter().flat_map(|v| v.to_le_bytes()).collect();
+                left.drain(..n);
+                // (A minute at most waits for it.)
+                let over = left.len().saturating_sub(60 * 48_000);
+                left.drain(..over);
+                drop(left);
+                if !self.mem.lock().write(a, &bytes) {
+                    return bad(self, "the microphone's sound");
+                }
+                self.regs.answer(n as u64);
+            }
+            call::INPUTS => {
+                let mut t = String::new();
+                for i in crate::hda::inputs() {
+                    t += &format!("{}\t{}\t{}\t{}\n", i.key, match i.plugged { Some(true) => 1, Some(false) => 0, None => 2 }, i.name, i.place);
+                }
+                let n = t.len().min(b as usize);
+                if !self.mem.lock().write(a, &t.as_bytes()[..n]) {
+                    return bad(self, "the inputs");
+                }
+                self.regs.answer(n as u64);
+            }
+            call::CAMERA_ON => {
+                link.camera_on.store(a != 0, SeqCst);
+                crate::uvc::CAMERA.lock().want = a != 0;
+                self.regs.answer(0);
+            }
+            call::TAKE_CAMERA => {
+                let frame = {
+                    let mut cam = crate::uvc::CAMERA.lock();
+                    cam.want = link.camera_on.load(SeqCst);
+                    if cam.seq == link.camera_seen.load(SeqCst) { None } else { cam.frame.clone().map(|f| (cam.seq, f)) }
+                };
+                let Some((seq, (kind, fw, fh, data))) = frame else {
+                    self.regs.answer(0);
+                    return After::Run;
+                };
+                let Some(img) = crate::uvc::decode(kind, fw, fh, &data) else {
+                    link.camera_seen.store(seq, SeqCst);
+                    self.regs.answer(0);
+                    return After::Run;
+                };
+                if img.px.len() > b as usize {
+                    self.regs.answer2(call::NONE, img.px.len() as u64);
+                    return After::Run;
+                }
+                link.camera_seen.store(seq, SeqCst);
+                let bytes = unsafe { core::slice::from_raw_parts(img.px.as_ptr() as *const u8, img.px.len() * 4) };
+                if !self.mem.lock().write(a, bytes) {
+                    return bad(self, "the camera's picture");
+                }
+                self.regs.answer((img.w as u64) << 32 | img.h as u64);
+            }
+            call::SAVE_BEGIN => {
+                let Some(name) = self.text(a, b).filter(|t| !t.is_empty() && !t.contains('/')) else {
+                    self.regs.answer(call::NONE);
+                    return After::Run;
+                };
+                self.desk = Some(DeskCall::SaveBegin { name, total: c, buf: a, room: d });
+                return After::Desk;
+            }
+            call::SAVE_PART => {
+                if d as usize > FILE_BYTES {
+                    self.regs.answer(call::NONE);
+                    return After::Run;
+                }
+                let Some(data) = self.mem.lock().read(c, d as usize) else { return self.stop(String::from("it asked for something to be saved that isn't in its memory")) };
+                self.desk = Some(DeskCall::SavePart { handle: a, at: b, data });
+                return After::Desk;
+            }
+            _ => {
+                self.desk = Some(DeskCall::SaveEnd { handle: a, keep: b != 0 });
+                return After::Desk;
+            }
         }
         After::Run
     }
@@ -955,12 +1232,6 @@ pub struct Turn {
     pub ended: Option<String>,
 }
 
-/// A file the desktop is asked to read or write for an app (in Solon storage's top folder).
-pub enum FileJob<'a> {
-    Read(&'a str),
-    Write(&'a str, &'a [u8]),
-}
-
 /// An app that runs separately, as the desktop sees it: started when its window is first
 /// drawn, told what happens there, its last finished picture copied into the window. Closing
 /// the window ends it.
@@ -976,11 +1247,108 @@ pub struct Hosted {
     test: Option<i32>,
     /// The size its window's inside was last told as.
     size: (i32, i32),
+    /// Files it was saving when it ended, to be given up on the first core.
+    leftover: Vec<crate::fs::Pending>,
 }
 
 impl Hosted {
     pub const fn new(name: &'static str, program: &'static Program, arg: u64) -> Hosted {
-        Hosted { name, program, arg, link: None, failed: None, test: None, size: (0, 0) }
+        Hosted { name, program, arg, link: None, failed: None, test: None, size: (0, 0), leftover: Vec::new() }
+    }
+
+    /// Start it without its window being drawn (a hotkey with the window hidden).
+    pub fn start_hidden(&mut self) {
+        if self.link.is_none() && self.failed.is_none() {
+            self.start();
+        }
+        if let Some(l) = &self.link {
+            kick(l);
+        }
+    }
+
+    /// What it says it's doing: busy (closing its window only hides it), recording.
+    pub fn busy(&self) -> bool {
+        self.link.as_ref().is_some_and(|l| l.status.load(SeqCst) & crate::appabi::status::BUSY != 0)
+    }
+    pub fn recording(&self) -> bool {
+        self.link.as_ref().is_some_and(|l| l.status.load(SeqCst) & crate::appabi::status::RECORDING != 0)
+    }
+
+    /// It may see the screen, and wants to: the desktop's picture (`main`: the main
+    /// screen's part of it), what changed this turn, the pointer, the windows (back to front)
+    /// and whether its own window is showing, after each of the desktop's turns.
+    pub fn wants_screen(&self) -> bool {
+        self.program.rights & right::SCREEN != 0 && self.link.as_ref().is_some_and(|l| l.screen_on.load(SeqCst))
+    }
+
+    pub fn capture(&mut self, canvas: &Canvas, main: Rect, pointer: Option<(i32, i32)>, changes: &crate::math::diff::TileMap, windows: &[(u16, &str, Rect)], visible: bool) {
+        if !self.wants_screen() {
+            return;
+        }
+        let Some(l) = self.link.clone() else { return };
+        let (mw, mh) = (main.w.max(0) as usize, main.h.max(0) as usize);
+        let mut sc = l.screen.lock();
+        if (sc.w, sc.h) != (mw, mh) {
+            sc.px = alloc::vec![0; mw * mh];
+            (sc.w, sc.h) = (mw, mh);
+            sc.map = crate::math::diff::TileMap::new(mw, mh);
+            sc.stale = true;
+            sc.full = true;
+        }
+        sc.origin = (main.x, main.y);
+        // What changed (or all of it, the first time), copied in and marked for the app.
+        let rects: Vec<(usize, usize, usize, usize)> = if sc.stale { alloc::vec![(main.x.max(0) as usize, main.y.max(0) as usize, mw, mh)] } else { changes.rects() };
+        sc.stale = false;
+        for (x, y, w, h) in rects {
+            let (x0, y0) = (x.max(main.x.max(0) as usize), y.max(main.y.max(0) as usize));
+            let x1 = (x + w).min(main.x.max(0) as usize + mw).min(canvas.w);
+            let y1 = (y + h).min(main.y.max(0) as usize + mh).min(canvas.h);
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            let (ox, oy) = (main.x.max(0) as usize, main.y.max(0) as usize);
+            for row in y0..y1 {
+                let dst = (row - oy) * mw + (x0 - ox);
+                sc.px[dst..dst + (x1 - x0)].copy_from_slice(&canvas.px[row * canvas.w + x0..row * canvas.w + x1]);
+            }
+            sc.map.mark((x0 - ox) as i64, (y0 - oy) as i64, (x1 - x0) as i64, (y1 - y0) as i64);
+        }
+        sc.windows = windows.iter().map(|&(id, name, r)| (id, String::from(name), Rect::new(r.x - main.x, r.y - main.y, r.w, r.h))).collect();
+        let p = pointer.map(|(x, y)| (x - main.x, y - main.y)).filter(|&(x, y)| x >= 0 && y >= 0 && x < main.w && y < main.h).unwrap_or((-1, -1));
+        let moved = p != sc.pointer;
+        sc.pointer = p;
+        let news = sc.full || sc.map.any() || moved;
+        drop(sc);
+        if news {
+            let mut q = l.inbox.lock();
+            let e = Event { kind: event::SCREEN, a: p.0, b: p.1, c: visible as i32 };
+            match q.iter().position(|e| e.kind == event::SCREEN) {
+                Some(i) => q[i] = e,
+                None if q.len() < 512 => q.push_back(e),
+                None => {}
+            }
+            drop(q);
+            kick(&l);
+        }
+    }
+
+    /// A click on the desktop (`x`, `y` on the desktop's picture), for an app that sees the
+    /// screen.
+    pub fn clicked(&mut self, x: i32, y: i32) {
+        if self.wants_screen() {
+            let o = self.link.as_ref().map(|l| l.screen.lock().origin).unwrap_or((0, 0));
+            self.tell(Event { kind: event::CLICK, a: x - o.0, b: y - o.1, c: 0 });
+        }
+    }
+
+    /// Ctrl+Alt+R (1) or Ctrl+Alt+P (2), from anywhere, for a program with the hotkeys right
+    /// (started if it isn't).
+    pub fn hotkey(&mut self, k: i32) {
+        if self.program.rights & right::HOTKEYS == 0 {
+            return;
+        }
+        self.start_hidden();
+        self.tell(Event { kind: event::HOTKEY, a: k, b: 0, c: 0 });
     }
 
     /// The app goes wrong on purpose the next time it has a turn (boot option "failtest").
@@ -1015,6 +1383,16 @@ impl Hosted {
                     idle: AtomicBool::new(false),
                     ended: Mutex::new(None),
                     refused: AtomicU64::new(0),
+                    status: AtomicU64::new(0),
+                    screen_on: AtomicBool::new(false),
+                    screen: Mutex::new(ScreenCopy { px: Vec::new(), w: 0, h: 0, origin: (0, 0), map: crate::math::diff::TileMap::new(0, 0), full: true, stale: true, windows: Vec::new(), pointer: (-1, -1) }),
+                    desk_on: AtomicBool::new(false),
+                    mic_on: AtomicBool::new(false),
+                    camera_on: AtomicBool::new(false),
+                    camera_seen: AtomicU64::new(0),
+                    desk_left: Mutex::new(VecDeque::new()),
+                    mic_left: Mutex::new(Vec::new()),
+                    saves: Mutex::new(Vec::new()),
                     passed: Mutex::new(Vec::new()),
                 });
                 self.link = Some(link);
@@ -1109,6 +1487,8 @@ impl Hosted {
         let mut t = Turn { ended: self.failed.take(), ..Turn::default() };
         let Some(l) = self.link.clone() else { return t };
         let at = l.frame_at.load(SeqCst);
+        // (A program at work, a recording say, gets its frames hidden or not.)
+        let visible = visible || l.status.load(SeqCst) & crate::appabi::status::BUSY != 0;
         if visible && at != 0 && now >= at {
             l.frame_at.store(0, SeqCst);
             if !l.inbox.lock().iter().any(|e| e.kind == event::FRAME) {
@@ -1118,6 +1498,10 @@ impl Hosted {
         if l.running.load(SeqCst) && !l.desk.load(SeqCst) && !l.idle.load(SeqCst) && now > l.seen.load(SeqCst) + PATIENCE * HZ && !l.stopping.load(SeqCst) {
             kprintln!("user: {} hasn't answered for {} seconds: stopping it", self.name, PATIENCE);
             l.ask_stop(format!("it didn't answer for {} seconds", PATIENCE));
+        }
+        // (The pretend camera's pictures, for an app that watches it: boot option testcamera.)
+        if l.camera_on.load(SeqCst) {
+            crate::uvc::test_frame(now);
         }
         kick(&l);
         {
@@ -1135,9 +1519,14 @@ impl Hosted {
         t
     }
 
-    /// A file the app asked for, if it waits for one: `job` does it on the first core and
-    /// answers what it read (`Ok(None)`: there's no such file) or whether it saved.
-    pub fn serve(&mut self, mut job: impl FnMut(FileJob) -> Result<Option<Vec<u8>>, ()>) {
+    /// Each tick, on the first core (which alone may use storage): files it was saving when
+    /// it ended given up, and the file it asked for, if it waits for one: read or written
+    /// (in Solon storage's top folder, where its program may), or a recording begun, a piece
+    /// of it written, finished (in Videos > Recordings).
+    pub fn serve(&mut self, storage: &mut crate::library::Storage, usb: &mut crate::usb::Usb) {
+        for p in core::mem::take(&mut self.leftover) {
+            let _ = storage.abort_file(usb, p);
+        }
         let Some(l) = self.link.clone() else { return };
         if !l.desk.load(SeqCst) || l.running.load(SeqCst) {
             return;
@@ -1145,9 +1534,10 @@ impl Hosted {
         {
             let mut g = l.proc.lock();
             let Some(p) = g.as_mut() else { return };
+            let have = storage.library.is_some();
             match p.desk.take() {
-                Some(DeskCall::Read { name, buf, room }) => match job(FileJob::Read(&name)) {
-                    Ok(Some(data)) => {
+                Some(DeskCall::Read { name, buf, room }) => match have.then(|| storage.read_root_file(usb, &name)).flatten() {
+                    Some(data) => {
                         let n = data.len().min(room as usize);
                         if p.mem.lock().write(buf, &data[..n]) {
                             p.regs.answer(data.len() as u64);
@@ -1156,10 +1546,54 @@ impl Hosted {
                             *l.ended.lock() = p.stopped.clone();
                         }
                     }
-                    _ => p.regs.answer(call::NONE),
+                    None => p.regs.answer(call::NONE),
                 },
                 Some(DeskCall::Write { name, data }) => {
-                    let ok = job(FileJob::Write(&name, &data)).is_ok();
+                    let ok = have && storage.write_root_file(usb, &name, &data).map_err(|e| kprintln!("user: {} couldn't save {}: {:?}", self.name, name, e)).is_ok();
+                    p.regs.answer(if ok { 0 } else { call::NONE });
+                }
+                Some(DeskCall::SaveBegin { name, total, buf, room }) => {
+                    let begun = (|| -> Result<(crate::fs::Pending, String), crate::fs::FsError> {
+                        let root = storage.root(usb)?;
+                        let videos = match storage.list(usb, &root)?.into_iter().find(|e| e.is_dir && e.name.eq_ignore_ascii_case("Videos")) {
+                            Some(e) => e,
+                            None => storage.mkdir_in(usb, &root, "Videos")?,
+                        };
+                        let dir = match storage.list(usb, &videos)?.into_iter().find(|e| e.is_dir && e.name == "Recordings") {
+                            Some(e) => e,
+                            None => storage.mkdir_in(usb, &videos, "Recordings")?,
+                        };
+                        let names = storage.names_in(usb, &dir)?;
+                        let name = crate::library::unique_name(&names, &name, total).unwrap_or_else(|| name.replace(".mp4", " (2).mp4"));
+                        Ok((storage.begin_file(usb, &dir, &name, total)?, name))
+                    })();
+                    match begun.ok().filter(|_| have) {
+                        Some((pending, name)) => {
+                            let mut saves = l.saves.lock();
+                            let handle = saves.iter().position(|s| s.is_none()).unwrap_or(saves.len());
+                            if handle == saves.len() {
+                                saves.push(None);
+                            }
+                            saves[handle] = Some(pending);
+                            let n = name.len().min(room as usize);
+                            let _ = p.mem.lock().write(buf, &name.as_bytes()[..n]);
+                            p.regs.answer2(handle as u64, n as u64);
+                        }
+                        None => p.regs.answer(call::NONE),
+                    }
+                }
+                Some(DeskCall::SavePart { handle, at, data }) => {
+                    let saves = l.saves.lock();
+                    let ok = saves.get(handle as usize).and_then(|s| s.as_ref()).is_some_and(|pending| storage.write_part(usb, pending, at, &data).is_ok());
+                    p.regs.answer(if ok { 0 } else { call::NONE });
+                }
+                Some(DeskCall::SaveEnd { handle, keep }) => {
+                    let pending = l.saves.lock().get_mut(handle as usize).and_then(|s| s.take());
+                    let ok = match pending {
+                        Some(pending) if keep => storage.finish_file(usb, pending).is_ok(),
+                        Some(pending) => storage.abort_file(usb, pending).is_ok(),
+                        None => false,
+                    };
                     p.regs.answer(if ok { 0 } else { call::NONE });
                 }
                 None => {}
@@ -1180,6 +1614,7 @@ impl Hosted {
     fn end(&mut self) {
         let Some(l) = self.link.take() else { return };
         l.ask_stop(String::from("its window was closed"));
+        self.leftover.extend(l.saves.lock().iter_mut().filter_map(|s| s.take()));
         if crate::hda::owner() == crate::hda::GAMES && l.front.load(SeqCst) {
             crate::hda::stop(crate::hda::GAMES);
         }
@@ -1216,6 +1651,21 @@ impl Drop for Hosted {
 
 impl Drop for Link {
     fn drop(&mut self) {
+        // (What it listened to or watched, let go.)
+        let held = [self.desk_on.load(SeqCst), self.mic_on.load(SeqCst), self.camera_on.load(SeqCst)];
+        if held[0] {
+            crate::hda::tap_on(false);
+        }
+        if held[1] {
+            crate::hda::record_stop();
+        }
+        if held[2] {
+            crate::uvc::CAMERA.lock().want = false;
+        }
+        if held.iter().any(|&h| h) {
+            let what: Vec<&str> = ["the computer's sound", "the microphone", "the camera"].into_iter().zip(held).filter(|w| w.1).map(|w| w.0).collect();
+            kprintln!("user: let go of {} for it", what.join(", "));
+        }
         if let Some(p) = self.proc.get_mut().take() {
             let (name, before) = (p.name, p.heap_before);
             drop(p);

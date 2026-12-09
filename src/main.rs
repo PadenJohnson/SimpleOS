@@ -28,8 +28,6 @@ mod recorder;
 mod edid;
 mod places;
 mod holidays;
-mod studio;
-mod studiorec;
 mod contacts;
 mod notes;
 mod textarea;

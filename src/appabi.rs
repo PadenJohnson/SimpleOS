@@ -68,6 +68,61 @@ pub mod call {
     pub const PARALLEL: u64 = 17;
     /// A part of a `PARALLEL` is done (the last thing a part does).
     pub const PART_DONE: u64 = 18;
+    /// -> the date (`year << 16 | month << 8 | day`) and the time (`hour << 16 | minute << 8 |
+    /// second`), as the clock on the screen shows them.
+    pub const TIME: u64 = 19;
+    /// (flags): what the app is doing that the desktop should know: `status::BUSY` (closing
+    /// its window only hides it), `status::RECORDING` (a red dot on its icon).
+    pub const STATUS: u64 = 20;
+
+    // What only a program with the right may ask for (`Program::rights` in the kernel).
+
+    /// (on): `event::SCREEN` after each picture of the desktop's that changed (the screen
+    /// right).
+    pub const SCREEN_ON: u64 = 21;
+    /// (picture, room, rects, room for rects) -> how many rectangles changed, and the main
+    /// screen's size (`width << 32 | height`): the picture (a whole screen, a row after
+    /// another) brought up to date where it changed since the last call, and each such
+    /// rectangle as four 32-bit numbers (x, y, width, height). Too many: one, the whole
+    /// screen.
+    pub const SCREEN: u64 = 22;
+    /// (buffer, room) -> bytes: the windows on the screen, back to front, the app's own left
+    /// out, a line each: "id x y width height name", tabs between.
+    pub const WINDOWS: u64 = 23;
+    /// (size 1-3, buffer, room in pixels) -> `width << 32 | height`, and `hot x << 40 | hot
+    /// y << 20 | box`: the pointer's picture as the screen shows it at that size.
+    pub const POINTER_PICTURE: u64 = 24;
+    /// (on): the computer's own sound kept for `TAKE_DESK` (the sound-in right).
+    pub const DESK_ON: u64 = 25;
+    /// (buffer, room) -> bytes: what the computer played since the last call, in pieces:
+    /// when it's heard (`cpu::now_us`, 64 bits), how many 16-bit numbers follow (32 bits),
+    /// then the left-and-right sound. A piece that doesn't fit waits for the next call.
+    pub const TAKE_DESK: u64 = 26;
+    /// (which input, buffer, room) -> its name's length (the name in the buffer), or
+    /// `NONE` and why in the buffer: the microphone (`hda::AUTO`: the best one) listened to.
+    pub const MIC_ON: u64 = 27;
+    /// The microphone isn't listened to any more.
+    pub const MIC_OFF: u64 = 28;
+    /// (buffer, room in samples) -> samples: what the microphone heard since the last call
+    /// (one 16-bit number a sample, 48,000 a second).
+    pub const TAKE_MIC: u64 = 29;
+    /// (buffer, room) -> bytes: the inputs there are, a line each: "key plugged name place"
+    /// (plugged: 1, 0, or 2 for not known), tabs between.
+    pub const INPUTS: u64 = 30;
+    /// (on): the camera's pictures wanted (the camera right).
+    pub const CAMERA_ON: u64 = 31;
+    /// (picture, room in pixels) -> `width << 32 | height` of the camera's newest picture if
+    /// it's new and fits (0xAARRGGBB), 0 if there's no new one, `NONE` if it doesn't fit
+    /// (and how many pixels it needs).
+    pub const TAKE_CAMERA: u64 = 32;
+    /// (name, bytes, total size, room for the name) -> a handle, and the name's length: a
+    /// file of that size begun in Videos > Recordings in Solon storage (the videos right);
+    /// the name it was given (another if that one's taken) written back. `NONE`: it couldn't.
+    pub const SAVE_BEGIN: u64 = 33;
+    /// (handle, where, data, bytes) -> 0, or `NONE`: part of the file written.
+    pub const SAVE_PART: u64 = 34;
+    /// (handle, keep) -> 0, or `NONE`: the file finished (`keep` 1) or given up.
+    pub const SAVE_END: u64 = 35;
 
     /// What `READ` and `WRITE` answer when they can't.
     pub const NONE: u64 = u64::MAX;
@@ -103,12 +158,26 @@ pub mod event {
     /// The window came to the front (`a` 1) or another did (`a` 0). Only the app in front
     /// has the keyboard and the sound.
     pub const FOCUS: u32 = 8;
+    /// The desktop's picture changed (`call::SCREEN_ON`): the pointer at (`a`, `b`) on the
+    /// main screen (-1 if it's elsewhere), `c` 1 if the app's own window is showing.
+    pub const SCREEN: u32 = 9;
+    /// A click on the desktop at (`a`, `b`) on the main screen (the screen right).
+    pub const CLICK: u32 = 10;
+    /// A key pressed for the app from anywhere (the hotkeys right): `a` 1 Ctrl+Alt+R, 2
+    /// Ctrl+Alt+P.
+    pub const HOTKEY: u32 = 11;
     /// For trying the layer itself (boot option "failtest"): go wrong on purpose, the way
     /// `a` says. 0: a panic; 1: read where nothing is; 2: a loop that never ends; 3: write
     /// into Solon's own memory; 4: ask for memory without end; 5: an instruction only
     /// Solon may use; 6: run out of stack; 7: a call with values that make no sense; 8: a
     /// loop that never ends in a part of shared work; 9: a fault in one.
     pub const TEST: u32 = 99;
+}
+
+/// `call::STATUS`'s flags.
+pub mod status {
+    pub const BUSY: u64 = 1;
+    pub const RECORDING: u64 = 2;
 }
 
 /// A key as `call::KEY` answers it: `kind << 32 | value` (a character, or F's number).
@@ -151,21 +220,21 @@ pub mod layout {
     pub const IMAGE: u64 = 0x0040_0000;
     pub const IMAGE_END: u64 = 0x1000_0000;
     pub const HEAP: u64 = 0x1000_0000;
-    pub const HEAP_END: u64 = 0x7000_0000;
-    pub const STACK_TOP: u64 = 0x8000_0000;
+    pub const HEAP_END: u64 = 0x40_0000_0000;
+    pub const STACK_TOP: u64 = 0x40_8000_0000;
     pub const STACK: u64 = 1024 * 1024;
     /// One page of Solon's own, for stopping an app that has had its turn (PCs).
-    pub const TURN: u64 = 0x8001_0000;
+    pub const TURN: u64 = 0x40_8001_0000;
     /// Stacks for parts of shared work: one for each core, `PART_STACK` long, a gap of
     /// nothing below each.
-    pub const PARTS: u64 = 0x8100_0000;
+    pub const PARTS: u64 = 0x40_8100_0000;
     pub const PART_STACK: u64 = 512 * 1024;
     pub const PART_GAP: u64 = 1024 * 1024;
     pub const MAX_CORES: u64 = 64;
     /// Solon's fonts, read-only: a page saying where each is (`FONT_COUNT` pairs of
     /// address and length, as 64-bit numbers), then the fonts.
-    pub const FONTS: u64 = 0xC000_0000;
+    pub const FONTS: u64 = 0x41_0000_0000;
     pub const FONT_COUNT: usize = 9;
     /// The end of what an app may use.
-    pub const END: u64 = 0x1_0000_0000;
+    pub const END: u64 = 0x42_0000_0000;
 }
