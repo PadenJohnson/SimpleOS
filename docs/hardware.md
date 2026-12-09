@@ -1488,6 +1488,98 @@ restarts. None of this has run on real hardware yet (QEMU has no Intel graphics)
 deep sleep is used only once chosen in Settings.
 
 
+## Hibernation (2026-12-09)
+
+Sleep that survives the power going (`hibernate.rs`, with `sleep.rs`'s saved state; PCs
+only). Written and checked in QEMU; **not yet tried on a real PC**.
+
+**Putting memory aside.** Hibernate does what deep sleep does up to the moment of sleeping:
+media and USB stopped, the worker cores parked, every PCI device's header saved, the
+processor's state saved (`sleep::checkpoint`, which is `suspend`'s first half: it returns
+twice, like C's `setjmp`). Then, instead of sleeping, it copies every page that holds
+something into a buffer made beforehand: the kernel and what the boot loader left (its page
+tables, the first core's stack: about 96 MiB in QEMU), and the heap's and the low pool's
+blocks in use. The allocator lists its free blocks (`Tlsf::for_each_free`) and pages wholly
+inside one are left out; the buffer itself is left out; a run of pages of zeros is only
+noted. Nothing is allocated between saving the state and the end of the copy. Then Solon
+wakes its devices exactly as after deep sleep, writes the buffer to its file, and switches
+off (ACPI S5: a plain power-off, nothing asked of the firmware).
+
+**The file** is `Hibernate.sys` at the top of Solon storage, made *before* the copy with
+room for everything in use and 48 MiB more, and written afterwards where it already lies
+(`ExFat::overwrite_part`: data sectors only). So the disk's bookkeeping on the disk is
+exactly what the saved memory believes it is, and nothing else is written to Solon storage
+after the copy (the session's log goes to the stick before it). Its first page: a mark, the
+build, where to jump back in and with which page table, the runs of pages (page number,
+count, zeros or data), a check sum of the data (XXH64), and what must still be the same:
+the direct map's offset, where the firmware keeps its ACPI tables, the screen's address and
+shape, the two pools' places, and Solon storage's free room and a check sum of the names
+and sizes at its top.
+
+**Coming back.** A start gets as far as Solon storage (just before the settings are read),
+finds the file with its mark, and checks all of the above; every page must also still be
+memory the firmware gives Solon. It reads the pages into one stretch of spare memory: a
+page whose place is inside the stretch goes straight there; any other goes into a spare
+page of the stretch with a note (from, to). The first page is then written back without
+its mark, so the file is used once whatever happens next. USB is stopped, the other cores
+reset (INIT: they run nothing until started again), every device's bus mastering switched
+off, and Solon jumps to 40 instructions in a page of their own, with their own stack, notes
+and page table (all of memory mapped where it is, in the lower half of addresses, which
+Solon doesn't otherwise use): they copy each noted page to its place, take the saved
+Solon's half of the address space into their table, and jump to `sleep::resume_entry`, where
+deep sleep's wake-up arrives. Everything from there is the deep-sleep wake path: registers,
+interrupts, PCI devices, the cores started again, the devices set up again; the saved
+`checkpoint` returns the second time and Hibernate's code knows it's back. If anything
+doesn't match, Solon starts afresh, says why in a notice, and removes the file.
+
+Measured in QEMU (TCG, 1 GiB, two cores, a SATA disk, Writer open with an unsaved line):
+101 MiB put aside in 2.3 s and written in 1.7 s more; coming back, 115 MiB read in 6.8 s,
+the line still there and typing going on. Test: `./test.sh --internal sata:<a library
+image> --cmdline open=Writer ...` twice with the same image: the first run clicks the power
+button and Hibernate (QEMU exits), the second must log `hibernate: back`.
+
+Not done: ARM; a computer with too little free memory to hold the copy (it says so); doing
+it by itself when a laptop's battery is nearly empty; and the hardware cases only a real PC
+shows (a firmware that lays memory out differently from one start to the next would make
+every coming-back start afresh instead, with the notice saying so).
+
+## One app failing without the rest (2026-12-09)
+
+`guard.rs`. Solon stays one program in one address space (no processes, no copying between
+them): what changed is that a failure has somewhere to go back to.
+
+- **The line.** `guard::run(name, work)` saves the registers a call keeps, the stack pointer
+  and the return address (`call_saving`: `setjmp` by another name, a dozen moves) and calls
+  the work. The panic handler asks `guard::catch` first: if this core is inside a `run`, it
+  jumps back there (`jump_back`) and `run` returns None. Processor faults arrive the same
+  way, since every exception handler panics with what happened. Interrupts are put back as
+  they were at the line (a fault comes in with them off). This is the mechanism the
+  firmware's battery code had for itself since the first laptop round; it's now the
+  kernel's, one slot a core.
+- **What's behind it.** The desktop's four ways into an app (`draw_body`, `app_press`,
+  `app_key`, `app_wheel`) and the ticks of the apps that work in them (Videos, Music, the
+  editors, Books, the 3D apps, Experiments). A failed app isn't called again that turn; at
+  the next tick its window is removed and its state replaced by a new one. The old state is
+  left where it is, never dropped (it may be half changed), so what it held stays allocated:
+  the price of not having processes. Parts of jobs spread over the other cores are behind a
+  line each too (`smp::help`): a part that fails is given up and the job ends.
+- **The watchdog.** Work behind `run_watched` (the apps' turns) is watched by the timer's
+  interrupt on its core: 20 seconds without `guard::alive()` being called (the disk and USB
+  layers call it, and a job spread over the cores counts) and it's abandoned from the
+  interrupt, after the interrupt controller has been answered. Not while the heap's, the
+  fonts' or the log's lock is held (by anyone): the work might be the holder, and a lock
+  left held would stop everything later; it's tried again at the next tick.
+- **What it doesn't cover.** The desktop's own code and the drivers still end in the crash
+  screen. An app that fails while holding a shared lock can't be abandoned. Abandoned work
+  isn't cleaned up. And there's no wall between apps' memory: one app can still scribble on
+  another's. That last one is what separate address spaces would buy, at the cost of
+  everything Solon gets from being one program; it isn't planned.
+
+Tried in QEMU on both builds with boot option `failtest=panic|fault|hang:Calculator`: the
+log says `guard: Calculator stopped: ...` (or `didn't answer for 20 seconds`), then
+`desktop: Calculator was closed after failing`, and the desktop goes on.
+
+
 # 64-bit ARM and the Raspberry Pi 4 (2026-12-01)
 
 Solon builds for 64-bit ARM too (`cargo build --release --target aarch64-unknown-none`: Rust's

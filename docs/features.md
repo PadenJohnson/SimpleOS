@@ -1290,6 +1290,19 @@ you grab, stir and pour things where they are:
   notices the next time it starts, says so, and sleeps lightly from then on; its log from
   just before sleeping is in SLEEPLOG.TXT on the stick, and the keyboard lights tell how far
   waking got (see the real PC guide).
+- **Hibernate** (new; PCs with Solon storage; works in the test emulator, not yet tried on a
+  real PC): in the power menu, between Sleep and Restart. Everything in memory is saved to
+  Solon storage and the computer switches itself off completely: no battery is used, and a
+  flat battery or a pulled plug loses nothing. The next time it's switched on, Solon starts
+  as usual until it finds what it saved, puts it back, and you're where you left off, with
+  every window as it was and a document you hadn't saved still open ("Back where you left
+  off"). It saves only what's in use (a desktop with a document open: about 100 MB, in a
+  few seconds), and needs that much free in Solon storage and in memory. It comes back only
+  if nothing has changed underneath it: the same computer and screen, the same Solon (an
+  update in between starts afresh), and Solon storage exactly as it was left (a stick that
+  was used elsewhere in between starts afresh too); then it says why it started afresh. What
+  was saved is used once: a start that goes wrong is never tried twice. Boot option
+  `nohibernate` leaves it alone.
 - **Intel graphics**: Solon's own driver knows the chip (2011 onward), what each output shows
   and the monitors' names (EDID over the chip's I2C), shown in Settings > Display. On Sandy
   and Ivy Bridge (2011-2012: Dell Latitude E6x20 and E6x30, ThinkPad T420 and T430 and
@@ -1440,6 +1453,22 @@ In sections with a sidebar, saved in Solon storage:
 
 - F12 shows the log; S saves it (and what the NVIDIA driver read) to the Solon stick.
 - A crash screen with what went wrong and the build, for reporting problems.
+- **One app failing no longer stops everything** (new). Solon is one program, which is what
+  keeps it small and quick, and the price used to be that a mistake in any app brought up
+  the crash screen, and an app stuck in a loop froze the desktop for good. Now each app's
+  turn (drawing itself, a click, a key, its share of every tick) is done behind a line
+  Solon can come back to: if the app trips (a mistake it notices, or one the processor
+  does: reading where there's no memory, dividing by nothing) or doesn't answer for 20
+  seconds, only that app is closed, with a notice ("Calculator stopped working and was
+  closed. Everything else is as it was."); its window goes and it starts fresh when opened
+  again. Work an app has handed to the other cores is covered too: a part that fails is
+  given up and the rest goes on. It costs nothing while things work (a dozen instructions a
+  turn; nothing is copied or checked in between). The crash screen is still there for
+  what isn't an app: the desktop itself and the drivers. *Tried on the PC and ARM builds in
+  the emulator by making the Calculator fail each of three ways on purpose (boot option
+  `failtest`).* What it can't do: an app that fails while holding one of the few locks
+  everything shares still takes the system with it, and a document that wasn't saved in the
+  app that failed is lost.
 
 ## Planned
 
