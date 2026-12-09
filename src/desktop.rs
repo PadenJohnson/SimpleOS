@@ -2336,16 +2336,19 @@ impl Desktop {
     /// looking after every tick without showing it (sound, speech, the network, work in the
     /// background, a recording). Three (a thirtieth of a second) with keyboards, mice or
     /// touchpads that have to be asked for their news: nothing interrupts Solon for those, and
-    /// the first key or movement after a pause mustn't be felt to wait. Else ten: a PS/2
+    /// the first key or movement after a pause mustn't be felt to wait; the same with the
+    /// local network on and settled. Else ten: a PS/2
     /// keyboard or touchpad wakes Solon at once anyway, and everything else here keeps time in
     /// seconds. Asleep (the screen off, waiting for a key): twenty-five, five with a keyboard
     /// that's asked.
     pub fn quiet_ticks(&self) -> u64 {
-        let asked = self.usb.polled_input() || crate::i2chid::any();
+        // (The local network, joined and with nothing under way, is like a device that has to
+        // be asked: what arrives waits in the card's ring.)
+        let asked = self.usb.polled_input() || crate::i2chid::any() || (self.net.on && self.net.settled());
         if self.asleep {
             return if asked { 5 } else { 25 };
         }
-        if self.busy() || self.net.on || crate::hda::sounding() || crate::speak::active() || self.studio.busy() || self.videos.playing() || self.movie.playing() || self.hint.is_some() {
+        if self.busy() || (self.net.on && !self.net.settled()) || crate::hda::sounding() || crate::speak::active() || self.studio.busy() || self.videos.playing() || self.movie.playing() || self.hint.is_some() {
             return 1;
         }
         if asked { 3 } else { 10 }

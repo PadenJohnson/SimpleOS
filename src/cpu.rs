@@ -703,6 +703,48 @@ pub fn sample() -> Sample {
     s
 }
 
+/// For the log, on Intel processors: how deeply the first core and the whole package slept
+/// since the last call, from the processor's own residency counters (they count at the
+/// time-stamp counter's rate: core C3, C6, C7 in MSRs 0x3FC to 0x3FE; package C2, C3, C6, C7 in
+/// 0x60D and 0x3F8 to 0x3FA), and the share of the time this core was awake (MPERF). The
+/// package only sleeps deeply when every core and the graphics do: this says whether it does.
+pub fn idle_report() -> Option<String> {
+    const MSRS: [u32; 8] = [0xE7, 0x3FC, 0x3FD, 0x3FE, 0x60D, 0x3F8, 0x3F9, 0x3FA];
+    static BEFORE: Mutex<Option<(u64, [u64; 8])>> = Mutex::new(None);
+    if !info().intel {
+        return None;
+    }
+    let tsc = unsafe { _rdtsc() };
+    let mut now = [0u64; 8];
+    let mut any = false;
+    for (v, &m) in now.iter_mut().zip(&MSRS) {
+        if let Some(x) = rdmsr_safe(m) {
+            *v = x;
+            any |= m != 0xE7;
+        }
+    }
+    if !any {
+        return None;
+    }
+    let before = BEFORE.lock().replace((tsc, now));
+    let (t0, was) = before?;
+    let dt = tsc.wrapping_sub(t0).max(1);
+    // Tenths of a percent of the time.
+    let share = |k: usize| now[k].wrapping_sub(was[k]).saturating_mul(1000) / dt;
+    let pc = |v: u64| format!("{}.{}%", v / 10, v % 10);
+    Some(format!(
+        "this core awake {}, asleep in C3 {} C6 {} C7 {}; the package asleep in C2 {} C3 {} C6 {} C7 {}",
+        pc(share(0)),
+        pc(share(1)),
+        pc(share(2)),
+        pc(share(3)),
+        pc(share(4)),
+        pc(share(5)),
+        pc(share(6)),
+        pc(share(7))
+    ))
+}
+
 /// The latest readings, sampled at most once a second (screens that redraw often get the
 /// same numbers, and averages over a useful stretch).
 pub fn latest() -> Sample {

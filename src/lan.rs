@@ -668,6 +668,18 @@ impl Net {
         changed
     }
 
+    /// On, joined, with an address, and nothing under way (no connection open, no printer
+    /// still to be asked what it can do): the link then only needs looking at now and then
+    /// for what arrives, not every tick.
+    pub fn settled(&self) -> bool {
+        let (Some(lan), Some(card)) = (self.lan.as_ref(), self.card.as_ref()) else { return false };
+        let joined = match card {
+            Card::Wifi(w) => w.sta.connected(),
+            _ => true,
+        };
+        self.on && self.link && joined && lan.ready() && lan.conns.iter().all(|c| c.gone()) && self.printers.iter().all(|p| p.asked) && !lan.browser.watched
+    }
+
     /// The Printers app is open (ask the link more often), or not.
     pub fn watch(&mut self, watched: bool) {
         if let Some(lan) = &mut self.lan {

@@ -1123,6 +1123,13 @@ extern "C" fn kernel_main() -> ! {
             if let Some(c) = cpuspeed::choices() {
                 kprintln!("speed: {}", c);
             }
+            #[cfg(target_arch = "x86_64")]
+            if let Some(i) = cpu::idle_report() {
+                kprintln!("cpu: {}", i);
+            }
+            if let Some(g) = intelgt::idle_line() {
+                kprintln!("intelgt: {}", g);
+            }
             let (wakes, long) = interrupts::timer_wakes();
             kprintln!("timer: woke the processor {} times in the last minute ({} with a steady tick); set further ahead than a tick {} times", wakes, 60 * HZ, long);
             let (sent, full) = screen.traffic();

@@ -7,8 +7,11 @@
 //! end of each job, writes the job's number into its status page once everything the job wrote
 //! is in memory: that's how Solon knows a job is done. The engines are set up as Linux's i915
 //! driver sets up these chips' "legacy ring" engines (intel_ring_submission.c and
-//! gen6_engine_cs.c, MIT licence): the chip kept awake (forcewake), the ring stopped and
-//! emptied, the status page given, the ring started.
+//! gen6_engine_cs.c, MIT licence): the ring stopped and emptied, the status page given, the
+//! ring started. The engines' registers only answer while the chip is held awake
+//! ("forcewake"): Solon holds it just for as long as it's reading or writing them (`Awake`),
+//! as i915 does, so the graphics can go back to sleep between jobs (held all the time, it
+//! keeps the whole processor package out of its deep idle states).
 //!
 //! The engines see memory through the graphics translation table (GTT). Solon gives them memory
 //! of their own in the upper half of the table's range (the firmware's picture, the pointer and
@@ -39,7 +42,7 @@ use spin::Mutex;
 /// Which revision of this code a saved trial mark is about (`Settings::engines`): raise it when
 /// what the engines are made to do changes, so the new code gets a careful first start of its
 /// own (at most 63).
-pub const REV: u8 = 1;
+pub const REV: u8 = 2;
 
 /// The engines' registers start here: the blitter (BCS) and the video engine (VCS).
 pub const BCS: u32 = 0x22000;
@@ -294,6 +297,7 @@ impl Ring {
             self.tail = 0;
             return Ok(());
         }
+        let _awake = Awake::new();
         let b = self.base;
         if r(b + RING_CTL) & 1 != 0 {
             kprintln!("intelgt: the {} was running (head {:#x}, tail {:#x}): stopped", self.name, r(b + RING_HEAD), r(b + RING_TAIL));
@@ -356,6 +360,9 @@ impl Ring {
 
     /// Commands into the ring (at most half of it at once), then the tail moved on.
     fn put(&mut self, v: &[u32]) -> bool {
+        // (Awake for the ring's registers; once the tail is moved on, the engine keeps itself
+        // awake until the job is done.)
+        let _awake = Awake::new();
         let bytes = v.len() as u32 * 4;
         if bytes > RING_BYTES / 2 || v.len() % 2 != 0 {
             return false;
@@ -445,6 +452,7 @@ impl Ring {
     /// A job didn't finish: what the engine was doing to the log, then the engine reset (it's
     /// not used again).
     fn stuck(&self, what: &str) {
+        let _awake = Awake::new();
         let b = self.base;
         let fault = match b {
             BCS => 0x4294,
@@ -478,16 +486,49 @@ impl Ring {
 /// The blitter's ring and the video engine's.
 static BLIT: Mutex<Option<Ring>> = Mutex::new(None);
 static VIDEO: Mutex<Option<Ring>> = Mutex::new(None);
-/// The forcewake register in use and its acknowledgement (to wake the chip again after sleep).
+/// The forcewake register in use and its acknowledgement.
 static WAKE: Mutex<Option<(u32, u32)>> = Mutex::new(None);
+/// How many are reading or writing the engines' registers right now.
+static AWAKE: Mutex<u32> = Mutex::new(0);
+
+/// The chip held awake while this lives (forcewake asked for by the first, let go by the last).
+struct Awake;
+
+impl Awake {
+    fn new() -> Awake {
+        let mut n = AWAKE.lock();
+        if *n == 0 && !FAKE.load(Relaxed) {
+            if let Some((set, ack)) = *WAKE.lock() {
+                w(set, masked_on(1));
+                let _ = r(0xA180);
+                let _ = wait_for(ack, 1, 1, 50_000);
+                // (A read soon after can give 0 until the chip's threads are awake.)
+                let _ = wait_for(0x13805C, 7, 0, 5000);
+            }
+        }
+        *n += 1;
+        Awake
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        let mut n = AWAKE.lock();
+        *n = n.saturating_sub(1);
+        if *n == 0 && !FAKE.load(Relaxed) {
+            if let Some((set, _)) = *WAKE.lock() {
+                w(set, masked_off(1));
+            }
+        }
+    }
+}
 
 // ---- start-up -----------------------------------------------------------------------------------
 
-/// Keep the chip's engines awake (forcewake, as i915 does for these chips): Sandy Bridge's
-/// FORCEWAKE (0xA18C, acknowledged at 0x130090); Ivy Bridge's multi-threaded FORCEWAKE_MT
-/// (0xA188, acknowledged at 0x130040) where the firmware enabled it (ECOBUS bit 5), else
-/// Sandy Bridge's. Held from then on (the firmware leaves the chip's own power saving, RC6,
-/// off anyway, so this changes nothing about power).
+/// Which register holds the chip's engines awake (forcewake, as i915 finds it for these
+/// chips): Sandy Bridge's FORCEWAKE (0xA18C, acknowledged at 0x130090); Ivy Bridge's
+/// multi-threaded FORCEWAKE_MT (0xA188, acknowledged at 0x130040) where the firmware enabled it
+/// (ECOBUS bit 5), else Sandy Bridge's. Tried once and let go again.
 fn wake(ivb: bool) -> Option<(u32, u32)> {
     let get = |set: u32, ack: u32| -> bool {
         if !wait_for(ack, 1, 0, 50_000) {
@@ -504,13 +545,33 @@ fn wake(ivb: bool) -> Option<(u32, u32)> {
         w(0xA18C, 0);
         let _ = r(0xA180);
         if get(0xA188, 0x130040) {
-            if r(0xA180) & 1 << 5 != 0 {
+            let mt = r(0xA180) & 1 << 5 != 0;
+            w(0xA188, masked_off(1));
+            if mt {
                 return Some((0xA188, 0x130040));
             }
-            w(0xA188, masked_off(1));
         }
     }
-    get(0xA18C, 0x130090).then_some((0xA18C, 0x130090))
+    let ok = get(0xA18C, 0x130090);
+    w(0xA18C, masked_off(1));
+    ok.then_some((0xA18C, 0x130090))
+}
+
+/// For the log each minute: whether the graphics sleep between jobs (the chip's own "render
+/// standby", RC6: its control register, and the state it's in right now).
+pub fn idle_line() -> Option<String> {
+    WAKE.lock().as_ref()?;
+    if FAKE.load(Relaxed) {
+        return None;
+    }
+    let control = {
+        let _awake = Awake::new();
+        r(0xA090)
+    };
+    // (Read after letting go: what the chip does when left alone. Bits 2:0: 0 awake, 6 the
+    // deep standby.)
+    let state = r(0x138060);
+    Some(format!("graphics standby: control {:#x} ({}), state now {:#x}", control, if control & (1 << 31 | 1 << 18) != 0 { "RC6 allowed" } else { "the firmware left RC6 off" }, state))
 }
 
 /// Set up the engines, each tried on a job with a known answer (after `intel::init`).
@@ -528,6 +589,7 @@ pub fn init(boot_words: &str) {
         return;
     };
     *WAKE.lock() = Some(fw);
+    let _awake = Awake::new();
     // The engines' part of the table: its upper half (4-byte entries; the whole table maps
     // entries x 4 KiB of addresses).
     let entries = (chip.gtt.1 / 4) as u32;
@@ -596,13 +658,12 @@ pub fn init(boot_words: &str) {
 /// After deep sleep (everything in the chip was reset): awake again, the engines' memory back
 /// in the table, the rings started again. An engine that doesn't start isn't used.
 pub fn after_sleep() {
-    let Some((set, ack)) = *WAKE.lock() else { return };
+    let Some((_, ack)) = *WAKE.lock() else { return };
     if TABLE.lock().is_none() {
         return;
     }
-    w(set, masked_on(1));
-    let _ = r(0xA180);
-    let awake = wait_for(ack, 1, 1, 50_000);
+    let _awake = Awake::new();
+    let awake = r(ack) & 1 != 0;
     if let Some(t) = TABLE.lock().as_ref() {
         for &(page, phys, pages) in &t.live {
             t.write(page, phys, pages);
