@@ -216,6 +216,11 @@ fn help(s: &Slot) -> usize {
             }
         }
     }
+    // (A part may have been an app's, run in its memory: this core goes back to its own
+    // before the job counts it as gone.)
+    if did > 0 {
+        crate::user::let_go();
+    }
     s.active.fetch_sub(1, SeqCst);
     did
 }
@@ -391,8 +396,9 @@ mod pc {
         crate::cpu::enable_simd();
         crate::interrupts::init_ap();
         // Without MONITOR/MWAIT this core will halt and be woken by interrupt: its local APIC
-        // must take that one (and nothing else).
-        if !MWAIT.load(SeqCst) && !crate::interrupts::ap_wakeable() {
+        // must take that one (and the one that stops an app running here, `user.rs`; nothing
+        // else). With them too, for that one.
+        if !crate::interrupts::ap_wakeable() && !MWAIT.load(SeqCst) {
             loop {
                 unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)) };
             }
@@ -543,7 +549,7 @@ mod pc {
         crate::interrupts::init_ap();
         crate::sleep::restore_msrs();
         crate::cpu::enable_simd();
-        if !MWAIT.load(SeqCst) && !crate::interrupts::ap_wakeable() {
+        if !crate::interrupts::ap_wakeable() && !MWAIT.load(SeqCst) {
             loop {
                 unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)) };
             }

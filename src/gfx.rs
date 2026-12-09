@@ -51,6 +51,11 @@ pub fn set_bold_all(on: bool) {
     BOLD_ALL.store(on, core::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether all text is bold (for apps that run separately, which draw their own).
+pub fn bold_all() -> bool {
+    BOLD_ALL.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 fn ui_face(bold: bool) -> Face {
     if bold || BOLD_ALL.load(core::sync::atomic::Ordering::Relaxed) {
         Face::SansBold
@@ -1018,6 +1023,24 @@ impl Canvas {
 }
 
 impl Canvas {
+    /// A picture's pixels (`w` by `h`, a row after another) copied in with its top-left at
+    /// (x, y), clipped: an app's that runs separately. Only the mark a picture's pixels may
+    /// carry (`KEEP`) comes with them.
+    pub fn put_pixels(&mut self, px: &[u32], w: usize, h: usize, x: i32, y: i32) {
+        if px.len() < w * h {
+            return;
+        }
+        let Some((x0, y0, x1, y1)) = self.clip(x, y, w as i32, h as i32) else { return };
+        for row in y0..y1 {
+            let sy = (row as i32 - y) as usize;
+            let sx = (x0 as i32 - x) as usize;
+            let s = &px[sy * w + sx..sy * w + sx + (x1 - x0)];
+            for (d, &p) in self.px[row * self.w + x0..row * self.w + x1].iter_mut().zip(s) {
+                *d = p & (0xFF_FFFF | KEEP);
+            }
+        }
+    }
+
     /// Copy another canvas in with its top-left at (x, y) (clipped).
     pub fn blit(&mut self, src: &Canvas, x: i32, y: i32) {
         let Some((x0, y0, x1, y1)) = self.clip(x, y, src.w as i32, src.h as i32) else { return };

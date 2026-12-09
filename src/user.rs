@@ -1,49 +1,53 @@
-//! The application layer: apps that run separately from Solon itself.
+//! The app engine: apps that run separately from Solon itself, alongside it.
 //!
 //! Solon is one program (the kernel: the drivers, the file systems, the desktop and most
 //! of its apps, calling each other directly), and that is what keeps it small and quick.
 //! `guard` lets one of those apps fail without stopping the rest, but can't promise it:
 //! a built-in app can still write over anything. This is the layer above, for apps that
-//! are programs of their own:
+//! are programs of their own, and the engine that runs them:
 //!
-//! - **Its own memory.** An app gets an address space with only its own pages in it (its
-//!   program, the memory it asks for, its stack). Solon's memory is in there too, as it must
-//!   be for the processor to get back into Solon, but marked as Solon's alone: the
-//!   processor refuses an app every address that isn't the app's own.
+//! - **Its own memory.** An app gets an address space with only its own memory in it (its
+//!   program, the memory it asks for, its stacks) and Solon's fonts to read. Solon's own
+//!   memory is there too, as it must be for the processor to get back into Solon, but
+//!   marked as Solon's alone.
 //! - **The processor's lowest privilege** (ring 3 on a PC, EL0 on ARM): no devices, no
 //!   switching interrupts off, no stopping the processor.
 //! - **Calls instead of reach.** What an app wants from Solon it asks for by a call
-//!   (`appabi.rs`): the next thing that happened in its window, a list of things to draw, the
-//!   width of some text, more memory. Solon checks every value before using it, and never
-//!   follows a pointer an app hands it: it looks the address up in the app's own pages.
-//! - **Turns.** An app runs when the desktop gives it a turn (`Hosted`), until it waits for
-//!   something to happen or the turn's time is up, when the timer takes the processor back
-//!   whatever the app is doing. A loop that never ends costs the desktop nothing but
-//!   those turns.
+//!   (`appabi.rs`). Solon checks every value, and never follows a pointer an app hands it:
+//!   it looks the address up in the app's own memory.
+//! - **Alongside, on the other cores.** An app's turn (from something happening in its
+//!   window until it waits for the next thing) is handed to a free core, so a game drawing
+//!   its picture never holds up the pointer, the sound or the desktop on the first core.
+//!   Only a computer with one core runs apps there, in turns of a few milliseconds the
+//!   timer ends.
+//! - **All the cores for one app.** An app can split work into parts that every core takes
+//!   a share of (`call::PARALLEL`), each part in the app's own memory, at its privilege.
+//! - **What a program may do** is written down with it (`Program`): how much memory, which
+//!   files.
+//!
+//! An app draws its picture itself, with the same drawing code the built-in apps use
+//! (compiled into it), and hands it over finished (`call::PIXELS`); the desktop copies the
+//! last one into the app's window. It never sees the screen, other windows or other apps.
 //!
 //! So whatever such an app does wrong (reads where nothing is, divides by zero, loops for
 //! ever, asks for all the memory there is, tries Solon's own memory or a device) ends with
-//! that app closed, a notice saying so, and every page it had handed back: the pages are
-//! the address space's, not the app's to keep track of.
+//! that app closed, a notice saying so, and all its memory handed back.
 //!
-//! An app draws into a picture Solon keeps for it; the desktop copies the last finished one
-//! into the app's window. The app never sees the screen, other windows or other apps.
-//!
-//! The apps themselves are under `apps/`: built with the kernel (`build.rs`), each a small
-//! program kept inside Solon's own file, started when its window opens. A built-in app's
-//! source can be used as it is (the Calculator's is): `apps/sdk` gives it the same names to
-//! draw and measure with, which there turn into calls.
+//! The apps themselves are under `apps/`: built with the kernel (`build.rs`) and kept
+//! inside Solon's own file, each started when its window opens.
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::alloc::Layout;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use spin::Mutex;
 
-use crate::appabi::{call, event, key, layout, op, Event};
-use crate::font::Face;
-use crate::gfx::{rgb, Canvas, Rect, Size};
+use crate::appabi::{call, event, key, layout, Event};
+use crate::gfx::{Canvas, Rect};
 use crate::interrupts::{HZ, TICKS};
 
 #[cfg(target_arch = "x86_64")]
@@ -52,109 +56,179 @@ use pc as arch;
 #[path = "arch/aarch64/user.rs"]
 mod arch;
 
-pub use arch::init;
+pub use arch::{init, init_core};
 #[cfg(target_arch = "aarch64")]
 pub use arch::from_app;
 #[cfg(target_arch = "x86_64")]
-pub use pc::{calm, fault, gates, on_tick, trap_stack_top, USER_CS, USER_SS};
+pub use pc::{calm, fault, gates, new_core, on_tick, stop_here, USER_CS, USER_SS, VEC_STOP};
+
+// ---- the programs ------------------------------------------------------------------------------
+
+/// A program that runs separately, and what it may do.
+pub struct Program {
+    /// For the log.
+    pub name: &'static str,
+    /// The program itself (an ELF file, built from `apps/`).
+    pub image: &'static [u8],
+    /// The most memory it may have (MiB).
+    pub memory_mib: usize,
+    /// The files in Solon storage it may read and write (in the storage's top folder).
+    pub files: &'static [&'static str],
+    /// What its window shows before its first picture.
+    pub background: u32,
+}
 
 /// The separate apps' programs, built from `apps/` along with the kernel (`build.rs`).
 pub mod programs {
-    pub static CALCULATOR: &[u8] = include_bytes!(concat!(env!("SOLON_APPS"), "/calculator"));
+    use super::Program;
+    use crate::gfx::rgb;
+
+    pub static CALCULATOR: Program = Program {
+        name: "Calculator",
+        image: include_bytes!(concat!(env!("SOLON_APPS"), "/calculator")),
+        memory_mib: 64,
+        files: &[],
+        background: rgb(246, 247, 250),
+    };
+
+    /// Every game, one program: which one a window is, is what it's started for.
+    pub static GAMES: Program = Program {
+        name: "Games",
+        image: include_bytes!(concat!(env!("SOLON_APPS"), "/games")),
+        memory_mib: 1024,
+        files: &["Games.txt"],
+        background: rgb(16, 18, 26),
+    };
 }
 
 const PAGE: u64 = 4096;
-/// The most memory one app may have (pages): 64 MiB.
-const SHARE: usize = 16 * 1024;
-/// The longest one turn goes on (microseconds; the timer ends it at its next tick after).
+/// The longest one turn goes on with one core (microseconds; the timer ends it at its next
+/// tick after). With more cores a turn goes on until the app waits.
 const TURN_US: u64 = 6_000;
-/// An app that hasn't taken what happened in its window for this long is closed (seconds).
+/// An app that hasn't come back for what's happened in its window for this long is closed
+/// (seconds).
 const PATIENCE: u64 = crate::guard::PATIENCE;
-/// The longest drawing list in one call (32-bit words) and the longest text (bytes).
-const LIST_WORDS: u64 = 1 << 18;
+/// The longest text and the most sound in one call.
 const TEXT_BYTES: usize = 4096;
-/// Positions and sizes in a drawing list are held to this (pixels either way).
-const FAR: i32 = 16_384;
+const SOUND_FRAMES: usize = 48_000;
+/// The most parts one `PARALLEL` may have, and the biggest file an app may read or write.
+const PARTS: u64 = 4096;
+const FILE_BYTES: usize = 16 << 20;
 
-fn page_layout() -> Layout {
-    Layout::from_size_align(PAGE as usize, PAGE as usize).unwrap()
+/// This core's ID (its local APIC's, or its MPIDR's affinity).
+fn core_id() -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        core::arch::x86_64::__cpuid(1).ebx >> 24
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        let mpidr: u64;
+        unsafe { core::arch::asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack, preserves_flags)) };
+        (mpidr & 0xFF_FFFF) as u32
+    }
 }
 
-/// A zeroed page of the kernel's heap (null: none left).
-fn new_page() -> *mut u8 {
-    unsafe { alloc::alloc::alloc_zeroed(page_layout()) }
-}
-
-fn free_page(p: *mut u8) {
-    unsafe { alloc::alloc::dealloc(p, page_layout()) }
+fn ticks() -> u64 {
+    TICKS.load(SeqCst)
 }
 
 // ---- an app's memory -----------------------------------------------------------------------
 
-/// An app's memory: its address space, and every page in it (where the app sees it, where
-/// Solon does, and whether the app may write there). The pages are freed with it.
-struct Memory {
-    space: arch::Space,
-    pages: BTreeMap<u64, (usize, bool)>,
+/// A stretch of an app's memory: where Solon sees it, how long, and what the app may do
+/// with it. `owned`: Solon's heap, freed with the app; otherwise Solon's own (the fonts),
+/// only shown to the app.
+struct Run {
+    kptr: usize,
+    len: usize,
+    write: bool,
+    owned: bool,
 }
 
+/// An app's memory: its address space, and every stretch in it, by where the app sees it.
+/// (Behind its process's lock: cores running parts of the app's shared work grow it too.)
+struct Memory {
+    space: arch::Space,
+    runs: BTreeMap<u64, Run>,
+    /// Where the memory it has asked for ends.
+    brk: u64,
+    /// Bytes of Solon's heap it has, and the most it may.
+    used: usize,
+    share: usize,
+}
+
+// SAFETY: only used behind a lock (`Process::mem`).
+unsafe impl Send for Memory {}
+
 impl Memory {
-    fn new() -> Option<Memory> {
-        Some(Memory { space: arch::Space::new()?, pages: BTreeMap::new() })
+    fn new(share: usize) -> Option<Memory> {
+        Some(Memory { space: arch::Space::new()?, runs: BTreeMap::new(), brk: layout::HEAP, used: 0, share })
     }
 
-    /// The page at `virt` (a new, empty one if there's none yet; one already there made
-    /// writable if this asks for it), as Solon sees it.
-    fn page(&mut self, virt: u64, write: bool, exec: bool) -> Option<*mut u8> {
-        let virt = virt & !(PAGE - 1);
-        if let Some(&(p, w)) = self.pages.get(&virt) {
-            if write && !w {
-                self.space.map(virt, p as *mut u8, true, exec).then_some(())?;
-                self.pages.insert(virt, (p, true));
-            }
-            return Some(p as *mut u8);
-        }
-        if self.pages.len() >= SHARE {
+    /// Whether `virt..virt + len` is clear of every stretch there is.
+    fn clear(&self, virt: u64, len: u64) -> bool {
+        let before = self.runs.range(..virt + len).next_back();
+        before.is_none_or(|(&s, r)| s + r.len as u64 <= virt)
+    }
+
+    /// New memory for the app at `virt` (whole pages, zeroed): to read, to write too if
+    /// `write`, to run if `exec`. None: it has had its share, there's none left, or
+    /// something is there already. Answers where Solon sees it.
+    fn add(&mut self, virt: u64, len: u64, write: bool, exec: bool) -> Option<*mut u8> {
+        let len = len.div_ceil(PAGE) * PAGE;
+        if len == 0 || virt % PAGE != 0 || virt + len > layout::END || !self.clear(virt, len) || self.used + len as usize > self.share {
             return None;
         }
-        let p = new_page();
+        let p = unsafe { alloc::alloc::alloc_zeroed(Layout::from_size_align(len as usize, PAGE as usize).ok()?) };
         if p.is_null() {
             return None;
         }
-        if !self.space.map(virt, p, write, exec) {
-            free_page(p);
-            return None;
+        // (Kept before it's mapped, so it's freed with the rest whatever happens below.)
+        self.runs.insert(virt, Run { kptr: p as usize, len: len as usize, write, owned: true });
+        self.used += len as usize;
+        let mut off = 0;
+        while off < len {
+            if !self.space.map(virt + off, crate::memory::phys_of(unsafe { p.add(off as usize) }), write, exec) {
+                return None;
+            }
+            off += PAGE;
         }
-        self.pages.insert(virt, (p as usize, write));
         Some(p)
     }
 
-    /// Pages for all of `start..start + len`.
-    fn range(&mut self, start: u64, len: u64, write: bool, exec: bool) -> bool {
-        let mut v = start & !(PAGE - 1);
-        while v < start + len {
-            if self.page(v, write, exec).is_none() {
+    /// Solon's own memory at `kptr` (`len` bytes, in its program's image) shown to the app at
+    /// `virt`, read-only. False if it couldn't be.
+    fn show(&mut self, virt: u64, kptr: usize, len: usize) -> bool {
+        let first = kptr as u64 & !(PAGE - 1);
+        let span = (kptr as u64 + len as u64).div_ceil(PAGE) * PAGE - first;
+        if virt % PAGE != 0 || !self.clear(virt, span) {
+            return false;
+        }
+        let mut off = 0;
+        while off < span {
+            let Some(phys) = arch::kernel_phys(first + off) else { return false };
+            if !self.space.map(virt + off, phys & !(PAGE - 1), false, false) {
                 return false;
             }
-            v += PAGE;
+            off += PAGE;
         }
+        self.runs.insert(virt, Run { kptr: first as usize, len: span as usize, write: false, owned: false });
         true
     }
 
-    /// Each piece of `addr..addr + len` as Solon sees it: (where, bytes), page by page.
-    /// False if any of it isn't the app's (or, to write, isn't the app's to write).
+    /// Each piece of `addr..addr + len` as Solon sees it: (where, bytes), stretch by
+    /// stretch. False if any of it isn't the app's (or, to write, isn't the app's to write).
     fn pieces(&self, addr: u64, len: usize, write: bool, mut f: impl FnMut(*mut u8, usize)) -> bool {
         let Some(end) = addr.checked_add(len as u64) else { return false };
         let mut at = addr;
         while at < end {
-            let Some(&(p, w)) = self.pages.get(&(at & !(PAGE - 1))) else { return false };
-            if write && !w {
+            let Some((&start, run)) = self.runs.range(..=at).next_back() else { return false };
+            if at >= start + run.len as u64 || (write && !run.write) {
                 return false;
             }
-            let off = (at & (PAGE - 1)) as usize;
-            let n = (PAGE as usize - off).min((end - at) as usize);
-            f((p + off) as *mut u8, n);
-            at += n as u64;
+            let n = (start + run.len as u64).min(end) - at;
+            f((run.kptr + (at - start) as usize) as *mut u8, n as usize);
+            at += n;
         }
         true
     }
@@ -178,17 +252,27 @@ impl Memory {
         })
     }
 
+    /// More memory for the app's heap: answers where it starts, 0 if it can't have it.
+    fn grow(&mut self, bytes: u64) -> u64 {
+        let bytes = bytes.min(layout::HEAP_END).div_ceil(PAGE) * PAGE;
+        if bytes == 0 || self.brk + bytes > layout::HEAP_END || self.add(self.brk, bytes, true, false).is_none() {
+            return 0;
+        }
+        self.brk += bytes;
+        self.brk - bytes
+    }
+
     fn kib(&self) -> usize {
-        (self.pages.len() + self.space.tables()) * 4
+        self.used / 1024 + self.space.tables() * 4
     }
 }
 
 impl Drop for Memory {
     fn drop(&mut self) {
-        // (Not while the processor is still using this address space.)
+        // (Not while a processor is still using this address space.)
         self.space.leave();
-        for &(p, _) in self.pages.values() {
-            free_page(p as *mut u8);
+        for r in self.runs.values().filter(|r| r.owned) {
+            unsafe { alloc::alloc::dealloc(r.kptr as *mut u8, Layout::from_size_align_unchecked(r.len, PAGE as usize)) };
         }
     }
 }
@@ -216,28 +300,43 @@ fn load(image: &[u8], mem: &mut Memory) -> Result<u64, &'static str> {
         let flags = u32_at(h + 4).ok_or(bad)?;
         let (off, vaddr, filesz, memsz) = (u64_at(h + 8).ok_or(bad)?, u64_at(h + 16).ok_or(bad)?, u64_at(h + 32).ok_or(bad)?, u64_at(h + 40).ok_or(bad)?);
         let end = vaddr.checked_add(memsz).ok_or(bad)?;
-        if vaddr < layout::IMAGE || end > layout::IMAGE_END || filesz > memsz {
+        if vaddr < layout::IMAGE || end > layout::IMAGE_END || filesz > memsz || memsz == 0 {
             return Err(bad);
         }
         let bytes = image.get(off as usize..off.checked_add(filesz).ok_or(bad)? as usize).ok_or(bad)?;
-        if !mem.range(vaddr, memsz, flags & 2 != 0, flags & 1 != 0) {
-            return Err("there wasn't the memory to start it");
+        let first = vaddr & !(PAGE - 1);
+        let p = mem.add(first, end - first, flags & 2 != 0, flags & 1 != 0).ok_or("there wasn't the memory to start it, or its program file is damaged")?;
+        // (Straight in, as Solon sees it: a part the app may not write is written here all
+        // the same.)
+        let at = unsafe { p.add((vaddr - first) as usize) };
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        if flags & 1 != 0 {
+            arch::code_written(at, bytes.len());
         }
-        // (Straight into the pages as Solon sees them: a part the app may not write is
-        // written here all the same.)
-        let mut done = 0;
-        mem.pieces(vaddr, bytes.len(), false, |p, n| {
-            unsafe { core::ptr::copy_nonoverlapping(bytes[done..].as_ptr(), p, n) };
-            done += n;
-            if flags & 1 != 0 {
-                arch::code_written(p, n);
-            }
-        });
     }
     if !(layout::IMAGE..layout::IMAGE_END).contains(&entry) {
         return Err(bad);
     }
     Ok(entry)
+}
+
+/// Solon's fonts, shown to the app where `appabi::layout::FONTS` says: a page listing them,
+/// then each a mebibyte apart. False if they couldn't be.
+fn show_fonts(mem: &mut Memory) -> bool {
+    let Some(list) = mem.add(layout::FONTS, PAGE, false, false) else { return false };
+    for i in 0..layout::FONT_COUNT {
+        let data = crate::font::data_at(i);
+        let virt = layout::FONTS + (i as u64 + 1) * 0x10_0000;
+        if !mem.show(virt, data.as_ptr() as usize, data.len()) {
+            return false;
+        }
+        let at = virt + (data.as_ptr() as u64 & (PAGE - 1));
+        unsafe {
+            core::ptr::write((list as *mut u64).add(2 * i), at);
+            core::ptr::write((list as *mut u64).add(2 * i + 1), data.len() as u64);
+        }
+    }
+    true
 }
 
 // ---- a running app -------------------------------------------------------------------------
@@ -248,78 +347,145 @@ enum After {
     Run,
     /// Waits for something to happen in its window.
     Wait,
+    /// Waits for the desktop to do something for it on the first core (files).
+    Desk,
     /// Is over.
     Stop,
 }
 
-/// A program running separately.
-pub struct Process {
+/// A call only the first core can serve, kept until it does.
+enum DeskCall {
+    Read { name: String, buf: u64, room: u64 },
+    Write { name: String, data: Vec<u8> },
+}
+
+/// A program running separately: what only the core running it touches.
+struct Process {
     name: &'static str,
-    mem: Memory,
+    program: &'static Program,
+    mem: Mutex<Memory>,
     regs: Box<arch::Regs>,
-    /// Where the memory it has asked for ends.
-    brk: u64,
-    /// What has happened in its window that it hasn't taken yet.
-    events: VecDeque<Event>,
-    /// The tick it last came back to see what has happened (an app that doesn't for
-    /// `PATIENCE` seconds has stopped answering).
-    since: u64,
     /// It waits in `call::EVENT`: where it wants the event put.
     waiting: Option<u64>,
-    /// The picture in its window, and the one it's drawing.
-    front: Canvas,
-    back: Canvas,
-    /// The size its window's inside has, as it was last told.
-    size: (i32, i32),
-    /// It has finished a picture at all; and one since the desktop last asked.
-    shown: bool,
-    fresh: bool,
+    /// A call waiting for the desktop.
+    desk: Option<DeskCall>,
     /// Keys it had no use for.
     passed: Vec<u8>,
     /// Over: why ("" if it just finished).
     stopped: Option<String>,
-    /// How much of Solon's heap was in use before this app was started (bytes; for the log).
+    /// How much of Solon's heap was in use before it was started (for the log).
     heap_before: usize,
-    /// For the log: turns it has had, calls it has made, pictures it has finished, the
-    /// time its turns took and how much of that was Solon serving its calls (us).
+    /// For the log: turns, calls, pictures, the time its turns took and how much of that was
+    /// Solon serving its calls (microseconds), and parts of shared work.
     turns: u64,
     calls: u64,
     pictures: u64,
     ran_us: u64,
     served_us: u64,
+    parts: u64,
+}
+
+// SAFETY: a process is only used by one core at a time (the one holding its `Link`'s lock).
+unsafe impl Send for Process {}
+
+/// The picture an app last finished.
+struct Picture {
+    px: Vec<u32>,
+    w: usize,
+    h: usize,
+    /// Finished since the desktop last looked.
+    fresh: bool,
+}
+
+/// What the desktop and the core running an app share.
+struct Link {
+    proc: Mutex<Option<Process>>,
+    /// What has happened in its window that it hasn't taken yet.
+    inbox: Mutex<VecDeque<Event>>,
+    picture: Mutex<Picture>,
+    /// A turn is under way (or about to be, on another core).
+    running: AtomicBool,
+    /// The cores running its code now (by their place in `arch`'s list), for stopping it.
+    cores: AtomicU64,
+    /// Solon's tick when it last came back for what has happened (or a turn began).
+    seen: AtomicU64,
+    /// It is to stop (closed, or not answering): why.
+    stop: Mutex<Option<String>>,
+    stopping: AtomicBool,
+    /// The tick it wants a frame at (0: none).
+    frame_at: AtomicU64,
+    /// Its window is the one in front (it may sound).
+    front: AtomicBool,
+    /// It waits for the desktop (a file).
+    desk: AtomicBool,
+    /// It waits for an event (none in its inbox when it asked).
+    idle: AtomicBool,
+    /// It's over: why, for the desktop.
+    ended: Mutex<Option<String>>,
+    /// Ticks in a row no core was free for it.
+    refused: AtomicU64,
+    /// Keys it had no use for, for the desktop.
+    passed: Mutex<Vec<u8>>,
+}
+
+// SAFETY: everything in it is behind a lock or atomic.
+unsafe impl Sync for Link {}
+unsafe impl Send for Link {}
+
+impl Link {
+    /// Whether the app has something to get on with (and isn't waiting for the desktop).
+    fn wants_turn(&self) -> bool {
+        // (Never its process's lock: a core may be in the middle of a turn holding it.)
+        if self.desk.load(SeqCst) || self.ended.lock().is_some() {
+            return false;
+        }
+        self.stopping.load(SeqCst) || !self.idle.load(SeqCst) || !self.inbox.lock().is_empty()
+    }
+
+    fn post(&self, e: Event) {
+        let mut q = self.inbox.lock();
+        if q.len() < 512 {
+            q.push_back(e);
+        }
+    }
+
+    /// Ask for it to stop, with why: whatever core is running it is told.
+    fn ask_stop(&self, why: String) {
+        let mut s = self.stop.lock();
+        if s.is_none() {
+            *s = Some(why);
+        }
+        drop(s);
+        self.stopping.store(true, SeqCst);
+        arch::stop_cores(self.cores.load(SeqCst));
+    }
 }
 
 impl Process {
-    /// Start `image` (an ELF program) as `name`, its window's inside `w` by `h` pixels.
-    pub fn start(name: &'static str, image: &[u8], w: i32, h: i32) -> Result<Process, &'static str> {
+    fn start(name: &'static str, program: &'static Program, arg: u64) -> Result<Process, &'static str> {
         let none = "there wasn't the memory to start it";
         let heap_before = crate::memory::heap_use().1;
-        let mut mem = Memory::new().ok_or(none)?;
-        let entry = load(image, &mut mem)?;
-        if !mem.range(layout::STACK_TOP - layout::STACK, layout::STACK, true, false) {
-            return Err(none);
+        let mut mem = Memory::new(program.memory_mib << 20).ok_or(none)?;
+        let entry = load(program.image, &mut mem)?;
+        mem.add(layout::STACK_TOP - layout::STACK, layout::STACK, true, false).ok_or(none)?;
+        if !show_fonts(&mut mem) {
+            return Err("Solon's fonts couldn't be shown to it");
         }
         // Solon's page for ending a turn, where the processor needs one (PCs): the app runs
         // into it when the timer says so.
         if !arch::TURN_CODE.is_empty() {
-            let turn = mem.page(layout::TURN, false, true).ok_or(none)?;
+            let turn = mem.add(layout::TURN, PAGE, false, true).ok_or(none)?;
             unsafe { core::ptr::copy_nonoverlapping(arch::TURN_CODE.as_ptr(), turn, arch::TURN_CODE.len()) };
             arch::code_written(turn, arch::TURN_CODE.len());
         }
-        let regs = arch::Regs::new(entry, layout::STACK_TOP);
-        let mut p = Process {
+        let kib = mem.kib();
+        let p = Process {
             name,
-            mem,
-            regs,
-            brk: layout::HEAP,
-            events: VecDeque::new(),
-            since: TICKS.load(core::sync::atomic::Ordering::Relaxed),
+            program,
+            mem: Mutex::new(mem),
+            regs: arch::Regs::new(entry, layout::STACK_TOP, [arg, crate::cpu::tsc_per_us(), crate::smp::threads() as u64]),
             waiting: None,
-            front: Canvas::new(1, 1),
-            back: Canvas::new(1, 1),
-            size: (0, 0),
-            shown: false,
-            fresh: false,
+            desk: None,
             passed: Vec::new(),
             stopped: None,
             heap_before,
@@ -328,31 +494,10 @@ impl Process {
             pictures: 0,
             ran_us: 0,
             served_us: 0,
+            parts: 0,
         };
-        p.resize(w, h);
-        kprintln!("user: {} started: its own address space, {} KiB so far", name, p.mem.kib());
+        kprintln!("user: {} started ({}'s program): its own address space, {} KiB so far", name, program.name, kib);
         Ok(p)
-    }
-
-    /// Something happened in its window.
-    pub fn post(&mut self, e: Event) {
-        if self.events.len() >= 256 {
-            return; // (it isn't taking them: `pump` will say so soon enough)
-        }
-        if self.waiting.is_some() && self.events.is_empty() {
-            // (It was waiting for this: its patience starts from now.)
-            self.since = TICKS.load(core::sync::atomic::Ordering::Relaxed);
-        }
-        self.events.push_back(e);
-    }
-
-    /// Its window's inside is `w` by `h`: told once for each size.
-    pub fn resize(&mut self, w: i32, h: i32) {
-        let (w, h) = (w.clamp(1, 8192), h.clamp(1, 8192));
-        let last = self.events.iter().rev().find(|e| e.kind == event::SIZE).map_or(self.size, |e| (e.a, e.b));
-        if last != (w, h) {
-            self.post(Event { kind: event::SIZE, a: w, b: h });
-        }
     }
 
     fn stop(&mut self, why: String) -> After {
@@ -361,21 +506,15 @@ impl Process {
     }
 
     /// Hand the app an event it asked for at `at`.
-    fn give(&mut self, at: u64, e: Event) -> After {
-        let mut raw = [0u8; 12];
-        raw[..4].copy_from_slice(&e.kind.to_le_bytes());
-        raw[4..8].copy_from_slice(&e.a.to_le_bytes());
-        raw[8..].copy_from_slice(&e.b.to_le_bytes());
-        if !self.mem.write(at, &raw) {
+    fn give(&mut self, link: &Link, at: u64, e: Event) -> After {
+        let mut raw = [0u8; 16];
+        for (k, v) in [e.kind as i32, e.a, e.b, e.c].iter().enumerate() {
+            raw[k * 4..k * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        if !self.mem.lock().write(at, &raw) {
             return self.stop(format!("it asked for what happened to be put at {:#x}, which isn't its memory", at));
         }
-        if e.kind == event::SIZE {
-            self.size = (e.a, e.b);
-            if (self.back.w as i32, self.back.h as i32) != self.size {
-                self.back = Canvas::new(e.a as usize, e.b as usize);
-            }
-        }
-        self.since = TICKS.load(core::sync::atomic::Ordering::Relaxed);
+        link.seen.store(ticks(), SeqCst);
         self.regs.answer(e.kind as u64);
         After::Run
     }
@@ -385,12 +524,12 @@ impl Process {
         if len as usize > TEXT_BYTES {
             return None;
         }
-        String::from_utf8(self.mem.read(addr, len as usize)?).ok()
+        String::from_utf8(self.mem.lock().read(addr, len as usize)?).ok()
     }
 
     /// One call from the app.
-    fn call(&mut self) -> After {
-        let (n, a, b, c) = (self.regs.number(), self.regs.arg(0), self.regs.arg(1), self.regs.arg(2));
+    fn call(&mut self, link: &Link, one_core: bool) -> After {
+        let (n, a, b, c, d) = (self.regs.number(), self.regs.arg(0), self.regs.arg(1), self.regs.arg(2), self.regs.arg(3));
         match n {
             call::EXIT => {
                 let why = if a == 0 { String::new() } else { self.text(b, c).filter(|t| !t.is_empty()).unwrap_or_else(|| format!("it gave up (code {})", a)) };
@@ -403,38 +542,51 @@ impl Process {
                 self.regs.answer(0);
             }
             call::GROW => {
-                let bytes = a.min(layout::HEAP_END).div_ceil(PAGE) * PAGE;
-                let ok = bytes > 0 && self.brk + bytes <= layout::HEAP_END && self.mem.range(self.brk, bytes, true, false);
-                self.regs.answer(if ok { self.brk } else { 0 });
-                if ok {
-                    self.brk += bytes;
-                }
+                let at = self.mem.lock().grow(a);
+                self.regs.answer(at);
             }
             call::EVENT => {
-                return match self.events.pop_front() {
-                    Some(e) => self.give(a, e),
+                let e = link.inbox.lock().pop_front();
+                return match e {
+                    Some(e) => self.give(link, a, e),
                     None => {
                         self.waiting = Some(a);
-                        self.since = TICKS.load(core::sync::atomic::Ordering::Relaxed);
+                        link.seen.store(ticks(), SeqCst);
                         After::Wait
                     }
                 };
             }
-            call::DRAW => return self.draw(a, b),
-            call::PRESENT => {
-                core::mem::swap(&mut self.front, &mut self.back);
-                if (self.back.w as i32, self.back.h as i32) != self.size {
-                    self.back = Canvas::new(self.size.0 as usize, self.size.1 as usize);
+            call::PIXELS => {
+                let (w, h) = (b as usize, c as usize);
+                if w == 0 || h == 0 || w > 8192 || h > 8192 {
+                    return self.stop(format!("it handed over a picture {} by {} pixels", w, h));
                 }
-                self.shown = true;
-                self.fresh = true;
+                let mem = self.mem.lock();
+                let mut pic = link.picture.lock();
+                pic.px.resize(w * h, 0);
+                let mut done = 0;
+                let dst = pic.px.as_mut_ptr() as *mut u8;
+                let ok = mem.pieces(a, w * h * 4, false, |p, n| {
+                    unsafe { core::ptr::copy_nonoverlapping(p, dst.add(done), n) };
+                    done += n;
+                });
+                if !ok {
+                    drop(pic);
+                    drop(mem);
+                    return self.stop(String::from("it handed over a picture that isn't in its memory"));
+                }
+                (pic.w, pic.h, pic.fresh) = (w, h, true);
+                drop(pic);
+                drop(mem);
                 self.pictures += 1;
                 self.regs.answer(0);
             }
-            call::MEASURE => {
-                let Some(t) = self.text(a, b) else { return self.stop(String::from("it asked how wide some text is that isn't in its memory, or isn't text")) };
-                let w = if c & call::STYLE != 0 { crate::gfx::text_width(&t, size_of(c as u32 & 0xFF), c >> 8 & 1 != 0) } else { crate::font::width(&t, face_of(c as u32 & 0xFF), px_of(c as u32 >> 8)) };
-                self.regs.answer(w as i64 as u64);
+            call::FRAMES => {
+                link.frame_at.store(if a == 0 { 0 } else { ticks() + a.min(60 * HZ) }, SeqCst);
+                self.regs.answer(0);
+            }
+            call::LOOK => {
+                self.regs.answer2(crate::gfx::accent() as u64, crate::gfx::bold_all() as u64);
             }
             call::KEY => {
                 let mut keys = crate::keys::Keys::from_bits(b);
@@ -453,181 +605,250 @@ impl Process {
                 while !t.is_char_boundary(n) {
                     n -= 1;
                 }
-                if !self.mem.write(a, &t.as_bytes()[..n]) {
+                if !self.mem.lock().write(a, &t.as_bytes()[..n]) {
                     return self.stop(String::from("it asked for the clipboard to be put where it has no memory"));
                 }
                 self.regs.answer(t.len() as u64);
             }
-            call::TICKS => self.regs.answer(TICKS.load(core::sync::atomic::Ordering::Relaxed)),
+            call::TICKS => self.regs.answer(ticks()),
             call::PASS => {
                 if self.passed.len() < 64 {
                     self.passed.push(a as u8);
                 }
                 self.regs.answer(0);
             }
+            call::SOUND_ROOM => {
+                // (Only the app in front, and not over music or a video that's playing.)
+                let room = if !link.front.load(SeqCst) || crate::hda::busy_for(crate::hda::GAMES) {
+                    call::NONE
+                } else {
+                    if a != 0 && (crate::hda::owner() != crate::hda::GAMES || !crate::hda::sounding()) {
+                        crate::hda::start(crate::hda::GAMES);
+                    }
+                    crate::hda::wanted(crate::hda::GAMES) as u64
+                };
+                self.regs.answer(room);
+            }
+            call::SOUND => {
+                let frames = (b as usize).min(SOUND_FRAMES);
+                if link.front.load(SeqCst) {
+                    let Some(raw) = self.mem.lock().read(a, frames * 4) else { return self.stop(String::from("it handed over sound that isn't in its memory")) };
+                    let pcm: Vec<i16> = raw.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]])).collect();
+                    crate::hda::queue(crate::hda::GAMES, &pcm);
+                }
+                self.regs.answer(0);
+            }
+            call::SOUND_OFF => {
+                if link.front.load(SeqCst) {
+                    crate::hda::stop(crate::hda::GAMES);
+                }
+                self.regs.answer(0);
+            }
+            call::READ | call::WRITE => {
+                let Some(name) = self.text(a, b).filter(|t| self.program.files.contains(&t.as_str())) else {
+                    self.regs.answer(call::NONE);
+                    return After::Run;
+                };
+                self.desk = Some(if n == call::READ {
+                    DeskCall::Read { name, buf: c, room: d }
+                } else {
+                    if d as usize > FILE_BYTES {
+                        self.regs.answer(call::NONE);
+                        return After::Run;
+                    }
+                    let Some(data) = self.mem.lock().read(c, d as usize) else { return self.stop(String::from("it asked for something to be saved that isn't in its memory")) };
+                    DeskCall::Write { name, data }
+                });
+                return After::Desk;
+            }
+            call::PARALLEL => return self.parallel(link, a, b, c.min(PARTS), one_core),
             other => return self.stop(format!("it asked Solon for something there isn't (call {})", other)),
         }
         After::Run
     }
 
-    /// A list of drawing steps, done on the picture the app is drawing.
-    fn draw(&mut self, list: u64, words: u64) -> After {
-        let bad = |p: &mut Process, what: &str| p.stop(format!("it gave Solon a drawing list {}", what));
-        if words > LIST_WORDS {
-            return bad(self, "longer than any may be");
-        }
-        let Some(raw) = self.mem.read(list, words as usize * 4) else { return bad(self, "that isn't in its memory") };
-        let w: Vec<u32> = raw.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
-        let pos = |v: u32| (v as i32).clamp(-FAR, FAR);
-        let len = |v: u32| (v as i32).clamp(0, FAR);
-        let colour = |v: u32| v & 0x00FF_FFFF;
-        let c = &mut self.back;
-        let (mut i, mut last) = (0usize, 0i32);
-        let mut wrong = None;
-        while i < w.len() {
-            let step = w[i];
-            let fixed = match step {
-                op::FILL => 5,
-                op::ROUND => 6,
-                op::SHADOW => 7,
-                op::BLEND => 4,
-                op::TEXT | op::TEXT_FACE => 5,
-                _ => {
-                    wrong = Some("with a step in it Solon doesn't know");
-                    break;
-                }
-            };
-            let Some(v) = w.get(i + 1..i + 1 + fixed) else {
-                wrong = Some("that stops in the middle of a step");
-                break;
-            };
-            i += 1 + fixed;
-            match step {
-                op::FILL => c.fill_rect(pos(v[0]), pos(v[1]), len(v[2]), len(v[3]), colour(v[4])),
-                op::ROUND => c.round_rect(pos(v[0]), pos(v[1]), len(v[2]), len(v[3]), len(v[4]).min(1024), colour(v[5])),
-                op::SHADOW => c.shadow(pos(v[0]), pos(v[1]), len(v[2]), len(v[3]), len(v[4]).min(1024), len(v[5]).clamp(1, 64), v[6].min(255)),
-                op::BLEND => c.blend(pos(v[0]), pos(v[1]), colour(v[2]), v[3].min(255)),
-                _ => {
-                    let n = v[4] as usize;
-                    let Some(body) = (n <= TEXT_BYTES).then(|| w.get(i..i + n.div_ceil(4))).flatten() else {
-                        wrong = Some("with text in it that runs past its end");
-                        break;
-                    };
-                    i += n.div_ceil(4);
-                    let bytes: Vec<u8> = body.iter().flat_map(|x| x.to_le_bytes()).take(n).collect();
-                    let Ok(t) = core::str::from_utf8(&bytes) else {
-                        wrong = Some("with text in it that isn't text");
-                        break;
-                    };
-                    last = if step == op::TEXT {
-                        c.text(pos(v[0]), pos(v[1]), t, size_of(v[2] & 0xFF), v[2] >> 8 & 1 != 0, colour(v[3]))
-                    } else {
-                        c.text_face((v[0] as i32).clamp(-FAR * 64, FAR * 64), pos(v[1]), t, face_of(v[2] & 0xFF), px_of(v[2] >> 8), colour(v[3]))
-                    };
+    /// `function(value, part)` for each part, spread over the cores, each in the app's own
+    /// memory at its privilege, on a stack of its own (one for each core).
+    fn parallel(&mut self, link: &Link, function: u64, value: u64, parts: u64, one_core: bool) -> After {
+        let root = self.mem.lock().space.root();
+        let failed: Mutex<Option<String>> = Mutex::new(None);
+        let mem = &self.mem;
+        let name = self.name;
+        let started = crate::cpu::now_us();
+        let part = |i: usize| {
+            if failed.lock().is_some() || link.stopping.load(SeqCst) {
+                return;
+            }
+            let core = arch::this_core();
+            core.fresh();
+            let slot = core.slot as u64;
+            let base = layout::PARTS + slot * (layout::PART_STACK + layout::PART_GAP) + layout::PART_GAP;
+            {
+                let mut m = mem.lock();
+                if !m.runs.contains_key(&base) && m.add(base, layout::PART_STACK, true, false).is_none() {
+                    *failed.lock() = Some(String::from("there wasn't the memory for a part of its shared work"));
+                    return;
                 }
             }
+            let mut regs = arch::Regs::new(function, base + layout::PART_STACK, [value, i as u64, 0]);
+            // (The core stays in the app's memory for the rest of its share of the job: it
+            // goes back when it has no more parts to take, `let_go`.)
+            arch::Space::enter_root(root);
+            // (This core may be the one running the app's turn, whose mark must stay.)
+            let mine = link.cores.fetch_or(1 << slot, SeqCst) & 1 << slot == 0;
+            // (With one core the parts take their turns there, but may not keep it for ever.)
+            let until = if one_core { started + PATIENCE * 1_000_000 } else { u64::MAX };
+            loop {
+                if link.stopping.load(SeqCst) {
+                    break;
+                }
+                match arch::run(core, &mut regs, until) {
+                    arch::Left::Call => {
+                        let (a, b) = (regs.arg(0), regs.arg(1));
+                        match regs.number() {
+                            call::PART_DONE => break,
+                            call::EXIT => {
+                                // (A part that panicked: the app goes, with the panic's words.)
+                                let why = (regs.arg(2) as usize <= TEXT_BYTES).then(|| mem.lock().read(b, regs.arg(2) as usize)).flatten();
+                                *failed.lock() = Some(why.map(|t| String::from_utf8_lossy(&t).into_owned()).filter(|t| !t.is_empty()).unwrap_or_else(|| String::from("a part of its shared work gave up")));
+                                break;
+                            }
+                            call::TICKS => regs.answer(ticks()),
+                            call::GROW => regs.answer(mem.lock().grow(a)),
+                            call::LOG => {
+                                if let Some(t) = (b as usize <= TEXT_BYTES).then(|| mem.lock().read(a, b as usize)).flatten() {
+                                    kprintln!("{}: {}", name, String::from_utf8_lossy(&t));
+                                }
+                                regs.answer(0);
+                            }
+                            other => {
+                                *failed.lock() = Some(format!("a part of its shared work asked for something parts may not (call {})", other));
+                                break;
+                            }
+                        }
+                    }
+                    arch::Left::TimeUp => {
+                        if crate::cpu::now_us() >= until {
+                            *failed.lock() = Some(format!("a part of its shared work didn't finish in {} seconds", PATIENCE));
+                            break;
+                        }
+                    }
+                    arch::Left::Fault(why) => {
+                        // (Stopped by Solon: why it was, said of a part.)
+                        let why = if link.stopping.load(SeqCst) { link.stop.lock().clone().unwrap_or(why) } else { why };
+                        *failed.lock() = Some(format!("in a part of its shared work, {}", why));
+                        break;
+                    }
+                }
+            }
+            if mine {
+                link.cores.fetch_and(!(1 << slot), SeqCst);
+            }
+        };
+        if one_core {
+            (0..parts as usize).for_each(part);
+        } else {
+            crate::smp::run(parts as usize, &part);
         }
-        if let Some(what) = wrong {
-            return bad(self, what);
+        self.parts += parts;
+        if let Some(why) = failed.into_inner() {
+            return self.stop(why);
         }
-        self.regs.answer(last as i64 as u64);
+        if link.stopping.load(SeqCst) {
+            return self.stop(link.stop.lock().clone().unwrap_or_default());
+        }
+        self.regs.answer(0);
         After::Run
     }
 
-    /// Give the app a turn: it runs until it waits for something to happen, its time is up
-    /// (the timer's next tick after `TURN_US`), or it's over.
-    pub fn pump(&mut self) {
-        if self.stopped.is_some() {
+    /// A turn: the app runs until it waits for something to happen, waits for the desktop,
+    /// or is over (or, with one core, the timer's next tick after `TURN_US`).
+    fn turn(&mut self, link: &Link, one_core: bool) {
+        if self.stopped.is_some() || self.desk.is_some() {
             return;
         }
-        if let Some(at) = self.waiting {
-            let Some(e) = self.events.pop_front() else { return };
-            self.waiting = None;
-            if !matches!(self.give(at, e), After::Run) {
-                return self.ended();
-            }
-        }
-        let began = crate::cpu::now_us();
-        let until = began + TURN_US;
-        self.turns += 1;
-        self.mem.space.enter();
-        loop {
-            let after = match arch::run(&mut self.regs, until) {
-                arch::Left::Call => {
-                    self.calls += 1;
-                    let t = crate::cpu::now_us();
-                    let after = self.call();
-                    self.served_us += crate::cpu::now_us() - t;
-                    after
-                }
-                arch::Left::TimeUp => After::Wait,
-                arch::Left::Fault(why) => self.stop(why),
+        if link.stopping.load(SeqCst) {
+            self.stopped = Some(link.stop.lock().clone().unwrap_or_default());
+        } else if let Some(at) = self.waiting {
+            let Some(e) = link.inbox.lock().pop_front() else {
+                link.idle.store(true, SeqCst);
+                return;
             };
-            match after {
-                After::Run if crate::cpu::now_us() < until => {}
-                After::Stop => break,
-                _ => break,
+            self.waiting = None;
+            let _ = self.give(link, at, e);
+        }
+        if self.stopped.is_none() {
+            link.idle.store(false, SeqCst);
+            let began = crate::cpu::now_us();
+            let until = if one_core { began + TURN_US } else { u64::MAX };
+            self.turns += 1;
+            let core = arch::this_core();
+            core.fresh();
+            let root = self.mem.lock().space.root();
+            let was = arch::Space::enter_root(root);
+            core.set_home(root);
+            link.cores.fetch_or(1 << core.slot, SeqCst);
+            loop {
+                if link.stopping.load(SeqCst) {
+                    self.stopped = Some(link.stop.lock().clone().unwrap_or_default());
+                    break;
+                }
+                let after = match arch::run(core, &mut self.regs, until) {
+                    arch::Left::Call => {
+                        self.calls += 1;
+                        let t = crate::cpu::now_us();
+                        let after = self.call(link, one_core);
+                        self.served_us += crate::cpu::now_us() - t;
+                        after
+                    }
+                    arch::Left::TimeUp => After::Wait,
+                    arch::Left::Fault(why) => self.stop(if link.stopping.load(SeqCst) { link.stop.lock().clone().unwrap_or_default() } else { why }),
+                };
+                match after {
+                    After::Run if crate::cpu::now_us() < until => {}
+                    After::Run | After::Wait => {
+                        link.idle.store(self.waiting.is_some(), SeqCst);
+                        break;
+                    }
+                    After::Desk => {
+                        link.desk.store(true, SeqCst);
+                        break;
+                    }
+                    After::Stop => break,
+                }
             }
+            link.cores.fetch_and(!(1 << core.slot), SeqCst);
+            core.set_home(0);
+            arch::Space::leave_root(was);
+            self.ran_us += crate::cpu::now_us() - began;
         }
-        self.mem.space.leave();
-        self.ran_us += crate::cpu::now_us() - began;
-        // Too long without coming back to see what has happened in its window (a loop
-        // that never ends, most likely): it has stopped answering.
-        let now = TICKS.load(core::sync::atomic::Ordering::Relaxed);
-        if self.stopped.is_none() && self.waiting.is_none() && now > self.since + PATIENCE * HZ {
-            self.stopped = Some(format!("it didn't answer for {} seconds", PATIENCE));
+        if !self.passed.is_empty() {
+            link.passed.lock().append(&mut self.passed);
         }
-        if self.stopped.is_some() {
-            self.ended();
+        if let Some(why) = &self.stopped {
+            match why.as_str() {
+                "" => kprintln!("user: {} finished", self.name),
+                why => kprintln!("user: {} stopped: {}", self.name, why),
+            }
+            *link.ended.lock() = Some(why.clone());
         }
-    }
-
-    fn ended(&mut self) {
-        match self.stopped.as_deref() {
-            Some("") => kprintln!("user: {} finished", self.name),
-            Some(why) => kprintln!("user: {} stopped: {}", self.name, why),
-            None => {}
-        }
-    }
-
-    /// It has something to get on with (so the desktop shouldn't sleep long).
-    pub fn lively(&self) -> bool {
-        self.stopped.is_none() && (self.waiting.is_none() || !self.events.is_empty())
     }
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
         kprintln!(
-            "user: {} closed: {} KiB given back ({} turns, {} calls, {} pictures; {} ms in all, {} ms of it Solon drawing and answering for it)",
+            "user: {} closed: {} KiB given back ({} turns, {} calls, {} pictures, {} parts of shared work; {} ms in all, {} ms of it Solon answering its calls)",
             self.name,
-            self.mem.kib() + (self.front.px.len() + self.back.px.len()) / 256,
+            self.mem.lock().kib(),
             self.turns,
             self.calls,
             self.pictures,
+            self.parts,
             self.ran_us / 1000,
             self.served_us / 1000
         );
     }
-}
-
-fn size_of(v: u32) -> Size {
-    match v {
-        0 => Size::Small,
-        1 => Size::Medium,
-        _ => Size::Large,
-    }
-}
-
-fn face_of(v: u32) -> Face {
-    match v {
-        8 => Face::Math,
-        v => Face::ALL[(v as usize).min(7)],
-    }
-}
-
-fn px_of(v: u32) -> u16 {
-    v.clamp(4, 400) as u16
 }
 
 /// A key as `call::KEY` answers it.
@@ -656,9 +877,74 @@ fn key_code(k: Option<crate::keys::Key>) -> u64 {
     kind << 32 | value
 }
 
+/// A core has no more parts of a shared job to take (`smp`): back to the memory it was in
+/// before (the kernel's, or an app's whose turn it's in the middle of).
+pub fn let_go() {
+    let core = arch::this_core();
+    arch::Space::leave_root(match core.home() {
+        0 => arch::kernel_root(),
+        home => home,
+    });
+}
+
+// ---- giving apps their turns -------------------------------------------------------------------
+
+/// Turns for the app, one after another while it has something to get on with. `one_core`:
+/// on the first core, one timed turn.
+fn run_turns(link: &Arc<Link>, one_core: bool) {
+    loop {
+        {
+            let mut g = link.proc.lock();
+            if let Some(p) = g.as_mut() {
+                if crate::guard::run(p.name, || p.turn(link, one_core)).is_none() {
+                    // (Solon itself failed while serving it: the app goes, as if it had.)
+                    p.stopped = Some(format!("Solon failed while answering it ({})", crate::guard::last()));
+                    *link.ended.lock() = p.stopped.clone();
+                }
+            }
+        }
+        link.running.store(false, SeqCst);
+        if one_core || !link.wants_turn() || link.running.compare_exchange(false, true, SeqCst, SeqCst).is_err() {
+            return;
+        }
+    }
+}
+
+/// Start a turn if the app has something to get on with and none is under way: on a free
+/// core, or (with one core) here.
+fn kick(link: &Arc<Link>) {
+    loop {
+        if !link.wants_turn() || link.running.compare_exchange(false, true, SeqCst, SeqCst).is_err() {
+            return;
+        }
+        if !link.wants_turn() {
+            link.running.store(false, SeqCst);
+            continue;
+        }
+        break;
+    }
+    if crate::smp::threads() > 1 {
+        let l = link.clone();
+        match crate::smp::spawn(Box::new(move || run_turns(&l, false))) {
+            Ok(()) => {
+                link.refused.store(0, SeqCst);
+                return;
+            }
+            // (Every other core busy, a video being decoded on one, say: at the next tick; and
+            // after a few ticks of that, a timed turn here rather than none at all.)
+            Err(_) if link.refused.fetch_add(1, SeqCst) < 3 => {
+                link.running.store(false, SeqCst);
+                return;
+            }
+            Err(_) => {}
+        }
+    }
+    run_turns(link, true);
+}
+
 // ---- an app in a window, as the desktop sees it ----------------------------------------------
 
-/// What a separate app's turn left for the desktop to do.
+/// What came of a separate app's turns since the desktop last asked.
 #[derive(Default)]
 pub struct Turn {
     /// It finished a new picture: its window wants drawing.
@@ -669,22 +955,32 @@ pub struct Turn {
     pub ended: Option<String>,
 }
 
-/// An app that runs separately, with the calls the desktop makes on its built-in apps: it
-/// is started when its window is first drawn, told what happens there, given turns, and its
-/// last finished picture copied into the window. Closing the window ends it.
+/// A file the desktop is asked to read or write for an app (in Solon storage's top folder).
+pub enum FileJob<'a> {
+    Read(&'a str),
+    Write(&'a str, &'a [u8]),
+}
+
+/// An app that runs separately, as the desktop sees it: started when its window is first
+/// drawn, told what happens there, its last finished picture copied into the window. Closing
+/// the window ends it.
 pub struct Hosted {
     name: &'static str,
-    image: &'static [u8],
-    proc: Option<Process>,
-    /// It couldn't be started, or stopped by itself: why, until the desktop has heard.
-    ended: Option<String>,
+    program: &'static Program,
+    /// What it's started for (which game).
+    arg: u64,
+    link: Option<Arc<Link>>,
+    /// It couldn't be started: why, until the desktop has heard.
+    failed: Option<String>,
     /// A way to go wrong on purpose, for trying this layer (`event::TEST`'s value).
     test: Option<i32>,
+    /// The size its window's inside was last told as.
+    size: (i32, i32),
 }
 
 impl Hosted {
-    pub const fn new(name: &'static str, image: &'static [u8]) -> Hosted {
-        Hosted { name, image, proc: None, ended: None, test: None }
+    pub const fn new(name: &'static str, program: &'static Program, arg: u64) -> Hosted {
+        Hosted { name, program, arg, link: None, failed: None, test: None, size: (0, 0) }
     }
 
     /// The app goes wrong on purpose the next time it has a turn (boot option "failtest").
@@ -692,98 +988,239 @@ impl Hosted {
         self.test = Some(how);
     }
 
-    /// Tell it something happened, and give it a turn straight away: what it does about it
-    /// is usually done before this returns.
+    /// Tell it something happened (it's handled on another core: the picture follows).
     fn tell(&mut self, e: Event) -> bool {
-        // (Not started yet, its window never having been drawn: drawing it starts it.)
-        let Some(p) = &mut self.proc else { return self.ended.is_none() };
-        p.post(e);
-        p.pump();
-        core::mem::take(&mut p.fresh)
+        // (Not started yet: its window's first drawing starts it, so draw it.)
+        let Some(l) = &self.link else { return true };
+        l.post(e);
+        kick(l);
+        false
+    }
+
+    fn start(&mut self) {
+        match Process::start(self.name, self.program, self.arg) {
+            Ok(p) => {
+                let link = Arc::new(Link {
+                    proc: Mutex::new(Some(p)),
+                    inbox: Mutex::new(VecDeque::new()),
+                    picture: Mutex::new(Picture { px: Vec::new(), w: 0, h: 0, fresh: false }),
+                    running: AtomicBool::new(false),
+                    cores: AtomicU64::new(0),
+                    seen: AtomicU64::new(ticks()),
+                    stop: Mutex::new(None),
+                    stopping: AtomicBool::new(false),
+                    frame_at: AtomicU64::new(0),
+                    front: AtomicBool::new(true),
+                    desk: AtomicBool::new(false),
+                    idle: AtomicBool::new(false),
+                    ended: Mutex::new(None),
+                    refused: AtomicU64::new(0),
+                    passed: Mutex::new(Vec::new()),
+                });
+                self.link = Some(link);
+                self.size = (0, 0);
+            }
+            Err(why) => {
+                kprintln!("user: {} couldn't be started: {}", self.name, why);
+                self.failed = Some(String::from(why));
+            }
+        }
     }
 
     pub fn draw(&mut self, c: &mut Canvas, body: Rect) {
-        if self.proc.is_none() && self.ended.is_none() {
-            match Process::start(self.name, self.image, body.w, body.h) {
-                Ok(p) => self.proc = Some(p),
-                Err(why) => {
-                    kprintln!("user: {} couldn't be started: {}", self.name, why);
-                    self.ended = Some(String::from(why));
-                }
-            }
+        if self.link.is_none() && self.failed.is_none() {
+            self.start();
         }
-        c.fill_rect(body.x, body.y, body.w, body.h, rgb(246, 247, 250));
-        let Some(p) = &mut self.proc else { return };
-        p.resize(body.w, body.h);
+        let Some(l) = self.link.clone() else {
+            c.fill_rect(body.x, body.y, body.w, body.h, self.program.background);
+            return;
+        };
+        let (w, h) = (body.w.clamp(1, 8192), body.h.clamp(1, 8192));
+        if self.size != (w, h) {
+            self.size = (w, h);
+            l.post(Event { kind: event::SIZE, a: w, b: h, c: 0 });
+        }
         if let Some(how) = self.test.take() {
             kprintln!("user: fail test: {} is asked to go wrong (kind {})", self.name, how);
-            p.post(Event { kind: event::TEST, a: how, b: 0 });
+            l.post(Event { kind: event::TEST, a: how, b: 0, c: 0 });
         }
-        if !p.shown || (p.front.w as i32, p.front.h as i32) != (body.w, body.h) {
-            // (Its first picture, or one at the window's new size: usually within this turn.)
-            p.pump();
+        kick(&l);
+        let mut pic = l.picture.lock();
+        if pic.w == 0 {
+            drop(pic);
+            c.fill_rect(body.x, body.y, body.w, body.h, self.program.background);
+            return;
         }
-        if p.shown {
-            c.blit(&p.front, body.x, body.y);
+        if (pic.w as i32, pic.h as i32) != (body.w, body.h) {
+            // (Its picture at the window's old size, until the new one comes.)
+            c.fill_rect(body.x, body.y, body.w, body.h, self.program.background);
         }
-        p.fresh = false;
+        c.put_pixels(&pic.px, pic.w, pic.h, body.x, body.y);
+        pic.fresh = false;
     }
 
-    pub fn on_press(&mut self, x: i32, y: i32, body: Rect) -> bool {
-        self.tell(Event { kind: event::PRESS, a: x - body.x, b: y - body.y })
+    /// A button went down in its window (`right`: the right one).
+    pub fn on_press(&mut self, x: i32, y: i32, body: Rect, right: bool) -> bool {
+        self.tell(Event { kind: event::PRESS, a: x - body.x, b: y - body.y, c: if right { 2 } else { 1 } })
     }
 
-    pub fn on_release(&mut self) -> bool {
-        self.tell(Event { kind: event::RELEASE, a: 0, b: 0 })
+    /// The pointer moved with the button held.
+    pub fn on_drag(&mut self, x: i32, y: i32, body: Rect) -> bool {
+        // (Several moves before the app's next turn: only the last matters.)
+        if let Some(l) = &self.link {
+            let mut q = l.inbox.lock();
+            if let Some(e) = q.back_mut().filter(|e| e.kind == event::MOVE) {
+                (e.a, e.b) = (x - body.x, y - body.y);
+                return false;
+            }
+        }
+        self.tell(Event { kind: event::MOVE, a: x - body.x, b: y - body.y, c: 1 })
     }
 
-    /// A key. None: the app had no use for it (and said so within its turn).
+    pub fn on_release(&mut self, x: i32, y: i32, body: Rect) -> bool {
+        self.tell(Event { kind: event::RELEASE, a: x - body.x, b: y - body.y, c: 1 })
+    }
+
+    pub fn on_wheel(&mut self, steps: i32) -> bool {
+        self.tell(Event { kind: event::WHEEL, a: steps, b: 0, c: 0 })
+    }
+
+    /// A key (down or up). The app says later if it had no use for it (`Turn::passed`).
     pub fn on_key(&mut self, sc: u8) -> Option<bool> {
-        let redraw = self.tell(Event { kind: event::KEY, a: sc as i32, b: 0 });
-        let p = self.proc.as_mut()?;
-        if let Some(i) = p.passed.iter().position(|&k| k == sc) {
-            p.passed.remove(i);
-            return None;
-        }
-        Some(redraw)
+        self.link.as_ref()?;
+        self.tell(Event { kind: event::KEY, a: sc as i32, b: 0, c: 0 });
+        Some(false)
     }
 
-    /// Each tick: a turn if it has anything to get on with, and what came of it.
-    pub fn tick(&mut self) -> Turn {
-        let mut t = Turn { ended: self.ended.take(), ..Turn::default() };
-        let Some(p) = &mut self.proc else { return t };
-        if p.lively() {
-            p.pump();
+    /// Its window came to the front (or another did).
+    pub fn focus(&mut self, front: bool) {
+        let Some(l) = &self.link else { return };
+        if l.front.swap(front, SeqCst) != front {
+            if !front && crate::hda::owner() == crate::hda::GAMES {
+                crate::hda::stop(crate::hda::GAMES);
+            }
+            self.tell(Event { kind: event::FOCUS, a: front as i32, b: 0, c: 0 });
         }
-        t.redraw = core::mem::take(&mut p.fresh);
-        t.passed = core::mem::take(&mut p.passed);
-        if let Some(why) = p.stopped.take() {
+    }
+
+    /// Each tick: the frame it asked for (if its window is showing), turns given, an app that
+    /// has stopped answering stopped, and what came of it all.
+    pub fn tick(&mut self, now: u64, visible: bool) -> Turn {
+        let mut t = Turn { ended: self.failed.take(), ..Turn::default() };
+        let Some(l) = self.link.clone() else { return t };
+        let at = l.frame_at.load(SeqCst);
+        if visible && at != 0 && now >= at {
+            l.frame_at.store(0, SeqCst);
+            if !l.inbox.lock().iter().any(|e| e.kind == event::FRAME) {
+                l.post(Event { kind: event::FRAME, a: now as i32, b: 0, c: 0 });
+            }
+        }
+        if l.running.load(SeqCst) && !l.desk.load(SeqCst) && !l.idle.load(SeqCst) && now > l.seen.load(SeqCst) + PATIENCE * HZ && !l.stopping.load(SeqCst) {
+            kprintln!("user: {} hasn't answered for {} seconds: stopping it", self.name, PATIENCE);
+            l.ask_stop(format!("it didn't answer for {} seconds", PATIENCE));
+        }
+        kick(&l);
+        {
+            let mut pic = l.picture.lock();
+            t.redraw = pic.fresh;
+            pic.fresh = false;
+        }
+        t.passed = core::mem::take(&mut *l.passed.lock());
+        if let Some(why) = l.ended.lock().take() {
             t.ended = Some(why);
+        }
+        if t.ended.is_some() {
             self.end();
         }
         t
     }
 
-    /// Its window was closed: the program ends, and its memory is Solon's again.
+    /// A file the app asked for, if it waits for one: `job` does it on the first core and
+    /// answers what it read (`Ok(None)`: there's no such file) or whether it saved.
+    pub fn serve(&mut self, mut job: impl FnMut(FileJob) -> Result<Option<Vec<u8>>, ()>) {
+        let Some(l) = self.link.clone() else { return };
+        if !l.desk.load(SeqCst) || l.running.load(SeqCst) {
+            return;
+        }
+        {
+            let mut g = l.proc.lock();
+            let Some(p) = g.as_mut() else { return };
+            match p.desk.take() {
+                Some(DeskCall::Read { name, buf, room }) => match job(FileJob::Read(&name)) {
+                    Ok(Some(data)) => {
+                        let n = data.len().min(room as usize);
+                        if p.mem.lock().write(buf, &data[..n]) {
+                            p.regs.answer(data.len() as u64);
+                        } else {
+                            p.stopped = Some(String::from("it asked for a file to be read where it has no memory"));
+                            *l.ended.lock() = p.stopped.clone();
+                        }
+                    }
+                    _ => p.regs.answer(call::NONE),
+                },
+                Some(DeskCall::Write { name, data }) => {
+                    let ok = job(FileJob::Write(&name, &data)).is_ok();
+                    p.regs.answer(if ok { 0 } else { call::NONE });
+                }
+                None => {}
+            }
+        }
+        l.desk.store(false, SeqCst);
+        kick(&l);
+    }
+
+    /// Its window was closed: the program ends, and its memory is Solon's again (once the
+    /// core running it, if one is, has let it go).
     pub fn closed(&mut self) {
         self.end();
-        self.ended = None;
+        self.failed = None;
         self.test = None;
     }
 
-    /// The program ends: everything it had goes back to Solon's heap.
     fn end(&mut self) {
-        if let Some(p) = self.proc.take() {
-            let before = p.heap_before;
-            drop(p);
-            let now = crate::memory::heap_use().1;
-            kprintln!("user: Solon's heap holds {} KiB ({} KiB before {} was started)", now / 1024, before / 1024, self.name);
+        let Some(l) = self.link.take() else { return };
+        l.ask_stop(String::from("its window was closed"));
+        if crate::hda::owner() == crate::hda::GAMES && l.front.load(SeqCst) {
+            crate::hda::stop(crate::hda::GAMES);
+        }
+        // (The last to let go of it frees it: here, or the core running it: `Link`'s drop.)
+    }
+
+    /// How many ticks until it next wants looking at (None: nothing until something happens
+    /// in its window).
+    pub fn soon(&self, now: u64) -> Option<u64> {
+        if self.failed.is_some() {
+            return Some(0);
+        }
+        let l = self.link.as_ref()?;
+        if l.running.load(SeqCst) || l.desk.load(SeqCst) || l.ended.lock().is_some() || l.picture.lock().fresh || !l.inbox.lock().is_empty() {
+            return Some(0);
+        }
+        match l.frame_at.load(SeqCst) {
+            0 => None,
+            at => Some(at.saturating_sub(now)),
         }
     }
 
-    /// It has something to get on with.
-    pub fn lively(&self) -> bool {
-        self.ended.is_some() || self.proc.as_ref().is_some_and(|p| p.lively() || p.stopped.is_some())
+    /// It's open (its program running).
+    pub fn running(&self) -> bool {
+        self.link.is_some()
+    }
+}
+
+impl Drop for Hosted {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        if let Some(p) = self.proc.get_mut().take() {
+            let (name, before) = (p.name, p.heap_before);
+            drop(p);
+            kprintln!("user: Solon's heap holds {} KiB ({} KiB before {} was started)", crate::memory::heap_use().1 / 1024, before / 1024, name);
+        }
     }
 }
 
@@ -793,22 +1230,25 @@ impl Hosted {
 mod pc {
     //! An app on a PC runs in ring 3 with its own top-level page table: its own pages in
     //! the lower half, marked for ring 3, and the kernel's half the same in every one (the
-    //! same lower tables), marked for ring 0 only. It comes back into Solon three ways,
-    //! each onto a stack of Solon's the processor switches to by itself (the TSS's):
+    //! same lower tables, so nothing can differ), marked for ring 0 only. It comes back into
+    //! Solon three ways, each onto a stack of the core's own that the processor switches to
+    //! by itself (its TSS's), at whose top the core keeps what it needs (`Core`):
     //!
     //! - `int 0x80`, a call. Its registers are saved, and `run`, which let the app go,
     //!   returns into the kernel as it was: the call is then served by ordinary code.
     //! - An interrupt. The handler runs and goes back to the app, like any other. But the
-    //!   timer's, once the app's turn is over, sends it back not to where it was but to a
-    //!   page of Solon's in the app's space that holds one instruction, `int 0x81`:
-    //!   that saves the app's registers just as a call does, and where it really was is
-    //!   put back among them.
+    //!   timer's (on the first core, the only one the timer interrupts), once the app's
+    //!   turn is over, sends it back not to where it was but to a page of Solon's in the
+    //!   app's space that holds one instruction, `int 0x81`: that saves the app's
+    //!   registers just as a call does, and where it really was is put back among them.
+    //!   Solon stopping an app on another core sends that core an interrupt of its own
+    //!   (`VEC_STOP`).
     //! - A fault (an address that isn't its own, an instruction it may not use, a
     //!   division by zero). The processor's exception handlers ask `fault` first: if it
     //!   happened in ring 3 it's the app's, and `run` returns saying so.
 
     use super::*;
-    use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+    use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64};
     use x86_64::structures::idt::InterruptStackFrame;
 
     /// x86-64 in a program file's header.
@@ -816,32 +1256,100 @@ mod pc {
     /// The page that ends a turn: `int 0x81`, then (never reached) a jump to itself.
     pub const TURN_CODE: [u8; 4] = [0xCD, 0x81, 0xEB, 0xFE];
 
-    /// Ring 3's data and code segments in the GDT (`interrupts.rs` puts them there).
+    /// Ring 3's data and code segments in each core's GDT (`interrupts.rs` puts them there).
     pub const USER_SS: u16 = 0x28 | 3;
     pub const USER_CS: u16 = 0x30 | 3;
+    /// The interrupt that stops an app running on another core.
+    pub const VEC_STOP: u8 = 0x82;
 
-    /// The stack the processor switches to when something brings it out of ring 3.
-    const TRAP_STACK: usize = 64 * 1024;
-    static mut STACK: [u8; TRAP_STACK] = [0; TRAP_STACK];
+    /// The stack each core's processor switches to when something brings it out of ring 3.
+    const TRAP_STACK: usize = 32 * 1024;
 
-    pub fn trap_stack_top() -> u64 {
-        (&raw const STACK) as u64 + TRAP_STACK as u64
+    /// What a core keeps for running apps, at the top of its trap stack (the stubs below
+    /// find the first two words just above the processor's five).
+    #[repr(C, align(16))]
+    pub struct Core {
+        /// The kernel's stack pointer while an app runs here, and where its registers go.
+        krsp: u64,
+        cur: u64,
+        id: u32,
+        /// Its place in `CORES`.
+        pub slot: u32,
+        /// When the app's turn is over (`cpu::now_us`), and where it was when the timer
+        /// sent it to the turn page.
+        deadline: AtomicU64,
+        was_at: AtomicU64,
+        /// Solon wants the app running here stopped.
+        stop: AtomicBool,
+        /// The last fault: its name, the instruction, and the address it was after.
+        fault: Mutex<(&'static str, u64, Option<u64>)>,
+        /// The address space to come back to after parts of shared work (0: the kernel's).
+        home: AtomicU64,
     }
 
-    /// The kernel's stack pointer while an app runs, and where the app's registers go.
-    static mut KRSP: u64 = 0;
-    static mut CUR: u64 = 0;
+    /// The kernel's own top-level page table.
+    pub fn kernel_root() -> u64 {
+        KERNEL_ROOT.load(SeqCst)
+    }
+
+    impl Core {
+        pub fn set_home(&self, root: u64) {
+            self.home.store(root, SeqCst);
+        }
+        pub fn home(&self) -> u64 {
+            self.home.load(SeqCst)
+        }
+
+        /// A turn or a part begins here: a stop asked of whatever ran here before is no longer
+        /// meant (the app being stopped is told by its own flag).
+        pub fn fresh(&self) {
+            self.stop.store(false, SeqCst);
+        }
+    }
+
+    static CORES: [AtomicPtr<Core>; layout::MAX_CORES as usize] = [const { AtomicPtr::new(core::ptr::null_mut()) }; layout::MAX_CORES as usize];
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+
+    /// This core's trap stack and `Core`, made (or made again, after deep sleep) for it:
+    /// answers where its stack starts, for its TSS.
+    pub fn new_core() -> u64 {
+        let id = core_id();
+        let block = unsafe { alloc::alloc::alloc_zeroed(Layout::from_size_align(TRAP_STACK + core::mem::size_of::<Core>(), 16).unwrap()) };
+        assert!(!block.is_null(), "no memory for a core's trap stack");
+        let c = unsafe { block.add(TRAP_STACK) } as *mut Core;
+        // Its old place, if it had one; else the next.
+        let slot = (0..COUNT.load(SeqCst) as usize).find(|&i| unsafe { CORES[i].load(SeqCst).as_ref() }.is_some_and(|k| k.id == id)).unwrap_or_else(|| COUNT.fetch_add(1, SeqCst) as usize);
+        assert!(slot < CORES.len(), "too many cores");
+        unsafe { core::ptr::write(c, Core { krsp: 0, cur: 0, id, slot: slot as u32, deadline: AtomicU64::new(u64::MAX), was_at: AtomicU64::new(0), stop: AtomicBool::new(false), fault: Mutex::new(("", 0, None)), home: AtomicU64::new(0) }) };
+        CORES[slot].store(c, SeqCst);
+        c as u64
+    }
+
+    /// This core's `Core`.
+    pub fn this_core() -> &'static Core {
+        let id = core_id();
+        (0..COUNT.load(SeqCst) as usize).find_map(|i| unsafe { CORES[i].load(SeqCst).as_ref() }.filter(|k| k.id == id)).expect("a core without a trap stack")
+    }
+
+    /// Tell the cores in `mask` (places in `CORES`) to stop the app they're running.
+    pub fn stop_cores(mask: u64) {
+        for slot in 0..COUNT.load(SeqCst) as usize {
+            if mask & 1 << slot == 0 {
+                continue;
+            }
+            if let Some(c) = unsafe { CORES[slot].load(SeqCst).as_ref() } {
+                c.stop.store(true, SeqCst);
+                if c.id != core_id() {
+                    crate::interrupts::send_ipi(c.id, VEC_STOP as u32);
+                }
+            }
+        }
+    }
+
     /// The kernel's own top-level page table (physical).
     static KERNEL_ROOT: AtomicU64 = AtomicU64::new(0);
     /// The processor can mark pages as not for running (EFER's NXE is on).
     static NX: AtomicBool = AtomicBool::new(false);
-    /// When the app's turn is over (the time-stamp counter's microseconds), and where it
-    /// was when the timer sent it to the turn page.
-    static DEADLINE: AtomicU64 = AtomicU64::new(u64::MAX);
-    static WAS_AT: AtomicU64 = AtomicU64::new(0);
-    /// What the last fault in an app was: its name, the instruction, and the address it
-    /// was after (page faults).
-    static FAULT: spin::Mutex<(&'static str, u64, Option<u64>)> = spin::Mutex::new(("", 0, None));
 
     /// An app's registers while it isn't running: the general ones (rax, rbx, rcx, rdx,
     /// rsi, rdi, rbp, r8-r15), where it is, its flags and stack, and the floating-point and
@@ -857,8 +1365,10 @@ mod pc {
     }
 
     impl Regs {
-        pub fn new(entry: u64, stack_top: u64) -> Box<Regs> {
+        /// Starting at `entry` with `stack_top`, the three values in its first registers.
+        pub fn new(entry: u64, stack_top: u64, args: [u64; 3]) -> Box<Regs> {
             let mut r = Box::new(Regs { g: [0; 15], rip: entry, rflags: 0x202, rsp: stack_top - 8, spare: [0; 2], fx: [0; 512] });
+            (r.g[5], r.g[4], r.g[3]) = (args[0], args[1], args[2]);
             // A clean floating-point state: the x87 control word and MXCSR at their defaults.
             r.fx[0..2].copy_from_slice(&0x037Fu16.to_le_bytes());
             r.fx[24..28].copy_from_slice(&0x1F80u32.to_le_bytes());
@@ -868,7 +1378,7 @@ mod pc {
             self.g[0]
         }
         pub fn arg(&self, i: usize) -> u64 {
-            self.g[[5, 4, 3][i]]
+            self.g[[5, 4, 3, 9][i]]
         }
         pub fn answer(&mut self, a: u64) {
             self.g[0] = a;
@@ -883,7 +1393,7 @@ mod pc {
     /// processor goes to ring 3. Returns when the app comes back (1: a call, 2: its turn is
     /// over, 3: a fault), as if this had been an ordinary call. Interrupts must be off.
     #[unsafe(naked)]
-    unsafe extern "C" fn enter(regs: *mut Regs) -> u64 {
+    unsafe extern "C" fn enter(regs: *mut Regs, core: *mut Core) -> u64 {
         core::arch::naked_asm!(
             "push rbx",
             "push rbp",
@@ -891,8 +1401,8 @@ mod pc {
             "push r13",
             "push r14",
             "push r15",
-            "mov [rip + {krsp}], rsp",
-            "mov [rip + {cur}], rdi",
+            "mov [rsi], rsp",
+            "mov [rsi + 8], rdi",
             "fxrstor64 [rdi + 160]",
             "push {ss}",
             "push qword ptr [rdi + 136]",
@@ -915,16 +1425,14 @@ mod pc {
             "mov r15, [rdi + 112]",
             "mov rdi, [rdi + 40]",
             "iretq",
-            krsp = sym KRSP,
-            cur = sym CUR,
             ss = const USER_SS as i32,
             cs = const USER_CS as i32,
         )
     }
 
-    /// Where `int 0x80` and `int 0x81` arrive (on the trap stack, the processor's five
-    /// words about where the app was on it): the app's registers saved, the kernel's
-    /// stack taken up again, and `enter` returns.
+    /// Where `int 0x80` and `int 0x81` arrive: on the core's trap stack, the processor's
+    /// five words about where the app was, and the core's `Core` just above them. The app's
+    /// registers saved, the kernel's stack taken up again, and `enter` returns.
     macro_rules! gate {
         ($name:ident, $left:literal) => {
             #[unsafe(naked)]
@@ -932,7 +1440,7 @@ mod pc {
                 core::arch::naked_asm!(
                     "cld",
                     "push rax",
-                    "mov rax, [rip + {cur}]",
+                    "mov rax, [rsp + 56]",
                     "mov [rax + 8], rbx",
                     "mov [rax + 16], rcx",
                     "mov [rax + 24], rdx",
@@ -956,8 +1464,9 @@ mod pc {
                     "mov [rax + 128], rbx",
                     "pop rbx",
                     "mov [rax + 136], rbx",
+                    "pop rbx",
                     "fxsave64 [rax + 160]",
-                    "mov rsp, [rip + {krsp}]",
+                    "mov rsp, [rsp]",
                     "pop r15",
                     "pop r14",
                     "pop r13",
@@ -966,8 +1475,6 @@ mod pc {
                     "pop rbx",
                     concat!("mov eax, ", $left),
                     "ret",
-                    krsp = sym KRSP,
-                    cur = sym CUR,
                 )
             }
         };
@@ -975,13 +1482,13 @@ mod pc {
     gate!(gate_call, "1");
     gate!(gate_turn, "2");
 
-    /// From a fault's handler: the app's registers are left (it won't run again), the
-    /// kernel's stack taken up, and `enter` returns 3.
+    /// From a fault's or a stop's handler: the app's registers are left (it won't run
+    /// again), the kernel's stack as `enter` left it taken up, and `enter` returns 3.
     #[unsafe(naked)]
-    unsafe extern "C" fn leave() -> ! {
+    unsafe extern "C" fn leave(core: *const Core) -> ! {
         core::arch::naked_asm!(
             "cld",
-            "mov rsp, [rip + {krsp}]",
+            "mov rsp, [rdi]",
             "pop r15",
             "pop r14",
             "pop r13",
@@ -990,42 +1497,58 @@ mod pc {
             "pop rbx",
             "mov eax, 3",
             "ret",
-            krsp = sym KRSP,
         )
     }
-
-    /// Part of a program was just written into memory: nothing to do on a PC (the
-    /// processor keeps its caches in step by itself).
-    pub fn code_written(_p: *mut u8, _n: usize) {}
 
     /// The addresses the IDT's entries 0x80 and 0x81 go to.
     pub fn gates() -> (u64, u64) {
         (gate_call as *const () as u64, gate_turn as *const () as u64)
     }
 
+    /// Part of a program was just written into memory: nothing to do on a PC (the
+    /// processor keeps its caches in step by itself).
+    pub fn code_written(_p: *mut u8, _n: usize) {}
+
+    /// Once, on the first core: the kernel's half of the address space given every
+    /// top-level entry it will ever have (an empty table where there's none), so the copy
+    /// every app's address space starts with never goes out of date; then this core's part.
     pub fn init() {
         let (root, _) = x86_64::registers::control::Cr3::read();
-        KERNEL_ROOT.store(root.start_address().as_u64(), SeqCst);
-        // `int 0x80` is the only way in for a call: the processor's two faster
-        // instructions for it (SYSCALL, SYSENTER) are switched off, so an app that uses
-        // one faults instead of landing wherever the firmware left them pointing.
+        let root = root.start_address().as_u64();
+        KERNEL_ROOT.store(root, SeqCst);
+        let top = (root + crate::memory::hhdm()) as *mut u64;
+        let mut made = 0;
+        for i in 256..512 {
+            if unsafe { *top.add(i) } & 1 == 0 {
+                let t = new_page();
+                assert!(!t.is_null(), "no memory for the kernel's page tables");
+                unsafe { *top.add(i) = crate::memory::phys_of(t) | 3 };
+                made += 1;
+            }
+        }
+        x86_64::instructions::tlb::flush_all();
+        NX.store(unsafe { x86_64::registers::model_specific::Msr::new(0xC000_0080).read() } & (1 << 11) != 0, SeqCst);
+        init_core();
+        kprintln!("user: apps can run separately ({} top-level tables made for the kernel's half)", made);
+    }
+
+    /// On every core: `int 0x80` is the only way in for a call: the processor's two faster
+    /// instructions for it (SYSCALL, SYSENTER) are switched off, so an app that uses one
+    /// faults instead of landing wherever the firmware left them pointing.
+    pub fn init_core() {
         let mut efer = x86_64::registers::model_specific::Msr::new(0xC000_0080);
         let v = unsafe { efer.read() };
         if v & 1 != 0 {
             unsafe { efer.write(v & !1) };
         }
         crate::interrupts::wrmsr_safe(0x174, 0);
-        NX.store(v & (1 << 11) != 0, SeqCst);
     }
 
-    /// From the handler of a floating-point trap that happened in Solon itself: if an app
-    /// is being run and the processor still has floating-point settings that aren't
-    /// Solon's (the app's: an interrupt came while it ran), Solon's own are put back.
-    /// True: that was it, and the instruction can be done again.
+    /// From the handler of a floating-point trap that happened in Solon itself: if the
+    /// processor still has floating-point settings that aren't Solon's (an app's: an
+    /// interrupt came while it ran), Solon's own are put back. True: that was it, and the
+    /// instruction can be done again.
     pub fn calm() -> bool {
-        if DEADLINE.load(SeqCst) == u64::MAX {
-            return false;
-        }
         let mut now: u32 = 0;
         unsafe { core::arch::asm!("stmxcsr [{}]", in(reg) &mut now, options(nostack)) };
         if now & 0x1F80 == 0x1F80 {
@@ -1043,23 +1566,28 @@ mod pc {
         Fault(String),
     }
 
-    /// The app runs until it calls, its turn is over (`until`, in `cpu::now_us`'s time) or
-    /// it faults. Its address space must be the one in use (`Space::enter`).
-    pub fn run(regs: &mut Regs, until: u64) -> Left {
+    /// The app runs here until it calls, its turn is over (`until`, in `cpu::now_us`'s
+    /// time) or it faults. Its address space must be the one in use.
+    pub fn run(core: &Core, regs: &mut Regs, until: u64) -> Left {
         // (Only what the app may set in its flags: the arithmetic ones and the direction;
         // interrupts on.)
         regs.rflags = regs.rflags & 0xCD5 | 0x202;
-        DEADLINE.store(until, SeqCst);
         x86_64::instructions::interrupts::disable();
-        let how = unsafe { enter(regs) };
+        if core.stop.swap(false, SeqCst) {
+            x86_64::instructions::interrupts::enable();
+            return Left::Fault(String::from("Solon stopped it"));
+        }
+        core.deadline.store(until, SeqCst);
+        let how = unsafe { enter(regs, core as *const Core as *mut Core) };
         // (The kernel's own floating-point settings, whatever the app chose for itself.)
         let mxcsr: u32 = 0x1F80;
-        unsafe { core::arch::asm!("ldmxcsr [{}]", in(reg) &mxcsr, options(nostack, readonly)) };
-        DEADLINE.store(u64::MAX, SeqCst);
+        let fcw: u16 = 0x037F;
+        unsafe { core::arch::asm!("ldmxcsr [{}]", "fldcw [{}]", in(reg) &mxcsr, in(reg) &fcw, options(nostack, readonly)) };
+        core.deadline.store(u64::MAX, SeqCst);
         x86_64::instructions::interrupts::enable();
         match how {
             1 => Left::Call,
-            2 => match WAS_AT.swap(0, SeqCst) {
+            2 => match core.was_at.swap(0, SeqCst) {
                 0 => Left::Fault(String::from("it jumped into a page of Solon's that isn't for it")),
                 at => {
                     regs.rip = at;
@@ -1067,10 +1595,11 @@ mod pc {
                 }
             },
             _ => {
-                let (what, at, addr) = *FAULT.lock();
+                let (what, at, addr) = *core.fault.lock();
                 Left::Fault(match (what, addr) {
+                    ("STOP", _) => String::from("Solon stopped it"),
                     ("PAGE FAULT", Some(a)) if a >= 0xFFFF_8000_0000_0000 => format!("it tried to use Solon's own memory (at {:#x}, from its instruction at {:#x})", a, at),
-                    ("PAGE FAULT", Some(a)) if (layout::STACK_TOP - layout::STACK - 0x10_0000..layout::STACK_TOP - layout::STACK).contains(&a) => format!("it ran out of stack (its instruction at {:#x})", at),
+                    ("PAGE FAULT", Some(a)) if is_guard(a) => format!("it ran out of stack (its instruction at {:#x})", at),
                     ("PAGE FAULT", Some(a)) => format!("it used memory that isn't its own (at {:#x}, from its instruction at {:#x})", a, at),
                     ("GENERAL PROTECTION FAULT", _) => format!("it tried something only Solon itself may do (its instruction at {:#x})", at),
                     ("DIVIDE BY ZERO", _) => format!("it divided by zero (its instruction at {:#x})", at),
@@ -1088,25 +1617,58 @@ mod pc {
         if frame.code_segment.0 & 3 != 3 {
             return;
         }
-        if let Some(mut f) = FAULT.try_lock() {
+        let core = this_core();
+        if let Some(mut f) = core.fault.try_lock() {
             *f = (what, frame.instruction_pointer.as_u64(), addr);
         }
-        unsafe { leave() }
+        unsafe { leave(core) }
+    }
+
+    /// From the stop interrupt's handler (`VEC_STOP`): the app running here, if this core
+    /// was asked to stop it, is stopped now.
+    pub fn stop_here(frame: &InterruptStackFrame) {
+        if frame.code_segment.0 & 3 == 3 && this_core().stop.swap(false, SeqCst) {
+            fault(frame, "STOP", None);
+        }
     }
 
     /// From the timer's interrupt. If it came while an app ran and the app's turn is over,
     /// the app goes on not where it was but at the turn page, whose one instruction
-    /// brings it back into Solon. True if the tick came during an app.
+    /// brings it back into Solon; if Solon wants the app stopped, it stops now. True if
+    /// the tick came during an app.
     pub fn on_tick(frame: &mut InterruptStackFrame) -> bool {
         if frame.code_segment.0 & 3 != 3 {
             return false;
         }
+        let core = this_core();
+        if core.stop.swap(false, SeqCst) {
+            fault(frame, "STOP", None);
+        }
         let at = frame.instruction_pointer.as_u64();
-        if at & !0xFFF != layout::TURN && crate::cpu::now_us() >= DEADLINE.load(SeqCst) {
-            WAS_AT.store(at, SeqCst);
+        if at & !0xFFF != layout::TURN && crate::cpu::now_us() >= core.deadline.load(SeqCst) {
+            core.was_at.store(at, SeqCst);
             unsafe { frame.as_mut().update(|f| f.instruction_pointer = x86_64::VirtAddr::new(layout::TURN)) };
         }
         true
+    }
+
+    /// The physical address of the kernel's own memory at `virt` (in its program's image).
+    pub fn kernel_phys(virt: u64) -> Option<u64> {
+        let hhdm = crate::memory::hhdm();
+        let mut table = x86_64::registers::control::Cr3::read().0.start_address().as_u64();
+        for level in (1..=4u32).rev() {
+            let e = unsafe { *((table + hhdm + ((virt >> (12 + 9 * (level - 1))) & 511) * 8) as *const u64) };
+            if e & 1 == 0 {
+                return None;
+            }
+            let addr = e & 0x000F_FFFF_FFFF_F000;
+            if level == 1 || e & 0x80 != 0 {
+                let size = 1u64 << (12 + 9 * (level - 1));
+                return Some((addr & !(size - 1)) + (virt & (size - 1)));
+            }
+            table = addr;
+        }
+        None
     }
 
     /// An address space: a top-level page table whose upper half is the kernel's, and the
@@ -1123,16 +1685,25 @@ mod pc {
     impl Space {
         pub fn new() -> Option<Space> {
             let root = new_page() as *mut u64;
-            (!root.is_null()).then(|| Space { root, tables: alloc::vec![root] })
+            if root.is_null() {
+                return None;
+            }
+            // The kernel's half, which never changes at the top level (`init`).
+            unsafe { core::ptr::copy_nonoverlapping(table_of(KERNEL_ROOT.load(SeqCst)).add(256), root.add(256), 256) };
+            Some(Space { root, tables: alloc::vec![root] })
         }
 
         pub fn tables(&self) -> usize {
             self.tables.len()
         }
 
-        /// Put `page` (4 KiB of the kernel's heap) at `virt` for the app: to read, to
-        /// write too if `write`, to run if `exec`.
-        pub fn map(&mut self, virt: u64, page: *mut u8, write: bool, exec: bool) -> bool {
+        pub fn root(&self) -> u64 {
+            crate::memory::phys_of(self.root)
+        }
+
+        /// Put the page at `phys` at `virt` for the app: to read, to write too if `write`,
+        /// to run if `exec`.
+        pub fn map(&mut self, virt: u64, phys: u64, write: bool, exec: bool) -> bool {
             if virt >= 0x8000_0000_0000 {
                 return false;
             }
@@ -1151,41 +1722,31 @@ mod pc {
                 table = table_of(unsafe { *e } & 0x000F_FFFF_FFFF_F000);
             }
             let nx = if !exec && NX.load(SeqCst) { 1 << 63 } else { 0 };
-            unsafe { *table.add((virt >> 12 & 511) as usize) = crate::memory::phys_of(page) | 5 | (write as u64) << 1 | nx };
-            if self.current() {
-                x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(virt));
-            }
+            unsafe { *table.add((virt >> 12 & 511) as usize) = phys | 5 | (write as u64) << 1 | nx };
             true
         }
 
-        fn current(&self) -> bool {
-            x86_64::registers::control::Cr3::read().0.start_address().as_u64() == crate::memory::phys_of(self.root)
+        /// This core uses the address space whose top-level table is at `root` from here
+        /// on. Answers what it used before (for `leave_root`).
+        pub fn enter_root(root: u64) -> u64 {
+            let was = x86_64::registers::control::Cr3::read().0.start_address().as_u64();
+            if was != root {
+                unsafe { core::arch::asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
+            }
+            was
         }
 
-        /// The processor uses this address space from here on. The kernel's half is copied
-        /// in as it is now (its lower tables are shared, so nothing in it differs).
-        pub fn enter(&self) {
-            let kernel = table_of(KERNEL_ROOT.load(SeqCst));
-            unsafe {
-                core::ptr::copy_nonoverlapping(kernel.add(256), self.root.add(256), 256);
-                core::arch::asm!("mov cr3, {}", in(reg) crate::memory::phys_of(self.root), options(nostack, preserves_flags));
+        /// The address space this core used before `enter_root` again.
+        pub fn leave_root(was: u64) {
+            if x86_64::registers::control::Cr3::read().0.start_address().as_u64() != was {
+                unsafe { core::arch::asm!("mov cr3, {}", in(reg) was, options(nostack, preserves_flags)) };
             }
         }
 
-        /// The kernel's own address space again (if this one was in use). Anything the
-        /// kernel added to its half meanwhile at the top level is taken along.
+        /// The kernel's own address space again, if this core was using this one.
         pub fn leave(&self) {
-            if !self.current() {
-                return;
-            }
-            let kernel = table_of(KERNEL_ROOT.load(SeqCst));
-            unsafe {
-                for i in 256..512 {
-                    if *kernel.add(i) == 0 && *self.root.add(i) != 0 {
-                        *kernel.add(i) = *self.root.add(i);
-                    }
-                }
-                core::arch::asm!("mov cr3, {}", in(reg) KERNEL_ROOT.load(SeqCst), options(nostack, preserves_flags));
+            if x86_64::registers::control::Cr3::read().0.start_address().as_u64() == self.root() {
+                Self::leave_root(KERNEL_ROOT.load(SeqCst));
             }
         }
     }
@@ -1198,4 +1759,21 @@ mod pc {
             }
         }
     }
+}
+
+/// A fault just below a stack is the app running out of it.
+fn is_guard(a: u64) -> bool {
+    let main = layout::STACK_TOP - layout::STACK;
+    if (main.saturating_sub(0x10_0000)..main).contains(&a) {
+        return true;
+    }
+    a >= layout::PARTS && a < layout::PARTS + layout::MAX_CORES * (layout::PART_STACK + layout::PART_GAP) && (a - layout::PARTS) % (layout::PART_STACK + layout::PART_GAP) < layout::PART_GAP
+}
+
+fn new_page() -> *mut u8 {
+    unsafe { alloc::alloc::alloc_zeroed(Layout::from_size_align(PAGE as usize, PAGE as usize).unwrap()) }
+}
+
+fn free_page(p: *mut u8) {
+    unsafe { alloc::alloc::dealloc(p, Layout::from_size_align(PAGE as usize, PAGE as usize).unwrap()) }
 }

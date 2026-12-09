@@ -175,17 +175,10 @@ impl App {
     }
 
     /// The game this app is, if it's one.
-    pub fn game(self) -> Option<crate::games::Game> {
-        use crate::games::Game;
-        Some(match self {
-            App::Mines => Game::Mines,
-            App::Solitaire => Game::Solitaire,
-            App::FreeCell => Game::FreeCell,
-            App::Sudoku => Game::Sudoku,
-            App::Pinball => Game::Pinball,
-            App::Shooter => Game::Shooter,
-            _ => return None,
-        })
+    /// A game: its place among the games (what the games' program is started for, and its
+    /// place in `Desktop::games`).
+    pub fn game(self) -> Option<usize> {
+        GAMES.iter().position(|&g| g == self)
     }
     /// The smallest its window can be made (what's in it still fits and makes sense).
     fn min_size(self) -> (i32, i32) {
@@ -234,6 +227,9 @@ impl App {
 }
 
 /// Room kept along the bottom for the dock (windows stay above it).
+/// The games, in the order the games' program numbers them (`apps/games`).
+const GAMES: [App; 6] = [App::Mines, App::Solitaire, App::FreeCell, App::Sudoku, App::Pinball, App::Shooter];
+
 const BAR_H: i32 = 66;
 /// The dock: a floating rounded bar centred at the bottom.
 const DOCK_H: i32 = 56;
@@ -738,7 +734,9 @@ pub struct Desktop {
     /// The user's own desktop picture (file bytes), once looked for in Solon storage.
     custom_wallpaper: Option<Vec<u8>>,
     custom_checked: bool,
-    games: crate::games::Games,
+    /// The games: each a program of its own while its window is open (`user.rs`,
+    /// `apps/games`), in `GAMES`' order.
+    games: [crate::user::Hosted; GAMES.len()],
     photos: Photos,
     import: Import,
     usb: Usb,
@@ -1063,7 +1061,7 @@ impl Desktop {
             main_fb_phys: 0,
             custom_wallpaper: None,
             custom_checked: false,
-            games: crate::games::Games::new(),
+            games: GAMES.map(|g| crate::user::Hosted::new(g.name(), &crate::user::programs::GAMES, g.game().unwrap() as u64)),
             photos,
             import: Import::new(),
             drive_ids: usb.drives.iter().map(|d| d.id).chain(usb.phones.iter().map(|p| p.id)).collect(),
@@ -1123,7 +1121,7 @@ impl Desktop {
             docs: DocsApp::new(),
             doc_apps: crate::docapps::all(),
             movie: MovieApp::new(),
-            calculator: crate::user::Hosted::new("Calculator", crate::user::programs::CALCULATOR),
+            calculator: crate::user::Hosted::new("Calculator", &crate::user::programs::CALCULATOR, 0),
             viewer3d: crate::viewer3d::Viewer3d::new(),
             lab: crate::lab::Lab::new(),
             editor3d: crate::editor3d::Editor3d::new(),
@@ -2273,29 +2271,66 @@ impl Desktop {
     /// had no use for acted on, the window closed if the program ended. One that went wrong
     /// was stopped by Solon before this hears of it; nothing of the desktop's was in its reach.
     fn tick_hosted(&mut self, now: u64) -> bool {
-        let app = App::Calculator;
-        if !self.calculator.lively() {
-            return false;
-        }
-        let Some(turn) = self.guarded(app, |d| d.calculator.tick()) else { return true };
-        let mut redraw = turn.redraw && self.is_open(app);
-        if turn.passed.contains(&0x01) && self.is_open(app) {
-            // (Esc with nothing to clear: the window closes, as it always has.)
-            self.close_app(app);
-            redraw = true;
-        }
-        match turn.ended {
-            Some(why) if why.is_empty() => {
+        let front = self.focused_app();
+        let showing = !self.asleep && !self.screen_off;
+        let mut redraw = false;
+        for app in core::iter::once(App::Calculator).chain(GAMES) {
+            if !self.hosted(app).is_some_and(|h| h.running()) {
+                continue;
+            }
+            let visible = showing && self.windows.iter().any(|w| w.app == app && !w.minimized);
+            let Some(turn) = self.guarded(app, |d| {
+                let h = d.hosted(app).unwrap();
+                h.focus(front == Some(app));
+                h.tick(now, visible)
+            }) else {
+                redraw = true;
+                continue;
+            };
+            // A file it asked for (in Solon storage's top folder, where its program may).
+            let (storage, usb) = (&mut self.storage, &mut self.usb);
+            let h = if app == App::Calculator { &mut self.calculator } else { &mut self.games[app.game().unwrap()] };
+            h.serve(|job| match job {
+                crate::user::FileJob::Read(name) => Ok(if storage.library.is_some() { storage.read_root_file(usb, name) } else { None }),
+                crate::user::FileJob::Write(name, data) => {
+                    if storage.library.is_none() {
+                        return Err(());
+                    }
+                    storage.write_root_file(usb, name, data).map(|_| None).map_err(|e| kprintln!("user: couldn't save {}: {:?}", name, e))
+                }
+            });
+            redraw |= turn.redraw && self.is_open(app);
+            if turn.passed.contains(&0x01) && self.is_open(app) {
+                // (Esc it had no use for: the window closes, as it always has.)
                 self.close_app(app);
                 redraw = true;
             }
-            Some(_) => {
-                self.close_after_failing(app, now);
-                redraw = true;
+            match turn.ended {
+                Some(why) if why.is_empty() => {
+                    self.close_app(app);
+                    redraw = true;
+                }
+                Some(_) => {
+                    self.close_after_failing(app, now);
+                    redraw = true;
+                }
+                None => {}
             }
-            None => {}
         }
         redraw
+    }
+
+    /// An app that runs separately, if `app` is one.
+    fn hosted(&mut self, app: App) -> Option<&mut crate::user::Hosted> {
+        match app {
+            App::Calculator => Some(&mut self.calculator),
+            app => app.game().map(|g| &mut self.games[g]),
+        }
+    }
+
+    /// The apps that run separately: how many ticks until one next wants looking at.
+    fn hosted_soon(&self, now: u64) -> Option<u64> {
+        core::iter::once(&self.calculator).chain(self.games.iter()).filter_map(|h| h.soon(now)).min()
     }
 
     /// A new state for `app`. The old one is left where it is, never dropped: it may be half
@@ -2308,8 +2343,9 @@ impl Desktop {
         match app {
             App::Files => swap(&mut self.files, Files::new()),
             App::Movie => swap(&mut self.movie, MovieApp::new()),
-            // (A program of its own: ending it gives all its memory back.)
+            // (Programs of their own: ending one gives all its memory back.)
             App::Calculator => self.calculator.closed(),
+            app if app.game().is_some() => self.games[app.game().unwrap()].closed(),
             App::Viewer3d => swap(&mut self.viewer3d, crate::viewer3d::Viewer3d::new()),
             App::Lab => swap(&mut self.lab, crate::lab::Lab::new()),
             App::Editor3d => swap(&mut self.editor3d, crate::editor3d::Editor3d::new()),
@@ -2359,6 +2395,8 @@ impl Desktop {
                 "forbidden" => 5,
                 "stack" => 6,
                 "nonsense" => 7,
+                "parthang" => 8,
+                "partfault" => 9,
                 _ => 0,
             })
             .rev()
@@ -2370,10 +2408,10 @@ impl Desktop {
     fn draw_body_in(&mut self, c: &mut Canvas, app: App, body: Rect) {
         if let Some((_, how)) = self.fail_test.filter(|t| t.0 == app) {
             self.fail_test = None;
-            if app == App::Calculator {
+            if let Some(h) = self.hosted(app) {
                 // A program of its own: it goes wrong itself, in its own memory (and has more
                 // ways to: `appabi::event::TEST`).
-                self.calculator.test(how as i32);
+                h.test(how as i32);
             } else {
                 kprintln!("desktop: fail test: {} fails now (kind {})", app.name(), how);
                 match how {
@@ -2430,7 +2468,7 @@ impl Desktop {
             App::Studio => self.studio.draw(c, body),
             App::Backup => self.backup.draw(c, body, &self.settings, self.date),
             App::PhotoFrame => self.frame_app.draw(c, body, &self.settings),
-            app if app.game().is_some() => self.games.draw(app.game().unwrap(), c, body),
+            app if app.game().is_some() => self.games[app.game().unwrap()].draw(c, body),
             app => draw_placeholder(c, app, body),
         }
         if let Some((area, max, scroll)) = self.scroll_info(app, body) {
@@ -2599,7 +2637,7 @@ impl Desktop {
 
     pub fn busy(&self) -> bool {
         // (Something fading in is drawn again each tick until it's all there.)
-        !self.appear.is_empty() || self.calculator.lively() || self.photos.needs_loading() || self.job.is_some() || self.copy.is_some() || self.disks.busy() || self.movie.exporting() || self.backup.busy() || self.import.busy() || self.slideshow.as_ref().map_or(false, |s| s.busy())
+        !self.appear.is_empty() || self.photos.needs_loading() || self.job.is_some() || self.copy.is_some() || self.disks.busy() || self.movie.exporting() || self.backup.busy() || self.import.busy() || self.slideshow.as_ref().map_or(false, |s| s.busy())
     }
 
     /// How many ticks the main loop may sleep when nothing has just happened (the timer is set
@@ -2619,10 +2657,16 @@ impl Desktop {
         if self.asleep {
             return if asked { 5 } else { 25 };
         }
+        // (An app that runs separately with something under way, or a frame due soon.)
+        let hosted = self.hosted_soon(crate::interrupts::TICKS.load(core::sync::atomic::Ordering::Relaxed));
+        if hosted.is_some_and(|t| t <= 1) {
+            return 1;
+        }
+        let cap = hosted.unwrap_or(u64::MAX);
         if self.busy() || (self.net.on && !self.net.settled()) || crate::hda::sounding() || crate::speak::active() || self.studio.busy() || self.videos.playing() || self.movie.playing() || self.hint.is_some() {
             return 1;
         }
-        if asked { 3 } else { 10 }
+        (if asked { 3 } else { 10 }).min(cap)
     }
 
     /// The desktop's picture is being recorded or enlarged from (the Recording Studio, the
@@ -3154,19 +3198,6 @@ impl Desktop {
             }
             if now % HZ == 0 {
                 redraw = true;
-            }
-        }
-        // Games: timers, animations, pinball physics, sound; save new best scores.
-        let visible: Vec<crate::games::Game> = self.windows.iter().filter(|w| !w.minimized).filter_map(|w| w.app.game()).collect();
-        let focused_game = self.focused_app().and_then(|a| a.game());
-        if !visible.is_empty() || focused_game.is_some() {
-            redraw |= self.games.tick(&visible, focused_game, now);
-        }
-        if let Some(text) = self.games.take_save() {
-            if self.storage.library.is_some() {
-                if let Err(e) = self.storage.write_root_file(&mut self.usb, "Games.txt", text.as_bytes()) {
-                    kprintln!("games: couldn't save scores: {:?}", e);
-                }
             }
         }
         if let Some((i, choice, edits, spots)) = self.pending_save.take() {
@@ -5473,9 +5504,6 @@ impl Desktop {
             self.set_maximized(app, true);
         }
         kprintln!("solon: open {}", app.name());
-        if app == App::Pinball {
-            self.games.pinball.opened(Self::now());
-        }
         if app == App::Calendar {
             if !self.calendar.loaded() {
                 let t = self.read_own("Calendar.txt");
@@ -5552,16 +5580,12 @@ impl Desktop {
             let a = self.sound_edit.opened();
             self.edit_action(a);
         }
-        if app.game().is_some() && !self.games.loaded {
-            let t = self.storage.read_root_file(&mut self.usb, "Games.txt");
-            self.games.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
-        }
     }
 
     fn close_app(&mut self, app: App) {
         // (A program of its own ends with its window, and its memory is Solon's again.)
-        if app == App::Calculator {
-            self.calculator.closed();
+        if let Some(h) = self.hosted(app) {
+            h.closed();
         }
         if app == App::Recorder {
             self.recorder.closed();
@@ -5636,9 +5660,6 @@ impl Desktop {
         if app == App::Backup && self.backup.busy() {
             self.toast = Some((String::from("Still working - press Stop first if you want to close Backup"), Self::now() + 4 * HZ));
             return;
-        }
-        if let Some(g) = app.game() {
-            self.games.closed(g);
         }
         self.windows.retain(|w| w.app != app);
         self.order.retain(|a| *a != app);
@@ -6654,6 +6675,9 @@ impl Desktop {
     }
 
     fn app_wheel_in(&mut self, app: App, wheel: i8, x: i32, y: i32, body: Rect) -> bool {
+        if let Some(h) = self.hosted(app) {
+            return h.on_wheel(-(wheel as i32));
+        }
         match app {
             App::Photos => self.photos.on_wheel(wheel, body),
             App::Import => self.import.on_wheel(wheel, body, &self.usb),
@@ -6862,7 +6886,7 @@ impl Desktop {
                 redraw |= self.printers_action(a, now);
             }
             App::Calculator => {
-                redraw |= self.calculator.on_press(x, y, body);
+                redraw |= self.calculator.on_press(x, y, body, false);
                 self.capture = true;
             }
             App::Lab => {
@@ -6929,7 +6953,7 @@ impl Desktop {
                 redraw |= self.backup_action(a, now);
             }
             app if app.game().is_some() => {
-                redraw |= self.games.press(app.game().unwrap(), x, y, body, now, false);
+                redraw |= self.games[app.game().unwrap()].on_press(x, y, body, false);
                 self.capture = true;
             }
             App::Settings => {
@@ -7073,7 +7097,7 @@ impl Desktop {
             App::Studio => self.studio.on_key(sc).map(|a| matches!(a, crate::studio::StudioAction::Redraw)),
             App::Settings if self.settings_app.on_key(sc) => Some(true),
             App::Backup => self.backup.on_key(sc, &mut self.storage, &mut self.usb).map(|a| self.backup_action(a, Self::now())),
-            app if app.game().is_some() => self.games.key(app.game().unwrap(), sc, Self::now()),
+            app if app.game().is_some() => self.games[app.game().unwrap()].on_key(sc),
             _ => None,
         }
     }
@@ -7295,7 +7319,7 @@ impl Desktop {
                 if let Some(g) = app.game() {
                     if body.contains(x, y) {
                         self.raise(app);
-                        return true | self.games.press(g, x, y, body, now, true);
+                        return true | self.games[g].on_press(x, y, body, true);
                     }
                 }
                 if let Some(k) = self.doc_index(app) {
@@ -7355,10 +7379,10 @@ impl Desktop {
                         App::Videos => self.videos.on_release(),
                         App::Music => self.music.on_release(&mut self.storage, &mut self.usb),
                         App::SoundEditor => self.sound_edit.on_release(),
-                        App::Calculator => self.calculator.on_release(),
+                        App::Calculator => self.calculator.on_release(x, y, body),
                         App::Viewer3d => self.viewer3d.on_release(),
                         App::Lab => self.lab.on_release(),
-                        app if app.game().is_some() => self.games.release(app.game().unwrap(), body),
+                        app if app.game().is_some() => self.games[app.game().unwrap()].on_release(x, y, body),
                         _ => self.photos.on_release(),
                     };
                 }
@@ -7376,7 +7400,8 @@ impl Desktop {
                         App::SoundEditor => self.sound_edit.on_drag(x, y, body),
                         App::Viewer3d => self.viewer3d.on_drag(x, y, body),
                         App::Lab => self.lab.on_drag(x, y, body, Self::now()),
-                        app if app.game().is_some() => self.games.drag(app.game().unwrap(), x, y),
+                        App::Calculator => self.calculator.on_drag(x, y, body),
+                        app if app.game().is_some() => self.games[app.game().unwrap()].on_drag(x, y, body),
                         _ => self.photos.on_drag(x, y, body),
                     };
                 }

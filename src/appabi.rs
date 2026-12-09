@@ -1,19 +1,25 @@
 //! What Solon and an app that runs separately agree on: the calls the app makes, what it's
-//! told, and how it says what to draw. This one file is part of both sides (the kernel's
+//! told, and where its memory is. This one file is part of both sides (the kernel's
 //! `user.rs` and the apps' `apps/sdk`), so they can't drift apart.
 //!
-//! A call: its number in the first register and up to three values after it; the answer
-//! comes back in the first two.
+//! A call: its number in one register and up to four values after it; the answer comes back
+//! in the first two.
 //!
 //! | | number | values | answers |
 //! |---|---|---|---|
-//! | PCs (`int 0x80`) | rax | rdi, rsi, rdx | rax, rdx |
-//! | 64-bit ARM (`svc 0`) | x8 | x0, x1, x2 | x0, x1 |
+//! | PCs (`int 0x80`) | rax | rdi, rsi, rdx, r10 | rax, rdx |
+//! | 64-bit ARM (`svc 0`) | x8 | x0, x1, x2, x3 | x0, x1 |
+//!
+//! An app starts with three values in the first three of those registers: what it was
+//! started for (`Start::arg`: which game, say), the processor's counter ticks a microsecond
+//! (its clock can then be read without a call), and how many cores Solon will share work
+//! over (`call::PARALLEL`).
 
 #![allow(dead_code)]
 
 pub mod call {
-    /// (code): the app is done. Doesn't come back.
+    /// (code, text, bytes): the app is done; `code` 0 if all went well, else the text says
+    /// what went wrong. Doesn't come back.
     pub const EXIT: u64 = 0;
     /// (text, bytes): a line for Solon's log.
     pub const LOG: u64 = 1;
@@ -21,15 +27,14 @@ pub mod call {
     pub const GROW: u64 = 2;
     /// (where to put an `Event`): waits until there is one.
     pub const EVENT: u64 = 3;
-    /// (list, words) -> what the list's last step answered: drawing steps (`op`) done on the
-    /// app's picture, which nobody sees until `PRESENT`.
-    pub const DRAW: u64 = 4;
-    /// The picture drawn so far goes into the app's window. What the next picture starts
-    /// with is unsaid: draw all of it again.
-    pub const PRESENT: u64 = 5;
-    /// (text, bytes, how) -> width in pixels. `how`: a face and a size as in `op::TEXT_FACE`,
-    /// or `STYLE` | a size and bold as in `op::TEXT`.
-    pub const MEASURE: u64 = 6;
+    /// (pixels, width, height): the app's picture (0x00RRGGBB, a row after another) goes
+    /// into its window. Solon copies it, so the app may draw the next straight away.
+    pub const PIXELS: u64 = 4;
+    /// (ticks): a `FRAME` event that many of Solon's ticks from now (100 a second), and then
+    /// none until asked again; 0: none. An app that's animating asks for 1 after each frame.
+    pub const FRAMES: u64 = 5;
+    /// -> the accent colour chosen in Settings, and 1 if all text is to be bold.
+    pub const LOOK: u64 = 6;
     /// (scancode, the keyboard's state) -> the key it makes (`key`), the state after: what
     /// a key types goes by the keyboard layout chosen in Settings, which Solon knows.
     pub const KEY: u64 = 7;
@@ -38,34 +43,34 @@ pub mod call {
     /// (buffer, room) -> the clipboard's length in bytes; as much of it as fits is copied
     /// (whole characters).
     pub const PASTE: u64 = 9;
-    /// -> hundredths of a second since Solon started.
+    /// -> Solon's ticks since it started (100 a second; the ticks events speak in).
     pub const TICKS: u64 = 10;
     /// (scancode): a key the app has no use for; the desktop does what it does with it
     /// (Esc closes the window).
     pub const PASS: u64 = 11;
+    /// -> how many sound frames the app may queue now (stereo, 48,000 a second): none
+    /// unless its window is the one in front and nothing else (music, a video) is playing.
+    pub const SOUND_ROOM: u64 = 12;
+    /// (frames, how many): queued to play after what's queued (16-bit, left and right).
+    pub const SOUND: u64 = 13;
+    /// The app's sound stops.
+    pub const SOUND_OFF: u64 = 14;
+    /// (name, bytes, buffer, room) -> the file's length (`NONE` if there's no such file or
+    /// the app may not read it); as much as fits is copied. Only the files its program may
+    /// use, in Solon storage.
+    pub const READ: u64 = 15;
+    /// (name, bytes, data, length) -> 0, or `NONE` if it couldn't be saved. The whole file.
+    pub const WRITE: u64 = 16;
+    /// (function, value, parts): `function(value, part)` for every part from 0 to parts - 1,
+    /// spread over the processor's cores; comes back when all are done. Each part runs on a
+    /// stack of its own; the only calls a part may make are `LOG`, `TICKS`, `GROW` and
+    /// `PART_DONE`.
+    pub const PARALLEL: u64 = 17;
+    /// A part of a `PARALLEL` is done (the last thing a part does).
+    pub const PART_DONE: u64 = 18;
 
-    /// In `MEASURE`'s `how`: the desktop's own text (a size and bold), not a face.
-    pub const STYLE: u64 = 1 << 31;
-}
-
-/// Drawing steps, as 32-bit words: the step, then its values. Positions are in the app's
-/// picture, (0, 0) its top left; colours 0x00RRGGBB. Text: its length in bytes, then the
-/// bytes (UTF-8) filled up to whole words.
-pub mod op {
-    /// x, y, w, h, colour.
-    pub const FILL: u32 = 1;
-    /// x, y, w, h, corner radius, colour.
-    pub const ROUND: u32 = 2;
-    /// x, y, w, h, corner radius, blur, alpha: a soft shadow round that shape.
-    pub const SHADOW: u32 = 3;
-    /// x, y, colour, alpha: one pixel.
-    pub const BLEND: u32 = 4;
-    /// x, y (top left), size (0 small, 1 medium, 2 large) | bold << 8, colour, text.
-    /// Answers the width drawn.
-    pub const TEXT: u32 = 5;
-    /// x (in 64ths of a pixel), baseline, face | pixel size << 8, colour, text. Answers how
-    /// far the text went (64ths).
-    pub const TEXT_FACE: u32 = 6;
+    /// What `READ` and `WRITE` answer when they can't.
+    pub const NONE: u64 = u64::MAX;
 }
 
 /// What an app is told.
@@ -75,22 +80,34 @@ pub struct Event {
     pub kind: u32,
     pub a: i32,
     pub b: i32,
+    pub c: i32,
 }
 
 pub mod event {
     /// The window's inside is `a` by `b` pixels (first thing, and whenever it changes):
     /// draw the picture at that size.
     pub const SIZE: u32 = 1;
-    /// The button went down at (`a`, `b`).
+    /// A button went down at (`a`, `b`); `c`: 1 the left button, 2 the right.
     pub const PRESS: u32 = 2;
-    /// The button came up.
+    /// The button came up at (`a`, `b`).
     pub const RELEASE: u32 = 3;
-    /// A key: scancode `a` (set 1, as keyboards send them; `call::KEY` says what it types).
+    /// A key went down or came up: scancode `a` (set 1, as keyboards send them, 0x80 added
+    /// when it comes up; `call::KEY` says what it types).
     pub const KEY: u32 = 4;
+    /// The pointer moved to (`a`, `b`) with the button held (a drag).
+    pub const MOVE: u32 = 5;
+    /// The wheel turned over the window: `a` steps, down positive.
+    pub const WHEEL: u32 = 6;
+    /// The frame asked for with `call::FRAMES`: `a` is Solon's ticks now.
+    pub const FRAME: u32 = 7;
+    /// The window came to the front (`a` 1) or another did (`a` 0). Only the app in front
+    /// has the keyboard and the sound.
+    pub const FOCUS: u32 = 8;
     /// For trying the layer itself (boot option "failtest"): go wrong on purpose, the way
     /// `a` says. 0: a panic; 1: read where nothing is; 2: a loop that never ends; 3: write
     /// into Solon's own memory; 4: ask for memory without end; 5: an instruction only
-    /// Solon may use; 6: run out of stack; 7: a call with values that make no sense.
+    /// Solon may use; 6: run out of stack; 7: a call with values that make no sense; 8: a
+    /// loop that never ends in a part of shared work; 9: a fault in one.
     pub const TEST: u32 = 99;
 }
 
@@ -127,15 +144,28 @@ pub mod key {
 }
 
 /// Where an app's memory is (the same on every computer): its program, the memory it asks
-/// for as it goes, and its stack (which ends where nothing is, so running out of it is
-/// caught).
+/// for as it goes, its stack (which ends where nothing is, so running out of it is caught),
+/// the stacks its parts of shared work run on, and Solon's fonts, which every app reads
+/// where they are instead of carrying its own copy.
 pub mod layout {
     pub const IMAGE: u64 = 0x0040_0000;
     pub const IMAGE_END: u64 = 0x1000_0000;
     pub const HEAP: u64 = 0x1000_0000;
     pub const HEAP_END: u64 = 0x7000_0000;
     pub const STACK_TOP: u64 = 0x8000_0000;
-    pub const STACK: u64 = 256 * 1024;
-    /// One page of Solon's own, for stopping an app that has had its turn.
+    pub const STACK: u64 = 1024 * 1024;
+    /// One page of Solon's own, for stopping an app that has had its turn (PCs).
     pub const TURN: u64 = 0x8001_0000;
+    /// Stacks for parts of shared work: one for each core, `PART_STACK` long, a gap of
+    /// nothing below each.
+    pub const PARTS: u64 = 0x8100_0000;
+    pub const PART_STACK: u64 = 512 * 1024;
+    pub const PART_GAP: u64 = 1024 * 1024;
+    pub const MAX_CORES: u64 = 64;
+    /// Solon's fonts, read-only: a page saying where each is (`FONT_COUNT` pairs of
+    /// address and length, as 64-bit numbers), then the fonts.
+    pub const FONTS: u64 = 0xC000_0000;
+    pub const FONT_COUNT: usize = 9;
+    /// The end of what an app may use.
+    pub const END: u64 = 0x1_0000_0000;
 }

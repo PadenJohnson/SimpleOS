@@ -243,7 +243,11 @@ fn irq(in_app: bool) {
     }
     let iar = gicc_r(0x0C);
     let id = iar & 0x3FF;
-    if id == TIMER_IRQ {
+    // (Another core's timer, met while it runs an app, keeps that app's turns but doesn't
+    // count Solon's ticks: the first core does.)
+    if id == TIMER_IRQ && in_app && !first_core() {
+        unsafe { asm!("msr cntv_tval_el0, {}", in(reg) PER_TICK.load(Relaxed), options(nomem, nostack, preserves_flags)) };
+    } else if id == TIMER_IRQ {
         unsafe { asm!("msr cntv_tval_el0, {}", in(reg) PER_TICK.load(Relaxed), options(nomem, nostack, preserves_flags)) };
         if TICKLESS.load(Relaxed) {
             sync_ticks();
@@ -331,8 +335,20 @@ fn start_core() {
     }
 }
 
+/// The first core's MPIDR (it counts the ticks).
+static FIRST: AtomicU64 = AtomicU64::new(u64::MAX);
+
+fn first_core() -> bool {
+    let mpidr: u64;
+    unsafe { asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack, preserves_flags)) };
+    mpidr & 0xFF_FFFF == FIRST.load(Relaxed)
+}
+
 /// The vectors first (so a fault is reported), then the interrupt controller and the timer.
 pub fn init(_prefer_apic: bool) {
+    let mpidr: u64;
+    unsafe { asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack, preserves_flags)) };
+    FIRST.store(mpidr & 0xFF_FFFF, Relaxed);
     unsafe {
         asm!("msr vbar_el1, {}", "isb", in(reg) &raw const solon_vectors as u64, options(nostack, preserves_flags));
     }
@@ -352,9 +368,11 @@ pub fn init(_prefer_apic: bool) {
     start_core();
 }
 
-/// Another core starting (its vectors, CPU interface and timer).
+/// Another core starting (its vectors, CPU interface and timer, and what it needs to run
+/// apps that run separately).
 pub fn init_ap() {
     start_core();
+    crate::user::init_core();
 }
 
 /// After deep sleep (not on ARM yet).

@@ -7,28 +7,84 @@
 //! under where `enter` let the app go, with the app's registers saved there. `from_app`
 //! decides: an interrupt before the turn is over goes back to the app; anything else, the
 //! app's registers are put by and `enter` returns into the kernel as it was. So a turn
-//! needs no trick to end, as on a PC: the timer's interrupt ends it directly.
+//! needs no trick to end, as on a PC: the timer's interrupt ends it directly, on any core
+//! (each has its own timer), and stopping an app on another core needs only a word that
+//! core looks at on its next tick.
 
 use super::*;
 use crate::interrupts::Frame;
 use core::arch::asm;
-use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64};
 
 /// AArch64 in a program file's header.
 pub const MACHINE: usize = 0xB7;
 /// (No page for ending a turn is needed here.)
 pub const TURN_CODE: [u8; 0] = [];
 
-/// The kernel's stack pointer while an app runs, and where the app's registers go.
-static mut KSP: u64 = 0;
-static mut CUR: *mut Regs = core::ptr::null_mut();
-/// When the app's turn is over (`cpu::now_us`'s time).
-static DEADLINE: AtomicU64 = AtomicU64::new(u64::MAX);
-/// What the last fault in an app was: the processor's syndrome, the address it was after,
-/// and the instruction.
-static FAULT: spin::Mutex<(u64, u64, u64)> = spin::Mutex::new((0, 0, 0));
+/// What a core keeps for running apps. (`enter` writes the first two words.)
+#[repr(C)]
+pub struct Core {
+    /// The kernel's stack pointer while an app runs here, and where its registers go.
+    ksp: UnsafeCell<u64>,
+    cur: UnsafeCell<*mut Regs>,
+    id: u32,
+    /// Its place in `CORES`.
+    pub slot: u32,
+    /// When the app's turn is over (`cpu::now_us`).
+    deadline: AtomicU64,
+    /// Solon wants the app running here stopped.
+    stop: AtomicBool,
+    /// The last fault: the processor's syndrome, the address it was after, the instruction.
+    fault: Mutex<(u64, u64, u64)>,
+    /// The page tables to come back to after parts of shared work (0: the kernel's).
+    home: AtomicU64,
+}
+
+// SAFETY: `ksp` and `cur` are only touched by the core the `Core` is for.
+unsafe impl Sync for Core {}
+
+/// The kernel's own lower half.
+pub fn kernel_root() -> u64 {
+    KERNEL_LOW.lock().0
+}
+
+impl Core {
+    pub fn set_home(&self, root: u64) {
+        self.home.store(root, SeqCst);
+    }
+    pub fn home(&self) -> u64 {
+        self.home.load(SeqCst)
+    }
+    /// A turn or a part begins here: a stop asked of whatever ran here before is no longer
+    /// meant (the app being stopped is told by its own flag).
+    pub fn fresh(&self) {
+        self.stop.store(false, SeqCst);
+    }
+}
+
+static CORES: [AtomicPtr<Core>; layout::MAX_CORES as usize] = [const { AtomicPtr::new(core::ptr::null_mut()) }; layout::MAX_CORES as usize];
+static COUNT: AtomicU32 = AtomicU32::new(0);
 /// The lower half's page tables and settings as the kernel has them (TTBR0, TCR).
-static KERNEL_LOW: spin::Mutex<(u64, u64)> = spin::Mutex::new((0, 0));
+static KERNEL_LOW: Mutex<(u64, u64)> = Mutex::new((0, 0));
+
+/// This core's `Core`.
+pub fn this_core() -> &'static Core {
+    let id = core_id();
+    (0..COUNT.load(SeqCst) as usize).find_map(|i| unsafe { CORES[i].load(SeqCst).as_ref() }.filter(|k| k.id == id)).expect("a core not set up for apps")
+}
+
+/// Tell the cores in `mask` (places in `CORES`) to stop the app they're running: each
+/// looks at its next tick.
+pub fn stop_cores(mask: u64) {
+    for slot in 0..COUNT.load(SeqCst) as usize {
+        if mask & 1 << slot != 0 {
+            if let Some(c) = unsafe { CORES[slot].load(SeqCst).as_ref() } {
+                c.stop.store(true, SeqCst);
+            }
+        }
+    }
+}
 
 /// An app's registers while it isn't running: x0-x30, its stack pointer, where it is, its
 /// flags, and the floating-point and vector registers with their control and status.
@@ -45,8 +101,11 @@ pub struct Regs {
 }
 
 impl Regs {
-    pub fn new(entry: u64, stack_top: u64) -> Box<Regs> {
-        Box::new(Regs { x: [0; 31], sp: stack_top, pc: entry, pstate: 0, fpcr: 0, fpsr: 0, q: [0; 32] })
+    /// Starting at `entry` with `stack_top`, the three values in its first registers.
+    pub fn new(entry: u64, stack_top: u64, args: [u64; 3]) -> Box<Regs> {
+        let mut r = Box::new(Regs { x: [0; 31], sp: stack_top, pc: entry, pstate: 0, fpcr: 0, fpsr: 0, q: [0; 32] });
+        r.x[..3].copy_from_slice(&args);
+        r
     }
     pub fn number(&self) -> u64 {
         self.x[8]
@@ -68,7 +127,7 @@ impl Regs {
 /// vectors' handler (1: a call, 2: its turn is over, 3: a fault), as if this had been an
 /// ordinary call. Interrupts must be off.
 #[unsafe(naked)]
-unsafe extern "C" fn enter(regs: *mut Regs) -> u64 {
+unsafe extern "C" fn enter(regs: *mut Regs, core: *mut Core) -> u64 {
     core::arch::naked_asm!(
         "sub sp, sp, #160",
         "stp x19, x20, [sp, #0]",
@@ -81,10 +140,9 @@ unsafe extern "C" fn enter(regs: *mut Regs) -> u64 {
         "stp d10, d11, [sp, #112]",
         "stp d12, d13, [sp, #128]",
         "stp d14, d15, [sp, #144]",
-        "adrp x9, {ksp}",
-        "add x9, x9, :lo12:{ksp}",
         "mov x10, sp",
-        "str x10, [x9]",
+        "str x10, [x1]",
+        "str x0, [x1, #8]",
         "ldr x9, [x0, #256]",
         "msr elr_el1, x9",
         "ldr x9, [x0, #264]",
@@ -128,19 +186,15 @@ unsafe extern "C" fn enter(regs: *mut Regs) -> u64 {
         "ldr x30, [x0, #240]",
         "ldp x0, x1, [x0, #0]",
         "eret",
-        ksp = sym KSP,
     )
 }
 
-/// From the vectors' handler: the kernel's stack as `enter` left it taken up again (what
-/// the vectors put under it is dropped), and `enter` returns `how`.
+/// From the vectors' handler: the kernel's stack as `enter` left it (`ksp`) taken up again
+/// (what the vectors put under it is dropped), and `enter` returns `how`.
 #[unsafe(naked)]
-unsafe extern "C" fn leave(how: u64) -> ! {
+unsafe extern "C" fn leave(how: u64, ksp: u64) -> ! {
     core::arch::naked_asm!(
-        "adrp x9, {ksp}",
-        "add x9, x9, :lo12:{ksp}",
-        "ldr x9, [x9]",
-        "mov sp, x9",
+        "mov sp, x1",
         "ldp x19, x20, [sp, #0]",
         "ldp x21, x22, [sp, #16]",
         "ldp x23, x24, [sp, #32]",
@@ -153,14 +207,30 @@ unsafe extern "C" fn leave(how: u64) -> ! {
         "ldp d14, d15, [sp, #144]",
         "add sp, sp, #160",
         "ret",
-        ksp = sym KSP,
     )
 }
 
+/// Once, on the first core: the kernel's own settings for the lower half noted, then this
+/// core's part.
 pub fn init() {
-    // An app may not hold interrupts off (SCTLR_EL1.UMA: the instruction traps at EL0),
-    // whatever the firmware left there: the timer's interrupt is what ends its turn.
+    let tcr: u64;
+    unsafe { asm!("mrs {}, tcr_el1", out(reg) tcr, options(nomem, nostack, preserves_flags)) };
+    *KERNEL_LOW.lock() = (ttbr0(), tcr);
+    init_core();
+    kprintln!("user: apps can run separately");
+}
+
+/// On every core: its `Core`; the counter readable at EL0 (an app's clock, CNTKCTL_EL1's
+/// EL0VCTEN); and an app may not hold interrupts off (SCTLR_EL1.UMA: the instruction traps
+/// at EL0), whatever the firmware left there: the timer's interrupt is what ends its turn.
+pub fn init_core() {
+    let id = core_id();
+    let slot = (0..COUNT.load(SeqCst) as usize).find(|&i| unsafe { CORES[i].load(SeqCst).as_ref() }.is_some_and(|k| k.id == id)).unwrap_or_else(|| COUNT.fetch_add(1, SeqCst) as usize);
+    assert!(slot < CORES.len(), "too many cores");
+    let c = Box::leak(Box::new(Core { ksp: UnsafeCell::new(0), cur: UnsafeCell::new(core::ptr::null_mut()), id, slot: slot as u32, deadline: AtomicU64::new(u64::MAX), stop: AtomicBool::new(false), fault: Mutex::new((0, 0, 0)), home: AtomicU64::new(0) }));
+    CORES[slot].store(c, SeqCst);
     unsafe {
+        asm!("mrs {t}, cntkctl_el1", "orr {t}, {t}, #2", "msr cntkctl_el1, {t}", "isb", t = out(reg) _, options(nostack, preserves_flags));
         asm!("mrs {t}, sctlr_el1", "bic {t}, {t}, #(1 << 9)", "msr sctlr_el1, {t}", "isb", t = out(reg) _, options(nostack, preserves_flags));
     }
 }
@@ -172,28 +242,31 @@ pub enum Left {
     Fault(String),
 }
 
-/// The app runs until it calls, its turn is over (`until`, in `cpu::now_us`'s time) or it
-/// faults. Its address space must be the one in use (`Space::enter`).
-pub fn run(regs: &mut Regs, until: u64) -> Left {
+/// The app runs here until it calls, its turn is over (`until`, in `cpu::now_us`'s time) or
+/// it faults. Its address space must be the one in use.
+pub fn run(core: &Core, regs: &mut Regs, until: u64) -> Left {
     // (Only what the app may set in its state: the four arithmetic flags; EL0, interrupts on.)
     regs.pstate &= 0xF000_0000;
-    DEADLINE.store(until, SeqCst);
     crate::interrupts::cpu_irq::disable();
-    unsafe { CUR = regs };
-    let how = unsafe { enter(regs) };
+    if core.stop.swap(false, SeqCst) {
+        crate::interrupts::cpu_irq::enable();
+        return Left::Fault(String::from("Solon stopped it"));
+    }
+    core.deadline.store(until, SeqCst);
+    let how = unsafe { enter(regs, core as *const Core as *mut Core) };
     // (The kernel's own floating-point settings, whatever the app chose for itself.)
     unsafe { asm!("msr fpcr, xzr", options(nomem, nostack, preserves_flags)) };
-    DEADLINE.store(u64::MAX, SeqCst);
+    core.deadline.store(u64::MAX, SeqCst);
     crate::interrupts::cpu_irq::enable();
     match how {
         1 => Left::Call,
         2 => Left::TimeUp,
         _ => {
-            let (esr, far, at) = *FAULT.lock();
-            let stack = layout::STACK_TOP - layout::STACK;
+            let (esr, far, at) = *core.fault.lock();
             Left::Fault(match esr >> 26 {
+                0x3F => String::from("Solon stopped it"),
                 0x20 | 0x24 if far >> 55 & 1 != 0 => format!("it tried to use Solon's own memory (at {:#x}, from its instruction at {:#x})", far, at),
-                0x24 if (stack - 0x10_0000..stack).contains(&far) => format!("it ran out of stack (its instruction at {:#x})", at),
+                0x24 if is_guard(far) => format!("it ran out of stack (its instruction at {:#x})", at),
                 0x20 | 0x24 => format!("it used memory that isn't its own (at {:#x}, from its instruction at {:#x})", far, at),
                 0x01 | 0x18 => format!("it tried something only Solon itself may do (its instruction at {:#x})", at),
                 0x00 | 0x0E => format!("it ran into something that isn't an instruction (at {:#x})", at),
@@ -206,11 +279,17 @@ pub fn run(regs: &mut Regs, until: u64) -> Left {
 
 /// From the exception vectors, for whatever arrived while an app ran (`kind`: 0 an
 /// exception of the app's own doing, 1 an interrupt, already seen to; else an error). An
-/// interrupt before the app's turn is over: returns, and the app goes on. Otherwise this
-/// doesn't return: the app's registers are put by, and `run` goes on in the kernel.
+/// interrupt before the app's turn is over (and with no stop asked for): returns, and the
+/// app goes on. Otherwise this doesn't return: the app's registers are put by, and `run`
+/// goes on in the kernel.
 pub fn from_app(kind: u64, frame: &mut Frame) {
+    let core = this_core();
     let how = match kind {
-        1 if crate::cpu::now_us() < DEADLINE.load(SeqCst) => return,
+        1 if core.stop.swap(false, SeqCst) => {
+            *core.fault.lock() = (0x3F << 26, 0, frame.elr);
+            3
+        }
+        1 if crate::cpu::now_us() < core.deadline.load(SeqCst) => return,
         1 => 2,
         _ => {
             let (esr, far): (u64, u64);
@@ -221,15 +300,13 @@ pub fn from_app(kind: u64, frame: &mut Frame) {
             if kind == 0 && esr >> 26 == 0x15 {
                 1 // (svc: a call)
             } else {
-                if let Some(mut f) = FAULT.try_lock() {
-                    *f = (if kind == 0 { esr } else { 0xFFFF_FFFF }, far, frame.elr);
-                }
+                *core.fault.lock() = (if kind == 0 { esr } else { 0x2F << 26 }, far, frame.elr);
                 3
             }
         }
     };
     unsafe {
-        let regs = &mut *CUR;
+        let regs = &mut **core.cur.get();
         regs.x[..29].copy_from_slice(&frame.x);
         // (x29 and x30 were pushed just above the frame.)
         let above = (frame as *const Frame as *const u8).add(core::mem::size_of::<Frame>()) as *const u64;
@@ -241,8 +318,43 @@ pub fn from_app(kind: u64, frame: &mut Frame) {
         asm!("mrs {}, sp_el0", out(reg) regs.sp, options(nomem, nostack, preserves_flags));
         asm!("mrs {}, fpcr", out(reg) regs.fpcr, options(nomem, nostack, preserves_flags));
         asm!("mrs {}, fpsr", out(reg) regs.fpsr, options(nomem, nostack, preserves_flags));
-        leave(how)
+        leave(how, *core.ksp.get())
     }
+}
+
+fn ttbr0() -> u64 {
+    let v: u64;
+    unsafe { asm!("mrs {}, ttbr0_el1", out(reg) v, options(nomem, nostack, preserves_flags)) };
+    v
+}
+
+/// The physical address of the kernel's own memory at `virt` (in its program's image).
+pub fn kernel_phys(virt: u64) -> Option<u64> {
+    let (tcr, ttbr1): (u64, u64);
+    unsafe {
+        asm!("mrs {}, tcr_el1", out(reg) tcr, options(nomem, nostack, preserves_flags));
+        asm!("mrs {}, ttbr1_el1", out(reg) ttbr1, options(nomem, nostack, preserves_flags));
+    }
+    let bits = 64 - ((tcr >> 16) & 63);
+    let levels = if bits > 39 { 4 } else { 3 };
+    let hhdm = crate::memory::hhdm();
+    let mut table = ttbr1 & 0x0000_FFFF_FFFF_F000;
+    for level in (0..levels).rev() {
+        let e = unsafe { *((table + hhdm + ((virt >> (12 + 9 * level)) & 511) * 8) as *const u64) };
+        if e & 1 == 0 {
+            return None;
+        }
+        let addr = e & 0x0000_FFFF_FFFF_F000;
+        if level == 0 {
+            return Some(addr + (virt & 0xFFF));
+        }
+        if e & 2 == 0 {
+            let size = 1u64 << (12 + 9 * level);
+            return Some((addr & !(size - 1)) + (virt & (size - 1)));
+        }
+        table = addr;
+    }
+    None
 }
 
 /// An address space: four levels of page tables for the lower half (4 KiB pages, 48 bits).
@@ -255,12 +367,6 @@ pub struct Space {
 
 fn table_of(phys: u64) -> *mut u64 {
     (phys + crate::memory::hhdm()) as *mut u64
-}
-
-fn ttbr0() -> u64 {
-    let v: u64;
-    unsafe { asm!("mrs {}, ttbr0_el1", out(reg) v, options(nomem, nostack, preserves_flags)) };
-    v
 }
 
 impl Space {
@@ -276,9 +382,13 @@ impl Space {
         self.tables.len()
     }
 
-    /// Put `page` (4 KiB of the kernel's heap) at `virt` for the app: to read, to write
-    /// too if `write`, to run if `exec`.
-    pub fn map(&mut self, virt: u64, page: *mut u8, write: bool, exec: bool) -> bool {
+    pub fn root(&self) -> u64 {
+        crate::memory::phys_of(self.root)
+    }
+
+    /// Put the page at `phys` at `virt` for the app: to read, to write too if `write`, to
+    /// run if `exec`.
+    pub fn map(&mut self, virt: u64, phys: u64, write: bool, exec: bool) -> bool {
         if virt >= 1 << 47 {
             return false;
         }
@@ -291,47 +401,59 @@ impl Space {
                     return false;
                 }
                 self.tables.push(t);
-                unsafe { *e = crate::memory::phys_of(t) | 3 };
+                unsafe { core::ptr::write_volatile(e, crate::memory::phys_of(t) | 3) };
             }
             table = table_of(unsafe { *e } & 0x0000_FFFF_FFFF_F000);
         }
         // A page: this memory type, used (AF), shared between cores as memory is, for EL0
         // (AP[1]), read-only unless `write` (AP[2]), not global, never run by the kernel
         // (PXN), run by the app only if `exec` (UXN).
-        let leaf = crate::memory::phys_of(page) | 3 | self.attr << 2 | 1 << 10 | 3 << 8 | 1 << 6 | (!write as u64) << 7 | 1 << 11 | 1 << 53 | (!exec as u64) << 54;
+        let leaf = (phys & 0x0000_FFFF_FFFF_F000) | 3 | self.attr << 2 | 1 << 10 | 3 << 8 | 1 << 6 | (!write as u64) << 7 | 1 << 11 | 1 << 53 | (!exec as u64) << 54;
         unsafe {
             core::ptr::write_volatile(table.add((virt >> 12 & 511) as usize), leaf);
-            if self.current() {
-                asm!("dsb ishst", "tlbi vmalle1", "dsb ish", "isb", options(nostack, preserves_flags));
-            }
+            // (Seen by every core's table walker from here on.)
+            asm!("dsb ishst", options(nostack, preserves_flags));
         }
         true
     }
 
-    fn current(&self) -> bool {
-        ttbr0() & 0x0000_FFFF_FFFF_F000 == crate::memory::phys_of(self.root)
-    }
-
-    /// The processor uses this address space for the lower half from here on: 48 bits of
-    /// it, 4 KiB pages, walked as cached memory.
-    pub fn enter(&self) {
-        let tcr: u64;
-        unsafe { asm!("mrs {}, tcr_el1", out(reg) tcr, options(nomem, nostack, preserves_flags)) };
-        *KERNEL_LOW.lock() = (ttbr0(), tcr);
-        let ours = tcr & !0xFFFF | 16 | 1 << 8 | 1 << 10 | 3 << 12;
-        unsafe {
-            asm!("msr tcr_el1, {}", "msr ttbr0_el1, {}", "isb", "tlbi vmalle1", "dsb ish", "isb", in(reg) ours, in(reg) crate::memory::phys_of(self.root), options(nostack, preserves_flags));
+    /// This core uses the address space whose page tables are at `root` for the lower half
+    /// from here on: 48 bits of it, 4 KiB pages, walked as cached memory. Answers what it
+    /// used before (for `leave_root`).
+    pub fn enter_root(root: u64) -> u64 {
+        let was = ttbr0();
+        if was & 0x0000_FFFF_FFFF_F000 != root {
+            let (kernel, tcr) = *KERNEL_LOW.lock();
+            unsafe {
+                if was == kernel {
+                    let ours = tcr & !0xFFFF | 16 | 1 << 8 | 1 << 10 | 3 << 12;
+                    asm!("msr tcr_el1, {}", in(reg) ours, options(nostack, preserves_flags));
+                }
+                asm!("msr ttbr0_el1, {}", "isb", "tlbi vmalle1", "dsb ish", "isb", in(reg) root, options(nostack, preserves_flags));
+            }
         }
+        was
     }
 
-    /// The lower half as the kernel had it (if this space was in use).
-    pub fn leave(&self) {
-        if !self.current() {
+    /// The lower half as this core had it before `enter_root`.
+    pub fn leave_root(was: u64) {
+        if ttbr0() == was {
             return;
         }
-        let (ttbr, tcr) = *KERNEL_LOW.lock();
+        let (kernel, tcr) = *KERNEL_LOW.lock();
         unsafe {
-            asm!("msr ttbr0_el1, {}", "msr tcr_el1, {}", "isb", "tlbi vmalle1", "dsb ish", "isb", in(reg) ttbr, in(reg) tcr, options(nostack, preserves_flags));
+            asm!("msr ttbr0_el1, {}", "isb", in(reg) was, options(nostack, preserves_flags));
+            if was == kernel {
+                asm!("msr tcr_el1, {}", "isb", in(reg) tcr, options(nostack, preserves_flags));
+            }
+            asm!("tlbi vmalle1", "dsb ish", "isb", options(nostack, preserves_flags));
+        }
+    }
+
+    /// The lower half as the kernel had it, if this core was using this space.
+    pub fn leave(&self) {
+        if ttbr0() & 0x0000_FFFF_FFFF_F000 == self.root() {
+            Self::leave_root(KERNEL_LOW.lock().0);
         }
     }
 }
@@ -346,9 +468,9 @@ impl Drop for Space {
 }
 
 /// Part of a program was just written into memory (`p`, as the kernel sees it): out of the
-/// data cache with it, and nothing of what those pages held before left in the
+/// data cache with it, and nothing of what those pages held before left in any core's
 /// instruction cache.
 pub fn code_written(p: *mut u8, n: usize) {
     crate::cpu::flush_range(p as u64, n);
-    unsafe { asm!("ic iallu", "dsb ish", "isb", options(nostack, preserves_flags)) };
+    unsafe { asm!("ic ialluis", "dsb ish", "isb", options(nostack, preserves_flags)) };
 }

@@ -160,8 +160,9 @@ static TSS: Lazy<TaskStateSegment> = Lazy::new(|| {
     let mut tss = TaskStateSegment::new();
     let start = VirtAddr::from_ptr(core::ptr::addr_of!(DF_STACK));
     tss.interrupt_stack_table[DOUBLE_FAULT_IST as usize] = start + EMERGENCY_STACK as u64;
-    // Where the processor puts its stack when something brings it out of an app (ring 3).
-    tss.privilege_stack_table[0] = VirtAddr::new(crate::user::trap_stack_top());
+    // Where the processor puts its stack when something brings it out of an app (ring 3):
+    // this core's own, with what it keeps for running apps at its top.
+    tss.privilege_stack_table[0] = VirtAddr::new(crate::user::new_core());
     tss
 });
 
@@ -215,6 +216,7 @@ static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
     idt[VEC_TIMER].set_handler_fn(timer);
     idt[VEC_KEYBOARD].set_handler_fn(keyboard);
     idt[VEC_MOUSE].set_handler_fn(mouse);
+    idt[crate::user::VEC_STOP].set_handler_fn(app_stop);
     // The two ways an app comes back into Solon of its own accord (`user.rs`): the only
     // entries ring 3 may use.
     let (call, turn) = crate::user::gates();
@@ -525,11 +527,17 @@ pub fn init_ap() {
     let stack: &'static mut [u8] = alloc::vec![0u8; EMERGENCY_STACK].leak();
     let mut tss = TaskStateSegment::new();
     tss.interrupt_stack_table[DOUBLE_FAULT_IST as usize] = VirtAddr::from_ptr(stack.as_ptr()) + EMERGENCY_STACK as u64;
+    // (Its own stack for coming out of an app, as on the first core.)
+    tss.privilege_stack_table[0] = VirtAddr::new(crate::user::new_core());
     let tss: &'static TaskStateSegment = alloc::boxed::Box::leak(alloc::boxed::Box::new(tss));
     let mut gdt = GlobalDescriptorTable::new();
     let code = gdt.append(Descriptor::kernel_code_segment());
     let data = gdt.append(Descriptor::kernel_data_segment());
     let tss_sel = gdt.append(Descriptor::tss_segment(tss));
+    // Ring 3's segments in the same places as on the first core.
+    let user_data = gdt.append(Descriptor::user_data_segment());
+    let user_code = gdt.append(Descriptor::user_code_segment());
+    assert!(user_data.0 == crate::user::USER_SS && user_code.0 == crate::user::USER_CS);
     let gdt: &'static GlobalDescriptorTable = alloc::boxed::Box::leak(alloc::boxed::Box::new(gdt));
     gdt.load();
     unsafe {
@@ -540,6 +548,7 @@ pub fn init_ap() {
         load_tss(tss_sel);
     }
     IDT.load();
+    crate::user::init_core();
 }
 
 /// Firmware sometimes leaves the local APIC's own timer (and other local interrupts)
@@ -742,6 +751,12 @@ extern "x86-interrupt" fn timer(mut frame: InterruptStackFrame) {
     if !crate::user::on_tick(&mut frame) {
         crate::guard::check_overdue();
     }
+}
+
+/// Solon wants the app running on this core stopped (`user.rs`).
+extern "x86-interrupt" fn app_stop(frame: InterruptStackFrame) {
+    lapic_eoi();
+    crate::user::stop_here(&frame);
 }
 
 /// A halted core's wake-up call: nothing to do but take it.

@@ -99,7 +99,6 @@ mod font;
 mod frame;
 mod media;
 mod fs;
-mod games;
 mod gfx;
 mod guard;
 mod gpu;
