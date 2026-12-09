@@ -334,6 +334,244 @@ pub mod hda {
     pub fn queue(_owner: u32, pcm: &[i16]) {
         sys(call::SOUND, pcm.as_ptr() as u64, (pcm.len() / 2) as u64, 0);
     }
+
+    // Hearing (for a program with the sound-in right).
+
+    /// Sound's rate: frames a second.
+    pub const RATE: u32 = 48_000;
+    /// "The best microphone there is", as an input's key.
+    pub const AUTO: u32 = 0;
+
+    /// A microphone or line input.
+    pub struct InputInfo {
+        pub key: u32,
+        pub name: alloc::string::String,
+        pub place: alloc::string::String,
+        pub plugged: Option<bool>,
+    }
+
+    /// Every microphone and line input.
+    pub fn inputs() -> alloc::vec::Vec<InputInfo> {
+        let mut buf = alloc::vec![0u8; 8192];
+        let n = sys(call::INPUTS, buf.as_mut_ptr() as u64, buf.len() as u64, 0).0;
+        if n == call::NONE {
+            return alloc::vec::Vec::new();
+        }
+        buf.truncate(n as usize);
+        let t = alloc::string::String::from_utf8(buf).unwrap_or_default();
+        t.lines()
+            .filter_map(|l| {
+                let mut f = l.split('\t');
+                let key = f.next()?.parse().ok()?;
+                let plugged = match f.next()? {
+                    "1" => Some(true),
+                    "0" => Some(false),
+                    _ => None,
+                };
+                Some(InputInfo { key, plugged, name: f.next()?.into(), place: f.next().unwrap_or("").into() })
+            })
+            .collect()
+    }
+
+    /// The computer's own sound kept (for `tap_take`), or not.
+    pub fn tap_on(on: bool) {
+        sys(call::DESK_ON, on as u64, 0, 0);
+    }
+
+    /// What the computer played since the last call: when each piece is heard
+    /// (`cpu::now_us`) and its left-and-right sound.
+    pub fn tap_take() -> alloc::vec::Vec<(u64, alloc::vec::Vec<i16>)> {
+        let mut out = alloc::vec::Vec::new();
+        let mut buf = alloc::vec![0u8; 1 << 20];
+        loop {
+            let n = sys(call::TAKE_DESK, buf.as_mut_ptr() as u64, buf.len() as u64, 0).0;
+            if n == 0 || n == call::NONE {
+                return out;
+            }
+            let b = &buf[..n as usize];
+            let mut at = 0;
+            while at + 12 <= b.len() {
+                let when = u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+                let count = u32::from_le_bytes(b[at + 8..at + 12].try_into().unwrap()) as usize;
+                let pcm = b[at + 12..at + 12 + count * 2].chunks_exact(2).map(|v| i16::from_le_bytes([v[0], v[1]])).collect();
+                out.push((when, pcm));
+                at += 12 + count * 2;
+            }
+        }
+    }
+
+    /// Listen to a microphone (`AUTO`: the best one): its name, or why not.
+    pub fn record_start(key: u32) -> Result<alloc::string::String, &'static str> {
+        let mut buf = alloc::vec![0u8; 256];
+        let n = sys(call::MIC_ON, key as u64, buf.as_mut_ptr() as u64, buf.len() as u64).0;
+        if n == call::NONE {
+            return Err("there's no microphone it can use");
+        }
+        buf.truncate(n as usize);
+        Ok(alloc::string::String::from_utf8(buf).unwrap_or_default())
+    }
+
+    /// What the microphone heard since the last call (one sample a frame).
+    pub fn record_take() -> alloc::vec::Vec<i16> {
+        let mut out = alloc::vec::Vec::new();
+        let mut buf = alloc::vec![0i16; 48_000];
+        loop {
+            let n = sys(call::TAKE_MIC, buf.as_mut_ptr() as u64, buf.len() as u64, 0).0;
+            if n == 0 || n == call::NONE {
+                return out;
+            }
+            out.extend_from_slice(&buf[..n as usize]);
+            if (n as usize) < buf.len() {
+                return out;
+            }
+        }
+    }
+
+    pub fn record_stop() {
+        sys(call::MIC_OFF, 0, 0, 0);
+    }
+}
+
+pub mod camera {
+    //! The camera's pictures (for a program with the camera right): decoded by Solon.
+
+    use crate::abi::call;
+
+    pub fn want(on: bool) {
+        crate::sys(call::CAMERA_ON, on as u64, 0, 0);
+    }
+
+    /// The camera's newest picture, if there's a new one.
+    pub fn take() -> Option<crate::image::Image> {
+        let mut px: alloc::vec::Vec<u32> = alloc::vec![0; 1280 * 720];
+        loop {
+            let (a, need) = crate::sys(call::TAKE_CAMERA, px.as_mut_ptr() as u64, px.len() as u64, 0);
+            match a {
+                0 => return None,
+                call::NONE => px = alloc::vec![0; need as usize],
+                wh => {
+                    let (w, h) = ((wh >> 32) as usize, (wh & 0xFFFF_FFFF) as usize);
+                    px.truncate(w * h);
+                    return Some(crate::image::Image { w, h, px, opaque: true });
+                }
+            }
+        }
+    }
+}
+
+pub mod rtc {
+    //! The date and time, as the clock on the screen shows them.
+
+    pub fn date() -> (u16, u8, u8) {
+        let d = crate::sys(crate::abi::call::TIME, 0, 0, 0).0;
+        ((d >> 16) as u16, (d >> 8) as u8, d as u8)
+    }
+
+    pub fn time() -> (u8, u8, u8) {
+        let t = crate::sys(crate::abi::call::TIME, 0, 0, 0).1;
+        ((t >> 16) as u8, (t >> 8) as u8, t as u8)
+    }
+}
+
+pub mod screen {
+    //! The desktop's picture, the windows on it, the pointer (for a program with the screen
+    //! right).
+
+    use crate::abi::call;
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    /// `event::SCREEN` after each picture of the desktop's that changed, or not.
+    pub fn want(on: bool) {
+        crate::sys(call::SCREEN_ON, on as u64, 0, 0);
+    }
+
+    /// `picture` (the main screen, `w` x `h`, made that size if it isn't) brought up to date
+    /// where it changed since the last call: answers what changed (x, y, width, height).
+    pub fn take(picture: &mut Vec<u32>, w: &mut usize, h: &mut usize) -> Vec<(usize, usize, usize, usize)> {
+        let mut rects = alloc::vec![0u32; 4 * 256];
+        loop {
+            let (n, wh) = crate::sys4(call::SCREEN, picture.as_mut_ptr() as u64, picture.len() as u64, rects.as_mut_ptr() as u64, 256);
+            if n == call::NONE {
+                // (Not as big as the screen: made so, and all of it asked for.)
+                let px = (wh >> 32) as usize * (wh & 0xFFFF_FFFF) as usize;
+                if px == 0 || px <= picture.len() {
+                    *picture = alloc::vec![0; 4096 * 2304];
+                } else {
+                    *picture = alloc::vec![0; px];
+                }
+                crate::sys(call::SCREEN_ON, 1, 0, 0);
+                continue;
+            }
+            *w = (wh >> 32) as usize;
+            *h = (wh & 0xFFFF_FFFF) as usize;
+            return (0..n as usize).map(|i| (rects[4 * i] as usize, rects[4 * i + 1] as usize, rects[4 * i + 2] as usize, rects[4 * i + 3] as usize)).collect();
+        }
+    }
+
+    /// The windows on the screen, back to front, the app's own left out: (id, name, x, y,
+    /// width, height).
+    pub fn windows() -> Vec<(u16, String, i32, i32, i32, i32)> {
+        let mut buf = alloc::vec![0u8; 16384];
+        let n = crate::sys(call::WINDOWS, buf.as_mut_ptr() as u64, buf.len() as u64, 0).0;
+        if n == call::NONE {
+            return Vec::new();
+        }
+        buf.truncate(n as usize);
+        String::from_utf8(buf)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let f: Vec<&str> = l.splitn(6, '\t').collect();
+                Some((f.first()?.parse().ok()?, String::from(*f.get(5)?), f[1].parse().ok()?, f[2].parse().ok()?, f[3].parse().ok()?, f[4].parse().ok()?))
+            })
+            .collect()
+    }
+
+    /// The pointer's picture at size `z` (1-3) as the screen shows it: its pixels (256 a
+    /// row, faded to nothing round it), its hot spot, the box it fits.
+    pub fn pointer_picture(z: usize) -> (Vec<u32>, usize, usize, usize) {
+        let mut px = alloc::vec![0u32; 256 * 256];
+        let (_, b) = crate::sys(call::POINTER_PICTURE, z as u64, px.as_mut_ptr() as u64, px.len() as u64);
+        (px, (b >> 40) as usize & 0xFFFFF, (b >> 20) as usize & 0xFFFFF, b as usize & 0xFFFFF)
+    }
+}
+
+pub mod save {
+    //! Big files saved a piece at a time into Videos > Recordings (for a program with the
+    //! videos right).
+
+    use crate::abi::call;
+    use alloc::string::String;
+
+    /// A file of `total` bytes begun: its handle and the name it was given (another, if that
+    /// one is taken). None: it couldn't be (no Solon storage, or no room).
+    pub fn begin(name: &str, total: u64) -> Option<(u64, String)> {
+        let mut buf = alloc::vec![0u8; 512];
+        buf[..name.len().min(512)].copy_from_slice(&name.as_bytes()[..name.len().min(512)]);
+        let (handle, n) = crate::sys4(call::SAVE_BEGIN, buf.as_ptr() as u64, name.len().min(512) as u64, total, buf.len() as u64);
+        if handle == call::NONE {
+            return None;
+        }
+        buf.truncate(n as usize);
+        Some((handle, String::from_utf8(buf).unwrap_or_default()))
+    }
+
+    /// Part of it written at `at`.
+    pub fn part(handle: u64, at: u64, data: &[u8]) -> bool {
+        crate::sys4(call::SAVE_PART, handle, at, data.as_ptr() as u64, data.len() as u64).0 == 0
+    }
+
+    /// Finished (`keep`), or given up.
+    pub fn end(handle: u64, keep: bool) -> bool {
+        crate::sys(call::SAVE_END, handle, keep as u64, 0).0 == 0
+    }
+}
+
+/// Tell the desktop what the app is doing: `busy` (closing its window only hides it),
+/// `recording` (a red dot on its icon).
+pub fn status(busy: bool, recording: bool) {
+    sys(call::STATUS, busy as u64 * abi::status::BUSY | recording as u64 * abi::status::RECORDING, 0, 0);
 }
 
 pub mod keys {
@@ -468,6 +706,19 @@ pub trait App {
     fn focus(&mut self, _front: bool) -> bool {
         false
     }
+    /// The desktop's picture changed (`screen::want`): the pointer there (on the main
+    /// screen), and whether the app's own window is showing.
+    fn screen(&mut self, _pointer: Option<(i32, i32)>, _visible: bool) -> bool {
+        false
+    }
+    /// A click on the desktop, at (x, y) on the main screen.
+    fn click(&mut self, _x: i32, _y: i32) -> bool {
+        false
+    }
+    /// A hotkey from anywhere: 1 Ctrl+Alt+R, 2 Ctrl+Alt+P.
+    fn hotkey(&mut self, _k: i32) -> bool {
+        false
+    }
 }
 
 /// Wait for the next thing that happens in the window.
@@ -522,6 +773,9 @@ pub fn run(mut app: impl App) -> ! {
             event::WHEEL => app.wheel(e.a, r),
             event::FRAME => app.frame(e.a as u64, r),
             event::FOCUS => app.focus(e.a != 0),
+            event::SCREEN => app.screen((e.a >= 0).then_some((e.a, e.b)), e.c != 0),
+            event::CLICK => app.click(e.a, e.b),
+            event::HOTKEY => app.hotkey(e.a),
             event::TEST => go_wrong(e.a),
             _ => false,
         };

@@ -14,10 +14,11 @@ closed, and all its memory is back at once.
 | [`sdk/`](sdk) | `solon-app`, the library an app is built with: the calls into Solon, where a program starts, what a panic does, a heap, work on every core, Solon's own drawing, fonts and maths (the kernel's `gfx.rs`, `font.rs`, `raster.rs` and `math/`, built here), and stand-ins with the kernel's names for its clock, ticks, shared work, sound, keyboard layouts and clipboard (so a built-in app's source builds here as it is) |
 | [`calculator/`](calculator) | The Calculator: `calculator.rs` as it was written for inside the kernel, and a few lines round it |
 | [`games/`](games) | The games (Mines, Solitaire, FreeCell, Sudoku, Neon Grill, Starbase Breach): `games/` as they were written for inside the kernel, the kernel's 3D core (`src/g3d`), and `main.rs`, which runs the one game each window is started for and keeps the best scores in `Games.txt` |
+| [`studio/`](studio) | The Recording Studio: `studio.rs` and `studiorec.rs` as they were written for inside the kernel, with the screen, the sound, the camera and saving reached through Solon's calls (it's the only program with the rights to them); the kernel's video encoders (`src/video`) and text box (`src/textfield.rs`) built in |
 | `app.ld` | Where a program sits in its own address space (from 4 MiB: code, then what it only reads, then what it writes) |
 | `x86_64-solon-app.json` | The build target for PC apps: bare-metal x86-64 like the kernel's, but for an app's place in memory (ARM apps use Rust's own `aarch64-unknown-none`) |
 
-The agreement between an app and the kernel (nineteen calls, nine events, and where an
+The agreement between an app and the kernel (thirty-six calls, twelve events, and where an
 app's memory is) is one file, [`src/appabi.rs`](../src/appabi.rs), which both sides compile.
 
 Nothing here is built by hand: the kernel's `build.rs` builds this directory for the same
