@@ -89,8 +89,8 @@ extends the desktop), with the choices in Settings for anyone who wants them.
 
 SimpleOS doesn't sit on top of another system. There's no Linux underneath, no C library and
 no background services: the kernel, the desktop and all 37 apps are one file to start (one
-program, with a layer on top where an app can run as a program of its own; the Calculator
-is the first to). Nothing is installed, nothing runs in the background, and it stays out of
+program, with an engine on top where an app can run as a program of its own; the
+Calculator and the games do). Nothing is installed, nothing runs in the background, and it stays out of
 the way. The figures below are
 measured, not estimated.
 
@@ -182,13 +182,14 @@ measured, not estimated.
   back but with a dark screen, which is mended and still to be seen there). And an app that trips or stops answering is closed by itself, with a notice, where
   before any mistake anywhere stopped the whole computer: Solon is still one small program,
   it just has somewhere to go back to now.
-- **Apps that run separately** (new). Solon is now a hybrid: one program for everything
-  that has to work together, and a layer above it where an app is a program of its own,
-  with its own memory and none of Solon's, as on Windows, macOS and Linux. Whatever goes
-  wrong in such an app, only it is closed, and all its memory is back at once. The
-  Calculator is the first to move there, unchanged to look at and use (works in the test
-  emulator on the PC and ARM builds, made to go wrong eight ways on purpose; not yet tried
-  on a real computer). The other apps follow one at a time.
+- **Apps that run separately, on an engine of their own** (new). Solon is now a hybrid: one
+  program for everything that has to work together, and an engine above it where an app
+  is a program of its own, with its own memory and none of Solon's, as on Windows, macOS
+  and Linux. Each runs alongside the desktop on a core of its own and can share its work
+  out over all of them; whatever goes wrong in it, only it is closed, and all its memory
+  is back at once. The Calculator and all six games run on it, unchanged to look at and
+  play (works in the test emulator on the PC and ARM builds; not yet tried on a real
+  computer).
 - **Laptops looked after.** Battery, brightness keys, deep sleep when the lid closes, touchpads with
   tap and two-finger scrolling (new: the pointer holds still under a resting finger), Bluetooth keyboards, mice, headphones and speakers, and a safe shutdown before the
   battery runs out.
@@ -325,7 +326,7 @@ options, the host tools and the release hook.
 | Path | What it is |
 |---|---|
 | [`src/`](src) | The kernel: start-up, drivers, the desktop and the built-in apps, in Rust ([a map of it](src/README.md)) |
-| [`apps/`](apps) | Apps that run separately from the kernel, as programs of their own (the Calculator so far), and the small library they're built with |
+| [`apps/`](apps) | Apps that run separately from the kernel, as programs of their own (the Calculator and the games), and the library they're built with |
 | [`docs/`](docs) | The feature list, guides for real PCs and for development, driver notes, screenshots |
 | [`tools/`](tools) | The USB image builder, a disk image tool, and tests that check Solon's code against FFmpeg and others |
 | [`assets/`](assets) | Built-in desktop photos (CC0) and the spelling dictionary |
