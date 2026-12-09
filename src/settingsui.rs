@@ -830,6 +830,10 @@ impl SettingsApp {
             None => format!("Base {}{}", ghz(base), boost),
         };
         ui.info("Speed", &speed);
+        // How the speed is set (Solon, the processor itself, or the firmware's as it was).
+        if let Some(how) = crate::cpuspeed::summary() {
+            ui.info("Speed control", &how);
+        }
         if let Some(t) = now.temp {
             let mut v = crate::cpu::celsius(t);
             for &(c, t) in &now.ccd {

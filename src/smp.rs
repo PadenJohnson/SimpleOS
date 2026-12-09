@@ -188,6 +188,8 @@ extern "C" fn ap_main(_cpu: &Cpu) -> ! {
 /// `efficiency`: this is a hybrid processor's efficiency core: it leaves a background task (a
 /// video being decoded) to a performance core that's waiting, if there is one.
 fn worker_loop(efficiency: bool) -> ! {
+    // (The policy for the processor's speed this core last applied: `cpuspeed`.)
+    let mut speed_seen = 0u64;
     loop {
         if PARK.load(SeqCst) {
             // Deep sleep: stop here; the core is started afresh afterwards.
@@ -199,6 +201,7 @@ fn worker_loop(efficiency: bool) -> ! {
         // Note the bell before looking for work: anything added after the look rings it,
         // so the sleep below can't miss it.
         let seen = BELL.load(SeqCst);
+        crate::cpuspeed::worker_awake(&mut speed_seen);
         let mut worked = false;
         for s in SLOT.iter() {
             if s.open.load(SeqCst) {
@@ -216,6 +219,7 @@ fn worker_loop(efficiency: bool) -> ! {
             if !efficiency {
                 IDLE_FAST.fetch_add(1, SeqCst);
             }
+            crate::cpuspeed::worker_sleeping();
             sleep_on(&BELL, seen);
             if !efficiency {
                 IDLE_FAST.fetch_sub(1, SeqCst);

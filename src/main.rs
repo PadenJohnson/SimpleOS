@@ -55,6 +55,7 @@ mod mmio;
 mod firmware;
 mod intel;
 mod intelgt;
+mod cpuspeed;
 mod intelvd;
 mod bt;
 mod bta2dp;
@@ -538,6 +539,8 @@ extern "C" fn kernel_main() -> ! {
         }
         core::hint::spin_loop();
     }
+    // From here the timer needn't tick steadily (boot option "notickless": it does).
+    interrupts::tickless_start(!boot_option("notickless"));
 
     // The processor, the motherboard and its sensors (Settings, This PC, and the log).
     bootscreen::step(&screen, 26, 32, "Waking up the processor's cores...");
@@ -776,6 +779,9 @@ extern "C" fn kernel_main() -> ! {
             }
         }
     }
+    // The processor's speed, chosen by Solon from here on where it knows how (`cpuspeed`;
+    // boot option "nospeedcontrol": left where the firmware set it).
+    cpuspeed::init(boot_words);
     // The graphics chip's own engines (Intel Sandy and Ivy Bridge: `intelgt`): the blitter puts
     // the desktop on the screen, the video engine decodes H.264, each only once it passed its
     // test. Tried as carefully as deep idle: marked "being tried" before they're started and
@@ -1007,16 +1013,23 @@ extern "C" fn kernel_main() -> ! {
     let mut next_clock_check = 0u64;
     let mut next_traffic_log = TICKS.load(Relaxed) + 60 * HZ;
     let mut power_seen = 0u64;
+    // The timer is set a tick ahead until this tick (something was just typed, moved or
+    // drawn); after it, as far ahead as the desktop says nothing needs looking at.
+    let mut lively_until = 0u64;
     loop {
-        // Sleep until an interrupt (keyboard, mouse or the 100 Hz timer),
-        // without losing a wakeup that arrives in between.
+        // Sleep until an interrupt (keyboard, mouse or the timer), without losing a wakeup
+        // that arrives in between. The timer comes a tick from now while things are going
+        // on, further ahead when they aren't (`Desktop::quiet_ticks`).
         // While photos are decoding, don't sleep: keep working between input events.
         cpu_irq::disable();
         if ps2::pending() || (desktop.busy() && !desktop.asleep()) {
             cpu_irq::enable();
         } else {
-            cpu::idle();
+            let quiet = if TICKS.load(Relaxed) < lively_until { 1 } else { desktop.quiet_ticks() };
+            interrupts::idle_for(quiet);
         }
+        // The processor's speed for what comes next, from how busy this core has been.
+        cpuspeed::turn();
 
         let now = TICKS.load(Relaxed);
         let mut redraw = false;
@@ -1028,6 +1041,9 @@ extern "C" fn kernel_main() -> ! {
         let mut body_only = true;
         ps2::touch_tick();
         while let Some(ev) = ps2::pop() {
+            // (Typing or moving: a tick at a time for the next second, and at full speed.)
+            lively_until = now + HZ;
+            cpuspeed::hurry();
             match ev {
                 Event::Mouse { x, y, buttons: b, wheel } => {
                     // (Not while a button is held: that's dragging.)
@@ -1082,6 +1098,7 @@ extern "C" fn kernel_main() -> ! {
         }
         if aml::version() != power_seen {
             power_seen = aml::version();
+            cpuspeed::set_battery(aml::latest().is_some_and(|p| p.on_battery()));
             { let r = desktop.set_power(aml::latest(), now); redraw |= r; body_only &= !r; }
         }
         if crash_test && now >= crash_at {
@@ -1103,6 +1120,11 @@ extern "C" fn kernel_main() -> ! {
             next_traffic_log = now + 60 * HZ;
             // (What the processor drew over the last minute, to see what idling costs.)
             kprintln!("cpu: {}", cpu::describe_sample(&cpu::sample()));
+            if let Some(c) = cpuspeed::choices() {
+                kprintln!("speed: {}", c);
+            }
+            let (wakes, long) = interrupts::timer_wakes();
+            kprintln!("timer: woke the processor {} times in the last minute ({} with a steady tick); set further ahead than a tick {} times", wakes, 60 * HZ, long);
             let (sent, full) = screen.traffic();
             if full > 0 {
                 kprintln!("display: sent {} of {} pixels to the screen ({}%)", sent, full, sent * 100 / full);
@@ -1179,6 +1201,7 @@ extern "C" fn kernel_main() -> ! {
                     let back = !slept || intel::after_sleep();
                     if slept {
                         intelgt::after_sleep();
+                        cpuspeed::after_sleep();
                     }
                     if !back {
                         // The panel stayed dark: keep the log on the stick, then start again
@@ -1276,6 +1299,8 @@ extern "C" fn kernel_main() -> ! {
         let t_body = cpu::now_us();
         let area = if area.is_none() && redraw && body_only && desktop.frame_key() == frame_before { desktop.draw_top_body(&mut canvas).map(|r| (r, true)) } else { area.map(|r| (r, false)) };
         if redraw {
+            // (Something moving on the screen is looked after a tick at a time.)
+            lively_until = lively_until.max(now + 30);
             let t0 = if matches!(area, Some((_, true))) { t_body } else { cpu::now_us() };
             match area {
                 Some((_, true)) => {}

@@ -1318,6 +1318,11 @@ pub fn owner() -> u32 {
     OWNER.load(Relaxed)
 }
 
+/// Sound is playing or being recorded (its buffers want looking after every tick).
+pub fn sounding() -> bool {
+    SOUND.lock().as_mut().is_some_and(|s| s.clock().0 || s.ctls.iter().any(|c| c.recording))
+}
+
 /// Another app than `owner` is playing right now (games then stay quiet rather than stop
 /// the music).
 pub fn busy_for(owner: u32) -> bool {

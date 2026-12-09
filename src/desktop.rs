@@ -2331,6 +2331,26 @@ impl Desktop {
         !self.appear.is_empty() || self.photos.needs_loading() || self.job.is_some() || self.copy.is_some() || self.disks.busy() || self.movie.exporting() || self.backup.busy() || self.import.busy() || self.slideshow.as_ref().map_or(false, |s| s.busy())
     }
 
+    /// How many ticks the main loop may sleep when nothing has just happened (the timer is set
+    /// that far ahead: `interrupts::idle_for`). One while anything is going on that wants
+    /// looking after every tick without showing it (sound, speech, the network, work in the
+    /// background, a recording). Three (a thirtieth of a second) with keyboards, mice or
+    /// touchpads that have to be asked for their news: nothing interrupts Solon for those, and
+    /// the first key or movement after a pause mustn't be felt to wait. Else ten: a PS/2
+    /// keyboard or touchpad wakes Solon at once anyway, and everything else here keeps time in
+    /// seconds. Asleep (the screen off, waiting for a key): twenty-five, five with a keyboard
+    /// that's asked.
+    pub fn quiet_ticks(&self) -> u64 {
+        let asked = self.usb.polled_input() || crate::i2chid::any();
+        if self.asleep {
+            return if asked { 5 } else { 25 };
+        }
+        if self.busy() || self.net.on || crate::hda::sounding() || crate::speak::active() || self.studio.busy() || self.videos.playing() || self.movie.playing() || self.hint.is_some() {
+            return 1;
+        }
+        if asked { 3 } else { 10 }
+    }
+
     fn step_import(&mut self, now: u64) -> bool {
         let Some(job) = &mut self.job else { return false };
         // A big file from a phone being copied a piece at a time.

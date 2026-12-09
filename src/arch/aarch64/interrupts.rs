@@ -234,13 +234,63 @@ fn irq() {
     let id = iar & 0x3FF;
     if id == TIMER_IRQ {
         unsafe { asm!("msr cntv_tval_el0, {}", in(reg) PER_TICK.load(Relaxed), options(nomem, nostack, preserves_flags)) };
-        TICKS.fetch_add(1, Relaxed);
+        if TICKLESS.load(Relaxed) {
+            sync_ticks();
+        } else {
+            TICKS.fetch_add(1, Relaxed);
+        }
+        TIMER_WAKES.fetch_add(1, Relaxed);
     } else if id < 1020 {
         STRAY.fetch_add(1, Relaxed);
     }
     if id < 1020 {
         gicc_w(0x10, iar);
     }
+}
+
+/// Tickless (see the PC's `interrupts`): `TICKS` follows the processor's counter, which is the
+/// timer's own clock here, from `TICK_BASE` (the counter at tick 0).
+static TICKLESS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static TICK_BASE: AtomicU64 = AtomicU64::new(0);
+static TIMER_WAKES: AtomicU64 = AtomicU64::new(0);
+static LONG_SLEEPS: AtomicU64 = AtomicU64::new(0);
+
+fn sync_ticks() {
+    let per = PER_TICK.load(Relaxed).max(1);
+    TICKS.fetch_max(crate::cpu::timestamp().saturating_sub(TICK_BASE.load(Relaxed)) / per, Relaxed);
+}
+
+/// Go tickless (the generic timer can always be set ahead, and counts at one rate).
+pub fn tickless_start(allowed: bool) {
+    if !allowed || GICC.load(Relaxed) == 0 {
+        kprintln!("timer: a steady tick, {} a second", HZ);
+        return;
+    }
+    without_interrupts(|| {
+        TICK_BASE.store(crate::cpu::timestamp().saturating_sub(TICKS.load(Relaxed) * PER_TICK.load(Relaxed)), Relaxed);
+        TICKLESS.store(true, Relaxed);
+    });
+    kprintln!("timer: tickless (set for when Solon next needs to look; the clock from the processor's counter)");
+}
+
+/// (Times the timer woke a core, long sleeps it was set for) since the last call.
+pub fn timer_wakes() -> (u64, u64) {
+    (TIMER_WAKES.swap(0, Relaxed), LONG_SLEEPS.swap(0, Relaxed))
+}
+
+/// The first core with nothing to do: sleep until an interrupt, the timer's coming `ticks`
+/// ticks from now at the latest. Call with interrupts held off; on again on return.
+pub fn idle_for(ticks: u64) {
+    if ticks <= 1 || !TICKLESS.load(Relaxed) {
+        return crate::cpu::idle();
+    }
+    unsafe { asm!("msr cntv_tval_el0, {}", in(reg) PER_TICK.load(Relaxed) * ticks, options(nomem, nostack, preserves_flags)) };
+    LONG_SLEEPS.fetch_add(1, Relaxed);
+    crate::cpu::idle();
+    without_interrupts(|| {
+        sync_ticks();
+        unsafe { asm!("msr cntv_tval_el0, {}", in(reg) PER_TICK.load(Relaxed), options(nomem, nostack, preserves_flags)) };
+    });
 }
 
 /// This core's part: the vectors, its CPU interface, and its timer.

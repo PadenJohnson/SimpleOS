@@ -120,6 +120,11 @@ fn open(d: &I2cHid, c: &I2cController) -> Result<Dev, String> {
 }
 
 /// Ask each device for a report (call often: ~100 times a second).
+/// There are touchpads or touch screens here (asked for their reports by `poll`).
+pub fn any() -> bool {
+    !DEVICES.lock().is_empty()
+}
+
 pub fn poll() {
     let Some(mut devs) = DEVICES.try_lock() else { return };
     for d in devs.iter_mut().filter(|d| d.errors < 50) {

@@ -477,6 +477,12 @@ impl Usb {
     }
 
     /// Handle plug/unplug and input reports. Returns true if the set of drives changed.
+    /// Devices `poll` must ask for what they have to say: keyboards, mice and the like, and
+    /// Bluetooth adapters (nothing interrupts Solon for them).
+    pub fn polled_input(&self) -> bool {
+        !self.hids.is_empty() || !self.bt.is_empty()
+    }
+
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         for ci in 0..self.hcs.len() {

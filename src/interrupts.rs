@@ -9,6 +9,14 @@
 //! "legacytimer", or if the local APIC timer doesn't tick: the old way, the PIT through the
 //! 8259 PIC.
 //!
+//! The timer doesn't tick steadily when nothing needs it to ("tickless", with the local APIC
+//! timer): the first core, about to sleep with nothing going on, sets the timer once for when
+//! Solon next needs to look (`idle_for`: up to a tenth of a second ahead, a quarter asleep)
+//! instead of being woken a hundred times a second to find nothing to do; a key or the mouse
+//! still wakes it at once. The count of ticks (`TICKS`, which everything times itself by) is
+//! then read from the processor's time-stamp counter rather than counted, so it's right
+//! however long the sleep was. Boot option "notickless": a steady tick, counted, as before.
+//!
 //! Real PCs send interrupts QEMU never does: "spurious" IRQ 7 / 15 from the 8259 PIC, and
 //! timers or other local-APIC interrupts the firmware left switched on. Every one of the 256
 //! vectors has a handler, so none of them can crash Solon, and every CPU exception gets its
@@ -52,6 +60,74 @@ pub mod cpu_irq {
 
 pub static TICKS: AtomicU64 = AtomicU64::new(0);
 pub const HZ: u64 = 100;
+
+/// Tickless: `TICKS` follows the time-stamp counter (from `TICK_BASE_US`, the counter's time
+/// at tick 0), and `idle_for` may set the timer further ahead than one tick.
+static TICKLESS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static TICK_BASE_US: AtomicU64 = AtomicU64::new(0);
+/// Times the timer woke the first core, and long sleeps it was set for (for the log).
+static TIMER_WAKES: AtomicU64 = AtomicU64::new(0);
+static LONG_SLEEPS: AtomicU64 = AtomicU64::new(0);
+
+/// `TICKS` brought up to the time-stamp counter's time (never back).
+fn sync_ticks() {
+    let us = crate::cpu::now_us().saturating_sub(TICK_BASE_US.load(Ordering::Relaxed));
+    TICKS.fetch_max(us / (1_000_000 / HZ), Ordering::Relaxed);
+}
+
+/// Go tickless if the timer and the clock allow it: the local APIC timer (set for any time
+/// ahead; the old PIT isn't), and a time-stamp counter that runs at one rate whatever the
+/// processor does (or a virtual machine's). Says which in the log.
+pub fn tickless_start(allowed: bool) {
+    let c = core::arch::x86_64::__cpuid;
+    let steady = c(0x8000_0000).eax >= 0x8000_0007 && c(0x8000_0007).edx & (1 << 8) != 0;
+    let guest = c(1).ecx & (1 << 31) != 0;
+    if !allowed || !APIC_MODE.load(Ordering::Relaxed) || !(steady || guest) {
+        kprintln!(
+            "timer: a steady tick, {} a second ({})",
+            HZ,
+            if !allowed {
+                "boot option notickless"
+            } else if !APIC_MODE.load(Ordering::Relaxed) {
+                "the old PIT can't be set ahead"
+            } else {
+                "the time-stamp counter's rate isn't steady on this processor"
+            }
+        );
+        return;
+    }
+    without_interrupts(|| {
+        TICK_BASE_US.store(crate::cpu::now_us().saturating_sub(TICKS.load(Ordering::Relaxed) * (1_000_000 / HZ)), Ordering::Relaxed);
+        TICKLESS.store(true, Ordering::Relaxed);
+    });
+    kprintln!("timer: tickless (set for when Solon next needs to look; the clock from the time-stamp counter)");
+}
+
+/// (Times the timer woke the first core, long sleeps it was set for) since the last call.
+pub fn timer_wakes() -> (u64, u64) {
+    (TIMER_WAKES.swap(0, Ordering::Relaxed), LONG_SLEEPS.swap(0, Ordering::Relaxed))
+}
+
+/// The first core with nothing to do: sleep until an interrupt, the timer's coming `ticks`
+/// ticks from now at the latest (1: the next tick, as ever). Call with interrupts held off;
+/// they're on again when this returns, with `TICKS` right whatever woke it.
+pub fn idle_for(ticks: u64) {
+    if ticks <= 1 || !TICKLESS.load(Ordering::Relaxed) {
+        return crate::cpu::idle();
+    }
+    // The timer once, that far ahead (a tick that's already waiting still wakes at once).
+    let per_tick = TIMER_COUNT.load(Ordering::Relaxed) as u64;
+    let count = (per_tick * ticks).min(u32::MAX as u64) as u32;
+    lapic_write(0x320, VEC_TIMER as u32);
+    lapic_write(0x380, count);
+    LONG_SLEEPS.fetch_add(1, Ordering::Relaxed);
+    crate::cpu::idle();
+    // Awake (the timer, a key, the mouse): the clock caught up, the steady tick back.
+    without_interrupts(|| {
+        sync_ticks();
+        lapic_timer_start();
+    });
+}
 const VEC_MOUSE: u8 = IRQ_BASE + 12;
 
 /// Interrupts nobody asked for (counted for the diagnostics log).
@@ -602,10 +678,22 @@ pub fn rdmsr_safe(msr: u32) -> Option<u64> {
     })
 }
 
+/// Write a model-specific register that this processor may not have, or may refuse the value
+/// for: false instead of a crash.
+pub fn wrmsr_safe(msr: u32, v: u64) -> bool {
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        MSR_FAULTED.store(false, Ordering::SeqCst);
+        MSR_PROBE.store(true, Ordering::SeqCst);
+        unsafe { core::arch::asm!("wrmsr", in("ecx") msr, in("eax") v as u32, in("edx") (v >> 32) as u32, options(nostack)) };
+        MSR_PROBE.store(false, Ordering::SeqCst);
+        !MSR_FAULTED.swap(false, Ordering::SeqCst)
+    })
+}
+
 extern "x86-interrupt" fn general_protection(mut frame: InterruptStackFrame, code: u64) {
-    // A probed RDMSR (0F 32) faulted: skip it and say so.
+    // A probed RDMSR (0F 32) or WRMSR (0F 30) faulted: skip it and say so.
     let ip = frame.instruction_pointer.as_u64();
-    if MSR_PROBE.load(Ordering::SeqCst) && unsafe { core::ptr::read_volatile(ip as *const [u8; 2]) } == [0x0f, 0x32] {
+    if MSR_PROBE.load(Ordering::SeqCst) && matches!(unsafe { core::ptr::read_volatile(ip as *const [u8; 2]) }, [0x0f, 0x32] | [0x0f, 0x30]) {
         MSR_FAULTED.store(true, Ordering::SeqCst);
         unsafe { frame.as_mut().update(|f| f.instruction_pointer += 2u64) };
         return;
@@ -618,7 +706,12 @@ extern "x86-interrupt" fn page_fault(frame: InterruptStackFrame, code: PageFault
 }
 
 extern "x86-interrupt" fn timer(_frame: InterruptStackFrame) {
-    TICKS.fetch_add(1, Ordering::Relaxed);
+    if TICKLESS.load(Ordering::Relaxed) {
+        sync_ticks();
+    } else {
+        TICKS.fetch_add(1, Ordering::Relaxed);
+    }
+    TIMER_WAKES.fetch_add(1, Ordering::Relaxed);
     eoi(0);
     // A halted core waiting for this tick (the start-up screen's animation, on a
     // processor without MONITOR/MWAIT) is told.
