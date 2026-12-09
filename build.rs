@@ -1,6 +1,7 @@
-//! Build script: links the kernel with `linker.ld`, and stamps it with the commit it was built
-//! from and that commit's time (shown on the crash screen and used to tell which of two Solon
-//! versions is newer when updating from a USB drive).
+//! Build script: links the kernel with `linker.ld`, builds the separate apps (`apps/`) that
+//! go inside it, and stamps it with the commit it was built from and that commit's time
+//! (shown on the crash screen and used to tell which of two Solon versions is newer when
+//! updating from a USB drive).
 
 use std::env;
 use std::process::Command;
@@ -11,6 +12,23 @@ fn main() {
     let script = if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") { "linker-aarch64.ld" } else { "linker.ld" };
     println!("cargo:rustc-link-arg=-T{dir}/{script}");
     println!("cargo:rerun-if-changed={script}");
+    // The separate apps (apps/): programs of their own for the same kind of computer,
+    // built here and kept inside the kernel's file (`user.rs` starts them). Their own build
+    // directory, and none of this build's settings handed down.
+    let arm = env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64");
+    let (target, built) = if arm { (String::from("aarch64-unknown-none"), "aarch64-unknown-none") } else { (format!("{dir}/apps/x86_64-solon-app.json"), "x86_64-solon-app") };
+    let out = format!("{dir}/target/apps");
+    let mut cargo = Command::new(env::var("CARGO").unwrap_or_else(|_| String::from("cargo")));
+    cargo.current_dir(format!("{dir}/apps")).args(["build", "--release", "--target", &target, "--target-dir", &out]);
+    for v in ["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET", "CARGO_BUILD_RUSTFLAGS", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"] {
+        cargo.env_remove(v);
+    }
+    match cargo.status() {
+        Ok(s) if s.success() => {}
+        other => panic!("building the separate apps (apps/) failed: {other:?}"),
+    }
+    println!("cargo:rustc-env=SOLON_APPS={out}/{built}/release");
+    println!("cargo:rerun-if-changed=apps");
     // Which commit this kernel was built from (shown on the crash screen, so a photo of it
     // can be matched to the right kernel to look up addresses with `mkimg sym`).
     let commit = Command::new("git")
