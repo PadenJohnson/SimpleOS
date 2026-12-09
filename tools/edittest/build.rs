@@ -22,11 +22,8 @@ fn main() {
     s.push_str("pub mod print {\n");
     s.push_str(&cut(&format!("{}/print.rs", root), "#[derive(Clone, Copy, PartialEq, Eq, Debug)]\npub enum Paper", "    /// IPP / PWG media name."));
     s.push_str("}\n}\n");
-    s.push_str("pub mod photos {\n    use alloc::string::String;\n    use alloc::vec::Vec;\n    use crate::gfx::{text_width, Size};\n");
-    s.push_str(&cut(&format!("{}/photos.rs", root), "pub fn ellipsize_left", "\n}\n"));
-    s.push_str("\n}\n");
-    s.push_str(&cut(&format!("{}/photos.rs", root), "pub fn ellipsize(", "\n}\n"));
-    s.push_str("\n}\n}\n");
+    // (Cutting text to a width is `gfx`'s now, compiled here whole; Photos only passes it on.)
+    s.push_str("pub mod photos {\n    pub use crate::gfx::{ellipsize, ellipsize_left};\n}\n");
     s.push_str("pub mod textedit {\n    use alloc::string::String;\n    use alloc::vec::Vec;\n");
     s.push_str(&cut(&format!("{}/textedit.rs", root), "/// Windows-1252 bytes", "pub fn load("));
     s.push_str("}\n");
