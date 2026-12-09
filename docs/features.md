@@ -1471,6 +1471,25 @@ In sections with a sidebar, saved in Solon storage:
   `failtest`).* What it can't do: an app that fails while holding one of the few locks
   everything shares still takes the system with it, and a document that wasn't saved in the
   app that failed is lost.
+- **Apps as programs of their own** (new). Solon is now a hybrid: still one program for
+  everything that has to work together (the drivers, the files, the desktop), with a layer
+  above it where an app runs separately, the way apps do on Windows, macOS and Linux. Such
+  an app has its own memory and nothing else: it can't read or write anything of Solon's or
+  of another app's, can't touch a device, and can't keep the processor (the timer takes it
+  back). What it wants (something drawn, the next click or key, more memory) it asks Solon
+  for, and Solon checks every request. So whatever goes wrong in it, the worst that happens
+  is the notice that it was closed, and every bit of memory it had is back the moment it
+  is: nothing is left behind, which the line-drawing above can't promise. The Calculator
+  is the first app moved there. It looks and works exactly as before (it is the same
+  source), starts when its window opens and ends when it closes; what you'd notice is only
+  that its history starts empty each time. *Tried on the PC and ARM builds in the emulator:
+  the Calculator made to go wrong eight ways on purpose (reading where nothing is, writing
+  into Solon's own memory, switching interrupts off, running out of stack, nonsense
+  requests, asking for memory without end, giving up, looping for ever); each time only it
+  was closed and Solon's memory in use was back to what it was before it started.
+  Not yet tried on a real computer.* The other apps are still built in (behind the line
+  above): each needs its own requests for what it uses (files, sound, the clock) before it
+  can move, and they'll move one at a time.
 
 ## Planned
 

@@ -906,6 +906,36 @@ How the desktop's surfaces are drawn (`src/gfx.rs`, `src/icons.rs`, `src/desktop
   first and settling (ease-out); `busy()` keeps the main loop from idling meanwhile (it can
   otherwise sleep through several timer ticks, and the fade would stall on its first frame).
 
+## Apps that run separately (`apps/`)
+
+Most of Solon's apps are part of the kernel. An app can instead be a program of its own,
+which the kernel runs in its own address space at the processor's lowest privilege
+(`src/user.rs`; how it works is in [hardware.md](hardware.md), "Apps that run separately").
+Such an app can't take anything else down with it, and everything it had is handed back
+when it ends. The Calculator is one.
+
+- **Where things are.** `apps/sdk` is the library an app is built with; `apps/calculator`
+  is an app; `src/appabi.rs` is the agreement between an app and the kernel (the calls,
+  the events, the drawing steps), one file that both sides compile. `apps/app.ld` puts a
+  program at the address every app starts at.
+- **Building.** Nothing extra: the kernel's `build.rs` builds `apps/` for the same kind of
+  computer (into `target/apps`) and the kernel takes the programs in. By hand, from
+  `apps/`: `cargo build --release` (a PC app), or with `--target aarch64-unknown-none`.
+- **Writing one.** `#![no_std]`, `#![no_main]`, implement `solon_app::App` (`draw`,
+  `press`, `release`, `key`) and end with `solon_app::main!(your app)`; the crate's
+  `build.rs` is `apps/calculator`'s. `alloc` works. `solon_app::{gfx, font, keys}` have
+  the names the built-in apps use, so a built-in app's file can be used as it is if those
+  are all it needs: `apps/calculator/src/main.rs` is 36 lines round the Calculator's
+  unchanged source. In the kernel: a `user::Hosted` in the desktop where the app's own
+  state was (it has the same `draw`, `on_press`, `on_release` and `on_key`), its program
+  in `user::programs`, and `tick_hosted` gives it its turns.
+- **A new call.** Add its number to `appabi.rs`, serve it in `Process::call` (`user.rs`),
+  and wrap it in `apps/sdk`. Serve it as if the app were hostile: look every address up
+  with `Memory::read` / `write` (never use it as a pointer), and bound every number before
+  kernel code sees it.
+- **Trying it.** `failtest=<ways>:Calculator open=Calculator` (below) has the app go wrong
+  on purpose. The log says how each ended, and the heap's size before and after.
+
 ## Testing in QEMU
 
 `./test.sh --help` lists every option; `test.ps1` takes the same ones, written either way
@@ -988,7 +1018,7 @@ Boot options (`--cmdline`):
 | `nonvidia`, `nolight` | Don't start the NVIDIA driver; don't light a second monitor |
 | `testoptimus` | Ask the firmware for a second graphics chip's VBIOS (`_ROM`) with no such chip there (QEMU, with an extra ACPI table that has one) |
 | `crashtest`, `straytest`, `msrtest` | Check the crash screen, stray interrupts and missing registers |
-| `failtest=<how>:<app>` | Make an app fail when it next draws itself, to see only it closed (`guard.rs`): `how` is `panic`, `fault` (a read where there's no memory) or `hang` (never returns: closed after 20 seconds); the app by name with underscores (`failtest=hang:Calculator open=Calculator`) |
+| `failtest=<how>:<app>` | Make an app fail when it next draws itself, to see only it closed (`guard.rs`): `how` is `panic`, `fault` (a read where there's no memory) or `hang` (never returns: closed after 20 seconds); the app by name with underscores (`failtest=hang:Clock open=Clock`). An app that runs separately (the Calculator: `user.rs`) goes wrong itself, in its own program, and has five more ways: `kernel` (writes into Solon's memory), `forbidden` (interrupts off and halt), `stack` (calls itself for ever), `nonsense` (a drawing list at an address of Solon's, a call there isn't) and `greedy` (asks for memory without end). Several ways with commas between are done one after another, the app opened again after each: `failtest=fault,kernel,forbidden,stack,nonsense,greedy,panic,hang:Calculator open=Calculator` |
 | `nohibernate` | Don't offer Hibernate, and don't come back from a memory saved by it (start afresh; its file is kept) |
 | `screentimetest` | Kids mode's screen time counts seconds instead of minutes (a break after 30 s, lasting 30 s) |
 | `selftest=files` (with `selftest-delay=<seconds>`, `unlock=<secret>`) | Every file on every drive but Solon's stick read, with its size and CRC-32 in the log (as `selftest=raid`), that many seconds after start (for drives and cards plugged in later), BitLocker volumes unlocked first with the recovery key or password given |

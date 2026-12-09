@@ -1588,12 +1588,124 @@ them): what changed is that a failure has somewhere to go back to.
 - **What it doesn't cover.** The desktop's own code and the drivers still end in the crash
   screen. An app that fails while holding a shared lock can't be abandoned. Abandoned work
   isn't cleaned up. And there's no wall between apps' memory: one app can still scribble on
-  another's. That last one is what separate address spaces would buy, at the cost of
-  everything Solon gets from being one program; it isn't planned.
+  another's. That last one is what separate address spaces buy: see the next section, where
+  an app that has moved there gets all of it.
 
 Tried in QEMU on both builds with boot option `failtest=panic|fault|hang:Calculator`: the
 log says `guard: Calculator stopped: ...` (or `didn't answer for 20 seconds`), then
-`desktop: Calculator was closed after failing`, and the desktop goes on.
+`desktop: Calculator was closed after failing`, and the desktop goes on. (The Calculator
+has since become a program of its own, below; try `guard` with another app's name.)
+
+## Apps that run separately (2026-12-09)
+
+`user.rs`, `appabi.rs`, `arch/aarch64/user.rs`, and `apps/`. Solon is now a hybrid: the
+kernel is still one program (the drivers, the file systems, the desktop and the built-in
+apps calling each other directly), and above it there is a layer where an app is a program
+of its own. `guard` gives a built-in app somewhere to fail back to but can't promise it
+gets there; this layer can, because the processor does the keeping apart.
+
+**What an app there has.**
+
+- *Its own address space.* Page tables of its own for the lower half of the address space,
+  with only its own pages in them: its program at 4 MiB (code that can't be written, data
+  that can't be run), the memory it asks for from 256 MiB up (64 MiB at most), and a 256 KiB
+  stack that ends where nothing is mapped, so running out of it is a fault like any other.
+  The kernel's half is there too (it has to be, for the processor to get back into the
+  kernel) but marked as the kernel's alone. On a PC that's one more top-level table whose
+  upper half is copied from the kernel's (the lower tables are shared, so nothing can
+  differ); on ARM it's TTBR0, which the kernel doesn't use for itself at all.
+- *The lowest privilege.* Ring 3 on a PC, EL0 on ARM: no ports, no switching interrupts
+  off, no halting. On a PC the two fast call instructions (SYSCALL, SYSENTER) are switched
+  off, so `int 0x80` is the only door; on ARM the kernel clears SCTLR_EL1.UMA so an app
+  can't mask the interrupt that ends its turn.
+- *Calls.* `appabi.rs` is the whole agreement, one file that is part of both sides: twelve
+  calls (the next event, a drawing list, finish the picture, measure text, what a key
+  types, clipboard, more memory, the log, the time, pass a key back, exit), four events
+  (the window's size, press, release, key) and six drawing steps (fill, rounded
+  rectangle, shadow, one pixel, text in the desktop's sizes, text in any face). The
+  kernel never follows an address an app gives it: `Memory::pieces` looks it up in the
+  app's own list of pages and uses the kernel's view of that page, so a pointer into the
+  kernel, or into nothing, is just a refused call. Every number in a drawing list is
+  clamped before it reaches `gfx` (positions to 16,384 either way, text to 4,096 bytes,
+  colours without the top byte the desktop keeps for itself).
+- *Turns.* The desktop gives an app a turn (`Hosted`): when something happens in its
+  window (so a click is usually answered before the click's own handling returns), and
+  each tick while it has anything to get on with. A turn lasts until the app waits for an
+  event, or 6 ms have passed and the timer ticks. On ARM the timer's interrupt ends it
+  directly, since the vectors for "a lower level" save everything. On a PC the handlers
+  are Rust's `x86-interrupt` functions, which only see where the app was, so the timer
+  sends the app on to a page of the kernel's in the app's space that holds one
+  instruction, `int 0x81`, whose handler saves the registers exactly as a call's does;
+  where the app really was is put back among them. An app that hasn't come back for an
+  event in 20 seconds has stopped answering and is closed.
+- *A picture, not the screen.* The app draws into a picture the kernel keeps (two of them:
+  the one in the window and the one being drawn). `PRESENT` swaps them; the desktop copies
+  the finished one into the window whenever it draws. The app never sees the screen,
+  another window, or the fonts (text is drawn and measured by the kernel, with the glyphs
+  it already has).
+
+**Getting in and out** (`mod pc`, `arch/aarch64/user.rs`). `run` lets the app go and
+returns like an ordinary function when it comes back: `enter` pushes the registers a call
+keeps, notes the stack pointer, loads the app's registers and does `iretq` / `eret`;
+whatever brings the processor back (a call, the end of a turn, a fault) saves the app's
+registers where they were loaded from, takes the noted stack pointer and returns from
+`enter`. So a call is served by ordinary kernel code on the ordinary kernel stack, with
+interrupts on, and there is no second kernel stack per app. Faults: every exception handler
+asks `user::fault` first (on ARM, `from_app`); if it happened in the app it's the app's,
+and `run` says so in words (`it used memory that isn't its own (at 0x8, ...)`). The
+floating-point and vector registers are the app's own (FXSAVE on a PC, q0-q31 with FPCR
+and FPSR on ARM), and the kernel's settings are put back each time it's left.
+
+**The apps' side** (`apps/`). `apps/sdk` (`solon-app`) is what an app is built with: the
+calls, the start and the panic handler (a panic says why and ends the app), a heap (the
+kernel's own `tlsf.rs`, over memory asked for a megabyte at a time), and `gfx`, `font` and
+`keys` modules with the names the built-in apps use, where `Canvas` is a list of drawing
+steps sent in one call. `build.rs` builds `apps/` for the same kind of computer with a
+second `cargo` (its own target directory, linked at 4 MiB by `apps/app.ld`) and the kernel
+takes the programs in with `include_bytes!`, so there is still one file to start and
+nothing to install. The Calculator is the first: `apps/calculator/src/calculator.rs` is the
+file that was `src/calculator.rs`, moved without a change to how it draws or works; 90 KiB
+as a program.
+
+**Tried** (QEMU, both builds: the PC one emulated, the ARM one under KVM). The Calculator
+used by mouse and keyboard as before. Then boot option
+`failtest=fault,kernel,forbidden,stack,nonsense,greedy,panic,hang:Calculator`, which has it
+go wrong eight ways in a row, opened again after each:
+
+| asked to | the log |
+|---|---|
+| read where nothing is | `it used memory that isn't its own (at 0x8, from its instruction at 0x40014e)` |
+| write into the kernel | `it tried to use Solon's own memory (at 0xffffffff80000000, ...)` |
+| switch interrupts off and halt | `it tried something only Solon itself may do` |
+| call itself for ever | `it ran out of stack` |
+| hand over a drawing list at a kernel address | `it gave Solon a drawing list that isn't in its memory` |
+| ask for a megabyte again and again | `memory allocation of 1048576 bytes failed`, at its 64 MiB; `68851 KiB given back` |
+| panic | the panic's own words |
+| loop for ever | `it didn't answer for 20 seconds` (the desktop went on meanwhile) |
+
+After each, `user: Solon's heap holds 17963 KiB (17962 KiB before Calculator was started)`:
+the same but for a kibibyte or two of the desktop's own (the notice it's showing), where
+`guard` has to leave everything a failed app held where it was.
+
+**What it costs.** A call is a trap, a save and restore of the registers, and a look-up
+of each address; the Calculator's whole picture is about 60 calls. Measured on the ARM
+build (under KVM on the Raspberry Pi it's developed on; `user: Calculator closed: ...` in
+the log gives the figures): 16 pictures took 71 ms in all, of which 68 ms was the kernel
+drawing them (the same shadows, shapes and text as when the Calculator was built in) and
+3 ms was everything else: the app's own work and its 941 calls, so about 3 microseconds a
+call at most. Memory: the program, its heap and stack, and two pictures the size of the
+window (about 4.5 MiB in all for the Calculator in its usual window), all of it back when
+the window closes. An idle app costs nothing: it's waiting in a call and gets no turns.
+
+**Not done.** Only the Calculator has moved. The other apps reach straight into storage,
+USB, sound and each other's state, and each needs calls for what it uses before it can go
+(files first). Nothing yet lets an app be more than one window, be told the pointer moved
+or the wheel turned, or keep time. Apps run on the first core only, one at a time, and
+only when the desktop gives them turns. Programs are only the ones built into the kernel:
+nothing is loaded from a drive. On real hardware it's untried on both kinds of computer;
+the first log to look for is `user: Calculator started: its own address space`, and the
+figures in `user: Calculator closed: ... ms in all, ... ms of it Solon drawing and
+answering for it`.
 
 
 # 64-bit ARM and the Raspberry Pi 4 (2026-12-01)
