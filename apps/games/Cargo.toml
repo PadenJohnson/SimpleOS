@@ -1,0 +1,10 @@
+[package]
+name = "games"
+version = "0.1.0"
+edition = "2021"
+description = "Solon's games as a program of their own, run for one game in each game's window"
+
+[dependencies]
+solon-app = { path = "../sdk" }
+libm = "0.2"
+spin = "0.9"

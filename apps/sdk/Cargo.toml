@@ -2,6 +2,10 @@
 name = "solon-app"
 version = "0.1.0"
 edition = "2021"
-description = "What a separate Solon app is built with: the calls into Solon, memory, and the names built-in apps draw with"
+description = "What a separate Solon app is built with: the calls into Solon, memory, and Solon's own drawing, fonts and maths"
 
 [dependencies]
+spin = "0.9"
+libm = "0.2"
+ttf-parser = { version = "0.25", default-features = false, features = ["glyph-names", "no-std-float"] }
+noto-sans-mono-bitmap = { version = "0.4.0", default-features = false, features = ["regular", "bold", "size_16", "size_20", "size_32", "unicode-basic-latin", "unicode-specials"] }

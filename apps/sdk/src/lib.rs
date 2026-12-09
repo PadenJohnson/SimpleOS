@@ -1,23 +1,37 @@
 //! What a separate Solon app is built with.
 //!
-//! An app is a program of its own, run by the kernel's application layer (`src/user.rs`) in
-//! its own address space, at the processor's lowest privilege. It can't reach anything of
-//! Solon's; what it wants it asks for by a call (`src/appabi.rs`, part of this crate as
-//! `abi`). This crate is those calls, and on top of them:
+//! An app is a program of its own, run by Solon's app engine (`src/user.rs`) in its own
+//! address space, at the processor's lowest privilege, on whichever core is free. It can't
+//! reach anything of Solon's; what it wants it asks for by a call (`src/appabi.rs`, part
+//! of this crate as `abi`). This crate is those calls, and on top of them:
 //!
 //! - where a program starts, what a panic does (says why, then ends the app), and memory
-//!   (`alloc` works: the heap is the kernel's own allocator, `tlsf.rs`, over memory asked
-//!   for from Solon a megabyte at a time);
-//! - `gfx`, `font` and `keys`: the names Solon's built-in apps draw, measure and read keys
-//!   with, so a built-in app's source builds here as it is. `gfx::Canvas` doesn't hold
-//!   pixels: it's a list of drawing steps, sent to Solon in one call when it's long, when
-//!   a step's answer is wanted, or when the picture is finished;
-//! - `App` and `main!`: an app as the desktop knows one (draw yourself, a click, a key),
-//!   and the loop that waits for what happens in the window and passes it on.
+//!   (`alloc` works: the heap is Solon's own allocator, `tlsf.rs`, over memory asked for a
+//!   megabyte at a time, behind a lock since parts of shared work allocate too);
+//! - Solon's own drawing, fonts and maths (`gfx`, `font`, `raster`, `math`: the kernel's
+//!   files, built here), so an app draws exactly as the built-in apps do, at full speed in
+//!   its own memory. The fonts aren't copied: they're read where Solon shows them;
+//! - stand-ins for what the built-in apps take from the kernel (`cpu`'s clock,
+//!   `interrupts`' ticks, `smp`'s shared work, `hda`'s sound, `keys`' keyboard layouts and
+//!   clipboard), so a built-in app's source builds here as it is;
+//! - `App` and `main!`: an app as the desktop knows one (draw yourself, a click, a key, a
+//!   frame), and the loop that waits for what happens in the window, passes it on, and
+//!   hands each finished picture over.
 
 #![no_std]
 
 extern crate alloc;
+
+use core::alloc::{GlobalAlloc, Layout};
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+/// A line for Solon's log, as the kernel's code writes one.
+#[macro_export]
+macro_rules! kprintln {
+    ($($t:tt)*) => {
+        $crate::log_fmt(format_args!($($t)*))
+    };
+}
 
 #[path = "../../../src/appabi.rs"]
 pub mod abi;
@@ -25,32 +39,56 @@ pub mod abi;
 #[path = "../../../src/tlsf.rs"]
 mod tlsf;
 
+// Solon's own drawing, fonts and maths.
+#[allow(dead_code, unused_imports)]
+#[path = "../../../src/gfx.rs"]
+pub mod gfx;
+#[allow(dead_code)]
+#[path = "../../../src/font.rs"]
+pub mod font;
+#[allow(dead_code)]
+#[path = "../../../src/raster.rs"]
+pub mod raster;
+#[allow(dead_code, unused_imports, unused_variables)]
+#[path = "../../../src/math/mod.rs"]
+pub mod math;
+pub mod image;
+
 use abi::{call, event, Event};
-use core::alloc::{GlobalAlloc, Layout};
-use core::cell::UnsafeCell;
 
 // ---- calls into Solon ----------------------------------------------------------------------
 
-/// A call: its number and three values; two answers.
+/// A call: its number and four values; two answers.
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-pub fn sys(n: u64, a: u64, b: u64, c: u64) -> (u64, u64) {
+pub fn sys4(n: u64, a: u64, b: u64, c: u64, d: u64) -> (u64, u64) {
     let (r0, r1): (u64, u64);
-    unsafe { core::arch::asm!("int 0x80", inlateout("rax") n => r0, in("rdi") a, in("rsi") b, inlateout("rdx") c => r1, options(nostack)) };
+    unsafe { core::arch::asm!("int 0x80", inlateout("rax") n => r0, in("rdi") a, in("rsi") b, inlateout("rdx") c => r1, in("r10") d, options(nostack)) };
     (r0, r1)
 }
 
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
-pub fn sys(n: u64, a: u64, b: u64, c: u64) -> (u64, u64) {
+pub fn sys4(n: u64, a: u64, b: u64, c: u64, d: u64) -> (u64, u64) {
     let (r0, r1): (u64, u64);
-    unsafe { core::arch::asm!("svc 0", in("x8") n, inlateout("x0") a => r0, inlateout("x1") b => r1, in("x2") c, options(nostack)) };
+    unsafe { core::arch::asm!("svc 0", in("x8") n, inlateout("x0") a => r0, inlateout("x1") b => r1, in("x2") c, in("x3") d, options(nostack)) };
     (r0, r1)
+}
+
+/// A call with up to three values.
+#[inline(always)]
+pub fn sys(n: u64, a: u64, b: u64, c: u64) -> (u64, u64) {
+    sys4(n, a, b, c, 0)
 }
 
 /// A line for Solon's log.
 pub fn log(s: &str) {
     sys(call::LOG, s.as_ptr() as u64, s.len() as u64, 0);
+}
+
+#[doc(hidden)]
+pub fn log_fmt(args: core::fmt::Arguments) {
+    log(&alloc::fmt::format(args));
 }
 
 /// End the app. `why`: what went wrong ("": nothing, it's just done).
@@ -59,9 +97,47 @@ pub fn exit(why: &str) -> ! {
     loop {}
 }
 
-/// Hundredths of a second since Solon started.
-pub fn ticks() -> u64 {
-    sys(call::TICKS, 0, 0, 0).0
+/// What the app was started for (which game), the counter's ticks a microsecond, and how
+/// many cores Solon shares work over.
+static ARG: AtomicU64 = AtomicU64::new(0);
+static PER_US: AtomicU64 = AtomicU64::new(1);
+static THREADS: AtomicU64 = AtomicU64::new(1);
+
+/// What the app was started for (which game, for a program that is several).
+pub fn arg() -> u64 {
+    ARG.load(Relaxed)
+}
+
+/// A file in Solon storage (one its program may use): its contents, None if there's none.
+pub fn read_file(name: &str) -> Option<alloc::vec::Vec<u8>> {
+    let mut buf: alloc::vec::Vec<u8> = alloc::vec![0; 4096];
+    loop {
+        let n = sys4(call::READ, name.as_ptr() as u64, name.len() as u64, buf.as_mut_ptr() as u64, buf.len() as u64).0;
+        if n == call::NONE {
+            return None;
+        }
+        if n as usize <= buf.len() {
+            buf.truncate(n as usize);
+            return Some(buf);
+        }
+        buf = alloc::vec![0; n as usize];
+    }
+}
+
+/// A file in Solon storage written whole. False if it couldn't be.
+pub fn write_file(name: &str, data: &[u8]) -> bool {
+    sys4(call::WRITE, name.as_ptr() as u64, name.len() as u64, data.as_ptr() as u64, data.len() as u64).0 == 0
+}
+
+/// A frame (`App::frame`) that many of Solon's ticks from now (100 a second); 0: none.
+pub fn frame_in(ticks: u64) {
+    sys(call::FRAMES, ticks, 0, 0);
+}
+
+/// The fonts as Solon shows them (`abi::layout::FONTS`), for `font`.
+pub fn fonts_shown(i: usize) -> &'static [u8] {
+    let list = abi::layout::FONTS as *const u64;
+    unsafe { core::slice::from_raw_parts(*list.add(2 * i) as *const u8, *list.add(2 * i + 1) as usize) }
 }
 
 // ---- starting, stopping, memory --------------------------------------------------------------
@@ -95,13 +171,11 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     exit(core::str::from_utf8(&l.0[..end]).unwrap_or("it gave up"))
 }
 
-/// The heap: the kernel's own allocator, over memory asked for from Solon as it's needed.
-struct Heap(UnsafeCell<tlsf::Tlsf>);
-// SAFETY: an app is one thread.
-unsafe impl Sync for Heap {}
+/// The heap: Solon's own allocator, over memory asked for from Solon as it's needed.
+struct Heap(spin::Mutex<tlsf::Tlsf>);
 
 #[global_allocator]
-static HEAP: Heap = Heap(UnsafeCell::new(tlsf::Tlsf::new()));
+static HEAP: Heap = Heap(spin::Mutex::new(tlsf::Tlsf::new()));
 
 /// At least this much at a time.
 const GROW: usize = 1 << 20;
@@ -109,215 +183,156 @@ const GROW: usize = 1 << 20;
 impl Heap {
     /// More memory from Solon, enough for `size` bytes lined up to `align`. False: the
     /// app has had its share.
-    unsafe fn grow(&self, size: usize, align: usize) -> bool {
-        let want = (size.saturating_add(align).saturating_add(4096)).max(GROW).next_multiple_of(4096);
+    fn grow(t: &mut tlsf::Tlsf, size: usize, align: usize) -> bool {
+        // (The allocator looks for a block a step bigger than asked, up to 1/32 more, so it
+        // can take the first it finds: the new stretch must have room for that too.)
+        let want = size.saturating_add(size / 16).saturating_add(align).saturating_add(64 * 1024).max(GROW).next_multiple_of(GROW);
         let base = sys(call::GROW, want as u64, 0, 0).0;
         if base == 0 {
             return false;
         }
-        unsafe { (*self.0.get()).add_region(base as *mut u8, want) };
+        unsafe { t.add_region(base as *mut u8, want) };
         true
     }
 }
 
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        unsafe {
-            let p = (*self.0.get()).alloc(l.size(), l.align());
-            if !p.is_null() || !self.grow(l.size(), l.align()) {
-                return p;
-            }
-            (*self.0.get()).alloc(l.size(), l.align())
+        let mut t = self.0.lock();
+        let p = t.alloc(l.size(), l.align());
+        if !p.is_null() || !Heap::grow(&mut t, l.size(), l.align()) {
+            return p;
         }
+        t.alloc(l.size(), l.align())
     }
 
     unsafe fn dealloc(&self, p: *mut u8, _l: Layout) {
-        unsafe { (*self.0.get()).dealloc(p) }
+        unsafe { self.0.lock().dealloc(p) }
     }
 
     unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
+        let mut t = self.0.lock();
+        let q = unsafe { t.realloc(p, l.size().min(new), new, l.align()) };
+        if !q.is_null() || !Heap::grow(&mut t, new, l.align()) {
+            return q;
+        }
+        unsafe { t.realloc(p, l.size().min(new), new, l.align()) }
+    }
+}
+
+// ---- work on every core ---------------------------------------------------------------------
+
+/// `f(0) .. f(n - 1)`, spread over every core Solon has, each in this app's memory; comes
+/// back when all are done.
+pub fn parallel(n: usize, f: &(dyn Fn(usize) + Sync)) {
+    if n <= 1 || THREADS.load(Relaxed) <= 1 {
+        (0..n).for_each(f);
+        return;
+    }
+    struct Job<'a>(&'a (dyn Fn(usize) + Sync));
+    extern "C" fn part(job: *const Job, i: u64) -> ! {
+        let job = unsafe { &*job };
+        (job.0)(i as usize);
+        sys(call::PART_DONE, 0, 0, 0);
+        loop {}
+    }
+    let job = Job(f);
+    sys(call::PARALLEL, part as *const () as u64, &job as *const Job as u64, n as u64);
+}
+
+// ---- stand-ins for the kernel's own --------------------------------------------------------------
+
+pub mod cpu {
+    //! The kernel's clock, read here without a call.
+
+    /// Microseconds on the processor's counter.
+    #[cfg(target_arch = "x86_64")]
+    pub fn now_us() -> u64 {
+        (unsafe { core::arch::x86_64::_rdtsc() }) / super::PER_US.load(core::sync::atomic::Ordering::Relaxed).max(1)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub fn now_us() -> u64 {
+        let (v, f): (u64, u64);
         unsafe {
-            let q = (*self.0.get()).realloc(p, l.size().min(new), new, l.align());
-            if !q.is_null() || !self.grow(new, l.align()) {
-                return q;
-            }
-            (*self.0.get()).realloc(p, l.size().min(new), new, l.align())
+            core::arch::asm!("isb", "mrs {}, cntvct_el0", out(reg) v, options(nomem, nostack, preserves_flags));
+            core::arch::asm!("mrs {}, cntfrq_el0", out(reg) f, options(nomem, nostack, preserves_flags));
         }
+        (v as u128 * 1_000_000 / f.max(1) as u128) as u64
     }
 }
 
-// ---- drawing -----------------------------------------------------------------------------------
+pub mod interrupts {
+    //! The kernel's ticks (100 a second), asked for when they're read.
 
-pub mod gfx {
-    //! The kernel's `gfx` names, for an app: colours, sizes, a rectangle, and a `Canvas`
-    //! whose drawing is done by Solon.
+    pub const HZ: u64 = 100;
 
-    use crate::abi::{call, op};
-    use alloc::string::String;
-    use alloc::vec::Vec;
-
-    pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
-        (r as u32) << 16 | (g as u32) << 8 | b as u32
-    }
-
-    /// Linear mix: t = 0 gives `a`, t = 255 gives `b` (as the kernel's).
-    pub fn mix(a: u32, b: u32, t: u32) -> u32 {
-        let spread = |p: u32| {
-            let p = p as u64;
-            (p & 0xFF) | (p & 0xFF00) << 8 | (p & 0xFF_0000) << 16
-        };
-        let t = t.min(255) as u64;
-        let v = spread(a) * (255 - t) + spread(b) * t;
-        let q = ((v + 0x0001_0001_0001 + ((v >> 8) & 0x00FF_00FF_00FF)) >> 8) & 0x00FF_00FF_00FF;
-        (q & 0xFF | (q >> 8) & 0xFF00 | (q >> 16) & 0xFF_0000) as u32
-    }
-
-    #[derive(Clone, Copy)]
-    pub enum Size {
-        Small,
-        Medium,
-        Large,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct Rect {
-        pub x: i32,
-        pub y: i32,
-        pub w: i32,
-        pub h: i32,
-    }
-
-    impl Rect {
-        pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
-            Self { x, y, w, h }
-        }
-        pub fn contains(&self, px: i32, py: i32) -> bool {
-            px >= self.x && py >= self.y && px < self.x + self.w && py < self.y + self.h
+    pub struct Ticks;
+    impl Ticks {
+        pub fn load(&self, _order: core::sync::atomic::Ordering) -> u64 {
+            crate::sys(crate::abi::call::TICKS, 0, 0, 0).0
         }
     }
+    pub static TICKS: Ticks = Ticks;
+}
 
-    /// The width of the desktop's own text.
-    pub fn text_width(s: &str, size: Size, bold: bool) -> i32 {
-        crate::sys(call::MEASURE, s.as_ptr() as u64, s.len() as u64, call::STYLE | size as u64 | (bold as u64) << 8).0 as i32
+pub mod smp {
+    //! The kernel's shared work: here, parts on every core through Solon.
+
+    pub type Task = alloc::boxed::Box<dyn FnOnce() + Send>;
+
+    pub fn run(n: usize, f: &(dyn Fn(usize) + Sync)) {
+        crate::parallel(n, f)
     }
 
-    /// Keep the end of a long text: "...DCIM / 100CANON".
-    pub fn ellipsize_left(s: &str, max_px: i32, size: Size, bold: bool) -> String {
-        if text_width(s, size, bold) <= max_px {
-            return String::from(s);
-        }
-        let chars: Vec<char> = s.chars().collect();
-        let dots = text_width("...", size, bold);
-        for start in 0..chars.len() {
-            let tail: String = chars[start..].iter().collect();
-            if text_width(&tail, size, bold) + dots <= max_px {
-                return String::from("...") + &tail;
-            }
-        }
-        String::from("...")
+    pub fn threads() -> usize {
+        super::THREADS.load(core::sync::atomic::Ordering::Relaxed) as usize
     }
 
-    /// The app's picture: drawing steps gathered here and done by Solon (`flush`).
-    pub struct Canvas {
-        pub w: usize,
-        pub h: usize,
-        list: Vec<u32>,
-    }
-
-    /// The list is sent when it gets this long (words).
-    const FULL: usize = 16 * 1024;
-
-    impl Canvas {
-        pub fn new(w: usize, h: usize) -> Canvas {
-            Canvas { w, h, list: Vec::new() }
-        }
-
-        fn step(&mut self, words: &[u32]) {
-            if self.list.len() + words.len() > FULL {
-                self.flush();
-            }
-            self.list.extend_from_slice(words);
-        }
-
-        fn words(&mut self, head: &[u32], s: &str) -> i32 {
-            self.step(head);
-            self.list.push(s.len() as u32);
-            for part in s.as_bytes().chunks(4) {
-                let mut w = [0u8; 4];
-                w[..part.len()].copy_from_slice(part);
-                self.list.push(u32::from_le_bytes(w));
-            }
-            self.flush()
-        }
-
-        /// Have Solon do the steps gathered so far. Answers what the last one answered.
-        pub fn flush(&mut self) -> i32 {
-            if self.list.is_empty() {
-                return 0;
-            }
-            let r = crate::sys(call::DRAW, self.list.as_ptr() as u64, self.list.len() as u64, 0).0;
-            self.list.clear();
-            r as i32
-        }
-
-        /// The picture is finished: into the window with it.
-        pub fn present(&mut self) {
-            self.flush();
-            crate::sys(call::PRESENT, 0, 0, 0);
-        }
-
-        pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
-            self.step(&[op::FILL, x as u32, y as u32, w as u32, h as u32, c]);
-        }
-
-        pub fn round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: u32) {
-            self.step(&[op::ROUND, x as u32, y as u32, w as u32, h as u32, r as u32, c]);
-        }
-
-        pub fn shadow(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, blur: i32, alpha: u32) {
-            self.step(&[op::SHADOW, x as u32, y as u32, w as u32, h as u32, r as u32, blur as u32, alpha]);
-        }
-
-        pub fn blend(&mut self, x: i32, y: i32, c: u32, alpha: u32) {
-            self.step(&[op::BLEND, x as u32, y as u32, c, alpha]);
-        }
-
-        /// Text with its top-left at (x, y). Returns the width drawn.
-        pub fn text(&mut self, x: i32, y: i32, s: &str, size: Size, bold: bool, c: u32) -> i32 {
-            self.words(&[op::TEXT, x as u32, y as u32, size as u32 | (bold as u32) << 8, c], s)
-        }
-
-        /// Text in any face and pixel size with its baseline at `base`, starting at `x64`
-        /// (64ths of a pixel). Returns how far it went (64ths).
-        pub fn text_face(&mut self, x64: i32, base: i32, s: &str, face: crate::font::Face, px: u16, c: u32) -> i32 {
-            self.words(&[op::TEXT_FACE, x64 as u32, base as u32, face as u32 | (px as u32) << 8, c], s)
-        }
+    /// A long job on a core of its own: not for an app (it's already alongside Solon, on a
+    /// core of its own while it works): done where it's asked for instead.
+    pub fn spawn(task: Task) -> Result<(), Task> {
+        Err(task)
     }
 }
 
-pub mod font {
-    //! The kernel's `font` names, for an app.
+pub mod hda {
+    //! The kernel's sound for apps: the app's sound goes to the speakers while its window is
+    //! the one in front and nothing else (music, a video) is playing.
 
     use crate::abi::call;
+    use crate::sys;
 
-    /// The faces, in the kernel's order.
-    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-    pub enum Face {
-        Sans,
-        SansBold,
-        SansItalic,
-        SansBoldItalic,
-        Serif,
-        SerifBold,
-        SerifItalic,
-        SerifBoldItalic,
-        /// Maths and arrows.
-        Math,
+    pub const GAMES: u32 = 5;
+
+    pub fn available() -> bool {
+        true
     }
 
-    /// Width of `s` in whole pixels (rounded up).
-    pub fn width(s: &str, face: Face, px: u16) -> i32 {
-        crate::sys(call::MEASURE, s.as_ptr() as u64, s.len() as u64, face as u64 | (px as u64) << 8).0 as i32
+    /// Something else is playing (or the window isn't in front): stay quiet.
+    pub fn busy_for(_owner: u32) -> bool {
+        sys(call::SOUND_ROOM, 0, 0, 0).0 == call::NONE
+    }
+
+    pub fn start(_owner: u32) {
+        sys(call::SOUND_ROOM, 1, 0, 0);
+    }
+
+    pub fn stop(_owner: u32) {
+        sys(call::SOUND_OFF, 0, 0, 0);
+    }
+
+    /// How many frames may be queued now.
+    pub fn wanted(_owner: u32) -> usize {
+        match sys(call::SOUND_ROOM, 0, 0, 0).0 {
+            call::NONE => 0,
+            n => n as usize,
+        }
+    }
+
+    /// Interleaved stereo frames, after what's queued.
+    pub fn queue(_owner: u32, pcm: &[i16]) {
+        sys(call::SOUND, pcm.as_ptr() as u64, (pcm.len() / 2) as u64, 0);
     }
 }
 
@@ -419,22 +434,39 @@ pub mod keys {
 
 // ---- an app, and its loop --------------------------------------------------------------------
 
-/// An app as the desktop knows its built-in ones. `r`: the window's inside, in the app's
-/// own picture (its top left is (0, 0)).
+/// An app as the desktop knows its built-in ones. `r`: the window's inside, in the app's own
+/// picture (its top left is (0, 0)). Each method that answers `true` asks for the picture to
+/// be drawn again.
 pub trait App {
     /// Draw all of yourself.
     fn draw(&mut self, c: &mut gfx::Canvas, r: gfx::Rect);
-    /// The button went down at (x, y). True: draw again.
-    fn press(&mut self, _x: i32, _y: i32, _r: gfx::Rect) -> bool {
+    /// A button went down at (x, y) (`right`: the right one).
+    fn press(&mut self, _x: i32, _y: i32, _r: gfx::Rect, _right: bool) -> bool {
         false
     }
-    /// The button came up. True: draw again.
-    fn release(&mut self) -> bool {
+    /// The pointer moved to (x, y) with the button held.
+    fn drag(&mut self, _x: i32, _y: i32, _r: gfx::Rect) -> bool {
         false
     }
-    /// A key (its scancode). Some(true): draw again; None: no use for it (the desktop's).
-    fn key(&mut self, _sc: u8) -> Option<bool> {
+    /// The button came up.
+    fn release(&mut self, _x: i32, _y: i32, _r: gfx::Rect) -> bool {
+        false
+    }
+    /// A key went down or came up (its scancode). None: no use for it (the desktop's, then).
+    fn key(&mut self, _sc: u8, _r: gfx::Rect) -> Option<bool> {
         None
+    }
+    /// The wheel turned (steps, down positive).
+    fn wheel(&mut self, _steps: i32, _r: gfx::Rect) -> bool {
+        false
+    }
+    /// The frame asked for with `frame_in` (`now`: Solon's ticks).
+    fn frame(&mut self, _now: u64, _r: gfx::Rect) -> bool {
+        false
+    }
+    /// The window came to the front, or another did.
+    fn focus(&mut self, _front: bool) -> bool {
+        false
     }
 }
 
@@ -445,34 +477,58 @@ pub fn next_event() -> Event {
     e
 }
 
+/// The picture into the window.
+pub fn present(c: &gfx::Canvas) {
+    sys(call::PIXELS, c.px.as_ptr() as u64, c.w as u64, c.h as u64);
+}
+
+/// Where the program starts (`main!` makes the first function, which hands over to this):
+/// what it was started for, the clock, the look chosen in Settings and the cores noted; then
+/// `make` gives the app, which runs for the rest of its life.
+pub fn start<A: App>(arg: u64, per_us: u64, threads: u64, make: impl FnOnce() -> A) -> ! {
+    ARG.store(arg, Relaxed);
+    PER_US.store(per_us.max(1), Relaxed);
+    THREADS.store(threads.max(1), Relaxed);
+    math::par::set_runner(parallel, threads.max(1) as usize);
+    let (accent, bold) = sys(call::LOOK, 0, 0, 0);
+    gfx::set_accent(Some(accent as u32));
+    gfx::set_bold_all(bold != 0);
+    run(make())
+}
+
 /// The app's whole life: what happens in its window passed on to it, and its picture
 /// drawn again whenever it says so.
 pub fn run(mut app: impl App) -> ! {
-    let mut c = gfx::Canvas::new(0, 0);
+    let mut c = gfx::Canvas::new(1, 1);
     let mut r = gfx::Rect::new(0, 0, 0, 0);
     loop {
         let e = next_event();
         let redraw = match e.kind {
             event::SIZE => {
                 r = gfx::Rect::new(0, 0, e.a, e.b);
-                c = gfx::Canvas::new(e.a as usize, e.b as usize);
+                c = gfx::Canvas::new(e.a.max(1) as usize, e.b.max(1) as usize);
                 true
             }
-            event::PRESS => app.press(e.a, e.b, r),
-            event::RELEASE => app.release(),
-            event::KEY => match app.key(e.a as u8) {
+            event::PRESS => app.press(e.a, e.b, r, e.c == 2),
+            event::MOVE => app.drag(e.a, e.b, r),
+            event::RELEASE => app.release(e.a, e.b, r),
+            event::KEY => match app.key(e.a as u8, r) {
                 Some(redraw) => redraw,
                 None => {
                     sys(call::PASS, e.a as u64, 0, 0);
                     false
                 }
             },
+            event::WHEEL => app.wheel(e.a, r),
+            event::FRAME => app.frame(e.a as u64, r),
+            event::FOCUS => app.focus(e.a != 0),
             event::TEST => go_wrong(e.a),
             _ => false,
         };
         if redraw && r.w > 0 {
+            c.reset_clip();
             app.draw(&mut c, r);
-            c.present();
+            present(&c);
         }
     }
 }
@@ -521,23 +577,36 @@ fn go_wrong(how: i32) -> bool {
             }
             log(&alloc::format!("fail test: went {} deep", deeper(0)));
         }
+        8 => parallel(16, &|i| {
+            if i == 5 {
+                loop {
+                    core::hint::spin_loop();
+                }
+            }
+        }),
+        9 => parallel(16, &|i| {
+            if i == 9 {
+                let nowhere = black_box(16usize) as *const u64;
+                unsafe { core::ptr::read_volatile(nowhere) };
+            }
+        }),
         _ => {
-            // A drawing list that isn't one, from memory that isn't the app's.
-            sys(call::DRAW, 0xFFFF_8000_0000_0000, 1 << 16, 0);
+            // A picture that isn't in its memory, then a call there isn't.
+            sys(call::PIXELS, 0xFFFF_8000_0000_0000, 640, 480);
             sys(77, 1, 2, 3);
         }
     }
     false
 }
 
-/// Where the program starts: `main!(the app)` makes the first function Solon runs, which
+/// Where the program starts: `main!(|| the app)` makes the first function Solon runs, which
 /// never returns.
 #[macro_export]
 macro_rules! main {
-    ($app:expr) => {
+    ($make:expr) => {
         #[no_mangle]
-        pub extern "C" fn _start() -> ! {
-            $crate::run($app)
+        pub extern "C" fn _start(arg: u64, per_us: u64, threads: u64) -> ! {
+            $crate::start(arg, per_us, threads, $make)
         }
     };
 }
