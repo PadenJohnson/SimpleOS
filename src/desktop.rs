@@ -2092,8 +2092,15 @@ impl Desktop {
     /// The video player's turn (separate from `tick`, so that when only the video changed the
     /// main loop can draw just its window: `fast_area`). True = something to redraw.
     pub fn tick_videos(&mut self, now: u64) -> bool {
-        let Some(win) = self.windows.iter().find(|w| w.app == App::Videos) else { return false };
+        let Some(win) = self.windows.iter().find(|w| w.app == App::Videos) else {
+            // (No player: nothing on the display engine's overlay plane.)
+            crate::intel::overlay_off();
+            return false;
+        };
         let visible = !win.minimized || self.videos.fullscreen();
+        if !visible {
+            crate::intel::overlay_off();
+        }
         // Where a video was stopped: saved for next time.
         if let Some(t) = self.videos.take_resume() {
             if self.storage.library.is_some() {
@@ -2352,6 +2359,12 @@ impl Desktop {
             return 1;
         }
         if asked { 3 } else { 10 }
+    }
+
+    /// The desktop's picture is being recorded or enlarged from (the Recording Studio, the
+    /// magnifier): a video then has to be in it, not on the overlay plane.
+    pub fn picture_is_read(&self) -> bool {
+        self.studio.busy() || self.is_open(App::Studio) || self.settings.magnifier != 0
     }
 
     fn step_import(&mut self, now: u64) -> bool {
@@ -7381,6 +7394,8 @@ impl Desktop {
             0x54 if !self.asleep && !self.screen_off => {
                 let front = self.focused().map(|i| self.windows[i].rect()).filter(|_| self.alt_held);
                 self.shot_req = Some(front.unwrap_or(Rect::new(0, 0, self.w, self.h)));
+                // (A video on the overlay plane is drawn into the picture for the shot.)
+                crate::intel::overlay_hold();
                 return true;
             }
             0xD4 => return false,

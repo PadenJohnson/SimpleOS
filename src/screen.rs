@@ -168,6 +168,9 @@ pub struct Screen {
     /// last job (finished before the processor writes the screen or the kept picture).
     engine: Cell<Option<crate::intelgt::Target>>,
     pending: Cell<Option<u32>>,
+    /// The render engine's last job here (it puts the desktop on when it's shown at another
+    /// size than it's drawn at: `intelrender`).
+    pending_render: Cell<Option<u32>>,
 }
 
 /// The real screen and the two frames of "testflip".
@@ -236,6 +239,7 @@ impl Screen {
             hinted: Cell::new(0),
             engine: Cell::new(None),
             pending: Cell::new(None),
+            pending_render: Cell::new(None),
         })
     }
 
@@ -258,6 +262,7 @@ impl Screen {
             hinted: Cell::new(0),
             engine: Cell::new(None),
             pending: Cell::new(None),
+            pending_render: Cell::new(None),
         }
     }
 
@@ -273,6 +278,14 @@ impl Screen {
     /// picture). If it didn't, the processor writes everything from now on.
     #[inline]
     fn settle(&self) {
+        if let Some(s) = self.pending_render.take() {
+            // (If it didn't finish, the render engine is stopped: the processor scales again.)
+            if !crate::intelrender::wait(s) {
+                if let Ok(mut l) = self.last.try_borrow_mut() {
+                    *l = None;
+                }
+            }
+        }
         if let Some(s) = self.pending.take() {
             if !crate::intelgt::blit_wait(s) {
                 self.engine.set(None);
@@ -633,7 +646,7 @@ impl Screen {
             // Kept where the blitter reads it, when the blitter puts this screen on.
             let n = px.len();
             let px = match self.engine.get() {
-                Some(_) if direct && scale == 2 => match crate::intelgt::Mem::new(n * 4) {
+                Some(_) if (direct && scale == 2) || crate::intelrender::ready_2d() => match crate::intelgt::Mem::new(n * 4) {
                     Some(mut m) => {
                         m.words_mut()[..n].copy_from_slice(&px);
                         Store::Chip(m, n)
@@ -684,6 +697,29 @@ impl Screen {
                         kprintln!("display: the blitter stopped; the processor puts the desktop on the screen");
                         self.engine.set(None);
                     }
+                }
+            }
+        }
+        // Shown at another size (bigger text, a lower resolution): the render engine draws the
+        // kept picture onto the screen, enlarged as the processor would (each pixel repeated
+        // for bigger text, smoothly for a resolution that isn't the screen's).
+        if let (Some(t), Some(Last { px: Store::Chip(mem, _), .. })) = (self.engine.get(), last.as_ref()) {
+            if !(direct && scale == 2) && self.native() && tint().is_none() && self.flip.borrow().is_none() && crate::intelrender::ready_2d() {
+                use crate::intelrender::{Blend, Filter, Format, Surf};
+                let (gtt, pitch, tw, th) = crate::intelgt::target_parts(&t);
+                let to = Surf { gtt, w: tw, h: th, pitch, format: Format::Bgra };
+                let from = Surf { gtt: mem.gtt(), w: src.w as u32, h: src.h as u32, pitch: (src.w * 4) as u32, format: Format::Bgrx };
+                let (dx, dy) = (dst.0.min(self.width), dst.1.min(self.height));
+                let (dw, dh) = (dst.2.min(self.width - dx), dst.3.min(self.height - dy));
+                let place = if direct { [0.0, 0.0, self.width as f32, self.height as f32] } else { [dx as f32, dy as f32, (dx + dw) as f32, (dy + dh) as f32] };
+                let rect = [place[0], place[1], place[2], place[3], 0.0, 0.0, src.w as f32, src.h as f32];
+                if dw > 0 && dh > 0 && src.w <= 8192 && src.h <= 8192 {
+                    if let Some(job) = crate::intelrender::rects(&to, &from, &[rect], if direct { Filter::Nearest } else { Filter::Linear }, Blend::Copy) {
+                        self.pending_render.set(Some(job));
+                        self.written.set(self.written.get() + (dw * dh) as u64);
+                        return;
+                    }
+                    kprintln!("display: the render engine stopped; the processor scales the desktop");
                 }
             }
         }

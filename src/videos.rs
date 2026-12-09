@@ -68,6 +68,11 @@ struct Player {
     flash: Option<(bool, u64)>,
     /// The pictures are decoded on another core.
     elsewhere: bool,
+    /// The picture is on the display engine's overlay plane (`intel::overlay_frame`), which
+    /// shows it here (in the desktop's picture this rectangle is the key colour); and the
+    /// overlay couldn't take this video at this size (not tried again).
+    over: Option<Rect>,
+    no_over: bool,
 }
 
 /// How playback is keeping up, logged every 10 seconds while a video plays.
@@ -440,6 +445,16 @@ impl VideosApp {
         let show_bar = self.show_bar();
         let Some(p) = self.player.as_ref() else { return };
         match &p.picture {
+            // On the overlay plane: black around it, and the colour it shows through.
+            None if p.over.is_some() && crate::intel::overlay_on() => {
+                let o = p.over.unwrap();
+                c.fill_rect(r.x, r.y, r.w, o.y - r.y, 0);
+                c.fill_rect(r.x, o.y + o.h, r.w, r.y + r.h - o.y - o.h, 0);
+                c.fill_rect(r.x, o.y, o.x - r.x, o.h, 0);
+                c.fill_rect(o.x + o.w, o.y, r.x + r.w - o.x - o.w, o.h, 0);
+                c.fill_rect(o.x, o.y, o.w, o.h, crate::intel::OVERLAY_KEY);
+                crate::intel::overlay_place((o.x.max(0) as u32, o.y.max(0) as u32, o.w as u32, o.h as u32));
+            }
             Some(img) => {
                 // Black only around the picture (it's redrawn for every frame).
                 let (ix, iy, iw, ih) = (pr.x + (pr.w - img.w as i32) / 2, pr.y + (pr.h - img.h as i32) / 2, img.w as i32, img.h as i32);
@@ -586,7 +601,7 @@ impl VideosApp {
                 if pos > 0 {
                     self.notice = Some((format!("Carrying on from {}. Press Home to start from the beginning.", time_text(pos)), TICKS.load(Relaxed) + 6 * HZ));
                 }
-                self.player = Some(Player { item: i, file: f, pos, dur, play: None, picture: None, shown: None, dragging: 0, last_bar: (u64::MAX, 0), flash: None, elsewhere });
+                self.player = Some(Player { item: i, file: f, pos, dur, play: None, picture: None, shown: None, dragging: 0, last_bar: (u64::MAX, 0), flash: None, elsewhere, over: None, no_over: false });
                 self.stats = Stats { since_us: crate::cpu::now_us(), ..Stats::default() };
                 self.toggle();
             }
@@ -668,6 +683,7 @@ impl VideosApp {
         if let Some(p) = self.player.as_mut() {
             p.picture = None; // made again at the new size
             p.shown = None;
+            p.no_over = false;
         }
     }
 
@@ -749,12 +765,41 @@ impl VideosApp {
                         }
                     }
                 }
-                // A new picture (or a new size): convert it, on every core.
-                let same_size = p.picture.as_ref().is_some_and(|i| i.w == w && i.h == h);
+                // A new picture (or a new size): onto the display engine's overlay plane where
+                // that can be (it converts and enlarges; the desktop's picture only holds the
+                // key colour there, painted once); else converted here, on every core.
+                let want_over = crate::intel::overlay_ok() && !p.no_over;
+                let same_size = match p.over {
+                    Some(r) => r == pic && want_over,
+                    None => p.picture.as_ref().is_some_and(|i| i.w == w && i.h == h),
+                };
                 let id = p.file.current().map(|c| c.0);
                 if id.is_some() && (id != p.shown || !same_size) {
                     let t1 = crate::cpu::now_us();
-                    if let Some(img) = current_image(&p.file, w, h) {
+                    let mut on_plane = false;
+                    if want_over && pic.x >= 0 && pic.y >= 0 {
+                        if let Some((_, Pic::Yuv(f))) = p.file.current().filter(|_| p.file.rotation() == 0) {
+                            let place = (pic.x as u32, pic.y as u32, w as u32, h as u32);
+                            on_plane = crate::intel::overlay_frame(&f.y, &f.u, &f.v, f.stride, (f.crop_x, f.crop_y), f.width, f.height, f.bt709, f.full_range, place);
+                            p.no_over = !on_plane;
+                        }
+                    }
+                    if on_plane {
+                        if p.over != Some(pic) || p.picture.is_some() {
+                            p.over = Some(pic);
+                            p.picture = None;
+                            redraw = true;
+                            dirty = Some(pic);
+                        }
+                        p.shown = id;
+                        stats.pictures += 1;
+                    } else if p.over.take().is_some() {
+                        // (No longer on the plane: drawn here from the next look on.)
+                        crate::intel::overlay_off();
+                        p.shown = None;
+                        redraw = true;
+                        dirty = Some(pic);
+                    } else if let Some(img) = current_image(&p.file, w, h) {
                         p.picture = Some(img);
                         p.shown = id;
                         stats.pictures += 1;
@@ -987,6 +1032,7 @@ impl VideosApp {
     }
 
     pub fn closed(&mut self) {
+        crate::intel::overlay_off();
         self.close_player();
     }
 

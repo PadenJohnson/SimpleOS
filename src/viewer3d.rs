@@ -103,7 +103,45 @@ pub struct Viewer3d {
     /// Pictures of the still model being averaged, and what they're of.
     gather: post::Gather,
     gather_key: u64,
+    /// The render engine's things, once it has drawn a model here.
+    chip: Option<Chip>,
 }
+
+/// What the graphics chip's render engine draws a model with (`intelrender`): the picture
+/// it draws into and its depth buffer, the model's colour as a picture (one pixel, or the
+/// checks in that colour), a ramp of brightness and a white pixel (for the highlights).
+struct Chip {
+    w: usize,
+    h: usize,
+    target: crate::intelgt::Mem,
+    depth: crate::intelrender::Depth,
+    colour: crate::intelgt::Mem,
+    colour_of: (usize, bool),
+    ramp: crate::intelgt::Mem,
+    white: crate::intelgt::Mem,
+    /// Each corner as the engine takes it, for the picture and for the highlights.
+    corners: Vec<f32>,
+    shine: Vec<f32>,
+    told: bool,
+}
+
+/// What the light at a corner is worked out from (the `Lit` shader's numbers).
+#[derive(Clone, Copy)]
+struct LitBy {
+    mvp: Mat4,
+    model: Mat4,
+    normals: Mat4,
+    light: math::V3,
+    eye: math::V3,
+    ambient: f32,
+    shine: f32,
+}
+
+/// A raw pointer that may be shared between cores (each writes its own corners).
+#[derive(Clone, Copy)]
+struct Corners(*mut f32);
+unsafe impl Send for Corners {}
+unsafe impl Sync for Corners {}
 
 pub fn is_model(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
@@ -121,7 +159,7 @@ impl Viewer3d {
         }
         let mesh = Mesh::torus(0.7, 0.3, 96, 48);
         let (middle, radius) = mesh.bounds();
-        Viewer3d { mesh, light: None, middle, radius, files: Vec::new(), chosen: 2, yaw: 0.6, pitch: 0.5, zoom: 1.0, turning: true, checkered: false, colour: 0, drag: None, scroll: 0, frame: Canvas::new(1, 1), depth: Vec::new(), checks: Texture::new(64, 64, px).with_mips(), took_us: 0, drawn: 0, next_turn: 0, pictures: 0, trouble: None, want_edit: false, traced: false, material: 0, rt: None, gather: post::Gather::new(1, 1), gather_key: 0 }
+        Viewer3d { mesh, light: None, middle, radius, files: Vec::new(), chosen: 2, yaw: 0.6, pitch: 0.5, zoom: 1.0, turning: true, checkered: false, colour: 0, drag: None, scroll: 0, frame: Canvas::new(1, 1), depth: Vec::new(), checks: Texture::new(64, 64, px).with_mips(), took_us: 0, drawn: 0, next_turn: 0, pictures: 0, trouble: None, want_edit: false, traced: false, material: 0, rt: None, gather: post::Gather::new(1, 1), gather_key: 0, chip: None }
     }
 
     /// The window was opened: look for models again.
@@ -364,6 +402,27 @@ impl Viewer3d {
         let model = Mat4::rotate_x(self.pitch).mul(&Mat4::rotate_y(self.yaw)).mul(&Mat4::scale([1.0 / self.radius; 3])).mul(&Mat4::translate(math::scale(self.middle, -1.0)));
         let view = Mat4::look_at(eye, [0.0; 3], [0.0, 1.0, 0.0]);
         let proj = Mat4::perspective(fovy, w as f32 / h as f32, (dist - 1.05).max(0.05), dist + 1.5);
+        // The graphics chip's render engine draws the triangles where it can (Intel Ivy
+        // Bridge, once it passed its test): the light worked out here at each corner, the
+        // filling in, the hidden surfaces and the picture's colours by the chip.
+        if crate::intelrender::ready_3d() {
+            let whole = !(self.light.is_some() && (self.turning || self.drag.is_some()));
+            let by = LitBy { mvp: proj.mul(&view).mul(&model), model, normals: model, light: math::normalize(SUN), eye, ambient: 0.22, shine: 0.45 };
+            if self.render_chip(w, h, by, aside, whole) {
+                self.took_us = crate::cpu::now_us() - t0;
+                self.gather.add_screen(&self.frame.px);
+                if self.gather.count > 1 {
+                    self.gather.show_screen(&mut self.frame.px);
+                }
+                self.pictures += 1;
+                if self.pictures == 3 {
+                    kprintln!("3d: {} triangles at {}x{}: {}.{} ms a picture, drawn by the graphics chip's render engine", self.drawn, w, h, self.took_us / 1000, self.took_us % 1000 / 100);
+                }
+                return;
+            }
+        }
+        let mut target = Target::new(w, h, &mut self.frame.px, Some(&mut self.depth));
+        let vp = Viewport { x: aside.0, y: aside.1, ..Viewport::whole(&target) };
         let (cr, cg, cb) = COLOURS[self.colour];
         let shader = Lit {
             mvp: proj.mul(&view).mul(&model),
@@ -379,8 +438,6 @@ impl Viewer3d {
         // Model files don't all wind their triangles one way: both sides are drawn (the
         // shader lights whichever faces the eye).
         let pipe = Pipeline { cull: if self.chosen < 3 { Cull::Back } else { Cull::None }, ..Pipeline::SOLID };
-        let mut target = Target::new(w, h, &mut self.frame.px, Some(&mut self.depth));
-        let vp = Viewport { x: aside.0, y: aside.1, ..Viewport::whole(&target) };
         // (Moving: the lighter copy, if there is one.)
         let mesh = match &self.light {
             Some(l) if self.turning || self.drag.is_some() => l,
@@ -399,6 +456,129 @@ impl Viewer3d {
         if self.pictures == 3 {
             kprintln!("3d: {} triangles ({} in view) at {}x{}: {}.{} ms a picture on {} core(s)", stats.triangles, stats.drawn, w, h, self.took_us / 1000, self.took_us % 1000 / 100, crate::smp::threads());
         }
+    }
+
+    /// The model drawn by the render engine into `frame` (over the backdrop already there).
+    /// False if it can't be this time (the engine stopped, a corner behind the eye or far
+    /// off the picture, no memory): the caller draws it as before.
+    fn render_chip(&mut self, w: usize, h: usize, shader: LitBy, aside: (f32, f32), whole: bool) -> bool {
+        use crate::intelgt::Mem;
+        use crate::intelrender::{self as ir, Blend, Depth, DepthUse, Format, Surf};
+        if w < 8 || h < 8 || w > 8192 || h > 8192 {
+            return false;
+        }
+        if self.chip.as_ref().is_none_or(|c| c.w != w || c.h != h) {
+            let (Some(target), Some(depth), Some(colour), Some(mut ramp), Some(mut white)) = (Mem::new(w * h * 4), Depth::new(w as u32, h as u32), Mem::new(64 * 64 * 4), Mem::new(256), Mem::new(4096)) else { return false };
+            for (i, b) in ramp.bytes_mut()[..256].iter_mut().enumerate() {
+                *b = i as u8;
+            }
+            white.words_mut()[0] = 0xFFFF_FFFF;
+            self.chip = Some(Chip { w, h, target, depth, colour, colour_of: (usize::MAX, false), ramp, white, corners: Vec::new(), shine: Vec::new(), told: false });
+        }
+        let Viewer3d { chip, mesh, light, checks, frame, colour, checkered, drawn, .. } = self;
+        let mesh: &Mesh = match light {
+            Some(l) if !whole => l,
+            _ => mesh,
+        };
+        let ch = chip.as_mut().unwrap();
+        // The colour's picture: one pixel of it, or the checks in it.
+        if ch.colour_of != (*colour, *checkered) {
+            ch.colour_of = (*colour, *checkered);
+            let (cr, cg, cb) = COLOURS[*colour];
+            let tint = |p: u32| 0xFF00_0000 | (((p >> 16) & 255) * cr as u32 / 255) << 16 | (((p >> 8) & 255) * cg as u32 / 255) << 8 | (p & 255) * cb as u32 / 255;
+            if *checkered {
+                for (d, s) in ch.colour.words_mut().iter_mut().zip(&checks.px) {
+                    *d = tint(*s);
+                }
+            } else {
+                ch.colour.words_mut()[0] = tint(0xFFFF_FFFF);
+            }
+        }
+        // Every corner: its place on the screen, its depth, the picture's coordinates and the
+        // light there (towards whichever side faces the eye), on all the cores.
+        let n = mesh.vertices.len();
+        ch.corners.resize(n * 9, 0.0);
+        ch.shine.resize(n * 9, 0.0);
+        let (out, glint) = (Corners(ch.corners.as_mut_ptr()), Corners(ch.shine.as_mut_ptr()));
+        let bad = core::sync::atomic::AtomicBool::new(false);
+        let parts = (crate::smp::threads() * 2).clamp(1, n.div_ceil(4096).max(1));
+        let per = n.div_ceil(parts);
+        let (fw, fh) = (w as f32, h as f32);
+        let vertices = &mesh.vertices;
+        crate::smp::run(parts, &|part| {
+            let (out, glint) = (out, glint);
+            for i in part * per..((part + 1) * per).min(n) {
+                let v = &vertices[i];
+                let p = shader.mvp.transform([v.pos[0], v.pos[1], v.pos[2], 1.0]);
+                if !(p[3] > 1.0e-4) {
+                    bad.store(true, core::sync::atomic::Ordering::Relaxed);
+                    continue;
+                }
+                let q = 1.0 / p[3];
+                let (x, y, z) = (aside.0 + (p[0] * q + 1.0) * 0.5 * fw, aside.1 + (p[1] * q + 1.0) * 0.5 * fh, (p[2] * q).clamp(0.0, 1.0));
+                if !(x.abs() < 6000.0 && y.abs() < 6000.0) {
+                    bad.store(true, core::sync::atomic::Ordering::Relaxed);
+                    continue;
+                }
+                let place = shader.model.point(v.pos);
+                let view = math::normalize(math::sub(shader.eye, place));
+                let mut nrm = math::normalize(shader.normals.direction(v.normal));
+                if math::dot(nrm, view) < 0.0 {
+                    nrm = math::scale(nrm, -1.0);
+                }
+                let diffuse = math::dot(nrm, shader.light).max(0.0);
+                let lit = shader.ambient + (1.0 - shader.ambient) * diffuse;
+                let mut s = 0.0;
+                if shader.shine > 0.0 && diffuse > 0.0 {
+                    s = math::dot(nrm, math::normalize(math::add(view, shader.light))).max(0.0);
+                    for _ in 0..5 {
+                        s *= s;
+                    }
+                    s *= shader.shine;
+                }
+                let base = [x, y, z, v.uv[0] * q, v.uv[1] * q, q];
+                // SAFETY: each corner's nine numbers are written by one core only.
+                unsafe {
+                    let (a, b) = (out.0.add(i * 9), glint.0.add(i * 9));
+                    for k in 0..6 {
+                        *a.add(k) = base[k];
+                        *b.add(k) = base[k];
+                    }
+                    *a.add(6) = lit.min(1.0) * q;
+                    *a.add(7) = 0.5 * q;
+                    *a.add(8) = q;
+                    *b.add(6) = s.min(1.0) * q;
+                    *b.add(7) = 0.5 * q;
+                    *b.add(8) = q;
+                }
+            }
+        });
+        if bad.load(core::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        // The backdrop (already in `frame`) under it, everything as far away as can be.
+        ch.target.words_mut()[..w * h].copy_from_slice(&frame.px[..w * h]);
+        ch.depth.clear();
+        let to = Surf { gtt: ch.target.gtt(), w: w as u32, h: h as u32, pitch: (w * 4) as u32, format: Format::Bgra };
+        let colour_s = if *checkered { Surf { gtt: ch.colour.gtt(), w: 64, h: 64, pitch: 256, format: Format::Bgra } } else { Surf { gtt: ch.colour.gtt(), w: 1, h: 1, pitch: 4, format: Format::Bgra } };
+        let ramp = Surf { gtt: ch.ramp.gtt(), w: 256, h: 1, pitch: 256, format: Format::A8 };
+        let white = Surf { gtt: ch.white.gtt(), w: 1, h: 1, pitch: 4, format: Format::Bgra };
+        // The picture times the light; then the highlights added where the same surface is.
+        let Some(_) = ir::triangles(&to, (&ch.depth, DepthUse::Less), &colour_s, Some(&ramp), &ch.corners, Some(&mesh.indices), ir::Filter::LinearRepeat, Blend::Copy) else { return false };
+        let last = if shader.shine > 0.0 { ir::triangles(&to, (&ch.depth, DepthUse::Equal), &white, Some(&ramp), &ch.shine, Some(&mesh.indices), ir::Filter::Linear, Blend::Add) } else { Some(0) };
+        let Some(job) = last else { return false };
+        if !ir::wait(job) {
+            return false;
+        }
+        for (d, s) in frame.px[..w * h].iter_mut().zip(ch.target.words()) {
+            *d = *s | 0xFF00_0000;
+        }
+        *drawn = mesh.triangles() as u32;
+        if !ch.told {
+            ch.told = true;
+            kprintln!("3d: the graphics chip's render engine draws this model ({} triangles, {} corners)", mesh.triangles(), n);
+        }
+        true
     }
 
     pub fn draw(&mut self, c: &mut Canvas, r: Rect) {

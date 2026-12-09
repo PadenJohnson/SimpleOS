@@ -42,11 +42,32 @@ use spin::Mutex;
 /// Which revision of this code a saved trial mark is about (`Settings::engines`): raise it when
 /// what the engines are made to do changes, so the new code gets a careful first start of its
 /// own (at most 63).
-pub const REV: u8 = 2;
+pub const REV: u8 = 3;
 
-/// The engines' registers start here: the blitter (BCS) and the video engine (VCS).
+/// The engines' registers start here: the blitter (BCS), the video engine (VCS) and the
+/// render engine (RCS).
 pub const BCS: u32 = 0x22000;
 pub const VCS: u32 = 0x12000;
+pub const RCS: u32 = 0x2000;
+
+// The render engine flushes and signals with PIPE_CONTROL (i915's gen7_emit_flush_rcs and
+// gen7_emit_breadcrumb_rcs).
+const PIPE_CONTROL: u32 = 3 << 29 | 3 << 27 | 2 << 24 | (4 - 2);
+const PC_GLOBAL_GTT: u32 = 1 << 24;
+const PC_CS_STALL: u32 = 1 << 20;
+const PC_TLB_INVALIDATE: u32 = 1 << 18;
+const PC_MEDIA_STATE_CLEAR: u32 = 1 << 16;
+const PC_QW_WRITE: u32 = 1 << 14;
+const PC_RT_FLUSH: u32 = 1 << 12;
+const PC_INSTRUCTION_INVALIDATE: u32 = 1 << 11;
+const PC_TEXTURE_INVALIDATE: u32 = 1 << 10;
+const PC_FLUSH_ENABLE: u32 = 1 << 7;
+const PC_DC_FLUSH: u32 = 1 << 5;
+const PC_VF_INVALIDATE: u32 = 1 << 4;
+const PC_CONST_INVALIDATE: u32 = 1 << 3;
+const PC_STATE_INVALIDATE: u32 = 1 << 2;
+const PC_STALL_AT_SCOREBOARD: u32 = 1 << 1;
+const PC_DEPTH_FLUSH: u32 = 1 << 0;
 
 // Ring registers, from an engine's base (i915's intel_engine_regs.h).
 const RING_TAIL: u32 = 0x30;
@@ -401,6 +422,22 @@ impl Ring {
             unsafe { write_volatile(self.hws.ptr::<u32>().add(HWS_SEQNO as usize / 4), s) };
             return Some(s);
         }
+        if self.base == RCS {
+            // The render engine: a stall, then everything flushed and forgotten (caches and
+            // translations), the commands, then everything flushed again with the job's
+            // number written into the status page.
+            let flush = PC_RT_FLUSH | PC_DEPTH_FLUSH | PC_DC_FLUSH | PC_FLUSH_ENABLE;
+            let forget = PC_TLB_INVALIDATE | PC_INSTRUCTION_INVALIDATE | PC_TEXTURE_INVALIDATE | PC_VF_INVALIDATE | PC_CONST_INVALIDATE | PC_STATE_INVALIDATE | PC_MEDIA_STATE_CLEAR;
+            let mut v: Vec<u32> = Vec::with_capacity(cmds.len() + 16);
+            v.extend_from_slice(&[PIPE_CONTROL, PC_CS_STALL | PC_STALL_AT_SCOREBOARD, 0, 0]);
+            v.extend_from_slice(&[PIPE_CONTROL, PC_CS_STALL | PC_QW_WRITE | PC_GLOBAL_GTT | flush | forget, self.hws.gtt() + HWS_SCRATCH, 0]);
+            v.extend_from_slice(cmds);
+            if v.len() % 2 != 0 {
+                v.push(MI_NOOP);
+            }
+            v.extend_from_slice(&[PIPE_CONTROL, PC_CS_STALL | PC_QW_WRITE | PC_GLOBAL_GTT | flush, self.hws.gtt() + HWS_SEQNO, s, MI_USER_INTERRUPT, MI_NOOP]);
+            return self.put(&v).then_some(s);
+        }
         let mut v: Vec<u32> = Vec::with_capacity(cmds.len() + 112);
         v.extend_from_slice(&[MI_FLUSH_DW | MI_FLUSH_DW_STORE_INDEX | MI_FLUSH_DW_OP_STOREDW | invalidate, HWS_SCRATCH | MI_FLUSH_DW_USE_GTT, 0, MI_NOOP]);
         v.extend_from_slice(cmds);
@@ -483,9 +520,10 @@ impl Ring {
     }
 }
 
-/// The blitter's ring and the video engine's.
+/// The blitter's ring, the video engine's and the render engine's.
 static BLIT: Mutex<Option<Ring>> = Mutex::new(None);
 static VIDEO: Mutex<Option<Ring>> = Mutex::new(None);
+static RENDER: Mutex<Option<Ring>> = Mutex::new(None);
 /// The forcewake register in use and its acknowledgement.
 static WAKE: Mutex<Option<(u32, u32)>> = Mutex::new(None);
 /// How many are reading or writing the engines' registers right now.
@@ -652,6 +690,17 @@ pub fn init(boot_words: &str) {
     } else {
         kprintln!("intelgt: the video engine isn't used on Sandy Bridge yet (its decoding commands differ)");
     }
+    // The render engine (textured, blended, scaled shapes: Ivy Bridge's states only so far).
+    if chip.ivb {
+        render_workarounds(chip.device);
+        match Ring::start(RCS, "render engine", 0x4080, 1 << 1) {
+            Ok(rg) => {
+                *RENDER.lock() = Some(rg);
+                crate::intelrender::init();
+            }
+            Err(e) => kprintln!("intelgt: the render engine didn't start: {}", e),
+        }
+    }
     kprintln!("intelgt: ready in {} ms", (crate::cpu::now_us() - t0) / 1000);
 }
 
@@ -669,7 +718,12 @@ pub fn after_sleep() {
             t.write(page, phys, pages);
         }
     }
-    for (m, _what) in [(&BLIT, "blitter"), (&VIDEO, "video engine")] {
+    if RENDER.lock().is_some() {
+        if let Some(chip) = crate::intel::engine_chip() {
+            render_workarounds(chip.device);
+        }
+    }
+    for (m, _what) in [(&BLIT, "blitter"), (&VIDEO, "video engine"), (&RENDER, "render engine")] {
         let mut g = m.lock();
         if let Some(rg) = g.as_mut() {
             // The status page says the last job finished (it did, before sleeping).
@@ -1017,6 +1071,76 @@ pub fn video_wait(s: u32, ms: u64, what: &str) -> bool {
 
 pub fn video_working() -> bool {
     VIDEO.lock().is_some()
+}
+
+// ---- the render engine (used by intelrender) -----------------------------------------------------
+
+/// What Linux's i915 sets in Ivy Bridge's render engine before using it (its lists of
+/// workarounds for this chip, intel_workarounds.c: `ivb_gt_workarounds_init` and the render
+/// engine's): mostly switches that stop known hangs and wrong pictures.
+fn render_workarounds(device: u16) {
+    let _awake = Awake::new();
+    // WaDisableRHWOOptimizationForRenderHang
+    w(0x7010, masked_off(1 << 10));
+    // WaApplyL3ControlAndL3ChickenMode
+    w(0xB01C, 0x3C47_FF8C);
+    w(0xB030, 0x2000_0000);
+    // WaForceL3Serialization
+    w(0xB034, r(0xB034) & !(1 << 27));
+    // WaDisableEarlyCull
+    w(0x2090, masked_on(1 << 10));
+    // WaVSThreadDispatchOverride: every kind of thread scheduled by the hardware.
+    w(0x20A0, r(0x20A0) & !0x0077070);
+    // WaDisablePSDDualDispatchEnable (the smaller graphics, "GT1").
+    if matches!(device, 0x0152 | 0x0156 | 0x015A) {
+        w(0xE100, masked_on(1 << 3));
+    }
+    // Translations forgotten only when asked; replay mode.
+    w(RCS + 0x29C, masked_on(1 << 13 | 1 << 11));
+    // WaDisable_RenderCache_OperationalFlush, WaDisable4x2SubspanOptimization, 16x4 hashing.
+    w(0x7000, masked_off(1));
+    w(0x7004, masked_on(1 << 6));
+    w(0x7008, (1 << 9 | 1 << 7) << 16 | 1 << 9);
+    // WaDisableAsyncFlipPerfMode; commands kept in order.
+    w(RCS + RING_MI_MODE, masked_on(1 << 14));
+    w(RCS + RING_INSTPM, masked_on(1 << 7));
+}
+
+/// Run a batch of render commands (at `batch`, ending with MI_BATCH_BUFFER_END): the job's
+/// number, or None if the render engine isn't working.
+pub fn render_run(batch: u32) -> Option<u32> {
+    let mut g = RENDER.lock();
+    let rg = g.as_mut()?;
+    match rg.submit(&[MI_BATCH_BUFFER_START, batch], 0) {
+        Some(s) => Some(s),
+        None => {
+            rg.stuck("drawing (its ring stayed full)");
+            *g = None;
+            None
+        }
+    }
+}
+
+/// Wait for render job `s`, up to `ms`. False if it didn't finish (the engine is then stopped).
+pub fn render_wait(s: u32, ms: u64, what: &str) -> bool {
+    let mut g = RENDER.lock();
+    let Some(rg) = g.as_ref() else { return false };
+    if rg.wait(s, ms) {
+        return true;
+    }
+    rg.stuck(what);
+    *g = None;
+    false
+}
+
+pub fn render_working() -> bool {
+    RENDER.lock().is_some()
+}
+
+/// The screen's picture as the render engine draws into it: (GPU address, bytes a row,
+/// width, height).
+pub fn target_parts(t: &Target) -> (u32, u32, u32, u32) {
+    (t.gtt, t.pitch, t.w, t.h)
 }
 
 /// One line for Settings and the diagnostics.

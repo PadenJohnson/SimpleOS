@@ -55,6 +55,7 @@ mod mmio;
 mod firmware;
 mod intel;
 mod intelgt;
+mod intelrender;
 mod cpuspeed;
 mod intelvd;
 mod bt;
@@ -1030,6 +1031,9 @@ extern "C" fn kernel_main() -> ! {
         }
         // The processor's speed for what comes next, from how busy this core has been.
         cpuspeed::turn();
+        // A video may go on the display engine's overlay plane while the desktop is shown as
+        // it is, on the one screen, and nothing reads the desktop's picture.
+        intel::overlay_allow(second.is_none() && scale == 2 && lay.parts[0] == Some((0, 0, canvas.w, canvas.h)) && view.dst == (0, 0, screen.width, screen.height) && canvas.w == screen.width && canvas.h == screen.height && !desktop.picture_is_read());
 
         let now = TICKS.load(Relaxed);
         let mut redraw = false;

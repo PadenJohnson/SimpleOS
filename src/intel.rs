@@ -461,6 +461,7 @@ pub fn after_sleep() -> bool {
     let gl = GPU.lock();
     let Some(g) = gl.as_ref() else { return true };
     cursor_after_sleep(g);
+    overlay_after_sleep(g);
     let Some(p) = g.panel else { return true };
     if g.saved.is_empty() || !restore_supported(g) {
         return true;
@@ -729,6 +730,9 @@ pub(crate) struct EngineChip {
     pub gtt: (u64, u64),
     /// The aperture (BAR 2): physical address and size.
     pub aperture: Option<(u64, u64)>,
+    /// The PCI device number (which size of graphics: Ivy Bridge's smaller "GT1" has a
+    /// workaround of its own).
+    pub device: u16,
 }
 
 pub(crate) fn engine_chip() -> Option<EngineChip> {
@@ -744,7 +748,7 @@ pub(crate) fn engine_chip() -> Option<EngineChip> {
         2 => 2 << 20,
         _ => return None,
     };
-    Some(EngineChip { mmio: g.mmio, ivb: g.gen == Gen::Ivb, gtt: (g.bar0.0 + g.bar0.1 / 2, bytes), aperture: g.aperture })
+    Some(EngineChip { mmio: g.mmio, ivb: g.gen == Gen::Ivb, gtt: (g.bar0.0 + g.bar0.1 / 2, bytes), aperture: g.aperture, device: g.device })
 }
 
 // ---- a second monitor (Sandy and Ivy Bridge) ----------------------------------------------------
@@ -2581,6 +2585,267 @@ pub fn cursor_at(k: usize, at: Option<(i32, i32)>) {
 fn cursor_after_sleep(g: &Gpu) {
     if let Some(c) = CURSOR.lock().as_ref() {
         map_pages(g, c.mem.phys(), c.gtt_off, 256 * 256 * 4 / 4096);
+    }
+}
+
+// ---- video on the display engine's overlay plane ("sprite") ----------------------------------------
+//
+// Besides its main picture and the pointer, each pipe can show one more picture laid into the
+// main one: the sprite plane. It takes video as it comes from a decoder (YUV 4:2:2, two
+// bytes a pixel), converts it to RGB and enlarges it itself, as the picture is sent to the
+// screen: the processor only copies the decoded frame into the plane's memory, instead of
+// converting and scaling every pixel and then sending the result. Where it shows is decided
+// pixel by pixel: wherever the main picture has one particular colour (the "key": a dark
+// purple nothing else uses), the video shows through; everywhere else the desktop does. So
+// the player paints its picture's rectangle in the key colour and draws its controls over
+// it as ever, and menus and other windows cover the video like anything else.
+//
+// Ivy Bridge only so far (Sandy Bridge's plane has other registers; Haswell's can't enlarge).
+// As i915's ivb_sprite code programs it: stride, position and size, the scaler with the source size,
+// the key, the control word, then the surface address, which arms everything for the next
+// refresh. Two frames of memory, shown in turn, so a frame is never seen half copied. The
+// low-power watermarks are off while it scales (i915: they aren't valid with a scaled
+// sprite on these chips) and the sprite's own watermark is set.
+
+/// The key colour: the video shows where the desktop's picture is exactly this.
+pub const OVERLAY_KEY: u32 = 0x0B_02_14;
+
+struct Overlay {
+    pipe: u32,
+    /// Two frames (YUYV, `stride` bytes a row, `w` x `h`), where they are for the display
+    /// engine and for the processor (write-combined).
+    mem: [crate::memory::Dma; 2],
+    gtt: [u32; 2],
+    virt: [u64; 2],
+    stride: u32,
+    w: u32,
+    h: u32,
+    /// The frame being shown, or none yet.
+    front: Option<usize>,
+    /// Where on the screen (x, y, w, h), and the colours' kind (BT.709, full range).
+    place: (u32, u32, u32, u32),
+    colours: (bool, bool),
+    on: bool,
+    /// The low-power watermarks as they were (put back when the plane goes off), and the
+    /// pipe's own.
+    lp_wm: [u32; 3],
+    wm0: u32,
+}
+
+static OVERLAY: Mutex<Option<Overlay>> = Mutex::new(None);
+/// The overlay may be used right now (the desktop is shown as it is on this chip's one screen,
+/// and nothing is recording it): the main loop says; and until when (ticks) it's held back
+/// for a screenshot (the video is then drawn into the picture as before).
+static OVERLAY_ALLOWED: AtomicU32 = AtomicU32::new(0);
+static OVERLAY_HOLD: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// It was tried and the plane didn't take its picture: not again.
+static OVERLAY_OFF: AtomicU32 = AtomicU32::new(0);
+
+/// The main loop: whether the desktop is shown in a way the overlay fits (1:1 on the first
+/// screen, no second screen, nothing recording the screen).
+pub fn overlay_allow(yes: bool) {
+    OVERLAY_ALLOWED.store(yes as u32, Relaxed);
+}
+
+/// Draw the video into the desktop's picture for the next few frames (a screenshot is being
+/// taken of it).
+pub fn overlay_hold() {
+    OVERLAY_HOLD.store(crate::interrupts::TICKS.load(Relaxed) + 10, Relaxed);
+}
+
+/// A video player may use the overlay now.
+pub fn overlay_ok() -> bool {
+    OVERLAY_ALLOWED.load(Relaxed) != 0 && OVERLAY_OFF.load(Relaxed) == 0 && crate::interrupts::TICKS.load(Relaxed) >= OVERLAY_HOLD.load(Relaxed) && GPU.lock().as_ref().is_some_and(|g| g.gen == Gen::Ivb)
+}
+
+/// A decoded frame (planes with their strides, the visible part `w` x `h` from `crop`) into
+/// the overlay's hidden frame, which is then shown from the next refresh, laid into the
+/// screen at `place` (x, y, w, h). False if the overlay can't show this (too wide: its
+/// scaler takes up to 2048 pixels a row; shrunk to less than half; no memory; the plane
+/// didn't take it): the caller draws the video itself. The visible part is `pw` x `ph`.
+#[allow(clippy::too_many_arguments)]
+pub fn overlay_frame(y: &[u8], u: &[u8], v: &[u8], stride: usize, crop: (usize, usize), pw: usize, ph: usize, bt709: bool, full_range: bool, place: (u32, u32, u32, u32)) -> bool {
+    if !overlay_ok() || pw < 8 || ph < 8 || pw > 2048 || ph > 2048 || place.2 < 8 || place.3 < 8 || place.2 as usize * 2 < pw || place.3 as usize * 2 < ph {
+        return false;
+    }
+    let guard = GPU.lock();
+    let Some(g) = guard.as_ref() else { return false };
+    let mut ov = OVERLAY.lock();
+    // The pipe that shows the firmware's picture (as for the pointer plane).
+    let main = *MAIN_FB.lock();
+    let Some((ap, size)) = g.aperture else { return false };
+    if main < ap || main >= ap + size {
+        return false;
+    }
+    let off = (main - ap) as u32 & !0xFFF;
+    let Some(pipe) = (0..3).find(|&p| r(g, 0x70180 + p * 0x1000) & 1 << 31 != 0 && r(g, 0x7019C + p * 0x1000) & !0xFFF == off) else { return false };
+    // (Whole pairs of pixels.)
+    let pw = pw & !1;
+    let (w32, h32) = (pw as u32, ph as u32);
+    if ov.as_ref().is_none_or(|o| o.w != w32 || o.h != h32 || o.pipe != pipe) {
+        if let Some(old) = ov.take() {
+            overlay_stop(g, &old);
+        }
+        // Memory for two frames, after the pointer's picture and the second monitor's
+        // pictures in the translation table (72 MiB after the firmware's picture).
+        let stride = (w32 * 2).next_multiple_of(64);
+        let bytes = (stride * h32) as usize;
+        let pages = bytes.div_ceil(4096);
+        let fw_pipe = g.panel.map_or(0, |p| p.pipe) * 0x1000;
+        let fw_surf = r(g, 0x7019C + fw_pipe) & !0xFFF;
+        let fw_size = r(g, 0x70188 + fw_pipe) as u64 * ((r(g, 0x6001C + fw_pipe) & 0xFFF) + 1) as u64;
+        let base = ((fw_surf as u64 + fw_size).next_multiple_of(0x10_0000) + 0x480_0000) as u32;
+        let make = |k: u32| {
+            let mem = crate::memory::Dma::new(pages * 4096, 0x1_0000);
+            let gtt_off = base + k * (pages as u32 * 4096).next_multiple_of(0x10_0000);
+            flush_cache(mem.ptr::<u8>() as u64, pages * 4096);
+            map_pages(g, mem.phys(), gtt_off, pages);
+            let virt = crate::memory::map_wc(mem.phys(), bytes as u64);
+            // (Black in YUYV: Y 16, U and V 128.)
+            for i in 0..bytes / 4 {
+                unsafe { write_volatile((virt as *mut u32).add(i), 0x8010_8010) };
+            }
+            (mem, gtt_off, virt)
+        };
+        let (a, b) = (make(0), make(1));
+        crate::cpu::write_fence();
+        *ov = Some(Overlay { pipe, mem: [a.0, b.0], gtt: [a.1, b.1], virt: [a.2, b.2], stride, w: w32, h: h32, front: None, place: (0, 0, 0, 0), colours: (false, false), on: false, lp_wm: [0; 3], wm0: 0 });
+        kprintln!("intel: video overlay: frames of {}x{} at GPU addresses {:#x} and {:#x} on pipe {}", pw, ph, a.1, b.1, (b'A' + pipe as u8) as char);
+    }
+    let o = ov.as_mut().unwrap();
+    // The frame into the one not shown: each pair of pixels as Y0 U Y1 V (the colour of
+    // every second row of the 4:2:0 picture used twice).
+    let back = o.front.map_or(0, |f| f ^ 1);
+    let dst = o.virt[back] as *mut u8;
+    let cs = stride / 2;
+    let mut line = [0u32; 1024];
+    for row in 0..ph {
+        let yr = &y[(crop.1 + row) * stride + crop.0..][..pw];
+        let (ur, vr) = (&u[((crop.1 + row) / 2) * cs + crop.0 / 2..][..pw / 2], &v[((crop.1 + row) / 2) * cs + crop.0 / 2..][..pw / 2]);
+        // (A row put together in ordinary memory, then sent to the plane's in one go.)
+        for (((q, yy), &uu), &vv) in line.iter_mut().zip(yr.chunks_exact(2)).zip(ur).zip(vr) {
+            *q = yy[0] as u32 | (uu as u32) << 8 | (yy[1] as u32) << 16 | (vv as u32) << 24;
+        }
+        unsafe { core::ptr::copy_nonoverlapping(line.as_ptr(), dst.add(row * o.stride as usize) as *mut u32, pw / 2) };
+    }
+    crate::cpu::write_fence();
+    o.front = Some(back);
+    let first = !o.on;
+    if first {
+        // Watermarks: the low-power ones off while the plane scales; the pipe's sprite level
+        // set like its main plane's (i915's first method).
+        o.lp_wm = [r(g, 0x45108), r(g, 0x4510C), r(g, 0x45110)];
+        o.wm0 = r(g, 0x45100 + pipe * 4);
+        for reg in [0x45110u32, 0x4510C, 0x45108] {
+            w(g, reg, r(g, reg) & !(1 << 31));
+        }
+        let plane = (o.wm0 >> 16) & 0x7F;
+        w(g, 0x45100 + pipe * 4, (o.wm0 & !(0x7F << 8)) | plane.max(8) << 8);
+        o.on = true;
+    }
+    overlay_arm(g, o, place, (bt709, full_range));
+    if first {
+        // Tried: the plane must say it shows the frame within 50 ms.
+        let live = 0x702AC + pipe * 0x1000;
+        if !wait_for(g, live, 0xFFFF_F000, o.gtt[back] & 0xFFFF_F000, 50) {
+            kprintln!("intel: video overlay: the plane didn't take its picture (live {:#x}, wanted {:#x}): videos are drawn as before", r(g, live), o.gtt[back]);
+            let old = ov.take().unwrap();
+            overlay_stop(g, &old);
+            OVERLAY_OFF.store(1, Relaxed);
+            return false;
+        }
+        kprintln!("intel: video on the overlay plane: {}x{} shown at {}x{} (control {:#x}, scaler {:#x})", pw, ph, place.2, place.3, r(g, 0x70280 + pipe * 0x1000), r(g, 0x70304 + pipe * 0x1000));
+    }
+    true
+}
+
+/// The plane's registers for the frame to show next, at `place`.
+fn overlay_arm(g: &Gpu, o: &mut Overlay, place: (u32, u32, u32, u32), colours: (bool, bool)) {
+    let p = o.pipe * 0x1000;
+    let Some(front) = o.front else { return };
+    o.place = place;
+    o.colours = colours;
+    w(g, 0x70288 + p, o.stride);
+    w(g, 0x7028C + p, place.1 << 16 | place.0);
+    w(g, 0x70290 + p, (place.3 - 1) << 16 | (place.2 - 1));
+    w(g, 0x70304 + p, if place.2 != o.w || place.3 != o.h { 1 << 31 | (o.w - 1) << 16 | (o.h - 1) } else { 0 });
+    // Shown where the main picture is the key colour (all 24 bits compared).
+    w(g, 0x70294 + p, OVERLAY_KEY);
+    w(g, 0x70298 + p, 0x00FF_FFFF);
+    w(g, 0x702A0 + p, OVERLAY_KEY);
+    if g.gen == Gen::Ivb {
+        w(g, 0x70284 + p, 0);
+    }
+    w(g, 0x702A4 + p, 0);
+    // On; YUV 4:2:2 as Y U Y V; its own gamma off; through the pipe's colour table if the
+    // main plane is (the night light); the colours' kind; the key.
+    let through_table = r(g, 0x70180 + p) & 1 << 30;
+    let mut ctl = 1 << 31 | 1 << 13 | 1 << 2 | through_table;
+    if g.gen == Gen::Ivb {
+        ctl |= 1 << 14;
+    }
+    if colours.0 {
+        ctl |= 1 << 18;
+    }
+    if colours.1 {
+        ctl |= 1 << 28;
+    }
+    w(g, 0x70280 + p, ctl);
+    w(g, 0x7029C + p, o.gtt[front]);
+}
+
+/// The overlay at another place on the screen (the player's window moved or changed size),
+/// with the frame it shows.
+pub fn overlay_place(place: (u32, u32, u32, u32)) {
+    let guard = GPU.lock();
+    let Some(g) = guard.as_ref() else { return };
+    let mut ov = OVERLAY.lock();
+    if let Some(o) = ov.as_mut().filter(|o| o.on && o.place != place) {
+        if place.2 >= 8 && place.3 >= 8 && place.2 * 2 >= o.w && place.3 * 2 >= o.h {
+            let colours = o.colours;
+            overlay_arm(g, o, place, colours);
+        }
+    }
+}
+
+/// Whether a video is on the overlay now.
+pub fn overlay_on() -> bool {
+    OVERLAY.lock().as_ref().is_some_and(|o| o.on)
+}
+
+fn overlay_stop(g: &Gpu, o: &Overlay) {
+    if !o.on {
+        return;
+    }
+    let p = o.pipe * 0x1000;
+    w(g, 0x70280 + p, 0);
+    w(g, 0x70304 + p, 0);
+    w(g, 0x7029C + p, 0);
+    // (A refresh, so the plane has let go of its memory before that's given back.)
+    wait_us(20_000);
+    w(g, 0x45100 + o.pipe * 4, o.wm0);
+    for (reg, v) in [0x45108u32, 0x4510C, 0x45110].into_iter().zip(o.lp_wm) {
+        w(g, reg, v);
+    }
+}
+
+/// The overlay off (the video stopped, its window closed or hidden, or the desktop is shown
+/// another way now) and its memory given back.
+pub fn overlay_off() {
+    let guard = GPU.lock();
+    let mut ov = OVERLAY.lock();
+    if let (Some(g), Some(o)) = (guard.as_ref(), ov.take()) {
+        overlay_stop(g, &o);
+    }
+}
+
+/// After deep sleep: the overlay's frames back in the translation table (the next frame
+/// switches the plane on again).
+fn overlay_after_sleep(g: &Gpu) {
+    if let Some(o) = OVERLAY.lock().as_ref() {
+        for k in 0..2 {
+            map_pages(g, o.mem[k].phys(), o.gtt[k], ((o.stride * o.h) as usize).div_ceil(4096));
+        }
     }
 }
 
