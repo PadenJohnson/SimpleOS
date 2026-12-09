@@ -176,8 +176,8 @@ measured, not estimated.
   keyboard says (40 layouts, with AltGr and accent keys), and Alt+Shift switches between two.
 - **Hibernate, and one app failing alone** (new). Hibernate saves everything that's open to
   Solon storage and switches the computer off completely; the next start carries on where
-  you were, unsaved document and all (works in the test emulator; not yet tried on a real
-  PC). And an app that trips or stops answering is closed by itself, with a notice, where
+  you were, unsaved document and all (works in the test emulator; on a real laptop it came
+  back but with a dark screen, which is mended and still to be seen there). And an app that trips or stops answering is closed by itself, with a notice, where
   before any mistake anywhere stopped the whole computer: Solon is still one small program,
   it just has somewhere to go back to now.
 - **Laptops looked after.** Battery, brightness keys, deep sleep when the lid closes, touchpads with
