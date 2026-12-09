@@ -1480,16 +1480,23 @@ In sections with a sidebar, saved in Solon storage:
   for, and Solon checks every request. So whatever goes wrong in it, the worst that happens
   is the notice that it was closed, and every bit of memory it had is back the moment it
   is: nothing is left behind, which the line-drawing above can't promise. The Calculator
-  is the first app moved there. It looks and works exactly as before (it is the same
-  source), starts when its window opens and ends when it closes; what you'd notice is only
-  that its history starts empty each time. *Tried on the PC and ARM builds in the emulator:
-  the Calculator made to go wrong eight ways on purpose (reading where nothing is, writing
-  into Solon's own memory, switching interrupts off, running out of stack, nonsense
-  requests, asking for memory without end, giving up, looping for ever); each time only it
-  was closed and Solon's memory in use was back to what it was before it started.
-  Not yet tried on a real computer.* The other apps are still built in (behind the line
-  above): each needs its own requests for what it uses (files, sound, the clock) before it
-  can move, and they'll move one at a time.
+  was the first app moved there; its history starts empty each time it opens.
+- **An engine for apps that run alongside** (new). The layer above is now an engine apps
+  run on, the way apps run on the other systems: each app gets a processor core of its own
+  while it works, so a game drawing its 3D table never slows the pointer, the sound or the
+  rest of the desktop, and it can share its work out over every core, as the built-in apps
+  do. It draws with Solon's own drawing code and fonts (the fonts aren't copied into each
+  app: it reads Solon's), gets frames to animate by, every key and click, sound while its
+  window is in front, and the files its program is allowed (the games: their best scores).
+  All six games now run on it: Neon Grill, Starbase Breach, Solitaire, FreeCell, Mines and
+  Sudoku look and play as before, and two games open are two programs that can't touch
+  each other. *Tried in the emulator on the PC and ARM builds: every game opened and
+  played, a best score read from storage and a new one saved, and Mines made to go wrong ten ways on purpose
+  (the same eight as the Calculator, and two in work it had shared out over the cores);
+  each time only that game closed, and Solon's memory in use came back to the same figure
+  every time. Neon Grill takes 24 ms a picture on the Raspberry Pi 4's four cores, against
+  18 ms when it was built in. Not yet tried on a real computer.* The Recording Studio and
+  the other apps are still built in.
 
 ## Planned
 

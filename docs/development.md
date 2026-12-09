@@ -503,7 +503,7 @@ Then solid things in space, and more for the plane (2026-12-08, last):
 ## The games in 3D
 
 All six games are drawn by the 3D graphics core (`g3d`). The pinball table, the card games,
-Mines and Sudoku share a stage, `src/g3d/stage.rs` (it was `src/games/stage.rs` until the Experiments needed it too): a camera over a table (`look_down` moves it
+Mines and Sudoku share a stage, `src/g3d/stage.rs` (it was in the games' own folder until the Experiments needed it too; the games themselves are now `apps/games`, a program of their own): a camera over a table (`look_down` moves it
 back until a given box just fits), one lamp, and meshes (`block`, `plate`, `drum`, `prism`,
 `bar`, `card`). What the first versions taught, measured on one core of a Raspberry Pi 4
 at 840x600 (the kernel spreads a draw over all four):
@@ -623,7 +623,7 @@ kernel build for every look.
 ## The Experiments in 3D (2026-12-08)
 
 All nine experiments are now drawn in 3D on the same stage as the games. The stage moved
-from `src/games/stage.rs` into the 3D core (`src/g3d/stage.rs`), free of the kernel: it hands
+from the games' `stage.rs` into the 3D core (`src/g3d/stage.rs`), free of the kernel: it hands
 its picture over as pixels (`show_into`) and takes its clock from the kernel (`set_clock`),
 so `tools/mathtest` draws the scenes on the build computer with the real stage
 (`mathtest scene <name> out.ppm`). The games keep a thin `games/stage.rs` (the canvas side).
@@ -909,32 +909,47 @@ How the desktop's surfaces are drawn (`src/gfx.rs`, `src/icons.rs`, `src/desktop
 ## Apps that run separately (`apps/`)
 
 Most of Solon's apps are part of the kernel. An app can instead be a program of its own,
-which the kernel runs in its own address space at the processor's lowest privilege
-(`src/user.rs`; how it works is in [hardware.md](hardware.md), "Apps that run separately").
-Such an app can't take anything else down with it, and everything it had is handed back
-when it ends. The Calculator is one.
+which the kernel's app engine runs in its own address space at the processor's lowest
+privilege, alongside the desktop on a free core (`src/user.rs`; how it works is in
+[hardware.md](hardware.md), "The app engine"). Such an app can't take anything else down
+with it, and everything it had is handed back when it ends. The Calculator and the six
+games are.
 
 - **Where things are.** `apps/sdk` is the library an app is built with; `apps/calculator`
-  is an app; `src/appabi.rs` is the agreement between an app and the kernel (the calls,
-  the events, the drawing steps), one file that both sides compile. `apps/app.ld` puts a
-  program at the address every app starts at.
+  and `apps/games` are apps; `src/appabi.rs` is the agreement between an app and the
+  kernel (the calls, the events, where an app's memory is), one file that both sides
+  compile. `apps/app.ld` puts a program at the address every app starts at. The games'
+  source moved from `src/games` to `apps/games/src/games`; they're built with the kernel's
+  own `src/g3d`, `src/gfx.rs`, `src/font.rs` and `src/math`.
 - **Building.** Nothing extra: the kernel's `build.rs` builds `apps/` for the same kind of
   computer (into `target/apps`) and the kernel takes the programs in. By hand, from
-  `apps/`: `cargo build --release` (a PC app), or with `--target aarch64-unknown-none`.
-- **Writing one.** `#![no_std]`, `#![no_main]`, implement `solon_app::App` (`draw`,
-  `press`, `release`, `key`) and end with `solon_app::main!(your app)`; the crate's
-  `build.rs` is `apps/calculator`'s. `alloc` works. `solon_app::{gfx, font, keys}` have
-  the names the built-in apps use, so a built-in app's file can be used as it is if those
-  are all it needs: `apps/calculator/src/main.rs` is 36 lines round the Calculator's
-  unchanged source. In the kernel: a `user::Hosted` in the desktop where the app's own
-  state was (it has the same `draw`, `on_press`, `on_release` and `on_key`), its program
-  in `user::programs`, and `tick_hosted` gives it its turns.
+  `apps/`: `cargo build --release` (PC apps), or with `--target aarch64-unknown-none`.
+  A change to anything an app is built from (the kernel's drawing or maths files too)
+  rebuilds the apps and then the kernel.
+- **Writing one.** `#![no_std]`, `#![no_main]`, implement `solon_app::App` (`draw`, and as
+  needed `press` (with which button), `drag`, `release`, `key` (every key down and up),
+  `wheel`, `frame`, `focus`), and end with `solon_app::main!(|| your app)`; the crate's
+  `build.rs` is `apps/calculator`'s. `alloc` works, from any core. Draw with
+  `solon_app::gfx` (the kernel's own `Canvas`, fonts included): the loop hands the finished
+  picture over. Ask for frames with `solon_app::frame_in(ticks)` (1 while animating),
+  spread work with `solon_app::parallel` (or the kernel's names, `smp::run` and
+  `math::par::run`), keep files with `read_file` / `write_file` (only those its `Program`
+  lists), play sound through the `hda` stand-in. A built-in app's source builds as it is
+  when what it uses from the kernel has a stand-in: re-export them from the app's root
+  (`pub use solon_app::{cpu, gfx, hda, ...}`), as `apps/games/src/main.rs` does. In the
+  kernel: its `Program` in `user::programs` (memory, files), a `user::Hosted` in the
+  desktop where the app's own state was (`draw`, `on_press`, `on_drag`, `on_release`,
+  `on_key`, `on_wheel`), and `Desktop::hosted` / `tick_hosted` know it.
 - **A new call.** Add its number to `appabi.rs`, serve it in `Process::call` (`user.rs`),
   and wrap it in `apps/sdk`. Serve it as if the app were hostile: look every address up
-  with `Memory::read` / `write` (never use it as a pointer), and bound every number before
-  kernel code sees it.
-- **Trying it.** `failtest=<ways>:Calculator open=Calculator` (below) has the app go wrong
-  on purpose. The log says how each ended, and the heap's size before and after.
+  with `Memory::read` / `write` (never use it as a pointer), bound every number before
+  kernel code sees it, and remember it may come from any core: anything that only the
+  first core may touch (storage, USB) goes through `DeskCall`, served by `Hosted::serve`
+  from the desktop's tick.
+- **Trying it.** `failtest=<ways>:<app> open=<app>` (below) has the app go wrong on
+  purpose. The log says how each ended, and the heap's size before and after.
+  `user: <app> closed: ...` gives its turns, calls, pictures, parts of shared work and how
+  long they took.
 
 ## Testing in QEMU
 
@@ -1018,7 +1033,7 @@ Boot options (`--cmdline`):
 | `nonvidia`, `nolight` | Don't start the NVIDIA driver; don't light a second monitor |
 | `testoptimus` | Ask the firmware for a second graphics chip's VBIOS (`_ROM`) with no such chip there (QEMU, with an extra ACPI table that has one) |
 | `crashtest`, `straytest`, `msrtest` | Check the crash screen, stray interrupts and missing registers |
-| `failtest=<how>:<app>` | Make an app fail when it next draws itself, to see only it closed (`guard.rs`): `how` is `panic`, `fault` (a read where there's no memory) or `hang` (never returns: closed after 20 seconds); the app by name with underscores (`failtest=hang:Clock open=Clock`). An app that runs separately (the Calculator: `user.rs`) goes wrong itself, in its own program, and has five more ways: `kernel` (writes into Solon's memory), `forbidden` (interrupts off and halt), `stack` (calls itself for ever), `nonsense` (a drawing list at an address of Solon's, a call there isn't) and `greedy` (asks for memory without end). Several ways with commas between are done one after another, the app opened again after each: `failtest=fault,kernel,forbidden,stack,nonsense,greedy,panic,hang:Calculator open=Calculator` |
+| `failtest=<how>:<app>` | Make an app fail when it next draws itself, to see only it closed (`guard.rs`): `how` is `panic`, `fault` (a read where there's no memory) or `hang` (never returns: closed after 20 seconds); the app by name with underscores (`failtest=hang:Clock open=Clock`). An app that runs separately (the Calculator and the games: `user.rs`) goes wrong itself, in its own program, and has seven more ways: `kernel` (writes into Solon's memory), `forbidden` (interrupts off and halt), `stack` (calls itself for ever), `nonsense` (a picture at an address of Solon's, a call there isn't), `greedy` (asks for memory without end), `parthang` (a part of work spread over the cores that never ends) and `partfault` (a part that reads where nothing is). Several ways with commas between are done one after another, the app opened again after each: `failtest=fault,kernel,forbidden,stack,nonsense,greedy,panic,hang,parthang,partfault:Mines open=Mines` |
 | `nohibernate` | Don't offer Hibernate, and don't come back from a memory saved by it (start afresh; its file is kept) |
 | `screentimetest` | Kids mode's screen time counts seconds instead of minutes (a break after 30 s, lasting 30 s) |
 | `selftest=files` (with `selftest-delay=<seconds>`, `unlock=<secret>`) | Every file on every drive but Solon's stick read, with its size and CRC-32 in the log (as `selftest=raid`), that many seconds after start (for drives and cards plugged in later), BitLocker volumes unlocked first with the recovery key or password given |
