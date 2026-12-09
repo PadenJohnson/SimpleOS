@@ -135,6 +135,7 @@ mod math {
 }
 /// What recover.rs uses of Solon's fs module.
 mod fs {
+    pub(crate) use crate::ntfs;
     pub use crate::{BlockDev, FsError};
 }
 #[path = "../../../src/recover.rs"]
