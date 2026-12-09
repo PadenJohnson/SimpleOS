@@ -927,6 +927,24 @@ you grab, stir and pour things where they are:
   into Solon and from Solon onto USB drives and cards (FAT, exFAT, and Linux and Mac drives).
   Each file shows when it was last changed and its
   size, with an icon for what it is (photo, song, video, Word, Excel, PDF, e-book).
+- **ZIP files** (new): Files unpacks them and makes them. Pick a ZIP in Solon storage and
+  press Unpack (or double-click it): its files go into a new folder beside it, named after
+  it, folders inside it and all. A ZIP on a USB drive, a card or a disc unpacks into a
+  folder of Solon storage you choose; the drive isn't written. Pick any file or folder and
+  press Make ZIP for an archive beside it ("Trip.zip"); what's packed already (photos, songs,
+  films) goes in as it is, the rest is packed smaller. Both show a notice while they work
+  and say at the end how many files there were. Careful with what an archive can do: a
+  name inside it that points out of its folder ("..", a drive letter) is left out, a
+  member that isn't what its check sum says is left out and counted, files locked with a
+  password are left out and counted (Solon can't unlock those), and it won't start if
+  Solon storage hasn't room for everything unpacked. Names with accents come out right,
+  from new ZIPs (UTF-8) and old ones (the DOS character set). Limits: a single file inside
+  a ZIP, and a ZIP being made, must fit in a third of the memory that's free (1 GiB at
+  most); archives Solon makes hold up to 65,535 files and 4 GiB. *Checked against archives
+  made by Python's zipfile (packed and stored members, an empty folder, 66,000 members,
+  written to a pipe, a comment at the end) and the other way round with Python and `unzip
+  -t`; in the emulator the unpacked files were read back off the disk and compared.*
+  The toolbar now takes a second row in a narrow window (Delete used to be cut off).
 - **Disks**: every disk inside the PC and plugged in, with its partitions, sizes and free
   space; set up Solon storage; a storage health check with a safe repair; erase and format a
   USB drive (never an internal disk or the SimpleOS stick); find deleted photos on a card or
@@ -1306,7 +1324,8 @@ you grab, stir and pour things where they are:
 - **On-screen keyboard** (new): once a touch screen has been used, a keyboard button in the
   taskbar opens big keys along the bottom of the screen: letters (Shift once for a capital,
   twice for capitals), a page of numbers and symbols, Delete, Enter, Space, the arrow keys and
-  Hide. Every key is a real key press, so every text box in every app takes it.
+  Hide. Every key is a real key press, so every text box in every app takes it (and types
+  what the key on the screen says, whatever layout the real keyboard has).
 - **Zooming photos** (new): in the photo viewer, + and - (or a pinch) zoom up to 800%, 0 fits
   the photo again, and a zoomed photo can be dragged around.
 - **Touchpads and touch screens on I2C**, as nearly every laptop since about 2016 has them
@@ -1358,6 +1377,24 @@ In sections with a sidebar, saved in Solon storage:
   where it got 1024 x 768), and never more than the monitor's own size (a 1440p monitor that
   also lists 4K for consoles isn't sent 4K).
 - **Sound**: where sound plays, with a Test button for each, and how loud.
+- **Keyboard layouts** (new, under Mouse & keyboard): what the keys type follows the country
+  the keyboard was made for. 40 layouts: English (US, US international, UK, Ireland, Dvorak,
+  Colemak), German (also Austria and Switzerland), French (also Belgium, Canada and
+  Switzerland), Spanish (also Latin America), Italian, Portuguese (also Brazil), Dutch,
+  Danish, Norwegian, Swedish, Finnish, Icelandic, Polish, Czech, Slovak, Hungarian,
+  Romanian, Croatian, Slovenian, Estonian, Latvian, Lithuanian, Turkish, Greek, Russian,
+  Ukrainian, Bulgarian and Serbian. AltGr (the right Alt) types a key's third sign (@ and
+  € on a German keyboard); an accent key waits for its letter (´ then e is é; with a space,
+  or twice, the accent itself). A **second layout** can be chosen beside the first (Russian
+  or Greek beside a Latin one): Alt and Shift together switch, and a notice says which is
+  on. Settings lists the layouts in its page to pick from. Ctrl shortcuts go by the key's Latin letter whatever it types, so Ctrl+C is the same
+  key on a Russian layout. On PS/2, USB and Bluetooth keyboards alike; the on-screen
+  keyboard types what its own keys say. The layouts are the ones every Linux desktop uses
+  (xkeyboard-config), turned into Solon's tables by `tools/make-keymaps.py`. *Checked by
+  typing through a dozen of them (22 checks in `tools/edittest`) and in the emulator on a
+  USB and a PS/2 keyboard; not yet on a real keyboard of each country.* Not yet: layouts
+  for scripts Solon's font doesn't have (Hebrew, Arabic, Asian ones), and the desktop's own
+  words are English only.
 - **Mouse**: the pointer's size (Normal, Large, Extra large: drawn smooth from an outline,
   not blown up), its colour (white, or black for light pages and pictures), and "Shake to
   find it" (on unless switched off: a quick shake from side to side, a few short strokes,
