@@ -65,6 +65,25 @@ board's Ethernet and Wi-Fi stay unused.
    from; now the first core only reads the file and shows finished pictures. Neon Grill's
    table artwork (a few seconds of painting when the game opens) is made that way too; with
    no core free it's painted on the first one, as before.
+   Fourth step (2026-12-09): a VP9 picture's tile columns each on a core. The Latitude
+   E6530's log showed a 1296x1080 film (24 pictures a second) getting 19 to 24 from the one
+   core that decoded it, 32 to 47 ms a picture: it stuttered. Such a picture is four
+   columns of superblocks, and nothing in one column depends on another: the contexts, the
+   motion vectors looked at and the pixels predicted from all stay inside it. So each
+   column gets a decoder of its own (`media/vp9`: `lend`, `decode_tile_row`) that holds the
+   same picture, context rows and references as the main one (`Sv`: one vector, several
+   holders, each writing only its own columns' places) and they run a row of superblocks at
+   a time through `smp::run`. The smoothing filter crosses the columns' edges, so it stays
+   one job, but a finished row is filtered while the next is decoded: the next row is
+   predicted from the kept unfiltered line, not from the picture, so the two don't touch
+   the same pixels. What the columns counted (for pictures whose probabilities adapt) is
+   added up at the end. Checked bit for bit against FFmpeg with one thread and with four:
+   the film's first 431 pictures, 720p and 1080p clips, 10 and 12-bit ones, and a clip
+   made to adapt its probabilities (`-frame-parallel 0`). On a Raspberry Pi 4 (as a
+   program, `tools/mediatest speed`): the film 9.1 pictures a second on one core, 22.9 on
+   four; 720p 28.7 and 56.8; 1080p 14.2 and 21.6 (four cores there share one memory bus, so
+   it isn't four times). Not yet measured on the laptop. Pictures with one tile column
+   (small ones) are decoded as before.
 
 3. **The floating-point and vector unit (done).** The kernel was built for Rust's
    `x86_64-unknown-none`, which leaves the unit off and does every float operation in software
@@ -711,6 +730,17 @@ no printer still being asked, the Printers app closed) counts as one more device
 be asked (three ticks). The log says each minute
 (`timer: woke the processor ... times`). Truly long sleeps wait for interrupts from USB
 controllers (message-signalled interrupts), which Solon doesn't use yet.
+
+**Measured on the E6530 on 2026-12-09 (build f737c49; Wi-Fi joined, a USB mouse, four minutes
+left alone on mains power)**: 2,123 timer wake-ups a minute where there were 6,000; the speed
+chosen was the lowest 95% of the time (1,217 MHz while awake); the first core was awake 2.9%
+of the time and in its deepest sleep (C6) 96.3%; the whole package was in C6 73.4% of the
+time and in C2 22.8%; and the package drew 5.1 W. The graphics chip's standby is allowed by
+that laptop's firmware (RC6 and its deeper kind), and since Solon lets go of the chip between
+jobs the package does reach its deep sleep. (That log's line about the graphics' standby
+always found the chip awake, because reading it woke the chip: it now reads the chip's
+counter of time spent in standby, without waking it.) While a film played with the timer
+ticking steadily, the package drew 17 to 18 W.
 
 ## Disk health (2026-12-03)
 
@@ -1498,7 +1528,10 @@ user's guide is [raspberry-pi.md](raspberry-pi.md). What's different from a PC l
    unit, the MAIR, its vector table and timer. Waiting cores sleep with `ldaxr` and `wfe`, the
    ARM way of watching a memory word (the PC's MONITOR/MWAIT). All 4 work in QEMU. Only
    that is ARM's own: jobs and tasks are handed out by the same code as on the PC (`smp.rs`,
-   one copy since 2026-12-09; before, each kind of processor had its own copy of it).
+   one copy since 2026-12-09; before, each kind of processor had its own copy of it). A core
+   that just had work waits a tenth of a millisecond for more before it sleeps: work comes
+   in bursts (a video picture's rows of tiles, one after another), and on a PC going into a
+   deep sleep and out again between two of them costs more than the wait.
 7. **The clock** (`rtc.rs`): no CMOS clock on ARM, and the Pi 4 has no clock at all. Limine's
    date-at-boot (from UEFI's GetTime) plus the counter (CNTVCT, 54 MHz on the Pi); setting the
    time lasts until the computer is turned off.

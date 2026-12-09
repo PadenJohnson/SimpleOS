@@ -254,11 +254,12 @@ same set for its line "The graphics chip", so what it says is what's in use.
 | `Copy` | blitter | filled and copied rectangles are right pixel for pixel | (what `Screen` rests on) | worked (E6530) |
 | `Screen` | blitter | the firmware's picture is found on a pipe and a strip the blitter copies from it matches the processor's view | the desktop put on the screen at the size it's drawn at | worked (E6530) |
 | `Decode` | video engine | six test pictures are the same as Solon's own decoder's | H.264 videos (each one's first 48 pictures decoded both ways) | test passed (E6530); a film not yet |
-| `Rects` | render engine | a copy is exact, a blend and an enlargement right to a step or two | the desktop shown at another size than it's drawn at | not tried yet |
-| `Triangles` | render engine | a picture in perspective, depth order and brightness are as worked out by hand | the 3D Viewer's models | not tried yet |
+| `Rects` | render engine | a copy is exact, a blend and an enlargement right to a step or two | the desktop shown at another size than it's drawn at | test passed (E6530); the enlarged desktop itself not yet seen there |
+| `Triangles` | render engine | a picture in perspective, depth order and brightness are as worked out by hand | the 3D Viewer's models | test passed (E6530); the 3D Viewer not yet opened there |
 
 (The overlay plane for videos belongs to the display engine, not to these three: it's tried
-on its first frame, see below. Sandy Bridge gets `Copy` and `Screen` only so far.)
+on its first frame, see below; it showed a film on the E6530. Sandy Bridge gets `Copy` and
+`Screen` only so far.)
 
 **One driver for the three.** An engine is a ring of commands with a status page
 (`intelgt::Engine`: `Blit`, `Video`, `Render`), started, given jobs (`run`), waited for
@@ -345,8 +346,20 @@ set above that's granted, and the overlay plane once it has shown a video).
 
 ## The render engine, compositing, 3D and the overlay plane (2026-12-09)
 
-Written after the blitter and the video engine worked on the E6530; **none of this has run
-on a real PC yet** (QEMU has none of it). All Ivy Bridge only so far.
+Written after the blitter and the video engine worked on the E6530 (QEMU has none of it). All
+Ivy Bridge only so far.
+
+**Tried on the E6530 on 2026-12-09 (build f737c49)**: the render engine started and both its
+tests passed on the real chip at the first try (the copy exact, the blend and the enlargement
+right, a 64x64 job in 31 microseconds; the triangles' picture in perspective, depth order and
+brightness with nothing off by even one step of 255), and the three engines got through
+their trial. What the render engine is then used for wasn't seen in that session: the desktop
+was at its own size (the blitter's work) and the 3D Viewer wasn't opened. **The overlay plane
+showed a film**: a 1296x1080 one laid in at 1093x910, the plane answering that it had taken
+the frame (control word 0x80006004, scaler 0x850f0437). With it the desktop's picture was
+redrawn 37 times in ten seconds (1 ms each: the time and the progress bar) where the session
+before, without the overlay, redrew it about 230 times (2 ms, and 1 ms sending), and the
+package drew 17.3 to 17.8 W during the film where it had drawn 19.2 to 20.6 W.
 
 **The render engine** (`src/intelrender.rs`; `Engine::Render` in `intelgt.rs`). The chip's
 third engine runs its 3D pipeline. It's started like the other two, after the settings Linux's

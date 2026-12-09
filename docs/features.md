@@ -317,6 +317,14 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   and 7.1 E-AC-3 play their main 5.1 part.
 - All with Solon's own decoders, checked against FFmpeg frame by frame and sample by sample
   (tools/mediatest). Not yet: WMV/VC-1, AV1, RealVideo.
+- **VP9 on several cores** (new): a VP9 picture is made of columns ("tiles": four at 720p and
+  1080p as most files are made), and Solon now decodes each column on a core of its own,
+  with the smoothing of a finished row going on beside the next row's decoding. The
+  pictures are the same as before, bit for bit (and as FFmpeg's). It came from a film that
+  didn't keep up on a Latitude E6530: Steamboat Willie at 1296x1080 needs 24 pictures a
+  second and got about 21 from one core. Measured so far on a Raspberry Pi 4's four cores
+  (the decoder as a program there): that film 9.1 pictures a second on one core, 22.9 on
+  four; a 720p clip 28.7 and 56.8. Not yet measured on the laptop.
 - Fixed: H.264 videos whose scaling matrices come with the picture's settings but not the
   sequence's (x264's `cqm=jvt`, some broadcast and disc encoders) were decoded with flat
   matrices where the standard says its default ones: a badly wrong picture (12.7 dB against
@@ -972,7 +980,10 @@ you grab, stir and pour things where they are:
   on; on older ones (a 2012 laptop's among them) Solon picks, a hundred times a second, and a
   key or a click asks for full speed at once. On the battery it leans towards saving.
   Settings > This PC says which.
-- **More by the graphics chip** (new; Intel Ivy Bridge; written, not yet tried on a real PC):
+- **More by the graphics chip** (new; Intel Ivy Bridge; on a Latitude E6530 the render
+  engine's start-up tests pass and the overlay plane showed a film, with the desktop redrawn
+  a sixth as often and about 2 W less drawn; the enlarged desktop and the 3D Viewer are
+  still to be seen there):
   its render engine puts the desktop on the screen when it's shown enlarged (bigger text, a
   lower resolution) and draws the 3D Viewer's models; videos go on the display's overlay
   plane, which converts and enlarges them itself while the desktop's controls and menus
@@ -987,6 +998,9 @@ you grab, stir and pour things where they are:
   screen asleep) and sleeps till then; a key or the touchpad still wakes it at once. In the
   test emulator: 775 wake-ups a minute instead of 6,000 with a PC's own keyboard, about 2,000
   with a USB keyboard and mouse (which have to be asked for their news 33 times a second).
+  On a Latitude E6530 left alone for four minutes (Wi-Fi joined, a USB mouse): 2,123
+  wake-ups a minute, the first core in its deepest sleep 96% of the time, the whole
+  processor drawing 5.1 W.
 - **Disk health** (new): the disks inside the computer keep their own health reports, and
   Solon reads them: Disks shows each one's health, temperature, hours of use and (for SSDs)
   how much of its life is used. A disk that says it is failing, or has places it can no
