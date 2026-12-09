@@ -1,0 +1,21 @@
+# Solon's separate apps: programs of their own, each run in its own address space by the
+# kernel's application layer (src/user.rs). The kernel's build (../build.rs) builds these
+# and keeps the programs inside the kernel's file.
+#
+#   sdk         what an app is built with: the calls into Solon (src/appabi.rs), memory,
+#               and the names a built-in app's source draws and measures with
+#   calculator  the Calculator (written for inside the kernel, and unchanged from that)
+
+[workspace]
+members = ["sdk", "calculator"]
+resolver = "2"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+# As the kernel: a number out of range stops the app (which is only the app), not silently
+# carries on wrong.
+overflow-checks = true

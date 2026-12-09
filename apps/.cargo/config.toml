@@ -1,0 +1,11 @@
+# Built for the bare machine like the kernel, but as an app: for the processor's lowest
+# privilege, at the address every app starts at (app.ld). The kernel's build passes the
+# target; these are for building by hand from this directory (PCs).
+
+[build]
+target = "x86_64-solon-app.json"
+
+[unstable]
+json-target-spec = true
+build-std = ["core", "alloc", "compiler_builtins"]
+build-std-features = ["compiler-builtins-mem"]
