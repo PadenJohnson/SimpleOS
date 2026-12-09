@@ -48,4 +48,6 @@ fn main() {
     println!("cargo:rerun-if-changed=.git/refs/heads");
     println!("cargo:rerun-if-changed=.git/packed-refs");
     println!("cargo:rerun-if-changed=src");
+    // (`solon_app` is set when kernel files are built into an app that runs separately.)
+    println!("cargo::rustc-check-cfg=cfg(solon_app)");
 }
