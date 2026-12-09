@@ -467,10 +467,27 @@ pub fn after_sleep() -> bool {
         return true;
     }
     let t0 = crate::cpu::now_us();
-    let ok = match g.gen {
-        Gen::Skl => restore_skl(g, p),
-        Gen::Snb | Gen::Ivb => restore_ivb(g, p),
-        _ => true,
+    // Coming back from hibernation is a start from power-off: the firmware has lit the panel
+    // already, as it had when Solon first started. Then nothing is brought back: the steps
+    // below are for a chip that was reset, and done to a picture that's showing they take it
+    // apart (on a Latitude E6530 the screen flashed and stayed dark). Only the brightness is
+    // put back as it was.
+    let pipe = p.pipe * 0x1000;
+    let lit = r(g, 0x70008 + pipe) & 1 << 30 != 0 && r(g, 0x70180 + pipe) & 1 << 31 != 0 && r(g, 0xC7200) & 1 << 31 != 0;
+    let ok = if lit {
+        for a in [0xC8254, 0xC8250, 0x48254, 0x48250] {
+            if g.saved.iter().any(|s| s.0 == a) {
+                put(g, a);
+            }
+        }
+        kprintln!("intel: the panel was lit already (a start from power-off): left as the firmware lit it, brightness put back");
+        true
+    } else {
+        match g.gen {
+            Gen::Skl => restore_skl(g, p),
+            Gen::Snb | Gen::Ivb => restore_ivb(g, p),
+            _ => true,
+        }
     };
     // Running? The pipe's frame counter must move.
     let fc = 0x70040 + p.pipe * 0x1000;

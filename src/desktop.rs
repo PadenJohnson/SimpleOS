@@ -2032,6 +2032,20 @@ impl Desktop {
         let _ = self.storage.remove_root_file(&mut self.usb, HIBERNATE_FILE);
     }
 
+    /// Back from hibernation (the devices are set up again): what waking from sleep does
+    /// for a desktop that wasn't asleep. The clock for "nothing touched" starts again, the
+    /// person's PIN is asked for if they have one, and the network card, whose power was
+    /// cut, starts afresh.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
+    pub fn back_from_hibernation(&mut self) {
+        kprintln!("power: back from hibernation");
+        self.last_input = Self::now();
+        self.screen_off = false;
+        self.lock_after_sleep();
+        self.net.restart();
+        self.toast = Some((String::from("Back where you left off"), Self::now() + 8 * HZ));
+    }
+
     /// Solon storage as it is now (hibernation checks it's the same when it comes back).
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
     pub fn storage_mark(&mut self) -> [u64; 2] {

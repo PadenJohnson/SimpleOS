@@ -272,6 +272,15 @@ impl Screen {
         self.invalidate();
     }
 
+    /// The processor puts the desktop on this screen itself from now on (the blitter's way
+    /// to it didn't check out).
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (after hibernation: PCs only so far)
+    pub fn no_engine(&self) {
+        self.settle();
+        self.engine.set(None);
+        self.invalidate();
+    }
+
     /// The chip's last job here finished (before the processor writes the screen or the kept
     /// picture). If it didn't, that engine is stopped and the processor does its part from
     /// now on: everything if it was the blitter, the scaling if it was the render engine.

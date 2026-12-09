@@ -1289,9 +1289,14 @@ extern "C" fn kernel_main() -> ! {
                         }
                         intelgt::after_sleep();
                         cpuspeed::after_sleep();
+                        // The blitter's way to the screen is checked afresh, as at start (a
+                        // strip copied both ways): the processor draws if it doesn't hold.
+                        match intelgt::screen_target(memory::phys_of(screen.base_addr() as *const u8), screen.base_addr(), screen.width, screen.height, screen.pitch()) {
+                            Some(t) => screen.set_engine(t),
+                            None => screen.no_engine(),
+                        }
                         ps2::set_leds(0);
-                        desktop.wake("back from hibernation");
-                        desktop.say("Back where you left off");
+                        desktop.back_from_hibernation();
                     }
                     Err(why) => {
                         kprintln!("hibernate: didn't happen: {}", why);
@@ -1541,6 +1546,8 @@ fn hibernate_now(desktop: &mut Desktop, acpi: &power::Acpi, screen: [u64; 4], no
     desktop.save_last_log();
     let mut aside = hibernate::Aside::new(room).ok_or_else(|| alloc::format!("{} of memory would have to be free to save the rest", disk::human(room)))?;
     let same = hibernate::Same { screen, disk: desktop.storage_mark() };
+    // (The firmware starts the screen at its own brightness: put back afterwards.)
+    let brightness = backlight::get();
     desktop.prepare_deep_sleep();
     intel::before_sleep();
     let mut taken: Option<Result<usize, &'static str>> = Some(Err("a core was still busy"));
@@ -1560,6 +1567,9 @@ fn hibernate_now(desktop: &mut Desktop, acpi: &power::Acpi, screen: [u64; 4], no
     match taken {
         None => {
             kprintln!("hibernate: back (devices ready again)");
+            if let Some(b) = brightness {
+                backlight::set(b);
+            }
             // (Its file's room is given back, now that things may be written again.)
             desktop.forget_hibernate();
             Ok(())
