@@ -622,7 +622,8 @@ Record the screen, the camera and your voice into a video, laid out the way OBS 
 - Recording goes on with the window minimized, or closed (it only goes out of the way).
   **Ctrl+Alt+R** (or Windows+Alt+R) starts and stops it from anywhere, even with the studio
   closed; **Ctrl+Alt+P** pauses. While it records, the studio's dock icon has a red dot.
-- The pictures are made and coded on a core of their own, so the desktop doesn't wait: the
+- The pictures are made and coded alongside the desktop (the studio is a program of its own
+  on Solon's app engine, which runs it on a core of its own), so the desktop doesn't wait: the
   picture is cut into bands of rows, one per core, each its own slice, and a block of the
   screen that hasn't changed since the last picture is skipped without being converted (a
   still desktop costs 4.7 ms a picture at 1600 x 900 on a Raspberry Pi 4's four cores, a whole
@@ -1495,8 +1496,19 @@ In sections with a sidebar, saved in Solon storage:
   (the same eight as the Calculator, and two in work it had shared out over the cores);
   each time only that game closed, and Solon's memory in use came back to the same figure
   every time. Neon Grill takes 24 ms a picture on the Raspberry Pi 4's four cores, against
-  18 ms when it was built in. Not yet tried on a real computer.* The Recording Studio and
-  the other apps are still built in.
+  18 ms when it was built in. Not yet tried on a real computer.*
+- **The Recording Studio on it too** (new). The studio is now a program on the engine as
+  well, and the only one Solon lets see the screen, hear the computer's sound and the
+  microphones, see the camera and save into Videos > Recordings: nothing else can, which
+  matters most for a thing that sees everything you do. It works as before (scenes,
+  sources, the preview, the sound, Ctrl+Alt+R with it closed, the red dot), and its
+  pictures are still coded on every core without the desktop waiting. If it fails, the
+  computer's sound, the microphone and the camera are let go with it. *Tried in the
+  emulator: 19 seconds recorded at 1024 x 768 with the camera, 575 pictures at 5 ms each on
+  the Raspberry Pi 4's four cores, the file playing back cleanly in FFmpeg; Ctrl+Alt+R with
+  it closed while using the Calculator, recorded and saved; made to go wrong three ways,
+  only it closed each time. Not yet tried on a real computer.* The other apps are still
+  built in.
 
 ## Planned
 

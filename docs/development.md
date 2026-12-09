@@ -912,11 +912,11 @@ Most of Solon's apps are part of the kernel. An app can instead be a program of 
 which the kernel's app engine runs in its own address space at the processor's lowest
 privilege, alongside the desktop on a free core (`src/user.rs`; how it works is in
 [hardware.md](hardware.md), "The app engine"). Such an app can't take anything else down
-with it, and everything it had is handed back when it ends. The Calculator and the six
-games are.
+with it, and everything it had is handed back when it ends. The Calculator, the six games
+and the Recording Studio are.
 
-- **Where things are.** `apps/sdk` is the library an app is built with; `apps/calculator`
-  and `apps/games` are apps; `src/appabi.rs` is the agreement between an app and the
+- **Where things are.** `apps/sdk` is the library an app is built with; `apps/calculator`,
+  `apps/games` and `apps/studio` are apps; `src/appabi.rs` is the agreement between an app and the
   kernel (the calls, the events, where an app's memory is), one file that both sides
   compile. `apps/app.ld` puts a program at the address every app starts at. The games'
   source moved from `src/games` to `apps/games/src/games`; they're built with the kernel's
@@ -940,6 +940,11 @@ games are.
   kernel: its `Program` in `user::programs` (memory, files), a `user::Hosted` in the
   desktop where the app's own state was (`draw`, `on_press`, `on_drag`, `on_release`,
   `on_key`, `on_wheel`), and `Desktop::hosted` / `tick_hosted` know it.
+- **What only some programs may do** (`Program::rights` in `user.rs`: the screen, sound
+  coming in, the camera, hotkeys, saving videos) is asked for with the calls in
+  `appabi::call` from `SCREEN_ON` on; `Process::with_rights` refuses them to any other
+  program. The library wraps them as `solon_app::{screen, camera, save}` and the input half
+  of `hda`.
 - **A new call.** Add its number to `appabi.rs`, serve it in `Process::call` (`user.rs`),
   and wrap it in `apps/sdk`. Serve it as if the app were hostile: look every address up
   with `Memory::read` / `write` (never use it as a pointer), bound every number before
@@ -1054,7 +1059,8 @@ Boot options (`--cmdline`):
 
 ### The Recording Studio
 
-The quickest is the ARM build under KVM on a Pi (near the Pi's own speed; the PC build in
+The studio is a program of its own (`apps/studio`); its log lines come as `Recording
+Studio: studio: ...`. The quickest is the ARM build under KVM on a Pi (near the Pi's own speed; the PC build in
 QEMU on a Pi is too slow to code pictures as they come): build `target/pi` release, copy
 `target/pi/aarch64-unknown-none/release/solon` over `target/aarch64-unknown-none/debug/solon`,
 then `./test.sh --arm --no-build --smp 4 --resolution 1024x768 --no-boot-photos --cmdline

@@ -1603,7 +1603,7 @@ is still one program (the drivers, the file systems, the desktop and the built-i
 calling each other directly), and above it an engine runs apps that are programs of their
 own. `guard` gives a built-in app somewhere to fail back to but can't promise it gets there;
 an app on the engine can't reach anything to break, because the processor keeps it apart.
-The Calculator and all six games run this way.
+The Calculator, all six games and the Recording Studio run this way.
 
 **What an app has.**
 
@@ -1623,11 +1623,12 @@ The Calculator and all six games run this way.
   so an app can't mask interrupts, and CNTKCTL_EL1 lets it read the counter (its clock,
   with no call).
 - *Calls.* `appabi.rs` is the whole agreement, one file that is part of both sides:
-  nineteen calls (the next event, frames, hand over a picture, the look chosen in Settings,
-  what a key types, clipboard, ticks, pass a key back, sound room, sound, sound off, read a
-  file, write a file, work on every core, a part done, more memory, the log, exit) and nine
+  thirty-six calls (the next event, frames, hand over a picture, the look chosen in
+  Settings, what a key types, clipboard, ticks, the date and time, pass a key back, sound
+  room, sound, sound off, read a file, write a file, work on every core, a part done, more
+  memory, the log, what it's doing, exit, and fifteen that need a right, below) and twelve
   events (the window's size, press with which button, drag, release, key down or up,
-  wheel, frame, focus, and one for trying it). The kernel never follows an address an app
+  wheel, frame, focus, the screen changed, a click, a hotkey, and one for trying it). The kernel never follows an address an app
   gives it: `Memory::pieces` looks it up in the app's own stretches of memory and uses the
   kernel's view of them, so a pointer into the kernel, or into nothing, is a refused call.
 - *What its program may do*, written down with it (`Program`): its memory, and the files
@@ -1731,6 +1732,27 @@ after 20 seconds on whatever core it was), a part of its spread-out work that ne
 heap read the same after each closing as after the one before (19,014 KiB on ARM, 20,330 KiB
 on the PC). The Calculator by mouse and keyboard on both.
 
+**The Recording Studio** (`apps/studio`) moved too, and with it the engine learned what
+only one program may do: `Program::rights`. The studio's are the screen (after each of the
+desktop's turns that changed something, the changed parts of the main screen are copied
+into a picture Solon keeps for it, with a map of what changed, and it's told with
+`event::SCREEN`; `call::SCREEN` brings its own copy up to date with just those parts; the
+windows, the pointer and clicks come with it), the sound coming in (the computer's own,
+as `hda::tap_take` keeps it, and the microphones), the camera (Solon decodes its pictures),
+hotkeys (Ctrl+Alt+R and Ctrl+Alt+P from anywhere start it hidden if it isn't running), and
+saving big files into Videos > Recordings a piece at a time through the first core. Any
+other program asking gets `NONE`. It tells the desktop it's busy or recording (`STATUS`),
+so closing its window only hides it and its icon has the red dot. When it ends, however it
+ends, the computer's sound, the microphone and the camera are let go (`user: let go of
+...`). Its pictures are made and coded in its own turns, which the engine already runs off
+the first core; the coder's bands go to every core through `PARALLEL`. Tried on ARM: 19
+seconds at 1024 x 768 with the camera, 575 pictures (566 coded, 9 sent again while the coder
+caught up, 5 ms each), the MP4 playing back cleanly in FFmpeg (H.264 and FLAC, 19.2 s);
+Ctrl+Alt+R with the studio closed while the Calculator was being used, recorded and saved;
+three ways to fail, each only closing it, Solon's heap the same after each. On the PC
+build in the emulator it records and saves too (the emulated processor codes too slowly to
+keep up, so most pictures are sent again, as before the move).
+
 **What it costs.** Neon Grill on ARM: 24 ms a picture at 692x655 on 4 cores, against 18 ms
 built in, and 1,363 µs of physics a 10 ms tick (290 bodies). The difference is the cores'
 switching into and out of the app's memory for each spread-out job (a fresh TLB each time)
@@ -1738,8 +1760,8 @@ and the picture copied once more on its way to the screen. An app that's idle co
 nothing: it's waiting in a call and has no turns; a game that's still asks for ten frames a
 second.
 
-**Not done.** The Recording Studio and the other apps are still built in. Nothing lets an
-app be more than one window, or load a program from a drive. On real hardware it's untried
+**Not done.** The other apps are still built in. Nothing lets an app be more than one
+window, or load a program from a drive. On real hardware it's untried
 on both kinds of computer: the lines to look for are `user: <app> started` and `user: <app>
 closed: ... ms in all, ... ms of it Solon answering its calls`.
 
