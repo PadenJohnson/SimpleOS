@@ -18,15 +18,16 @@
 //!
 //! Tried at start-up, like the other engines: a copy that must be exact, a blend and an
 //! enlargement that must be right to a step or two of 255, triangles whose picture, depth
-//! order and brightness must be as worked out by hand. Only what passes is used (`ready_2d`,
-//! `ready_3d`); a job that doesn't finish stops the engine (`intelgt`).
+//! order and brightness must be as worked out by hand. Only what passes is used (it's granted
+//! as `Can::Rects` and `Can::Triangles`); a job that doesn't finish stops the engine and takes
+//! both back (`intelgt`).
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use spin::Mutex;
 
-use crate::intelgt::{self, Mem, MI_BATCH_BUFFER_END, MI_NOOP};
+use crate::intelgt::{self, Can, Engine, Mem, MI_BATCH_BUFFER_END, MI_NOOP};
 
 // The pixel shader programs: machine code for the chip's execution units, as assembled for
 // Ivy Bridge in xf86-video-intel (src/render_program/exa_wm_*.g7b, and exa_wm_noca.g6b):
@@ -273,19 +274,10 @@ struct Render {
     which: usize,
 }
 
+/// The engine this drives.
+const RCS: Engine = Engine::Render;
+
 static RENDER: Mutex<Option<Render>> = Mutex::new(None);
-static READY_2D: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-static READY_3D: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-
-/// Rectangles (copied, scaled, blended) passed their test and the engine is working.
-pub fn ready_2d() -> bool {
-    READY_2D.load(core::sync::atomic::Ordering::Relaxed) && intelgt::render_working()
-}
-
-/// Triangles with depth passed theirs too.
-pub fn ready_3d() -> bool {
-    READY_3D.load(core::sync::atomic::Ordering::Relaxed) && intelgt::render_working()
-}
 
 /// State objects written one after another into a set's state memory (each at a 64-byte
 /// boundary): the address of each.
@@ -356,7 +348,7 @@ impl Render {
         let k = self.which;
         self.which ^= 1;
         if let Some(j) = self.sets[k].job.take() {
-            if !intelgt::render_wait(j, 1000, "drawing") {
+            if !RCS.wait(j) {
                 return None;
             }
         }
@@ -519,7 +511,7 @@ impl Render {
         }
         let set = &mut self.sets[k];
         set.batch.words_mut()[..c.len()].copy_from_slice(&c);
-        let job = intelgt::render_run(set.batch.gtt())?;
+        let job = RCS.run(set.batch.gtt())?;
         set.job = Some(job);
         Some(job)
     }
@@ -579,7 +571,7 @@ pub fn triangles(dst: &Surf, depth: (&Depth, DepthUse), picture: &Surf, light: O
 
 /// Wait for a job (a second at most). False if it didn't finish: the engine is then stopped.
 pub fn wait(job: u32) -> bool {
-    intelgt::render_wait(job, 1000, "drawing")
+    RCS.wait(job)
 }
 
 // ---- start-up tests -----------------------------------------------------------------------------
@@ -748,7 +740,7 @@ pub fn init() {
     }
     match test_2d() {
         Ok(msg) => {
-            READY_2D.store(true, core::sync::atomic::Ordering::Relaxed);
+            intelgt::grant(Can::Rects);
             kprintln!("intelrender: rectangles work ({})", msg);
         }
         Err(e) => {
@@ -756,12 +748,12 @@ pub fn init() {
             return;
         }
     }
-    if !intelgt::render_working() {
+    if !RCS.working() {
         return;
     }
     match test_3d() {
         Ok(msg) => {
-            READY_3D.store(true, core::sync::atomic::Ordering::Relaxed);
+            intelgt::grant(Can::Triangles);
             kprintln!("intelrender: triangles work ({})", msg);
         }
         Err(e) => kprintln!("intelrender: triangles aren't used: {}", e),

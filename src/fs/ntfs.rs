@@ -103,7 +103,7 @@ fn boot_size(v: u8, cluster: usize) -> usize {
 /// Undo the "fixups" of a record or index block: the last two bytes of each 512 bytes were
 /// swapped for a check value when it was written (so a half-written block shows). False
 /// if a check value is wrong.
-fn fixup(b: &mut [u8]) -> bool {
+pub(crate) fn fixup(b: &mut [u8]) -> bool {
     let (at, n) = (le16(b, 4) as usize, le16(b, 6) as usize);
     if n < 2 || at + 2 * n > b.len() {
         return n < 2;

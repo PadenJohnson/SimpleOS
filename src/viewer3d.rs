@@ -405,7 +405,7 @@ impl Viewer3d {
         // The graphics chip's render engine draws the triangles where it can (Intel Ivy
         // Bridge, once it passed its test): the light worked out here at each corner, the
         // filling in, the hidden surfaces and the picture's colours by the chip.
-        if crate::intelrender::ready_3d() {
+        if crate::intelgt::can(crate::intelgt::Can::Triangles) {
             let whole = !(self.light.is_some() && (self.turning || self.drag.is_some()));
             let by = LitBy { mvp: proj.mul(&view).mul(&model), model, normals: model, light: math::normalize(SUN), eye, ambient: 0.22, shine: 0.45 };
             if self.render_chip(w, h, by, aside, whole) {

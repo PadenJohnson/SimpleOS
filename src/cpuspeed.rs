@@ -48,6 +48,8 @@ mod other {
     pub fn hurry() {}
     pub fn set_battery(_on: bool) {}
     pub fn after_sleep() {}
+    pub fn worker_awake(_seen: &mut u64) {}
+    pub fn worker_sleeping() {}
     pub fn summary() -> Option<String> {
         None
     }

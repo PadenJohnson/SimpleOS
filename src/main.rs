@@ -161,10 +161,6 @@ mod speak;
 mod guide;
 mod speech;
 mod smbios;
-#[cfg(target_arch = "x86_64")]
-mod smp;
-#[cfg(target_arch = "aarch64")]
-#[path = "arch/aarch64/smp.rs"]
 mod smp;
 mod spell;
 mod sheetui;
@@ -795,18 +791,16 @@ extern "C" fn kernel_main() -> ! {
         intelgt::init_fake();
     } else if intel::engine_chip().is_some() && !boot_option("noengines") {
         // (A mark about another revision of the engine code says nothing about this one.)
-        let stored = desktop.settings().engines;
-        let was = if boot_option("tryengines") || stored >> 2 != intelgt::REV { 0 } else { stored & 3 };
-        let mark = |state: u8| intelgt::REV << 2 | state;
+        let was = if boot_option("tryengines") { 0 } else { intelgt::marked(desktop.settings().engines) };
         match was {
             1 => {
                 kprintln!("intelgt: the graphics chip's engines were being tried when Solon last stopped; left alone from now on (boot option tryengines tries again)");
-                desktop.set_engines_mark(mark(3));
+                desktop.set_engines_mark(intelgt::mark(3));
             }
             3 => kprintln!("intelgt: the graphics chip's engines are left alone (they didn't work here before; boot option tryengines tries again)"),
             _ => {
                 // Only once the mark is safely saved (so not without Solon storage).
-                if was == 2 || desktop.set_engines_mark(mark(1)) {
+                if was == 2 || desktop.set_engines_mark(intelgt::mark(1)) {
                     intelgt::init(boot_words);
                     if was != 2 {
                         engines_confirm_at = Some(TICKS.load(Relaxed) + 20 * HZ);
@@ -1112,7 +1106,7 @@ extern "C" fn kernel_main() -> ! {
 
         if engines_confirm_at.is_some_and(|t| now >= t) {
             engines_confirm_at = None;
-            desktop.set_engines_mark(intelgt::REV << 2 | 2);
+            desktop.set_engines_mark(intelgt::mark(2));
             kprintln!("intelgt: the graphics chip's engines got through their trial");
         }
         if idle_confirm_at.is_some_and(|t| now >= t) {
@@ -1240,7 +1234,7 @@ extern "C" fn kernel_main() -> ! {
                     desktop.set_deep_idle_mark(0);
                 }
                 if engines_confirm_at.take().is_some() {
-                    desktop.set_engines_mark(intelgt::REV << 2);
+                    desktop.set_engines_mark(intelgt::mark(0));
                 }
                 cursor.hide(&screen);
                 let shutting = req == PowerRequest::ShutDown;

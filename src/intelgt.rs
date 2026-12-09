@@ -1,6 +1,12 @@
 //! The graphics chip's own engines, on Intel Sandy Bridge and Ivy Bridge (2011-2012): the
-//! blitter, which fills and copies rectangles of memory, and the video engine (Quick Sync's
-//! decoder, driven in `intelvd.rs`).
+//! blitter, which fills and copies rectangles of memory, the video engine (Quick Sync's
+//! decoder, driven in `intelvd.rs`) and the render engine (textured shapes, driven in
+//! `intelrender.rs`).
+//!
+//! The three are driven by one piece of code: an `Engine` is a ring of commands, and what
+//! differs between them is a row of `KINDS`. What the chip may be used for is one set (`Can`):
+//! a start-up test grants its part, an engine that stops takes its part back, and everything
+//! that would use the chip asks `can`.
 //!
 //! Each engine takes commands from a ring in memory. Solon writes commands at the ring's tail
 //! and moves the tail register on; the engine reads from its head up to the tail and, at the
@@ -36,7 +42,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use spin::Mutex;
 
 /// Which revision of this code a saved trial mark is about (`Settings::engines`): raise it when
@@ -46,9 +52,9 @@ pub const REV: u8 = 3;
 
 /// The engines' registers start here: the blitter (BCS), the video engine (VCS) and the
 /// render engine (RCS).
-pub const BCS: u32 = 0x22000;
-pub const VCS: u32 = 0x12000;
-pub const RCS: u32 = 0x2000;
+const BCS: u32 = 0x22000;
+const VCS: u32 = 0x12000;
+const RCS: u32 = 0x2000;
 
 // The render engine flushes and signals with PIPE_CONTROL (i915's gen7_emit_flush_rcs and
 // gen7_emit_breadcrumb_rcs).
@@ -121,8 +127,37 @@ static IVB: AtomicBool = AtomicBool::new(false);
 /// Boot option "fakeengines" (QEMU has no Intel graphics): the processor plays the blitter,
 /// reading its commands as the chip would (`play`), so everything around it can be tried.
 static FAKE: AtomicBool = AtomicBool::new(false);
-/// The blitter was given the screen to put the desktop on (for Settings).
-static ON_SCREEN: AtomicBool = AtomicBool::new(false);
+
+// ---- what the chip can do -----------------------------------------------------------------------
+
+/// What the chip does for Solon. Each is granted when its start-up test passes and taken back
+/// for good when the engine behind it stops: the one place that's asked before the chip is
+/// given work.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Can {
+    /// The blitter fills and copies rectangles of memory...
+    Copy = 1,
+    /// ...and puts the desktop on this screen with them.
+    Screen = 2,
+    /// The video engine decodes H.264.
+    Decode = 4,
+    /// The render engine copies, scales and blends rectangles...
+    Rects = 8,
+    /// ...and draws triangles with a depth buffer.
+    Triangles = 16,
+}
+
+static CAN: AtomicU32 = AtomicU32::new(0);
+
+/// Whether the chip does this, right now.
+pub fn can(c: Can) -> bool {
+    CAN.load(Relaxed) & c as u32 != 0
+}
+
+/// A start-up test passed.
+pub fn grant(c: Can) {
+    CAN.fetch_or(c as u32, Relaxed);
+}
 
 fn r(off: u32) -> u32 {
     let m = MMIO.load(Relaxed);
@@ -287,28 +322,161 @@ impl Drop for Mem {
 
 // ---- the rings ---------------------------------------------------------------------------------
 
+/// One of the chip's engines. All three are driven alike; `KINDS` says what differs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Engine {
+    Blit,
+    Video,
+    Render,
+}
+
+/// What differs between the engines.
+struct Kind {
+    name: &'static str,
+    /// Where its registers start, and its status page's register on Ivy Bridge (on Sandy
+    /// Bridge it's 0x2080 after the start).
+    base: u32,
+    hws_ivb: u32,
+    /// The graphics reset domain that resets it, and where its faults are noted.
+    domain: u32,
+    fault: u32,
+    /// What it's told to forget before each job (MI_FLUSH_DW's bits; the render engine is told
+    /// with PIPE_CONTROL instead).
+    forget: u32,
+    /// How long a job may take (ms), and what its jobs are for (for the log, if one doesn't
+    /// finish).
+    patience: u64,
+    work: &'static str,
+    /// What it does for Solon (taken back if it stops).
+    can: u32,
+}
+
+static KINDS: [Kind; 3] = [
+    Kind { name: "blitter", base: BCS, hws_ivb: 0x4280, domain: 1 << 3, fault: 0x4294, forget: MI_INVALIDATE_TLB, patience: 250, work: "putting the desktop on the screen", can: Can::Copy as u32 | Can::Screen as u32 },
+    Kind { name: "video engine", base: VCS, hws_ivb: 0x4180, domain: 1 << 2, fault: 0x4194, forget: MI_INVALIDATE_TLB | MI_INVALIDATE_BSD, patience: 500, work: "decoding", can: Can::Decode as u32 },
+    Kind { name: "render engine", base: RCS, hws_ivb: 0x4080, domain: 1 << 1, fault: 0x4094, forget: 0, patience: 1000, work: "drawing", can: Can::Rects as u32 | Can::Triangles as u32 },
+];
+
+/// Each engine's ring, while it's working.
+static RINGS: [Mutex<Option<Ring>>; 3] = [Mutex::new(None), Mutex::new(None), Mutex::new(None)];
+
+impl Engine {
+    fn kind(self) -> &'static Kind {
+        &KINDS[self as usize]
+    }
+
+    fn ring(self) -> spin::MutexGuard<'static, Option<Ring>> {
+        RINGS[self as usize].lock()
+    }
+
+    /// Its ring is running and every job it was given finished.
+    pub fn working(self) -> bool {
+        self.ring().is_some()
+    }
+
+    /// Its ring made and started (not yet trusted with anything: see `try_out`).
+    fn start(self, ivb: bool) -> bool {
+        let k = self.kind();
+        match Ring::start(k, if ivb { k.hws_ivb } else { k.base + 0x2080 }) {
+            Ok(rg) => {
+                *self.ring() = Some(rg);
+                true
+            }
+            Err(e) => {
+                kprintln!("intelgt: the {} didn't start: {}", k.name, e);
+                false
+            }
+        }
+    }
+
+    /// Started and tried on a job with a known answer (`test` says what it found): `can` is
+    /// granted if it passed; the engine is let go if not.
+    fn try_out(self, ivb: bool, can: Can, does: &str, test: fn() -> Result<String, String>) {
+        if !self.start(ivb) {
+            return;
+        }
+        let played = if FAKE.load(Relaxed) { "(played by the processor) " } else { "" };
+        match test() {
+            Ok(msg) => {
+                grant(can);
+                kprintln!("intelgt: {}the {} {} ({})", played, self.kind().name, does, msg);
+            }
+            Err(e) => {
+                kprintln!("intelgt: {}the {} isn't used: {}", played, self.kind().name, e);
+                self.stop();
+            }
+        }
+    }
+
+    /// Not used from now on: its ring let go, and what it did for Solon taken back.
+    fn let_go(self, ring: &mut Option<Ring>) {
+        *ring = None;
+        CAN.fetch_and(!self.kind().can, Relaxed);
+    }
+
+    fn stop(self) {
+        self.let_go(&mut self.ring());
+    }
+
+    /// A job of `cmds` (with none: nothing new, the last job). Its number, to `wait` for; None
+    /// if the engine isn't working or its ring stayed full (it's then stopped).
+    fn job(self, cmds: &[u32], what: &str) -> Option<u32> {
+        let mut g = self.ring();
+        let rg = g.as_mut()?;
+        if cmds.is_empty() {
+            return Some(rg.seqno);
+        }
+        let s = rg.submit(cmds);
+        if s.is_none() {
+            rg.stuck(what, true);
+            self.let_go(&mut g);
+        }
+        s
+    }
+
+    /// Run the commands at `batch` (which end with MI_BATCH_BUFFER_END): the job's number, or
+    /// None if the engine isn't working.
+    pub fn run(self, batch: u32) -> Option<u32> {
+        self.job(&[MI_BATCH_BUFFER_START, batch], self.kind().work)
+    }
+
+    /// Wait for job `s` (normally long done). False if it didn't finish in the time this
+    /// engine's jobs may take: the engine is then stopped for good.
+    pub fn wait(self, s: u32) -> bool {
+        self.wait_as(s, self.kind().work)
+    }
+
+    fn wait_as(self, s: u32, what: &str) -> bool {
+        let mut g = self.ring();
+        let Some(rg) = g.as_ref() else { return false };
+        if rg.wait(s, rg.kind.patience) {
+            return true;
+        }
+        rg.stuck(what, false);
+        self.let_go(&mut g);
+        false
+    }
+}
+
 /// An engine's ring and status page, and the number of its last job.
 struct Ring {
-    base: u32,
-    name: &'static str,
-    /// Its status page register (Ivy Bridge: one per engine elsewhere; Sandy Bridge: base + 0x2080).
+    kind: &'static Kind,
+    /// Its status page's register.
     hws_reg: u32,
     ring: Mem,
     tail: u32,
     hws: Mem,
     seqno: u32,
-    /// The graphics reset domain that resets this engine.
-    domain: u32,
 }
 
 const RING_BYTES: u32 = 64 * 1024;
 
 impl Ring {
     /// The ring and status page made, then the ring started.
-    fn start(base: u32, name: &'static str, hws_reg: u32, domain: u32) -> Result<Ring, String> {
+    fn start(kind: &'static Kind, hws_reg: u32) -> Result<Ring, String> {
         let ring = Mem::new(RING_BYTES as usize).ok_or("no room in the translation table")?;
         let hws = Mem::new(4096).ok_or("no room in the translation table")?;
-        let mut rg = Ring { base, name, hws_reg, ring, tail: 0, hws, seqno: 0, domain };
+        let mut rg = Ring { kind, hws_reg, ring, tail: 0, hws, seqno: 0 };
         rg.resume()?;
         Ok(rg)
     }
@@ -319,9 +487,9 @@ impl Ring {
             return Ok(());
         }
         let _awake = Awake::new();
-        let b = self.base;
+        let b = self.kind.base;
         if r(b + RING_CTL) & 1 != 0 {
-            kprintln!("intelgt: the {} was running (head {:#x}, tail {:#x}): stopped", self.name, r(b + RING_HEAD), r(b + RING_TAIL));
+            kprintln!("intelgt: the {} was running (head {:#x}, tail {:#x}): stopped", self.kind.name, r(b + RING_HEAD), r(b + RING_TAIL));
         }
         // Empty the ring, then disable and reset it.
         w(b + RING_HEAD, r(b + RING_TAIL));
@@ -338,11 +506,11 @@ impl Ring {
         let _ = r(self.hws_reg);
         w(b + RING_HWSTAM, 0xFFFF_FFFF);
         if r(b + RING_MI_MODE) & MODE_IDLE == 0 {
-            kprintln!("intelgt: the {} wasn't idle before its first flush (mode {:#x})", self.name, r(b + RING_MI_MODE));
+            kprintln!("intelgt: the {} wasn't idle before its first flush (mode {:#x})", self.kind.name, r(b + RING_MI_MODE));
         }
         w(b + RING_INSTPM, masked_on(INSTPM_TLB_INVALIDATE | INSTPM_SYNC_FLUSH));
         if !wait_for(b + RING_INSTPM, INSTPM_SYNC_FLUSH, 0, 2000) {
-            kprintln!("intelgt: the {}'s first flush didn't finish", self.name);
+            kprintln!("intelgt: the {}'s first flush didn't finish", self.kind.name);
         }
         let _ = r(b + RING_HEAD);
         // The ring: where, empty, its size, valid.
@@ -364,7 +532,7 @@ impl Ring {
 
     /// Bytes free in the ring (i915's __intel_ring_space: a cache line kept between).
     fn space(&self) -> u32 {
-        let head = r(self.base + RING_HEAD) & HEAD_ADDR;
+        let head = r(self.kind.base + RING_HEAD) & HEAD_ADDR;
         head.wrapping_sub(self.tail).wrapping_sub(64) & (RING_BYTES - 1)
     }
 
@@ -407,14 +575,14 @@ impl Ring {
         }
         self.tail = (self.tail + bytes) & (RING_BYTES - 1);
         store_fence();
-        w(self.base + RING_TAIL, self.tail);
+        w(self.kind.base + RING_TAIL, self.tail);
         true
     }
 
-    /// A job: the engine first forgets old translations (`invalidate`), then does `cmds`, then
-    /// writes the job's number into the status page once everything is in memory (i915's
+    /// A job: the engine first forgets old translations, then does `cmds`, then writes the
+    /// job's number into the status page once everything is in memory (i915's
     /// gen6/gen7_emit_breadcrumb_xcs). The job's number, or None if the ring stayed full.
-    fn submit(&mut self, cmds: &[u32], invalidate: u32) -> Option<u32> {
+    fn submit(&mut self, cmds: &[u32]) -> Option<u32> {
         self.seqno = self.seqno.wrapping_add(1);
         let s = self.seqno;
         if FAKE.load(Relaxed) {
@@ -422,7 +590,7 @@ impl Ring {
             unsafe { write_volatile(self.hws.ptr::<u32>().add(HWS_SEQNO as usize / 4), s) };
             return Some(s);
         }
-        if self.base == RCS {
+        if self.kind.base == RCS {
             // The render engine: a stall, then everything flushed and forgotten (caches and
             // translations), the commands, then everything flushed again with the job's
             // number written into the status page.
@@ -439,7 +607,7 @@ impl Ring {
             return self.put(&v).then_some(s);
         }
         let mut v: Vec<u32> = Vec::with_capacity(cmds.len() + 112);
-        v.extend_from_slice(&[MI_FLUSH_DW | MI_FLUSH_DW_STORE_INDEX | MI_FLUSH_DW_OP_STOREDW | invalidate, HWS_SCRATCH | MI_FLUSH_DW_USE_GTT, 0, MI_NOOP]);
+        v.extend_from_slice(&[MI_FLUSH_DW | MI_FLUSH_DW_STORE_INDEX | MI_FLUSH_DW_OP_STOREDW | self.kind.forget, HWS_SCRATCH | MI_FLUSH_DW_USE_GTT, 0, MI_NOOP]);
         v.extend_from_slice(cmds);
         if v.len() % 2 != 0 {
             v.push(MI_NOOP);
@@ -486,20 +654,16 @@ impl Ring {
         }
     }
 
-    /// A job didn't finish: what the engine was doing to the log, then the engine reset (it's
-    /// not used again).
-    fn stuck(&self, what: &str) {
+    /// A job didn't finish (or, `full`, couldn't be given: the ring stayed full): what the
+    /// engine was doing to the log, then the engine reset (it's not used again).
+    fn stuck(&self, what: &str, full: bool) {
         let _awake = Awake::new();
-        let b = self.base;
-        let fault = match b {
-            BCS => 0x4294,
-            VCS => 0x4194,
-            _ => 0x4094,
-        };
+        let b = self.kind.base;
         kprintln!(
-            "intelgt: the {} stopped during {}: job {} of {} finished; head {:#x} tail {:#x} acthd {:#x} ipehr {:#x} ipeir {:#x} instdone {:#x} eir {:#x} esr {:#x} error {:#x} fault {:#x} ctl {:#x}",
-            self.name,
+            "intelgt: the {} stopped during {}{}: job {} of {} finished; head {:#x} tail {:#x} acthd {:#x} ipehr {:#x} ipeir {:#x} instdone {:#x} eir {:#x} esr {:#x} error {:#x} fault {:#x} ctl {:#x}",
+            self.kind.name,
             what,
+            if full { " (its ring stayed full)" } else { "" },
             self.finished(),
             self.seqno,
             r(b + RING_HEAD),
@@ -511,19 +675,15 @@ impl Ring {
             r(b + RING_EIR),
             r(b + RING_ESR),
             r(0x40A0),
-            r(fault),
+            r(self.kind.fault),
             r(b + RING_CTL)
         );
-        w(GDRST, self.domain);
-        let reset = wait_for(GDRST, self.domain, 0, 500_000);
-        kprintln!("intelgt: the {} {}; not used again (Solon does its work itself)", self.name, if reset { "was reset" } else { "didn't finish resetting" });
+        w(GDRST, self.kind.domain);
+        let reset = wait_for(GDRST, self.kind.domain, 0, 500_000);
+        kprintln!("intelgt: the {} {}; not used again (Solon does its work itself)", self.kind.name, if reset { "was reset" } else { "didn't finish resetting" });
     }
 }
 
-/// The blitter's ring, the video engine's and the render engine's.
-static BLIT: Mutex<Option<Ring>> = Mutex::new(None);
-static VIDEO: Mutex<Option<Ring>> = Mutex::new(None);
-static RENDER: Mutex<Option<Ring>> = Mutex::new(None);
 /// The forcewake register in use and its acknowledgement.
 static WAKE: Mutex<Option<(u32, u32)>> = Mutex::new(None);
 /// How many are reading or writing the engines' registers right now.
@@ -653,53 +813,19 @@ pub fn init(boot_words: &str) {
     // the video engine's pictures are tiled.
     let swz = r(0x4030) & if chip.ivb { 1 << 5 } else { 1 << 4 } != 0 && r(0x101000) & 1 != 0;
     crate::intelvd::set_swizzle(swz);
-    // The blitter.
-    let hws_bcs = if chip.ivb { 0x4280 } else { BCS + 0x2080 };
-    match Ring::start(BCS, "blitter", hws_bcs, 1 << 3) {
-        Ok(rg) => {
-            *BLIT.lock() = Some(rg);
-            match blit_test() {
-                Ok(msg) => kprintln!("intelgt: the blitter works ({})", msg),
-                Err(e) => {
-                    kprintln!("intelgt: the blitter isn't used: {}", e);
-                    *BLIT.lock() = None;
-                }
-            }
-        }
-        Err(e) => kprintln!("intelgt: the blitter didn't start: {}", e),
-    }
-    // The video engine (decoding H.264: Ivy Bridge's commands only so far).
+    Engine::Blit.try_out(chip.ivb, Can::Copy, "works", blit_test);
     if chip.ivb {
-        let hws_vcs = 0x4180;
-        match Ring::start(VCS, "video engine", hws_vcs, 1 << 2) {
-            Ok(rg) => {
-                *VIDEO.lock() = Some(rg);
-                match crate::intelvd::self_test() {
-                    Ok(msg) => {
-                        crate::intelvd::set_ready(true);
-                        kprintln!("intelgt: the video engine decodes H.264 ({})", msg);
-                    }
-                    Err(e) => {
-                        kprintln!("intelgt: the video engine isn't used: {}", e);
-                        *VIDEO.lock() = None;
-                    }
-                }
-            }
-            Err(e) => kprintln!("intelgt: the video engine didn't start: {}", e),
+        // The video engine (decoding H.264) and the render engine (textured, blended, scaled
+        // shapes, which has two tests of its own): Ivy Bridge's commands and states only so far.
+        Engine::Video.try_out(true, Can::Decode, "decodes H.264", crate::intelvd::self_test);
+        // (Videos ask it for a decoder from now on: it gives one while the chip can decode.)
+        crate::media::dec::set_h264_engine(crate::intelvd::engine);
+        render_workarounds(chip.device);
+        if Engine::Render.start(true) {
+            crate::intelrender::init();
         }
     } else {
         kprintln!("intelgt: the video engine isn't used on Sandy Bridge yet (its decoding commands differ)");
-    }
-    // The render engine (textured, blended, scaled shapes: Ivy Bridge's states only so far).
-    if chip.ivb {
-        render_workarounds(chip.device);
-        match Ring::start(RCS, "render engine", 0x4080, 1 << 1) {
-            Ok(rg) => {
-                *RENDER.lock() = Some(rg);
-                crate::intelrender::init();
-            }
-            Err(e) => kprintln!("intelgt: the render engine didn't start: {}", e),
-        }
     }
     kprintln!("intelgt: ready in {} ms", (crate::cpu::now_us() - t0) / 1000);
 }
@@ -718,19 +844,19 @@ pub fn after_sleep() {
             t.write(page, phys, pages);
         }
     }
-    if RENDER.lock().is_some() {
+    if Engine::Render.working() {
         if let Some(chip) = crate::intel::engine_chip() {
             render_workarounds(chip.device);
         }
     }
-    for (m, _what) in [(&BLIT, "blitter"), (&VIDEO, "video engine"), (&RENDER, "render engine")] {
-        let mut g = m.lock();
+    for e in [Engine::Blit, Engine::Video, Engine::Render] {
+        let mut g = e.ring();
         if let Some(rg) = g.as_mut() {
             // The status page says the last job finished (it did, before sleeping).
             unsafe { write_volatile(rg.hws.ptr::<u32>().add(HWS_SEQNO as usize / 4), rg.seqno) };
-            if let Err(e) = rg.resume() {
-                kprintln!("intelgt: the {} didn't start again after deep sleep ({}): not used", rg.name, e);
-                *g = None;
+            if let Err(why) = rg.resume() {
+                kprintln!("intelgt: the {} didn't start again after deep sleep ({}): not used", rg.kind.name, why);
+                e.let_go(&mut g);
             }
         }
     }
@@ -747,19 +873,7 @@ pub fn init_fake() {
     let table: &'static mut [u32] = alloc::vec![0u32; entries as usize].leak();
     let scratch = crate::memory::Dma::new(4096, 4096);
     *TABLE.lock() = Some(Table { virt: table.as_mut_ptr() as u64, free: alloc::vec![(16, entries - 16)], scratch, live: Vec::new() });
-    match Ring::start(BCS, "blitter", 0, 1 << 3) {
-        Ok(rg) => {
-            *BLIT.lock() = Some(rg);
-            match blit_test() {
-                Ok(msg) => kprintln!("intelgt: (played by the processor) the blitter works ({})", msg),
-                Err(e) => {
-                    kprintln!("intelgt: (played by the processor) the blitter isn't used: {}", e);
-                    *BLIT.lock() = None;
-                }
-            }
-        }
-        Err(e) => kprintln!("intelgt: (played by the processor) the blitter didn't start: {}", e),
-    }
+    Engine::Blit.try_out(true, Can::Copy, "works", blit_test);
 }
 
 /// A GPU address as the processor reaches it, through the table (fake mode).
@@ -839,17 +953,7 @@ fn copy_cmd(src: u32, src_pitch: u32, sx: u32, sy: u32, dst: u32, dst_pitch: u32
 /// Run blitter commands and wait for them (start-up tests). False if they didn't finish
 /// (the blitter is then stopped).
 fn blit_now(cmds: &[u32], what: &str) -> bool {
-    let mut g = BLIT.lock();
-    let Some(rg) = g.as_mut() else { return false };
-    let ok = match rg.submit(cmds, MI_INVALIDATE_TLB) {
-        Some(s) => rg.wait(s, 200),
-        None => false,
-    };
-    if !ok {
-        rg.stuck(what);
-        *g = None;
-    }
-    ok
+    Engine::Blit.job(cmds, what).is_some_and(|s| Engine::Blit.wait_as(s, what))
 }
 
 /// The blitter tried: rectangles filled and copied in memory and checked pixel by pixel;
@@ -906,10 +1010,10 @@ fn blit_test() -> Result<String, String> {
 /// table, its bytes a row and size.
 #[derive(Clone, Copy)]
 pub struct Target {
-    gtt: u32,
-    pitch: u32,
-    w: u32,
-    h: u32,
+    pub gtt: u32,
+    pub pitch: u32,
+    pub w: u32,
+    pub h: u32,
 }
 
 /// The firmware's picture (at `phys`, `w` x `h`, `pitch` bytes a row, its processor view at
@@ -918,7 +1022,9 @@ pub struct Target {
 /// by the blitter that matches what the processor reads there. None if the blitter isn't
 /// working or anything differs.
 pub fn screen_target(phys: u64, virt: u64, w: usize, h: usize, pitch: usize) -> Option<Target> {
-    BLIT.lock().as_ref()?;
+    if !can(Can::Copy) {
+        return None;
+    }
     if FAKE.load(Relaxed) {
         let gtt = fake_screen(phys, pitch * h)?;
         let t = Target { gtt, pitch: pitch as u32, w: w as u32, h: h as u32 };
@@ -989,7 +1095,7 @@ fn strip_check(t: Target, virt: u64, pitch: usize, pipe: u32) -> bool {
     if FAKE.load(Relaxed) {
         kprintln!("intelgt: (played by the processor) the desktop goes on the screen by the blitter");
     }
-    ON_SCREEN.store(true, Relaxed);
+    grant(Can::Screen);
     true
 }
 
@@ -998,8 +1104,6 @@ fn strip_check(t: Target, virt: u64, pitch: usize, pipe: u32) -> bool {
 /// writes the screen or `src`), or None if the blitter stopped (the caller then writes the
 /// pixels itself, from now on).
 pub fn to_screen(t: &Target, src: &Mem, pitch: u32, rects: &[(u32, u32, u32, u32)], at: (u32, u32)) -> Option<u32> {
-    let mut g = BLIT.lock();
-    let rg = g.as_mut()?;
     let rows = src.len() as u32 / pitch.max(1);
     let mut cmds: Vec<u32> = Vec::with_capacity(rects.len() * 8);
     for &(x, y, rw, rh) in rects {
@@ -1014,66 +1118,10 @@ pub fn to_screen(t: &Target, src: &Mem, pitch: u32, rects: &[(u32, u32, u32, u32
         }
         cmds.extend_from_slice(&copy_cmd(src.gtt(), pitch, x, y, t.gtt, t.pitch, dx, dy, rw, rh));
     }
-    if cmds.is_empty() {
-        return Some(rg.seqno);
-    }
-    match rg.submit(&cmds, MI_INVALIDATE_TLB) {
-        Some(s) => Some(s),
-        None => {
-            rg.stuck("putting the desktop on the screen (its ring stayed full)");
-            *g = None;
-            None
-        }
-    }
+    Engine::Blit.job(&cmds, KINDS[0].work)
 }
 
-/// Wait for blitter job `s` (normally long done). False if it didn't finish: the blitter is
-/// then stopped for good.
-pub fn blit_wait(s: u32) -> bool {
-    let mut g = BLIT.lock();
-    let Some(rg) = g.as_ref() else { return false };
-    if rg.wait(s, 250) {
-        return true;
-    }
-    rg.stuck("putting the desktop on the screen");
-    *g = None;
-    false
-}
-
-// ---- the video engine (used by intelvd) ---------------------------------------------------------
-
-/// Run a batch of video commands (at `batch`, ending with MI_BATCH_BUFFER_END): the job's
-/// number, or None if the video engine isn't working.
-pub fn video_run(batch: u32) -> Option<u32> {
-    let mut g = VIDEO.lock();
-    let rg = g.as_mut()?;
-    match rg.submit(&[MI_BATCH_BUFFER_START, batch], MI_INVALIDATE_TLB | MI_INVALIDATE_BSD) {
-        Some(s) => Some(s),
-        None => {
-            rg.stuck("decoding (its ring stayed full)");
-            *g = None;
-            None
-        }
-    }
-}
-
-/// Wait for video job `s`, up to `ms`. False if it didn't finish (the engine is then stopped).
-pub fn video_wait(s: u32, ms: u64, what: &str) -> bool {
-    let mut g = VIDEO.lock();
-    let Some(rg) = g.as_ref() else { return false };
-    if rg.wait(s, ms) {
-        return true;
-    }
-    rg.stuck(what);
-    *g = None;
-    false
-}
-
-pub fn video_working() -> bool {
-    VIDEO.lock().is_some()
-}
-
-// ---- the render engine (used by intelrender) -----------------------------------------------------
+// ---- the render engine's switches -----------------------------------------------------------------
 
 /// What Linux's i915 sets in Ivy Bridge's render engine before using it (its lists of
 /// workarounds for this chip, intel_workarounds.c: `ivb_gt_workarounds_init` and the render
@@ -1106,57 +1154,45 @@ fn render_workarounds(device: u16) {
     w(RCS + RING_INSTPM, masked_on(1 << 7));
 }
 
-/// Run a batch of render commands (at `batch`, ending with MI_BATCH_BUFFER_END): the job's
-/// number, or None if the render engine isn't working.
-pub fn render_run(batch: u32) -> Option<u32> {
-    let mut g = RENDER.lock();
-    let rg = g.as_mut()?;
-    match rg.submit(&[MI_BATCH_BUFFER_START, batch], 0) {
-        Some(s) => Some(s),
-        None => {
-            rg.stuck("drawing (its ring stayed full)");
-            *g = None;
-            None
-        }
+/// The trial mark kept in Settings (`Settings::engines`) for this revision of the code:
+/// `state` 0 untried, 1 being tried, 2 works, 3 left alone.
+pub fn mark(state: u8) -> u8 {
+    REV << 2 | state
+}
+
+/// What a saved mark says about this revision (one about another revision says nothing).
+pub fn marked(stored: u8) -> u8 {
+    if stored >> 2 == REV {
+        stored & 3
+    } else {
+        0
     }
 }
 
-/// Wait for render job `s`, up to `ms`. False if it didn't finish (the engine is then stopped).
-pub fn render_wait(s: u32, ms: u64, what: &str) -> bool {
-    let mut g = RENDER.lock();
-    let Some(rg) = g.as_ref() else { return false };
-    if rg.wait(s, ms) {
-        return true;
-    }
-    rg.stuck(what);
-    *g = None;
-    false
-}
-
-pub fn render_working() -> bool {
-    RENDER.lock().is_some()
-}
-
-/// The screen's picture as the render engine draws into it: (GPU address, bytes a row,
-/// width, height).
-pub fn target_parts(t: &Target) -> (u32, u32, u32, u32) {
-    (t.gtt, t.pitch, t.w, t.h)
-}
-
-/// One line for Settings and the diagnostics.
+/// For Settings: what the chip does for Solon right now, in a few words each (None where
+/// there's no such chip).
 pub fn summary() -> Option<String> {
-    if TABLE.lock().is_none() {
-        return None;
+    TABLE.lock().as_ref()?;
+    let mut does: Vec<&str> = Vec::new();
+    if can(Can::Screen) {
+        does.push("puts the desktop on the screen");
+    } else if can(Can::Copy) {
+        does.push("copies pictures (not used for this screen)");
     }
-    let b = BLIT.lock().is_some();
-    let v = VIDEO.lock().is_some() && crate::intelvd::ready();
-    Some(format!(
-        "Graphics chip's engines: blitter {}, video decoder {}",
-        match (b, ON_SCREEN.load(Relaxed)) {
-            (true, true) => "puts the desktop on the screen",
-            (true, false) => "works (not used for this screen)",
-            _ => "not used",
-        },
-        if v { "decodes H.264" } else { "not used" }
-    ))
+    if can(Can::Decode) {
+        does.push("decodes H.264 videos");
+    }
+    if can(Can::Rects) {
+        does.push("enlarges the desktop");
+    }
+    if can(Can::Triangles) {
+        does.push("draws 3D models");
+    }
+    if crate::intel::overlay_shown() {
+        does.push("shows videos itself");
+    }
+    let mut line = if does.is_empty() { String::from("nothing (Solon does it all itself)") } else { does.join(", ") };
+    // (A sentence: its first letter a capital.)
+    line[..1].make_ascii_uppercase();
+    Some(line)
 }

@@ -1,6 +1,5 @@
 //! The other processor cores (threads). Limine starts them (the MP request) and hands each
-//! one over here; they wait nearly asleep (MONITOR/MWAIT on the bell, interrupts off) until
-//! there's work. Two kinds of work:
+//! one over here; they wait nearly asleep on the bell until there's work. Two kinds of work:
 //!
 //! - `run(n, f)` calls `f(0)` .. `f(n - 1)` spread over every free core, the caller's
 //!   included, and returns when all of them are done. Several can run at once (the desktop's
@@ -13,34 +12,42 @@
 //! like. Drivers, disks, the screen and input stay on the first core, which also gets every
 //! interrupt.
 //!
-//! A processor without MONITOR/MWAIT (older ones, and most virtual machines) halts its
-//! waiting cores instead, with interrupts let in just for the halt, and whoever has work
-//! for them sends an interrupt to wake them (`ring`). Only with the local APIC switched
-//! off altogether are the other cores put to sleep for good and everything runs on the
-//! first.
+//! The work is handed out the same way on every processor (this file's first part). What a
+//! kind of processor does its own way is below it: how its cores are started, how one sleeps
+//! on a word and is woken, and how they're stopped and started around deep sleep (`pc` here
+//! for the PC; `arch/aarch64/smp.rs` for 64-bit ARM).
+//!
+//! On the PC a waiting core sleeps with MONITOR/MWAIT on the bell, interrupts off. A
+//! processor without them (older ones, and most virtual machines) halts its waiting cores
+//! instead, with interrupts let in just for the halt, and whoever has work for them sends an
+//! interrupt to wake them (`ring`). Only with the local APIC switched off altogether are the
+//! other cores put to sleep for good and everything runs on the first.
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
-use core::arch::x86_64::__cpuid;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use limine::mp::Cpu;
 use limine::response::MpResponse;
 use spin::Mutex;
 
+#[cfg(target_arch = "aarch64")]
+#[path = "arch/aarch64/smp.rs"]
+mod arm;
+#[cfg(target_arch = "aarch64")]
+pub use arm::*;
+#[cfg(target_arch = "x86_64")]
+pub use pc::*;
+
+// ---- handing out the work (every processor) ------------------------------------------------------
+
 /// Cores taking work (not counting the first).
 static WORKERS: AtomicUsize = AtomicUsize::new(0);
-/// The worker cores' local APIC IDs (to start them again after deep sleep).
-static AP_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 /// Deep sleep coming: workers stop (`PARKED` counts them).
 static PARK: AtomicBool = AtomicBool::new(false);
 static PARKED: AtomicUsize = AtomicUsize::new(0);
 static STARTED: AtomicUsize = AtomicUsize::new(0);
 static MWAIT: AtomicBool = AtomicBool::new(false);
-/// Without MONITOR/MWAIT: how many cores are halted waiting to be woken, and how many of
-/// those wait for the timer's next tick.
-static HALTED: AtomicUsize = AtomicUsize::new(0);
-static TICK_WAITERS: AtomicUsize = AtomicUsize::new(0);
 
 /// Bumped for each new job or task: what the waiting cores watch.
 static BELL: AtomicU64 = AtomicU64::new(0);
@@ -97,94 +104,7 @@ pub fn threads() -> usize {
 /// others) waiting for work: background tasks go to them first.
 static IDLE_FAST: AtomicUsize = AtomicUsize::new(0);
 
-/// Take over the cores Limine started. Returns how many will take work.
-pub fn init(mp: &MpResponse) -> usize {
-    crate::cpu::note_core();
-    let mwait = __cpuid(1).ecx & (1 << 3) != 0;
-    MWAIT.store(mwait, SeqCst);
-    let bsp = mp.bsp_lapic_id();
-    let others: Vec<&&Cpu> = mp.cpus().iter().filter(|c| c.lapic_id != bsp).collect();
-    // Without MONITOR/MWAIT the cores wake each other with interrupts, which needs the
-    // local APIC.
-    let usable = mwait || crate::interrupts::ipi_possible();
-    for c in &others {
-        c.goto_address.write(if usable { ap_entry } else { ap_sleep });
-    }
-    if others.is_empty() {
-        kprintln!("smp: one core");
-        return 0;
-    }
-    if !usable {
-        kprintln!("smp: {} more cores, put to sleep (no MONITOR/MWAIT and no local APIC to wake them with)", others.len());
-        return 0;
-    }
-    if !mwait {
-        kprintln!("smp: no MONITOR/MWAIT on this processor: waiting cores halt and are woken by interrupt");
-    }
-    // Wait (up to a second) for them to say they're ready.
-    let ticks = &crate::interrupts::TICKS;
-    let start = ticks.load(SeqCst);
-    while STARTED.load(SeqCst) < others.len() && ticks.load(SeqCst) < start + crate::interrupts::HZ {
-        core::hint::spin_loop();
-    }
-    let n = STARTED.load(SeqCst);
-    WORKERS.store(n, SeqCst);
-    *AP_IDS.lock() = others.iter().map(|c| c.lapic_id).collect();
-    kprintln!("smp: {} of {} more cores ready for work", n, others.len());
-    n
-}
-
-/// Put every other core to sleep for good (boot option "onecore").
-pub fn park(mp: &MpResponse) {
-    let bsp = mp.bsp_lapic_id();
-    for c in mp.cpus().iter().filter(|c| c.lapic_id != bsp) {
-        c.goto_address.write(ap_sleep);
-    }
-    kprintln!("smp: {} more cores, put to sleep (boot option onecore)", mp.cpus().len().saturating_sub(1));
-}
-
-/// A core with nothing to do, for good.
-unsafe extern "C" fn ap_sleep(_cpu: &Cpu) -> ! {
-    loop {
-        unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)) };
-    }
-}
-
-/// Where a worker core starts: SSE on and the stack lined up (as for the first core in
-/// main.rs), then `ap_main`.
-#[unsafe(naked)]
-unsafe extern "C" fn ap_entry(_cpu: &Cpu) -> ! {
-    core::arch::naked_asm!(
-        "mov rax, cr0",
-        "and rax, -13",
-        "or rax, 2",
-        "mov cr0, rax",
-        "mov rax, cr4",
-        "or rax, 0x600",
-        "mov cr4, rax",
-        "and rsp, -16",
-        "call {main}",
-        "ud2",
-        main = sym ap_main,
-    )
-}
-
-/// A worker core: set up, then wait for jobs and tasks and do them.
-extern "C" fn ap_main(_cpu: &Cpu) -> ! {
-    crate::cpu::enable_simd();
-    crate::interrupts::init_ap();
-    // Without MONITOR/MWAIT this core will halt and be woken by interrupt: its local APIC
-    // must take that one (and nothing else).
-    if !MWAIT.load(SeqCst) && !crate::interrupts::ap_wakeable() {
-        loop {
-            unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)) };
-        }
-    }
-    let efficiency = crate::cpu::note_core();
-    STARTED.fetch_add(1, SeqCst);
-    worker_loop(efficiency)
-}
-
+/// A worker core's life: jobs and tasks done as they come, asleep on the bell between.
 /// `efficiency`: this is a hybrid processor's efficiency core: it leaves a background task (a
 /// video being decoded) to a performance core that's waiting, if there is one.
 fn worker_loop(efficiency: bool) -> ! {
@@ -194,9 +114,7 @@ fn worker_loop(efficiency: bool) -> ! {
         if PARK.load(SeqCst) {
             // Deep sleep: stop here; the core is started afresh afterwards.
             PARKED.fetch_add(1, SeqCst);
-            loop {
-                unsafe { core::arch::asm!("cli; wbinvd; hlt", options(nomem, nostack)) };
-            }
+            stop_here();
         }
         // Note the bell before looking for work: anything added after the look rings it,
         // so the sleep below can't miss it.
@@ -225,55 +143,6 @@ fn worker_loop(efficiency: bool) -> ! {
                 IDLE_FAST.fetch_sub(1, SeqCst);
             }
         }
-    }
-}
-
-/// On a worker core: sleep until `word` is no longer `seen` (or a little longer than needed:
-/// callers check again and may sleep again). Spins briefly without MONITOR/MWAIT.
-pub fn sleep_on(word: &AtomicU64, seen: u64) {
-    if !MWAIT.load(SeqCst) {
-        // Halt until an interrupt: `ring` sends one after changing a word, and the timer
-        // does for a core waiting on its ticks. Counted as halted before the last look at
-        // the word, so a change made just before is either seen here or its sender sees
-        // the count; and "sti; hlt" lets a wake-up that's already waiting end the halt at
-        // once. Interrupts are off again afterwards, as everywhere else on these cores.
-        let ticks = core::ptr::eq(word, &crate::interrupts::TICKS);
-        if ticks {
-            TICK_WAITERS.fetch_add(1, SeqCst);
-        }
-        HALTED.fetch_add(1, SeqCst);
-        if word.load(SeqCst) == seen {
-            unsafe { core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack)) };
-        }
-        HALTED.fetch_sub(1, SeqCst);
-        if ticks {
-            TICK_WAITERS.fetch_sub(1, SeqCst);
-        }
-        return;
-    }
-    unsafe {
-        // Sleep until the word's cache line is written.
-        core::arch::asm!("monitor", in("rax") word as *const AtomicU64 as usize, in("ecx") 0, in("edx") 0, options(nostack));
-        if word.load(SeqCst) != seen {
-            return;
-        }
-        // (As deeply as the first core's idling: a write to the word wakes it from any depth.)
-        core::arch::asm!("mwait", in("eax") crate::cpu::idle_hint(), in("ecx") 0, options(nostack));
-    }
-}
-
-/// After changing a word some core may be asleep on: on a processor without MONITOR/MWAIT
-/// the halted cores are sent an interrupt (with it, the write itself woke them).
-pub fn ring() {
-    if !MWAIT.load(SeqCst) && HALTED.load(SeqCst) > 0 {
-        crate::interrupts::wake_others();
-    }
-}
-
-/// From the timer's interrupt: a core halted until the next tick is woken.
-pub fn on_tick() {
-    if TICK_WAITERS.load(SeqCst) > 0 {
-        crate::interrupts::wake_others();
     }
 }
 
@@ -384,8 +253,6 @@ pub fn run(n: usize, f: &(dyn Fn(usize) + Sync)) {
     s.claimed.store(false, SeqCst);
 }
 
-// ---- deep sleep ------------------------------------------------------------------------------
-
 /// Stop every worker core (each finishes what it's doing first). False if one is still busy
 /// after `ms` (a long task: then deep sleep isn't safe).
 pub fn park_all(ms: u64) -> bool {
@@ -404,83 +271,246 @@ pub fn park_all(ms: u64) -> bool {
     true
 }
 
-/// Start the worker cores again (after deep sleep, or after parking them for one that didn't
-/// happen): INIT, then STARTUP at the wake-up code, one core at a time.
-pub fn restart_all() {
-    let ids = AP_IDS.lock().clone();
-    PARK.store(false, SeqCst);
-    STARTED.store(0, SeqCst);
-    let mut up = 0;
-    for id in ids {
-        let stack: &'static mut [u8] = alloc::vec![0u8; 64 * 1024].leak();
-        let top = (stack.as_ptr() as u64 + stack.len() as u64) & !15;
-        let Some(low) = crate::sleep::prepare_trampoline(ap_resume_entry as *const () as usize as u64, top) else { break };
-        let before = STARTED.load(SeqCst);
-        crate::interrupts::send_ipi(id, 0x4500); // INIT, assert
-        wait_us(10_000);
-        for _ in 0..2 {
-            crate::interrupts::send_ipi(id, 0x4600 | (low >> 12) as u32); // STARTUP
-            wait_us(300);
+// ---- the PC's cores --------------------------------------------------------------------------------
+
+#[cfg(target_arch = "x86_64")]
+mod pc {
+    use super::*;
+    use core::arch::x86_64::__cpuid;
+
+    /// The worker cores' local APIC IDs (to start them again after deep sleep).
+    static AP_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+    /// Without MONITOR/MWAIT: how many cores are halted waiting to be woken, and how many of
+    /// those wait for the timer's next tick.
+    static HALTED: AtomicUsize = AtomicUsize::new(0);
+    static TICK_WAITERS: AtomicUsize = AtomicUsize::new(0);
+
+    /// Take over the cores Limine started. Returns how many will take work.
+    pub fn init(mp: &MpResponse) -> usize {
+        crate::cpu::note_core();
+        let mwait = __cpuid(1).ecx & (1 << 3) != 0;
+        MWAIT.store(mwait, SeqCst);
+        let bsp = mp.bsp_lapic_id();
+        let others: Vec<&&Cpu> = mp.cpus().iter().filter(|c| c.lapic_id != bsp).collect();
+        // Without MONITOR/MWAIT the cores wake each other with interrupts, which needs the
+        // local APIC.
+        let usable = mwait || crate::interrupts::ipi_possible();
+        for c in &others {
+            c.goto_address.write(if usable { ap_entry } else { ap_sleep });
         }
-        let end = crate::cpu::now_us() + 200_000;
-        while STARTED.load(SeqCst) == before && crate::cpu::now_us() < end {
+        if others.is_empty() {
+            kprintln!("smp: one core");
+            return 0;
+        }
+        if !usable {
+            kprintln!("smp: {} more cores, put to sleep (no MONITOR/MWAIT and no local APIC to wake them with)", others.len());
+            return 0;
+        }
+        if !mwait {
+            kprintln!("smp: no MONITOR/MWAIT on this processor: waiting cores halt and are woken by interrupt");
+        }
+        // Wait (up to a second) for them to say they're ready.
+        let ticks = &crate::interrupts::TICKS;
+        let start = ticks.load(SeqCst);
+        while STARTED.load(SeqCst) < others.len() && ticks.load(SeqCst) < start + crate::interrupts::HZ {
             core::hint::spin_loop();
         }
-        if STARTED.load(SeqCst) > before {
-            up += 1;
+        let n = STARTED.load(SeqCst);
+        WORKERS.store(n, SeqCst);
+        *AP_IDS.lock() = others.iter().map(|c| c.lapic_id).collect();
+        kprintln!("smp: {} of {} more cores ready for work", n, others.len());
+        n
+    }
+
+    /// Put every other core to sleep for good (boot option "onecore").
+    pub fn park(mp: &MpResponse) {
+        let bsp = mp.bsp_lapic_id();
+        for c in mp.cpus().iter().filter(|c| c.lapic_id != bsp) {
+            c.goto_address.write(ap_sleep);
         }
+        kprintln!("smp: {} more cores, put to sleep (boot option onecore)", mp.cpus().len().saturating_sub(1));
     }
-    WORKERS.store(up, SeqCst);
-    kprintln!("smp: {} worker cores started again", up);
-}
 
-fn wait_us(us: u64) {
-    let end = crate::cpu::now_us() + us;
-    while crate::cpu::now_us() < end {
-        core::hint::spin_loop();
-    }
-}
-
-/// A worker core arriving from the wake-up code in 64-bit mode: control registers from the
-/// first core's saved state (SSE before any compiled code), then `ap_resumed`.
-#[unsafe(naked)]
-unsafe extern "C" fn ap_resume_entry() -> ! {
-    core::arch::naked_asm!(
-        "lea rdi, [rip + SOLON_SLEEP_CTX]",
-        "mov ecx, 0xC0000080",
-        "mov eax, [rdi + 88]",
-        "mov edx, [rdi + 92]",
-        "wrmsr",
-        "mov rax, [rdi + 80]",
-        "mov cr4, rax",
-        "mov rax, [rdi + 64]",
-        "mov cr0, rax",
-        "mov rax, [rdi + 72]",
-        "mov cr3, rax",
-        "mov rax, [rdi + 96]",
-        "test rax, rax",
-        "jz 2f",
-        "xor ecx, ecx",
-        "mov edx, [rdi + 100]",
-        "xsetbv",
-        "2:",
-        "and rsp, -16",
-        "call {main}",
-        "ud2",
-        main = sym ap_resumed,
-    )
-}
-
-extern "C" fn ap_resumed() -> ! {
-    crate::interrupts::init_ap();
-    crate::sleep::restore_msrs();
-    crate::cpu::enable_simd();
-    if !MWAIT.load(SeqCst) && !crate::interrupts::ap_wakeable() {
+    /// A core with nothing to do, for good.
+    unsafe extern "C" fn ap_sleep(_cpu: &Cpu) -> ! {
         loop {
             unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)) };
         }
     }
-    let efficiency = crate::cpu::note_core();
-    STARTED.fetch_add(1, SeqCst);
-    worker_loop(efficiency)
+
+    /// Where a worker core starts: SSE on and the stack lined up (as for the first core in
+    /// main.rs), then `ap_main`.
+    #[unsafe(naked)]
+    unsafe extern "C" fn ap_entry(_cpu: &Cpu) -> ! {
+        core::arch::naked_asm!(
+            "mov rax, cr0",
+            "and rax, -13",
+            "or rax, 2",
+            "mov cr0, rax",
+            "mov rax, cr4",
+            "or rax, 0x600",
+            "mov cr4, rax",
+            "and rsp, -16",
+            "call {main}",
+            "ud2",
+            main = sym ap_main,
+        )
+    }
+
+    /// A worker core: set up, then wait for jobs and tasks and do them.
+    extern "C" fn ap_main(_cpu: &Cpu) -> ! {
+        crate::cpu::enable_simd();
+        crate::interrupts::init_ap();
+        // Without MONITOR/MWAIT this core will halt and be woken by interrupt: its local APIC
+        // must take that one (and nothing else).
+        if !MWAIT.load(SeqCst) && !crate::interrupts::ap_wakeable() {
+            loop {
+                unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)) };
+            }
+        }
+        let efficiency = crate::cpu::note_core();
+        STARTED.fetch_add(1, SeqCst);
+        worker_loop(efficiency)
+    }
+
+    /// A worker core stopped for deep sleep (its caches written out first): it's started afresh
+    /// afterwards.
+    pub(super) fn stop_here() -> ! {
+        loop {
+            unsafe { core::arch::asm!("cli; wbinvd; hlt", options(nomem, nostack)) };
+        }
+    }
+
+    /// On a worker core: sleep until `word` is no longer `seen` (or a little longer than needed:
+    /// callers check again and may sleep again). Spins briefly without MONITOR/MWAIT.
+    pub fn sleep_on(word: &AtomicU64, seen: u64) {
+        if !MWAIT.load(SeqCst) {
+            // Halt until an interrupt: `ring` sends one after changing a word, and the timer
+            // does for a core waiting on its ticks. Counted as halted before the last look at
+            // the word, so a change made just before is either seen here or its sender sees
+            // the count; and "sti; hlt" lets a wake-up that's already waiting end the halt at
+            // once. Interrupts are off again afterwards, as everywhere else on these cores.
+            let ticks = core::ptr::eq(word, &crate::interrupts::TICKS);
+            if ticks {
+                TICK_WAITERS.fetch_add(1, SeqCst);
+            }
+            HALTED.fetch_add(1, SeqCst);
+            if word.load(SeqCst) == seen {
+                unsafe { core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack)) };
+            }
+            HALTED.fetch_sub(1, SeqCst);
+            if ticks {
+                TICK_WAITERS.fetch_sub(1, SeqCst);
+            }
+            return;
+        }
+        unsafe {
+            // Sleep until the word's cache line is written.
+            core::arch::asm!("monitor", in("rax") word as *const AtomicU64 as usize, in("ecx") 0, in("edx") 0, options(nostack));
+            if word.load(SeqCst) != seen {
+                return;
+            }
+            // (As deeply as the first core's idling: a write to the word wakes it from any depth.)
+            core::arch::asm!("mwait", in("eax") crate::cpu::idle_hint(), in("ecx") 0, options(nostack));
+        }
+    }
+
+    /// After changing a word some core may be asleep on: on a processor without MONITOR/MWAIT
+    /// the halted cores are sent an interrupt (with it, the write itself woke them).
+    pub fn ring() {
+        if !MWAIT.load(SeqCst) && HALTED.load(SeqCst) > 0 {
+            crate::interrupts::wake_others();
+        }
+    }
+
+    /// From the timer's interrupt: a core halted until the next tick is woken.
+    pub fn on_tick() {
+        if TICK_WAITERS.load(SeqCst) > 0 {
+            crate::interrupts::wake_others();
+        }
+    }
+
+    // ---- deep sleep ------------------------------------------------------------------------------
+
+    /// Start the worker cores again (after deep sleep, or after parking them for one that didn't
+    /// happen): INIT, then STARTUP at the wake-up code, one core at a time.
+    pub fn restart_all() {
+        let ids = AP_IDS.lock().clone();
+        PARK.store(false, SeqCst);
+        STARTED.store(0, SeqCst);
+        let mut up = 0;
+        for id in ids {
+            let stack: &'static mut [u8] = alloc::vec![0u8; 64 * 1024].leak();
+            let top = (stack.as_ptr() as u64 + stack.len() as u64) & !15;
+            let Some(low) = crate::sleep::prepare_trampoline(ap_resume_entry as *const () as usize as u64, top) else { break };
+            let before = STARTED.load(SeqCst);
+            crate::interrupts::send_ipi(id, 0x4500); // INIT, assert
+            wait_us(10_000);
+            for _ in 0..2 {
+                crate::interrupts::send_ipi(id, 0x4600 | (low >> 12) as u32); // STARTUP
+                wait_us(300);
+            }
+            let end = crate::cpu::now_us() + 200_000;
+            while STARTED.load(SeqCst) == before && crate::cpu::now_us() < end {
+                core::hint::spin_loop();
+            }
+            if STARTED.load(SeqCst) > before {
+                up += 1;
+            }
+        }
+        WORKERS.store(up, SeqCst);
+        kprintln!("smp: {} worker cores started again", up);
+    }
+
+    fn wait_us(us: u64) {
+        let end = crate::cpu::now_us() + us;
+        while crate::cpu::now_us() < end {
+            core::hint::spin_loop();
+        }
+    }
+
+    /// A worker core arriving from the wake-up code in 64-bit mode: control registers from the
+    /// first core's saved state (SSE before any compiled code), then `ap_resumed`.
+    #[unsafe(naked)]
+    unsafe extern "C" fn ap_resume_entry() -> ! {
+        core::arch::naked_asm!(
+            "lea rdi, [rip + SOLON_SLEEP_CTX]",
+            "mov ecx, 0xC0000080",
+            "mov eax, [rdi + 88]",
+            "mov edx, [rdi + 92]",
+            "wrmsr",
+            "mov rax, [rdi + 80]",
+            "mov cr4, rax",
+            "mov rax, [rdi + 64]",
+            "mov cr0, rax",
+            "mov rax, [rdi + 72]",
+            "mov cr3, rax",
+            "mov rax, [rdi + 96]",
+            "test rax, rax",
+            "jz 2f",
+            "xor ecx, ecx",
+            "mov edx, [rdi + 100]",
+            "xsetbv",
+            "2:",
+            "and rsp, -16",
+            "call {main}",
+            "ud2",
+            main = sym ap_resumed,
+        )
+    }
+
+    extern "C" fn ap_resumed() -> ! {
+        crate::interrupts::init_ap();
+        crate::sleep::restore_msrs();
+        crate::cpu::enable_simd();
+        if !MWAIT.load(SeqCst) && !crate::interrupts::ap_wakeable() {
+            loop {
+                unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)) };
+            }
+        }
+        let efficiency = crate::cpu::note_core();
+        STARTED.fetch_add(1, SeqCst);
+        worker_loop(efficiency)
+    }
 }

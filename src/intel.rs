@@ -2638,8 +2638,9 @@ static OVERLAY: Mutex<Option<Overlay>> = Mutex::new(None);
 /// for a screenshot (the video is then drawn into the picture as before).
 static OVERLAY_ALLOWED: AtomicU32 = AtomicU32::new(0);
 static OVERLAY_HOLD: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-/// It was tried and the plane didn't take its picture: not again.
-static OVERLAY_OFF: AtomicU32 = AtomicU32::new(0);
+/// How its first picture went: 0 not tried yet, 1 the plane didn't take it (not tried again),
+/// 2 it showed it.
+static OVERLAY_TRIED: AtomicU32 = AtomicU32::new(0);
 
 /// The main loop: whether the desktop is shown in a way the overlay fits (1:1 on the first
 /// screen, no second screen, nothing recording the screen).
@@ -2655,7 +2656,12 @@ pub fn overlay_hold() {
 
 /// A video player may use the overlay now.
 pub fn overlay_ok() -> bool {
-    OVERLAY_ALLOWED.load(Relaxed) != 0 && OVERLAY_OFF.load(Relaxed) == 0 && crate::interrupts::TICKS.load(Relaxed) >= OVERLAY_HOLD.load(Relaxed) && GPU.lock().as_ref().is_some_and(|g| g.gen == Gen::Ivb)
+    OVERLAY_ALLOWED.load(Relaxed) != 0 && OVERLAY_TRIED.load(Relaxed) != 1 && crate::interrupts::TICKS.load(Relaxed) >= OVERLAY_HOLD.load(Relaxed) && GPU.lock().as_ref().is_some_and(|g| g.gen == Gen::Ivb)
+}
+
+/// The plane has shown a video (for Settings).
+pub fn overlay_shown() -> bool {
+    OVERLAY_TRIED.load(Relaxed) == 2
 }
 
 /// A decoded frame (planes with their strides, the visible part `w` x `h` from `crop`) into
@@ -2751,9 +2757,10 @@ pub fn overlay_frame(y: &[u8], u: &[u8], v: &[u8], stride: usize, crop: (usize, 
             kprintln!("intel: video overlay: the plane didn't take its picture (live {:#x}, wanted {:#x}): videos are drawn as before", r(g, live), o.gtt[back]);
             let old = ov.take().unwrap();
             overlay_stop(g, &old);
-            OVERLAY_OFF.store(1, Relaxed);
+            OVERLAY_TRIED.store(1, Relaxed);
             return false;
         }
+        OVERLAY_TRIED.store(2, Relaxed);
         kprintln!("intel: video on the overlay plane: {}x{} shown at {}x{} (control {:#x}, scaler {:#x})", pw, ph, place.2, place.3, r(g, 0x70280 + pipe * 0x1000), r(g, 0x70304 + pipe * 0x1000));
     }
     true

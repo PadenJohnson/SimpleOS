@@ -1,6 +1,7 @@
 //! Touching, as mathematics: the few rules every solid thing obeys where it meets another,
 //! written once for whatever simulates solid things (`rigid3` now; `rigid` keeps its older
-//! way for the moment).
+//! way for the moment, and shares only the sorting of bodies into groups that touch:
+//! `islands`).
 //!
 //! What nature does when things touch is one well-posed problem, not a list of fixes:
 //!
@@ -26,6 +27,8 @@
 //! Each "row" is one direction between two bodies along which they push: its speed is
 //! measured, and a push changes it by `1 / k_inv` for each unit. The pushes are kept from
 //! one small step to the next (`held`), which is where the next answer starts.
+
+use alloc::vec::Vec;
 
 /// How firmly an overlap (or a joint's error) is undone: as a spring and damper would,
 /// stepped exactly (Catto's soft constraints, as Box2D 3 uses them).
@@ -100,4 +103,25 @@ pub fn cone(t: [f64; 2], pressed: f64, grip: f64, slide: f64) -> [f64; 2] {
 #[inline]
 pub fn part_at(approach: f64, bounce: f64) -> f64 {
     -bounce * approach.min(0.0)
+}
+
+/// The groups of moving bodies that touch or are joined (union-find): each body's group.
+/// Both engines sort their bodies into these: a group at rest sleeps together, and groups
+/// are worked out apart.
+pub fn islands(n: usize, links: impl Iterator<Item = (usize, usize)>) -> Vec<usize> {
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    for (a, b) in links {
+        let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+        if ra != rb {
+            parent[ra.max(rb)] = ra.min(rb);
+        }
+    }
+    (0..n).map(|i| root(&mut parent, i)).collect()
 }

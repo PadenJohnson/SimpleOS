@@ -44,29 +44,6 @@ fn be32(b: &[u8], p: usize) -> u32 {
     b.get(p..p + 4).map_or(0, |s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-/// Undo an NTFS record's "fixups" (the last two bytes of each 512 were swapped for a check
-/// value when it was written). False if a check value is wrong (a half-written record).
-fn ntfs_fixup(b: &mut [u8]) -> bool {
-    let (at, n) = (le16(b, 4) as usize, le16(b, 6) as usize);
-    if n < 2 || at + 2 * n > b.len() {
-        return n < 2;
-    }
-    let stride = b.len() / (n - 1);
-    if stride < 2 || stride * (n - 1) != b.len() {
-        return false;
-    }
-    let check = [b[at], b[at + 1]];
-    for i in 1..n {
-        let end = i * stride;
-        if b[end - 2..end] != check {
-            return false;
-        }
-        b[end - 2] = b[at + 2 * i];
-        b[end - 1] = b[at + 2 * i + 1];
-    }
-    true
-}
-
 /// An NTFS run list (from an attribute): pieces as (first file cluster, count, where on the
 /// volume; a hole has none).
 fn ntfs_runs(b: &[u8]) -> Vec<(u64, u64, Option<u64>)> {
@@ -712,7 +689,7 @@ impl Scan {
         // Record 0 is the $MFT itself, at a place the boot sector gives; its $DATA says where
         // the rest of the table is (the table can be in pieces).
         let mut r0 = self.read(dev, le64(b, 0x30) * self.cluster, self.rec as usize)?;
-        if &r0[..4] != b"FILE" || !ntfs_fixup(&mut r0) {
+        if &r0[..4] != b"FILE" || !crate::fs::ntfs::fixup(&mut r0) {
             return Err(FsError::Corrupt);
         }
         let a = self.ntfs_attr(&r0, 0x80).ok_or(FsError::Corrupt)?;
@@ -750,7 +727,7 @@ impl Scan {
     /// One MFT record, read through the table's pieces, with its fixups undone.
     fn read_record(&self, dev: &mut dyn BlockDev, n: u64) -> Option<Vec<u8>> {
         let mut r = self.read_run_bytes(dev, &self.mft, n * self.rec, self.rec as usize).ok()?;
-        (r.len() >= 4 && &r[..4] == b"FILE" && ntfs_fixup(&mut r)).then_some(r)
+        (r.len() >= 4 && &r[..4] == b"FILE" && crate::fs::ntfs::fixup(&mut r)).then_some(r)
     }
 
     /// Where the first unnamed attribute of a kind starts in a record (None if it has none).

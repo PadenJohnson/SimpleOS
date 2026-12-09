@@ -15,14 +15,14 @@ summary of what it does.
 | `bootscreen.rs` | The screen while Solon starts: a sunrise, the progress bar (kept moving by another core) and what's happening |
 | `memory.rs` | The kernel heap (all of the largest memory region, with quick lists for small blocks), DMA buffers, and mapping device registers |
 | `interrupts.rs` | GDT, IDT, the interrupt controllers (I/O APIC, or the old 8259) and the 100 Hz timer (local APIC, or the old PIT) |
-| `smp.rs` | The other processor cores: shared jobs (decoding, drawing) and background tasks (a video's pictures); they wait in MONITOR/MWAIT, or halted and woken by interrupt where the processor has no MWAIT |
+| `smp.rs` | The other processor cores: shared jobs (decoding, drawing) and background tasks (a video's pictures), handed out the same way on the PC and on ARM; then the PC's own part (cores started, waiting in MONITOR/MWAIT, or halted and woken by interrupt where the processor has no MWAIT, stopped and started around deep sleep) |
 | `cpu.rs`, `smbios.rs`, `hwmon.rs` | The processor (AMD and Intel: clocks, temperature, power, core types), the motherboard's description, and its sensor chip (Nuvoton, Winbond, ITE, Fintek) (Settings > This PC) |
 | `pci.rs`, `power.rs`, `rtc.rs` | The PCI bus, ACPI power off and restart, the real-time clock |
 | `aml.rs`, `battery.rs` | A laptop's battery and charger: the firmware's ACPI code run on a worker core (the embedded controller, a guard against panics), and what the batteries say |
 | `serial.rs`, `crash.rs` | The log (serial port and on screen with F12) and the crash screen |
 | `port.rs`, `mmio.rs` | I/O ports (PCs; on ARM they read as nothing) and mapping device registers and video memory on PCs |
 | `firmware.rs` | What the ACPI tables say early at start: the interrupt controllers and reference clocks (PCs); the serial port, PCI and PSCI (ARM) |
-| `arch/aarch64/` | 64-bit ARM's own `interrupts`, `cpu`, `smp`, `sleep` and `mmio` (used instead of the PC's files) |
+| `arch/aarch64/` | 64-bit ARM's own `interrupts`, `cpu`, `sleep` and `mmio` (used instead of the PC's files), and `smp`: only how ARM's cores are started and sleep (the work is handed out by `smp.rs` on both) |
 
 ## Screens and drawing
 
@@ -78,6 +78,8 @@ summary of what it does.
 | `clock.rs`, `contacts.rs`, `notes.rs`, `textarea.rs` | Clock (alarms, timer, stopwatch), Contacts (vCard), Notes, and the several-line text box Notes and Contacts type in |
 | `books.rs`, `epub.rs`, `html.rs`, `reader.rs` | Books: the shelf and reader, EPUB files, reading HTML, and laying text out in pages |
 | `sleep.rs`, `intel.rs` | Deep sleep (S3): the wake-up code and the processor's state; Intel graphics: the chip, its outputs, monitors and the panel after sleep |
+| `intelgt.rs`, `intelvd.rs`, `intelrender.rs` | The Intel chip's own engines (Sandy and Ivy Bridge): one driver for the three (`Engine`: a ring of commands, jobs run and waited for) and one set of what the chip may be used for (`Can`: granted by start-up tests, taken back if an engine stops); the video engine's H.264 decoding commands; the render engine's rectangles and triangles |
+| `cpuspeed.rs` | The processor's speed chosen by Solon (Intel HWP and ratios, AMD CPPC and P-states) |
 | `laptop.rs`, `backlight.rs` | A laptop's lid, buttons, brightness and I2C touch devices from its firmware; the screen's backlight |
 | `i2c.rs`, `i2chid.rs`, `bt.rs` | I2C controllers, touchpads and touch screens on them, and Bluetooth keyboards and mice |
 | `optical.rs`, `cdcopy.rs` | CD and DVD drives (ATAPI on SATA and IDE) and copying audio CDs into Music as FLAC |

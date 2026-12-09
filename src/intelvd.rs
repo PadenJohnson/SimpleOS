@@ -25,28 +25,18 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use crate::intelgt::{self, Mem, MI_BATCH_BUFFER_END, MI_INVALIDATE_BSD, MI_NOOP};
+use crate::intelgt::{self, Can, Engine, Mem, MI_BATCH_BUFFER_END, MI_INVALIDATE_BSD, MI_NOOP};
 use crate::video::h264::ZIGZAG;
 use crate::video::h264d::{Accel, AccelPic, AccelSlice, Decoder, SliceKind, ZIGZAG8};
 
+/// The engine this drives.
+const VIDEO: Engine = Engine::Video;
+
 static SWIZZLE: AtomicBool = AtomicBool::new(false);
-static READY: AtomicBool = AtomicBool::new(false);
 
 /// Whether the chip swizzles tiled memory (as its registers say; the start-up test checks).
 pub fn set_swizzle(on: bool) {
     SWIZZLE.store(on, Relaxed);
-}
-
-pub fn set_ready(on: bool) {
-    READY.store(on, Relaxed);
-    if on {
-        crate::media::dec::set_h264_engine(engine);
-    }
-}
-
-/// The video engine decodes H.264 (it passed its start-up test and is still working).
-pub fn ready() -> bool {
-    READY.load(Relaxed) && intelgt::video_working()
 }
 
 const fn mfx(pipeline: u32, op: u32, sub_a: u32, sub_b: u32) -> u32 {
@@ -157,7 +147,7 @@ impl Mfx {
     fn idle(&mut self) {
         for s in self.sets.iter_mut() {
             if let Some(j) = s.job.take() {
-                intelgt::video_wait(j, 500, "decoding");
+                VIDEO.wait(j);
             }
         }
         for s in self.surfs.iter_mut() {
@@ -295,7 +285,7 @@ impl Accel for Mfx {
         });
         // This set's last picture must be decoded before its bitstream is written again.
         if let Some(j) = self.sets[self.which].job.take() {
-            if !intelgt::video_wait(j, 500, "decoding") {
+            if !VIDEO.wait(j) {
                 return Err("the video engine stopped");
             }
         }
@@ -521,7 +511,7 @@ impl Accel for Mfx {
             set.batch = Mem::new(c.len() * 8).ok_or("no memory for the commands")?;
         }
         set.batch.words_mut()[..c.len()].copy_from_slice(&c);
-        let job = intelgt::video_run(set.batch.gtt()).ok_or("the video engine stopped")?;
+        let job = VIDEO.run(set.batch.gtt()).ok_or("the video engine stopped")?;
         set.job = Some(job);
         self.surfs[cur].job = Some(job);
         self.which ^= 1;
@@ -531,7 +521,7 @@ impl Accel for Mfx {
     fn read(&mut self, surf: u32, y: &mut [u8], u: &mut [u8], v: &mut [u8], stride: usize) -> Result<(), &'static str> {
         let i = self.surfs.iter().position(|s| s.id == surf).ok_or("no such surface")?;
         if let Some(j) = self.surfs[i].job {
-            if !intelgt::video_wait(j, 500, "decoding") {
+            if !VIDEO.wait(j) {
                 return Err("the video engine stopped");
             }
         }
@@ -573,13 +563,13 @@ impl Accel for Mfx {
     fn copy(&mut self, from: u32, to: u32) -> Result<(), &'static str> {
         let a = self.surfs.iter().position(|s| s.id == from).ok_or("no such surface")?;
         if let Some(j) = self.surfs[a].job {
-            if !intelgt::video_wait(j, 500, "decoding") {
+            if !VIDEO.wait(j) {
                 return Err("the video engine stopped");
             }
         }
         let b = self.surface(to)?;
         if let Some(j) = self.surfs[b].job {
-            intelgt::video_wait(j, 500, "decoding");
+            VIDEO.wait(j);
         }
         let (src, srcm) = (self.surfs[a].mem.bytes().to_vec(), self.surfs[a].dmv.bytes().to_vec());
         let d = &mut self.surfs[b];
@@ -592,7 +582,7 @@ impl Accel for Mfx {
     fn forget(&mut self, surf: u32) {
         if let Some(i) = self.surfs.iter().position(|s| s.id == surf) {
             if let Some(j) = self.surfs[i].job {
-                intelgt::video_wait(j, 500, "decoding");
+                VIDEO.wait(j);
             }
             self.surfs.remove(i);
         }
@@ -607,9 +597,9 @@ impl Accel for Mfx {
 use crate::media::dec::first_difference;
 
 /// A decoding engine for a video (`media::dec` asks for one per H.264 video), while the video
-/// engine is working.
+/// engine decodes (it passed the start-up test below and is still working).
 pub fn engine() -> Option<Box<dyn Accel>> {
-    ready().then(|| Box::new(Mfx::new()) as Box<dyn Accel>)
+    intelgt::can(Can::Decode).then(|| Box::new(Mfx::new()) as Box<dyn Accel>)
 }
 
 /// A short test clip from Solon's own encoder: 160 x 96 in two slices a picture, a key frame
@@ -691,8 +681,8 @@ pub fn self_test() -> Result<String, String> {
             got.push(f);
         }
         let us = crate::cpu::now_us() - t0;
-        if hw.accel_failed || !intelgt::video_working() {
-            return Err(String::from(if intelgt::video_working() { "decoding the test clip failed" } else { "it stopped decoding the test clip" }));
+        if hw.accel_failed || !VIDEO.working() {
+            return Err(String::from(if VIDEO.working() { "decoding the test clip failed" } else { "it stopped decoding the test clip" }));
         }
         let wrong: Vec<(usize, (char, usize, usize))> = want.iter().zip(got.iter()).enumerate().filter_map(|(k, (a, b))| first_difference(a, b).map(|d| (k, d))).collect();
         if got.len() == want.len() && wrong.is_empty() {

@@ -304,6 +304,26 @@ impl Ui {
         self.text(row.x, row.y + 60, &h, Size::Small, false, DIM);
     }
 
+    /// A label with a long value under it: on two lines where one isn't enough (broken
+    /// between words; what's left after two is cut short). `help` is under a value that fits
+    /// on one.
+    fn stacked_long(&mut self, label: &str, value: &str, help: &str) {
+        let row = self.row("", "", ROW + 30);
+        self.text(row.x, row.y + 12, label, Size::Small, true, INK);
+        let mut cut = value.len();
+        while text_width(&value[..cut], Size::Small, false) > row.w {
+            match value[..cut].rfind(' ') {
+                Some(k) => cut = k,
+                None => break,
+            }
+        }
+        self.text(row.x, row.y + 36, &value[..cut], Size::Small, false, INK);
+        let rest = value[cut..].trim_start();
+        let (second, colour) = if rest.is_empty() { (help, DIM) } else { (rest, INK) };
+        let second = crate::photos::ellipsize(second, row.w, Size::Small, false);
+        self.text(row.x, row.y + 60, &second, Size::Small, false, colour);
+    }
+
     fn button(&mut self, r: Rect, label: &str, primary: bool, act: Act) {
         self.items.push((r, It::Button { label: String::from(label), primary, act }));
     }
@@ -1056,11 +1076,12 @@ impl SettingsApp {
         if let Some(sum) = crate::intel::summary() {
             graphics = sum;
         }
-        // What the chip's own engines do (Intel Sandy and Ivy Bridge).
-        if let Some(e) = crate::intelgt::summary() {
-            graphics = format!("{}. {}", graphics, e);
-        }
         ui.stacked("Graphics", &graphics, crate::gpu::support());
+        // What the chip's own engines do for Solon right now (Intel Sandy and Ivy Bridge):
+        // what `intelgt::Can` holds.
+        if let Some(does) = crate::intelgt::summary() {
+            ui.stacked_long("The graphics chip", &does, "Each only after passing its test when Solon starts");
+        }
         let n = crate::display::screens();
         let monitors: Option<String> = crate::nvidia::REPORT.lock().as_ref().filter(|r| !r.connectors.is_empty()).map(|r| {
             let on: Vec<String> = r

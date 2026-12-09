@@ -61,7 +61,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::contact::{self, Soft};
+use super::contact::{self, islands, Soft};
 
 pub type V3 = [f64; 3];
 /// A turning, as a quaternion: x, y, z, w.
@@ -2067,25 +2067,6 @@ impl World {
         }
         self.stats.awake = awake;
     }
-}
-
-/// The groups of moving bodies that touch or are joined (union-find): each body's group.
-fn islands(n: usize, links: impl Iterator<Item = (usize, usize)>) -> Vec<usize> {
-    let mut parent: Vec<usize> = (0..n).collect();
-    fn root(p: &mut [usize], mut i: usize) -> usize {
-        while p[i] != i {
-            p[i] = p[p[i]];
-            i = p[i];
-        }
-        i
-    }
-    for (a, b) in links {
-        let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
-        if ra != rb {
-            parent[ra.max(rb)] = ra.min(rb);
-        }
-    }
-    (0..n).map(|i| root(&mut parent, i)).collect()
 }
 
 // ---- where two bodies touch -----------------------------------------------------------------------
