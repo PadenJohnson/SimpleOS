@@ -171,6 +171,9 @@ measured, not estimated.
   Rhapsody in Blue in 1924.
 - **CDs, too.** Audio CDs play in Music and copy into it as FLAC with their titles; photo and
   data discs open in Files.
+- **ZIP files and keyboards from 40 countries** (new). Files unpacks ZIP archives into a
+  folder and makes them. The keys type what a German, French, Spanish, Russian or Greek
+  keyboard says (40 layouts, with AltGr and accent keys), and Alt+Shift switches between two.
 - **Laptops looked after.** Battery, brightness keys, deep sleep when the lid closes, touchpads with
   tap and two-finger scrolling (new: the pointer holds still under a resting finger), Bluetooth keyboards, mice, headphones and speakers, and a safe shutdown before the
   battery runs out.
@@ -342,6 +345,8 @@ SimpleOS is built on:
 - Small Rust crates: limine, x86_64, spin, linked_list_allocator (for big blocks), zune-jpeg and zune-png,
   jpeg-encoder, miniz_oxide, ruzstd, ttf-parser, noto-sans-mono-bitmap and libm, and Isaac Woods'
   [acpi](https://github.com/rust-osdev/acpi) crate for running laptops' battery code.
+- Keyboard layouts from [xkeyboard-config](https://www.freedesktop.org/wiki/Software/XKeyboardConfig/)
+  (MIT-style licences), the layouts every Linux desktop uses.
 - Laptop ACPI tables shared through the [Linux hardware database](https://github.com/linuxhw/ACPI),
   which the battery code is checked against.
 - Reference: the [nouveau](https://nouveau.freedesktop.org/) project's work on NVIDIA hardware,
