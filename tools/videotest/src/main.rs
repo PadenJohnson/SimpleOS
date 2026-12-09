@@ -157,8 +157,169 @@ fn bmp(path: &Path, px: &[u32], w: usize, h: usize) {
     fs::write(path, b).unwrap();
 }
 
+/// A stand-in for a decoding engine (`h264d::Accel`, what the graphics chip's video engine is
+/// in Solon): a second decoder that is given each picture's slices as the engine would be and
+/// keeps each surface's pixels. It checks what it's told on the way (every listed picture one
+/// of the references it was given, every reference a surface it has decoded, no more than 16,
+/// the slice data's start inside the slice).
+#[derive(Default)]
+struct StandIn {
+    inner: h264d::Decoder,
+    sets: Option<(h264d::Sps, h264d::Pps)>,
+    surfs: std::collections::HashMap<u32, (Vec<u8>, Vec<u8>, Vec<u8>)>,
+    cur: Option<u32>,
+    refs: Vec<u32>,
+    problems: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    pictures: u32,
+}
+
+impl StandIn {
+    fn problem(&self, s: String) {
+        let mut p = self.problems.lock().unwrap();
+        if p.len() < 10 {
+            p.push(s);
+        }
+    }
+}
+
+impl h264d::Accel for StandIn {
+    fn begin(&mut self, p: &h264d::AccelPic) -> Result<(), &'static str> {
+        self.cur = Some(p.surf);
+        self.refs = p.refs.iter().map(|r| r.0).collect();
+        self.sets = Some((p.sps.clone(), p.pps.clone()));
+        if self.refs.len() > 16 {
+            self.problem(format!("picture {}: {} references", self.pictures, self.refs.len()));
+        }
+        for r in &self.refs {
+            if !self.surfs.contains_key(r) {
+                self.problem(format!("picture {}: reference surface {} was never decoded", self.pictures, r));
+            }
+        }
+        Ok(())
+    }
+    fn slice(&mut self, a: &h264d::AccelSlice, nal: &[u8]) -> Result<(), &'static str> {
+        for l in &a.lists {
+            for &(surf, _) in l {
+                if !self.refs.contains(&surf) {
+                    self.problem(format!("picture {}: listed surface {} isn't among the references", self.pictures, surf));
+                }
+            }
+        }
+        if a.header_bits < 16 || a.header_bits >= nal.len() * 8 {
+            self.problem(format!("picture {}: slice data at bit {} of {} bytes", self.pictures, a.header_bits, nal.len()));
+        }
+        if let Some((sps, pps)) = &self.sets {
+            self.inner.set_parameter_sets(sps, a.s.pps, pps);
+        }
+        let mut b = vec![0, 0, 1];
+        b.extend_from_slice(nal);
+        self.inner.decode_annexb(&b);
+        Ok(())
+    }
+    fn end(&mut self) -> Result<(), &'static str> {
+        self.inner.flush();
+        let Some(f) = self.inner.pop() else {
+            self.problem(format!("picture {}: nothing decoded", self.pictures));
+            return Ok(());
+        };
+        if self.inner.pop().is_some() {
+            self.problem(format!("picture {}: more than one picture decoded", self.pictures));
+        }
+        if let Some(c) = self.cur.take() {
+            self.surfs.insert(c, (f.y, f.u, f.v));
+        }
+        self.pictures += 1;
+        Ok(())
+    }
+    fn read(&mut self, surf: u32, y: &mut [u8], u: &mut [u8], v: &mut [u8], _stride: usize) -> Result<(), &'static str> {
+        let Some(s) = self.surfs.get(&surf) else {
+            self.problem(format!("surface {} read before it was decoded", surf));
+            return Err("no such surface");
+        };
+        if s.0.len() != y.len() || s.1.len() != u.len() {
+            return Err("sizes differ");
+        }
+        y.copy_from_slice(&s.0);
+        u.copy_from_slice(&s.1);
+        v.copy_from_slice(&s.2);
+        Ok(())
+    }
+    fn copy(&mut self, from: u32, to: u32) -> Result<(), &'static str> {
+        let s = self.surfs.get(&from).cloned().ok_or("no such surface")?;
+        self.surfs.insert(to, s);
+        Ok(())
+    }
+    fn forget(&mut self, surf: u32) {
+        self.surfs.remove(&surf);
+    }
+}
+
+/// `videotest accel <file.mp4>...`: each H.264 file decoded as usual and through the stand-in
+/// engine; the pictures must be the same, in the same order.
+fn accel_test(paths: &[String]) -> bool {
+    let mut all = true;
+    for path in paths {
+        let Ok(file) = fs::read(path) else {
+            println!("{}: missing", path);
+            all = false;
+            continue;
+        };
+        let mut read = |off: u64, len: usize| -> Option<Vec<u8>> { file.get(off as usize..(off as usize + len).min(file.len())).map(|s| s.to_vec()) };
+        let movie = mp4read::Movie::parse(&mut read, file.len() as u64).expect("mp4");
+        let v = movie.video.as_ref().expect("video track");
+        let mp4read::Codec::H264 { avcc } = &v.codec else {
+            println!("{}: not H.264", path);
+            all = false;
+            continue;
+        };
+        let run = |accel: bool| -> (Vec<h264d::Frame>, [u32; 8], bool, Vec<String>) {
+            let mut dec = h264d::Decoder::new();
+            dec.configure(avcc).unwrap();
+            let problems = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            if accel {
+                dec.accel = Some(Box::new(StandIn { problems: problems.clone(), ..Default::default() }));
+            }
+            let mut out = Vec::new();
+            for s in &v.samples {
+                let _ = dec.decode_sample(&file[s.offset as usize..s.offset as usize + s.size as usize]);
+                while let Some(f) = dec.pop() {
+                    out.push(f);
+                }
+            }
+            dec.flush();
+            while let Some(f) = dec.pop() {
+                out.push(f);
+            }
+            let p = problems.lock().unwrap().clone();
+            (out, dec.stats, dec.accel_failed, p)
+        };
+        let (plain, stats, _, _) = run(false);
+        let (through, _, failed, problems) = run(true);
+        let differ = plain.iter().zip(through.iter()).position(|(a, b)| a.y != b.y || a.u != b.u || a.v != b.v || a.poc != b.poc);
+        let ok = plain.len() == through.len() && differ.is_none() && !failed && problems.is_empty() && !plain.is_empty();
+        println!(
+            "{}: {} pictures ({} I, {} P, {} B slices; {} CABAC, {} weighted); through the stand-in engine {}: {}",
+            path,
+            plain.len(),
+            stats[2],
+            stats[0],
+            stats[1],
+            stats[6],
+            stats[7],
+            through.len(),
+            if ok { String::from("the same") } else { format!("DIFFERENT (first at {:?}, engine failed: {}, {:?})", differ, failed, problems) }
+        );
+        all &= ok;
+    }
+    println!("accel: {}", if all { "PASSED" } else { "FAILED" });
+    all
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("accel") {
+        std::process::exit(if accel_test(&args[2..]) { 0 } else { 1 });
+    }
     let out = Path::new(args.get(1).map(|s| s.as_str()).unwrap_or("video-out"));
     let w: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(640);
     let h: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(360);
