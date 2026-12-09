@@ -637,8 +637,67 @@ the computer off or restarting it from Solon's menu within that minute puts the 
 0 (try again). Without Solon storage (nowhere to keep the mark) it isn't tried. Boot option
 `nodeepidle` leaves it off. To see what it saves, the log now says once a minute what the
 processor drew over that minute (`cpu: ... package 4.2 W`). Not done: AMD processors (their
-deeper states are entered through an I/O port the firmware describes, not MWAIT hints) and
-choosing the processor's speed (Intel Speed Shift on 2015 and later models).
+deeper states are entered through an I/O port the firmware describes, not MWAIT hints).
+(Choosing the processor's speed came on 2026-12-09: see below.)
+
+## The processor's speed, and a timer that doesn't tick (2026-12-09)
+
+**Speed** (`src/cpuspeed.rs`). The firmware starts every core at one speed (usually the rated
+one: never slower, never boosted) and Solon used to leave it there. Now, on processors whose
+time-stamp counter keeps one rate whatever the speed (Solon keeps time by it), by kind:
+
+- **Intel hardware P-states** (HWP: Skylake, 2015, and newer; CPUID 6 EAX bit 7): switched on
+  (IA32_PM_ENABLE), each core given its whole range (IA32_HWP_CAPABILITIES' lowest and highest
+  into IA32_HWP_REQUEST, no "desired" level: the processor picks) and the energy-performance
+  preference Linux calls balance_performance (0x80), or balance_power (0xC0) on the battery.
+- **Intel ratios** (Nehalem to Broadwell; not the early Atoms or Core 2): a ratio asked for in
+  IA32_PERF_CTL, between MSR_PLATFORM_INFO's lowest and the boost's (MSR_TURBO_RATIO_LIMIT, if
+  the firmware didn't switch the boost off; on the battery the rated ratio is the top). The
+  first core's choice is made each turn of the main loop, at most every 10 ms, as Linux's
+  intel_pstate makes it without HWP: 1.25 x top x the share of the time the core wasn't idle
+  (MPERF against the time-stamp counter), and half-way up to the ratio it really ran at
+  (APERF/MPERF) if that was higher. A key, a click or the mouse asks for the top at once, for
+  a fifth of a second. The worker cores ask for the top once (they sleep when they have no
+  work, and a sleeping core has no say: these processors run every core at the fastest speed
+  an awake one asks for). At start the lowest ratio and the top are each asked for and the
+  speed measured (2 ms of spinning, APERF/MPERF): the log says both.
+- **AMD CPPC** (Zen 3, 2020, and newer where CPUID 8000_0008 EBX bit 27 says so): switched on
+  per core (MSR C00102B1), the request (C00102B3) from the capabilities (C00102B0): highest,
+  the lowest worth using ("lowest nonlinear") as the floor, no desired level, the same
+  preference.
+- **Older AMD P-states** (family 10h on, with hardware P-state control): the state's index in
+  MSR C0010062. The first core: the slowest below a fifth busy, the fastest above three
+  fifths, steps between; worker cores the fastest while they work and the slowest before they
+  sleep (each core has its own speed; the voltage follows the fastest).
+
+Each core applies the policy itself (these registers are per core): the first in the main
+loop, a worker when it next wakes and sees the policy's count changed (charger plugged or
+pulled). Registers are first written through `wrmsr_safe` (a refused write leaves things as
+they were). Not in a virtual machine. After deep sleep everything is applied again. Boot
+option `nospeedcontrol` leaves the firmware's speed. The log: `speed: ...` at start, and once
+a minute how the first core's choices went ("% the lowest, % the top"), beside the minute's
+measured clock and power. **None of it can be tried in QEMU, and none has run on a real
+processor yet.**
+
+**Timer** (`interrupts::idle_for`, `Desktop::quiet_ticks`). The main loop used to be woken by a
+steady 100 Hz tick. With the local APIC timer (and on ARM the generic timer) the first core,
+about to sleep, now asks the desktop how long nothing will need looking at, sets the timer
+once for then, and sleeps: one tick while anything is going on that wants every tick without
+showing it (sound playing or recording, speech, the network, work in the background, a
+video, a recording); three ticks with keyboards, mice or touchpads that have to be asked
+(USB, I2C, Bluetooth: nothing interrupts Solon for them); else ten; with the screen asleep
+twenty-five (five with a keyboard that's asked). For a second after any key or movement,
+and three tenths after anything was drawn, it's one tick regardless, so nothing that's
+moving is ever looked after late. A PS/2 key or touchpad interrupt ends the sleep at once.
+When it wakes, the steady tick is put back until the next quiet sleep. The count of ticks
+everything times itself by (`TICKS`) is no longer counted but read from the time-stamp
+counter (ARM: the timer's own counter), so it's right however long the sleep was. Only where
+that counter's rate is steady (or in a virtual machine); not with the old PIT. Boot option
+`notickless`: a steady tick, counted. Measured in QEMU, a minute with a note open and nothing
+happening: 775 timer wake-ups with the PC's PS/2 keyboard and mouse (6,000 before), 2,015 on
+the ARM machine with its USB keyboard and mouse. The log says each minute
+(`timer: woke the processor ... times`). Truly long sleeps wait for interrupts from USB
+controllers (message-signalled interrupts), which Solon doesn't use yet.
 
 ## Disk health (2026-12-03)
 

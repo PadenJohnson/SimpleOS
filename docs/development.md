@@ -969,6 +969,8 @@ Boot options (`--cmdline`):
 | `testcamera` | A pretend USB camera (moving colour bars, as uncompressed YUY2 pictures) for the Camera app and the Recording Studio |
 | `testtouch` | Pretend touch-screen touches: a tap on the Applications button, a tap on Settings, then (4 seconds later) a swipe up in it, which scrolls it |
 | `nodeepidle` | Idle cores only halt (no deep idle states; see hardware.md) |
+| `nospeedcontrol` | The processor's speed left where the firmware set it (`src/cpuspeed.rs`) |
+| `notickless` | A steady 100 Hz timer tick, counted, instead of the timer set for when Solon next needs to look |
 | `testhealth` | Every internal disk says it is failing: Disks shows it in red and the desktop gives its warning 20 seconds after start |
 | `testtouchpad` | A pretend ALPS touchpad's packets at start (QEMU's mouse stays a mouse): one finger moves the pointer about 400 pixels right, two fingers scroll down, the pointing stick nudges it on |
 | `novbe` | Leave QEMU's graphics alone, so resolution changes are scaled as on a real PC |

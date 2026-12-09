@@ -964,6 +964,19 @@ you grab, stir and pour things where they are:
   into their deep sleep states (their power cut, not just paused), which is where most of
   an idle laptop's power went. Solon tries it carefully the first time and remembers
   whether it worked.
+- **The processor's speed follows the work** (new; written, not yet tried on a real PC): until
+  now the processor ran at whatever one speed the firmware started it at. Now it slows down
+  when there's little to do and uses its boost when there's a lot: on Intel processors from
+  2015 on and AMD ones from 2020 on the processor picks for itself once Solon switches that
+  on; on older ones (a 2012 laptop's among them) Solon picks, a hundred times a second, and a
+  key or a click asks for full speed at once. On the battery it leans towards saving.
+  Settings > This PC says which.
+- **The timer no longer ticks when nothing happens** (new): Solon used to be woken a hundred
+  times a second to look whether anything needed doing. Now, when the desktop is quiet, it
+  sets its timer for when it next needs to look (a tenth of a second ahead, a quarter with the
+  screen asleep) and sleeps till then; a key or the touchpad still wakes it at once. In the
+  test emulator: 775 wake-ups a minute instead of 6,000 with a PC's own keyboard, about 2,000
+  with a USB keyboard and mouse (which have to be asked for their news 33 times a second).
 - **Disk health** (new): the disks inside the computer keep their own health reports, and
   Solon reads them: Disks shows each one's health, temperature, hours of use and (for SSDs)
   how much of its life is used. A disk that says it is failing, or has places it can no
