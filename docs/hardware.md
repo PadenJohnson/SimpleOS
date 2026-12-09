@@ -1496,7 +1496,9 @@ user's guide is [raspberry-pi.md](raspberry-pi.md). What's different from a PC l
    memory in the rest, nothing "normal, not cached": slot 7 gets that (0x44) on every core.
 6. **The cores** (`arch/aarch64/smp.rs`): Limine starts them (PSCI); each gets the floating-point
    unit, the MAIR, its vector table and timer. Waiting cores sleep with `ldaxr` and `wfe`, the
-   ARM way of watching a memory word (the PC's MONITOR/MWAIT). All 4 work in QEMU.
+   ARM way of watching a memory word (the PC's MONITOR/MWAIT). All 4 work in QEMU. Only
+   that is ARM's own: jobs and tasks are handed out by the same code as on the PC (`smp.rs`,
+   one copy since 2026-12-09; before, each kind of processor had its own copy of it).
 7. **The clock** (`rtc.rs`): no CMOS clock on ARM, and the Pi 4 has no clock at all. Limine's
    date-at-boot (from UEFI's GetTime) plus the counter (CNTVCT, 54 MHz on the Pi); setting the
    time lasts until the computer is turned off.

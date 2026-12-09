@@ -232,15 +232,40 @@ monitor on its VGA socket was lit and the desktop spread onto it.** Its HDMI soc
 the Intel chip's (see the next section). The HDMI path and the other generations haven't run
 on real hardware yet (QEMU has no Intel graphics).
 
-## The Intel chip's own engines (src/intelgt.rs, src/intelvd.rs)
+## The Intel chip's own engines (src/intelgt.rs, src/intelvd.rs, src/intelrender.rs)
 
 Besides the display engine, Intel's graphics have engines that take commands from memory: the
 blitter (copies and fills rectangles), the video engine ("Quick Sync": decodes H.264, MPEG-2,
-VC-1 and JPEG on these chips) and the render engine (3D). Since 2026-12-08 Solon drives the
-first two on **Sandy Bridge and Ivy Bridge** (2011-2012: the Latitude E6530's HD 4000), the
-way Linux's i915 driver drives them there (its "legacy ring" submission, MIT licence) and the
+VC-1 and JPEG on these chips) and the render engine (3D). Since 2026-12-08 Solon drives them
+on **Sandy Bridge and Ivy Bridge** (2011-2012: the Latitude E6530's HD 4000), the
+way Linux's i915 driver drives them there (its "legacy ring" submission, MIT licence), the
 video engine's commands as Intel's VA-API driver gives them (intel-vaapi-driver, MIT
+licence) and the render engine's state as the X driver sets it (xf86-video-intel, MIT
 licence).
+
+**What the chip does for Solon, in one place.** Everything the engines may be used for is one
+small set, `intelgt::Can`. A start-up test grants its part; an engine that stops (a job that
+didn't finish) takes its parts back for good; and whatever would give the chip work asks
+`intelgt::can(...)` first and does the work itself otherwise. Settings > Display reads the
+same set for its line "The graphics chip", so what it says is what's in use.
+
+| `Can` | Engine | Granted when | Then used for | On a real PC |
+|---|---|---|---|---|
+| `Copy` | blitter | filled and copied rectangles are right pixel for pixel | (what `Screen` rests on) | worked (E6530) |
+| `Screen` | blitter | the firmware's picture is found on a pipe and a strip the blitter copies from it matches the processor's view | the desktop put on the screen at the size it's drawn at | worked (E6530) |
+| `Decode` | video engine | six test pictures are the same as Solon's own decoder's | H.264 videos (each one's first 48 pictures decoded both ways) | test passed (E6530); a film not yet |
+| `Rects` | render engine | a copy is exact, a blend and an enlargement right to a step or two | the desktop shown at another size than it's drawn at | not tried yet |
+| `Triangles` | render engine | a picture in perspective, depth order and brightness are as worked out by hand | the 3D Viewer's models | not tried yet |
+
+(The overlay plane for videos belongs to the display engine, not to these three: it's tried
+on its first frame, see below. Sandy Bridge gets `Copy` and `Screen` only so far.)
+
+**One driver for the three.** An engine is a ring of commands with a status page
+(`intelgt::Engine`: `Blit`, `Video`, `Render`), started, given jobs (`run`), waited for
+(`wait`) and stopped the same way; what differs is one row each of a table (`KINDS`: where
+its registers are, its reset domain and fault register, what it's told to forget before a
+job, how long a job may take, and which of the above it does). `intelvd.rs` and
+`intelrender.rs` only write each job's commands.
 
 1. **Starting them**: each engine's ring stopped and emptied, its registers reached while the
    chip is held awake (forcewake: Ivy Bridge's multi-threaded register if the firmware
@@ -315,15 +340,16 @@ all of it started in 253 ms, and the trial passed. Still to be tried there: a re
 through the video engine (the stick only had a VP9 one, which that chip's engine can't
 decode), deep sleep with the engines, and Sandy Bridge. The log's `intelgt:`, `intelvd:` and
 `video:` lines say what each engine did (once a minute also whether the graphics sleep
-between jobs), and Settings > Display says which engines are used.
+between jobs), and Settings > Display says what the chip does right now (each part of the
+set above that's granted, and the overlay plane once it has shown a video).
 
 ## The render engine, compositing, 3D and the overlay plane (2026-12-09)
 
 Written after the blitter and the video engine worked on the E6530; **none of this has run
 on a real PC yet** (QEMU has none of it). All Ivy Bridge only so far.
 
-**The render engine** (`src/intelrender.rs`, its ring in `intelgt.rs`). The chip's third
-engine runs its 3D pipeline. It's started like the other two, after the settings Linux's
+**The render engine** (`src/intelrender.rs`; `Engine::Render` in `intelgt.rs`). The chip's
+third engine runs its 3D pipeline. It's started like the other two, after the settings Linux's
 i915 gives Ivy Bridge's render engine first (its workaround lists: the L3 cache's control,
 early culling off, explicit translation flushes and the rest). Jobs are flushed and
 signalled with PIPE_CONTROL, as i915's gen7_emit_flush_rcs and gen7_emit_breadcrumb_rcs do.
@@ -358,7 +384,8 @@ opacity multiplies it, the result written.
   worked out); then triangles: a square in perspective whose picture must land where the
   division says, a nearer square that must win whichever is drawn first, the picture at
   half brightness, and a second pass by numbered corners adding it again. Only what passes
-  is used (`intelrender: rectangles work`, `triangles work`).
+  is granted (`Can::Rects`, `Can::Triangles`; the log: `intelrender: rectangles work`,
+  `triangles work`).
 
 **The overlay plane** (`intel::overlay_*`, used by Videos). Each pipe can lay one more
 picture into its main one: the sprite plane. It takes video as decoders make it (YUV 4:2:2,

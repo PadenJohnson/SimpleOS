@@ -977,6 +977,10 @@ you grab, stir and pour things where they are:
   lower resolution) and draws the 3D Viewer's models; videos go on the display's overlay
   plane, which converts and enlarges them itself while the desktop's controls and menus
   stay on top. Each only after a test at start-up; otherwise everything is as before.
+  Settings > Display has a line, "The graphics chip", that says what it's doing for Solon
+  right now (new): putting the desktop on the screen, decoding H.264 videos, enlarging the
+  desktop, drawing 3D models, showing videos on its overlay plane. If a part ever stops
+  answering, it drops out of that line and Solon does that work itself again.
 - **The timer no longer ticks when nothing happens** (new): Solon used to be woken a hundred
   times a second to look whether anything needed doing. Now, when the desktop is quiet, it
   sets its timer for when it next needs to look (a tenth of a second ahead, a quarter with the
