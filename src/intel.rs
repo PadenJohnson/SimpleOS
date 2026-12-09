@@ -720,6 +720,33 @@ fn device(g: &Gpu) -> u16 {
     g.device
 }
 
+/// What the driver of the chip's engines (`intelgt`) needs, on Sandy and Ivy Bridge.
+pub(crate) struct EngineChip {
+    /// The registers (mapped).
+    pub mmio: u64,
+    pub ivb: bool,
+    /// The graphics translation table: physical address and size in bytes (4-byte entries).
+    pub gtt: (u64, u64),
+    /// The aperture (BAR 2): physical address and size.
+    pub aperture: Option<(u64, u64)>,
+}
+
+pub(crate) fn engine_chip() -> Option<EngineChip> {
+    let gl = GPU.lock();
+    let g = gl.as_ref()?;
+    if !matches!(g.gen, Gen::Snb | Gen::Ivb) {
+        return None;
+    }
+    // The table's size: GGC's GGMS (bits 9:8, in MiB), as `make_picture` reads it.
+    let ggc = crate::pci::read16(0, 2, 0, 0x50);
+    let bytes = match (ggc >> 8) & 3 {
+        1 => 1u64 << 20,
+        2 => 2 << 20,
+        _ => return None,
+    };
+    Some(EngineChip { mmio: g.mmio, ivb: g.gen == Gen::Ivb, gtt: (g.bar0.0 + g.bar0.1 / 2, bytes), aperture: g.aperture })
+}
+
 // ---- a second monitor (Sandy and Ivy Bridge) ----------------------------------------------------
 //
 // The firmware lights the laptop's panel (or one monitor) on pipe A and leaves the other outputs

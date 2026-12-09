@@ -54,6 +54,8 @@ mod mmio;
 mod mmio;
 mod firmware;
 mod intel;
+mod intelgt;
+mod intelvd;
 mod bt;
 mod bta2dp;
 mod sbc;
@@ -774,6 +776,44 @@ extern "C" fn kernel_main() -> ! {
             }
         }
     }
+    // The graphics chip's own engines (Intel Sandy and Ivy Bridge: `intelgt`): the blitter puts
+    // the desktop on the screen, the video engine decodes H.264, each only once it passed its
+    // test. Tried as carefully as deep idle: marked "being tried" before they're started and
+    // "working" 20 seconds after the desktop is up, so a start that hung, or one that was
+    // switched off within those seconds (a screen that looked wrong), leaves them alone from
+    // then on. Boot option "tryengines" tries again; "noengines" never does.
+    let mut engines_confirm_at = None;
+    if boot_option("fakeengines") {
+        // (QEMU has no Intel graphics: the processor plays the blitter.)
+        intelgt::init_fake();
+    } else if intel::engine_chip().is_some() && !boot_option("noengines") {
+        // (A mark about another revision of the engine code says nothing about this one.)
+        let stored = desktop.settings().engines;
+        let was = if boot_option("tryengines") || stored >> 2 != intelgt::REV { 0 } else { stored & 3 };
+        let mark = |state: u8| intelgt::REV << 2 | state;
+        match was {
+            1 => {
+                kprintln!("intelgt: the graphics chip's engines were being tried when Solon last stopped; left alone from now on (boot option tryengines tries again)");
+                desktop.set_engines_mark(mark(3));
+            }
+            3 => kprintln!("intelgt: the graphics chip's engines are left alone (they didn't work here before; boot option tryengines tries again)"),
+            _ => {
+                // Only once the mark is safely saved (so not without Solon storage).
+                if was == 2 || desktop.set_engines_mark(mark(1)) {
+                    intelgt::init(boot_words);
+                    if was != 2 {
+                        engines_confirm_at = Some(TICKS.load(Relaxed) + 20 * HZ);
+                        kprintln!("intelgt: on trial for 20 seconds");
+                    }
+                } else {
+                    kprintln!("intelgt: the graphics chip's engines aren't tried (nowhere to note the trial: no Solon storage)");
+                }
+            }
+        }
+    }
+    if let Some(t) = intelgt::screen_target(memory::phys_of(screen.base_addr() as *const u8), screen.base_addr(), screen.width, screen.height, screen.pitch()) {
+        screen.set_engine(t);
+    }
     kprintln!(
         "sleep: deep sleep {}",
         if deep { "available" } else if !power::s3_possible(acpi.as_ref()) { "not offered by the firmware" } else if !screen_back { "not used: Solon can't light this screen again afterwards yet" } else { "not available" }
@@ -1049,6 +1089,11 @@ extern "C" fn kernel_main() -> ! {
             panic!("crash test requested on the boot command line");
         }
 
+        if engines_confirm_at.is_some_and(|t| now >= t) {
+            engines_confirm_at = None;
+            desktop.set_engines_mark(intelgt::REV << 2 | 2);
+            kprintln!("intelgt: the graphics chip's engines got through their trial");
+        }
         if idle_confirm_at.is_some_and(|t| now >= t) {
             idle_confirm_at = None;
             desktop.set_deep_idle_mark(2);
@@ -1131,7 +1176,11 @@ extern "C" fn kernel_main() -> ! {
                         let r = display::vbe_switch(view.res.0 as u32, view.res.1 as u32);
                         kprintln!("display: {}x{} again after sleep: {}", view.res.0, view.res.1, if r.is_some() { "ok" } else { "the card refused" });
                     }
-                    if slept && !intel::after_sleep() {
+                    let back = !slept || intel::after_sleep();
+                    if slept {
+                        intelgt::after_sleep();
+                    }
+                    if !back {
                         // The panel stayed dark: keep the log on the stick, then start again
                         // (nothing on screen could be used anyway).
                         kprintln!("sleep: the screen didn't come back; saving the log and restarting");
@@ -1155,6 +1204,9 @@ extern "C" fn kernel_main() -> ! {
                 // says nothing against it, so the next start tries again.
                 if idle_confirm_at.take().is_some() {
                     desktop.set_deep_idle_mark(0);
+                }
+                if engines_confirm_at.take().is_some() {
+                    desktop.set_engines_mark(intelgt::REV << 2);
                 }
                 cursor.hide(&screen);
                 let shutting = req == PowerRequest::ShutDown;

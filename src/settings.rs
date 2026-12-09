@@ -205,6 +205,11 @@ pub struct Settings {
     /// this computer yet, 1 being tried (a start that finds this knows the last try never
     /// got as far as saying it worked), 2 works, 3 leave it off.
     pub deep_idle: u8,
+    /// The graphics chip's own engines (`intelgt`: the blitter, the video decoder), marked the
+    /// same way in the two low bits (0 not tried here yet, 1 being tried, 2 work, 3 leave them
+    /// alone); above them, which revision of Solon's engine code the mark is about
+    /// (`intelgt::REV`: changed code is tried afresh).
+    pub engines: u8,
     /// The local network (printers and scanners in the house; never the internet) is on.
     pub local_network: bool,
 }
@@ -231,6 +236,7 @@ impl Settings {
         self.deep_chosen = from.deep_chosen;
         self.deep_pending = from.deep_pending;
         self.deep_idle = from.deep_idle;
+        self.engines = from.engines;
         self.local_network = from.local_network;
         self
     }
@@ -306,6 +312,7 @@ impl Settings {
             kids_break: 0,
             bedtime: 0,
             deep_idle: 0,
+            engines: 0,
             local_network: false,
         };
         for i in (0..SIZES.len()).rev() {
@@ -377,7 +384,7 @@ impl Settings {
         t += &format!("colours={}\nbold_text={}\nmagnifier={}\n", self.colours, self.bold_text as u8, self.magnifier);
         t += &format!("kids={}\nkids_pin={}\nkids_apps={}\n", self.kids as u8, self.kids_pin, self.kids_apps);
         t += &format!("kids_break={}\nbedtime={}\n", self.kids_break, self.bedtime);
-        t += &format!("deep_idle={}\n", self.deep_idle);
+        t += &format!("deep_idle={}\nengines={}\n", self.deep_idle, self.engines);
         t += &format!("local_network={}\n", self.local_network as u8);
         t += &format!("bass={}\ntreble={}\nvoices={}\neven={}\n", self.bass, self.treble, self.voices as u8, self.even as u8);
         t += &format!("night={}\nwarmth={}\naccent={}\n", self.night, self.warmth, self.accent);
@@ -479,6 +486,7 @@ impl Settings {
                 "kids_break" if n < BREAKS.len() => s.kids_break = n,
                 "bedtime" if n < BEDTIMES.len() => s.bedtime = n,
                 "deep_idle" if n <= 3 => s.deep_idle = n as u8,
+                "engines" if n <= 255 => s.engines = n as u8,
                 "local_network" => s.local_network = n != 0,
                 _ => {}
             }

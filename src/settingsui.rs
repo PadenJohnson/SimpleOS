@@ -1052,6 +1052,10 @@ impl SettingsApp {
         if let Some(sum) = crate::intel::summary() {
             graphics = sum;
         }
+        // What the chip's own engines do (Intel Sandy and Ivy Bridge).
+        if let Some(e) = crate::intelgt::summary() {
+            graphics = format!("{}. {}", graphics, e);
+        }
         ui.stacked("Graphics", &graphics, crate::gpu::support());
         let n = crate::display::screens();
         let monitors: Option<String> = crate::nvidia::REPORT.lock().as_ref().filter(|r| !r.connectors.is_empty()).map(|r| {

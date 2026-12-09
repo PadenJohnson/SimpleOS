@@ -83,7 +83,33 @@ struct Last {
     part: (usize, usize, usize, usize),
     scale: u32,
     dst: (usize, usize, usize, usize),
-    px: Vec<u32>,
+    px: Store,
+}
+
+/// Where the last picture is kept: ordinary memory, or memory the graphics chip's blitter
+/// reads (it then copies what changed to the screen itself: `Screen::set_engine`).
+enum Store {
+    Heap(Vec<u32>),
+    Chip(crate::intelgt::Mem, usize),
+}
+
+impl core::ops::Deref for Store {
+    type Target = [u32];
+    fn deref(&self) -> &[u32] {
+        match self {
+            Store::Heap(v) => v,
+            Store::Chip(m, n) => &m.words()[..*n],
+        }
+    }
+}
+
+impl core::ops::DerefMut for Store {
+    fn deref_mut(&mut self) -> &mut [u32] {
+        match self {
+            Store::Heap(v) => v,
+            Store::Chip(m, n) => &mut m.words_mut()[..*n],
+        }
+    }
 }
 
 /// What `present_tracked` does with the frame's change map (canvas coordinates).
@@ -138,6 +164,10 @@ pub struct Screen {
     /// Pictures sent from a hint; every so often the whole part is compared anyway, to catch
     /// a change the hint missed (said in the log).
     hinted: Cell<u64>,
+    /// The graphics chip's blitter puts the desktop on this screen (`intelgt`): where, and its
+    /// last job (finished before the processor writes the screen or the kept picture).
+    engine: Cell<Option<crate::intelgt::Target>>,
+    pending: Cell<Option<u32>>,
 }
 
 /// The real screen and the two frames of "testflip".
@@ -204,6 +234,8 @@ impl Screen {
             full: Cell::new(0),
             forgotten: RefCell::new(Vec::new()),
             hinted: Cell::new(0),
+            engine: Cell::new(None),
+            pending: Cell::new(None),
         })
     }
 
@@ -224,6 +256,30 @@ impl Screen {
             full: Cell::new(0),
             forgotten: RefCell::new(Vec::new()),
             hinted: Cell::new(0),
+            engine: Cell::new(None),
+            pending: Cell::new(None),
+        }
+    }
+
+    /// The graphics chip's blitter puts the desktop on this screen from now on (when it's
+    /// shown as it is: no scaling, no night light warming the pixels on the way).
+    pub fn set_engine(&self, t: crate::intelgt::Target) {
+        self.settle();
+        self.engine.set(Some(t));
+        self.invalidate();
+    }
+
+    /// The blitter's last job finished (before the processor writes the screen or the kept
+    /// picture). If it didn't, the processor writes everything from now on.
+    #[inline]
+    fn settle(&self) {
+        if let Some(s) = self.pending.take() {
+            if !crate::intelgt::blit_wait(s) {
+                self.engine.set(None);
+                if let Ok(mut l) = self.last.try_borrow_mut() {
+                    *l = None;
+                }
+            }
         }
     }
 
@@ -244,6 +300,8 @@ impl Screen {
 
     /// The graphics card switched to another mode (Bochs VBE): new address, size and row length.
     pub fn set_mode(&mut self, base: *mut u8, width: usize, height: usize, pitch: usize) {
+        self.settle();
+        self.engine.set(None);
         self.base.set(base);
         self.width = width;
         self.height = height;
@@ -267,6 +325,7 @@ impl Screen {
 
     /// Something else drew on the screen: the next `present` sends everything.
     pub fn invalidate(&self) {
+        self.settle();
         *self.last.borrow_mut() = None;
     }
 
@@ -277,6 +336,7 @@ impl Screen {
 
     /// Paint the whole screen black (around a scaled desktop).
     pub fn clear(&self) {
+        self.settle();
         self.on_both(|| {
             for row in 0..self.height {
                 let dst = unsafe { self.base.get().add(row * self.pitch) as *mut u32 };
@@ -292,6 +352,8 @@ impl Screen {
     /// show onto the real screen, to check that flipping between two frames sends every
     /// change to both (what a display engine that flips needs, tried where there's none).
     pub fn test_flip(&self) {
+        self.settle();
+        self.engine.set(None);
         let bytes = self.pitch * self.height;
         let a = alloc::vec![0u8; bytes].leak().as_mut_ptr();
         let b = alloc::vec![0u8; bytes].leak().as_mut_ptr();
@@ -340,6 +402,8 @@ impl Screen {
     /// Show two frames in turn: `back` (frame `which`) drawn into, `front` the frame being
     /// shown now. Everything is sent again next time.
     pub fn set_flip(&self, back: *mut u8, which: usize, front: *mut u8, show: fn(usize) -> bool, wait: fn(usize) -> bool) {
+        self.settle();
+        self.engine.set(None);
         self.base.set(back);
         *self.flip.borrow_mut() = Some(Flip { other: front, which, show, wait, pending: Vec::new(), flipping: false });
         self.invalidate();
@@ -369,6 +433,7 @@ impl Screen {
 
     #[inline]
     fn put_one(&self, x: usize, y: usize, px: u32) {
+        self.settle();
         if x < self.width && y < self.height {
             unsafe {
                 ptr::write_volatile(self.base.get().add(y * self.pitch + x * 4) as *mut u32, px);
@@ -378,6 +443,7 @@ impl Screen {
 
     #[inline]
     pub fn get(&self, x: usize, y: usize) -> u32 {
+        self.settle();
         // (What's shown: the frame being shown, when there are two.)
         let base = self.flip.borrow().as_ref().map_or(self.base.get(), |f| f.other);
         if x < self.width && y < self.height {
@@ -391,12 +457,14 @@ impl Screen {
     /// Write pixels (desktop colours) straight to row `y` from column `x`, past what `present`
     /// keeps track of (the magnifier's lens; `forget` the area afterwards).
     pub fn put_row(&self, y: usize, x: usize, src: &[u32]) {
+        self.settle();
         self.on_both(|| self.write_row(y, x, src));
     }
 
     /// Forget what was sent for `area` (x, y, w, h of the canvas), so the next `present_area`
     /// sends it again (after something was drawn over it straight to the screen).
     pub fn forget(&self, area: (usize, usize, usize, usize)) {
+        self.settle();
         let mut last = self.last.borrow_mut();
         let Some(l) = last.as_mut() else { return };
         let (px, py, pw, ph) = l.part;
@@ -459,6 +527,7 @@ impl Screen {
     /// `present_area`, with the frame's change map: marked with what this screen found
     /// changed, or used as the hint of where to look.
     pub fn present_tracked(&self, c: &crate::gfx::Canvas, part: (usize, usize, usize, usize), scale: u32, dst: (usize, usize, usize, usize), area: Option<(usize, usize, usize, usize)>, mut track: Track) {
+        self.settle();
         let forgotten = core::mem::take(&mut *self.forgotten.borrow_mut());
         let (px_, py_) = (part.0.min(c.w), part.1.min(c.h));
         let part = (px_, py_, part.2.min(c.w - px_), part.3.min(c.h - py_));
@@ -561,11 +630,61 @@ impl Screen {
             for y in 0..src.h {
                 px.extend_from_slice(src.row(y));
             }
+            // Kept where the blitter reads it, when the blitter puts this screen on.
+            let n = px.len();
+            let px = match self.engine.get() {
+                Some(_) if direct && scale == 2 => match crate::intelgt::Mem::new(n * 4) {
+                    Some(mut m) => {
+                        m.words_mut()[..n].copy_from_slice(&px);
+                        Store::Chip(m, n)
+                    }
+                    None => Store::Heap(px),
+                },
+                _ => Store::Heap(px),
+            };
             *last = Some(Last { part, scale, dst, px });
             rows = (0..src.h).map(|y| (y, 0, src.w)).collect();
             if let Track::Mark(map) = &mut track {
                 map.resize(c.w, c.h);
                 map.mark(part.0 as i64, part.1 as i64, part.2 as i64, part.3 as i64);
+            }
+        }
+        // The blitter copies the changed rows to the screen, in a few rectangles (rows close
+        // together make one: what's between is on the screen already).
+        if let (Some(t), Some(Last { px: Store::Chip(mem, _), .. })) = (self.engine.get(), last.as_ref()) {
+            if direct && scale == 2 && self.native() && tint().is_none() && self.flip.borrow().is_none() {
+                let mut rects: Vec<(u32, u32, u32, u32)> = Vec::new();
+                let mut cur: Option<Area> = None;
+                for &(y, x0, x1) in &rows {
+                    match cur.as_mut() {
+                        Some(a) if y <= a.y1 + 4 && (a.x1.max(x1) - a.x0.min(x0)) * (y + 1 - a.y0) <= 2 * ((a.x1 - a.x0) * (a.y1 - a.y0) + (x1 - x0)) + 4096 => {
+                            a.x0 = a.x0.min(x0);
+                            a.x1 = a.x1.max(x1);
+                            a.y1 = y + 1;
+                        }
+                        _ => {
+                            if let Some(a) = cur.take() {
+                                rects.push((a.x0 as u32, a.y0 as u32, (a.x1 - a.x0) as u32, (a.y1 - a.y0) as u32));
+                            }
+                            cur = Some(Area { x0, x1, y0: y, y1: y + 1 });
+                        }
+                    }
+                }
+                if let Some(a) = cur {
+                    rects.push((a.x0 as u32, a.y0 as u32, (a.x1 - a.x0) as u32, (a.y1 - a.y0) as u32));
+                }
+                match crate::intelgt::to_screen(&t, mem, (src.w * 4) as u32, &rects, (0, 0)) {
+                    Some(job) => {
+                        self.pending.set(Some(job));
+                        self.written.set(self.written.get() + rects.iter().map(|r| (r.2 * r.3) as u64).sum::<u64>());
+                        return;
+                    }
+                    None => {
+                        // The blitter stopped: the processor from now on (these rows too).
+                        kprintln!("display: the blitter stopped; the processor puts the desktop on the screen");
+                        self.engine.set(None);
+                    }
+                }
             }
         }
         drop(last);

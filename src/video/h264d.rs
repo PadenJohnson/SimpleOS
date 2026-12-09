@@ -128,6 +128,10 @@ pub struct Sps {
     pub crop: [u32; 4],
     pub scaling4: [[u8; 16]; 6],
     pub scaling8: [[u8; 64]; 2],
+    /// The sequence has scaling matrices of its own (seq_scaling_matrix_present_flag): a
+    /// picture parameter set's missing lists then fall back to them, otherwise to the
+    /// standard's default lists (fall-back rule sets B and A).
+    pub scaling_present: bool,
     pub reorder: Option<u32>,
     /// Colour matrix from the VUI (1 = BT.709, 5/6 = BT.601), if given.
     pub matrix: Option<u32>,
@@ -251,6 +255,7 @@ pub fn parse_sps(d: &[u8]) -> Result<(usize, Sps), &'static str> {
         crop: [0; 4],
         scaling4: [[16; 16]; 6],
         scaling8: [[16; 64]; 2],
+        scaling_present: false,
         reorder: None,
         matrix: None,
         full_range: false,
@@ -273,6 +278,7 @@ pub fn parse_sps(d: &[u8]) -> Result<(usize, Sps), &'static str> {
             scaling_matrices(&mut b, n8, &mut s4, &mut s8, None);
             s.scaling4 = s4;
             s.scaling8 = s8;
+            s.scaling_present = true;
         }
     }
     s.log2_max_frame_num = b.ue() + 4;
@@ -400,7 +406,7 @@ pub fn parse_pps(d: &[u8], spss: &[Option<Sps>]) -> Result<(usize, Pps), &'stati
         if b.flag() {
             let n8 = if p.t8x8 { if sps.chroma == 3 { 6 } else { 2 } } else { 0 };
             let (mut s4, mut s8) = (p.scaling4, p.scaling8);
-            scaling_matrices(&mut b, n8, &mut s4, &mut s8, Some((&sps.scaling4, &sps.scaling8)));
+            scaling_matrices(&mut b, n8, &mut s4, &mut s8, sps.scaling_present.then_some((&sps.scaling4, &sps.scaling8)));
             p.scaling4 = s4;
             if n8 > 0 {
                 p.scaling8 = s8;
@@ -453,6 +459,52 @@ pub(crate) struct Slice {
     pub beta: i32,
 }
 
+// ---- a decoding engine ----------------------------------------------------------------------
+
+/// A picture for a decoding engine (`Accel`): what all its slices share.
+pub struct AccelPic<'a> {
+    /// The picture's surface (each picture the decoder keeps has its own, numbered).
+    pub surf: u32,
+    pub mbw: usize,
+    pub mbh: usize,
+    /// Kept as a reference for later pictures.
+    pub reference: bool,
+    pub poc: i32,
+    pub sps: &'a Sps,
+    pub pps: &'a Pps,
+    /// The reference frames there are: surface, picture order count, long-term.
+    pub refs: Vec<(u32, i32, bool)>,
+}
+
+/// A slice for a decoding engine.
+pub struct AccelSlice<'a> {
+    pub(crate) s: &'a Slice,
+    /// The reference lists (after reordering): surface, long-term.
+    pub lists: [Vec<(u32, bool)>; 2],
+    /// Where the slice's data starts in the NAL unit (bits, counted without emulation
+    /// prevention bytes, from the NAL header on; at a byte with CABAC).
+    pub header_bits: usize,
+}
+
+/// A decoding engine (the graphics chip's): the decoder still reads the parameter sets and
+/// slice headers, builds the reference lists, marks references and puts pictures in display
+/// order; the engine decodes the macroblocks (and filters them) into its own surfaces.
+pub trait Accel: Send {
+    /// A new picture.
+    fn begin(&mut self, p: &AccelPic) -> Result<(), &'static str>;
+    /// One of its slices: the NAL unit as it is in the stream (with emulation prevention bytes).
+    fn slice(&mut self, s: &AccelSlice, nal: &[u8]) -> Result<(), &'static str>;
+    /// All its slices given: decode it (it may still be decoding when this returns).
+    fn end(&mut self) -> Result<(), &'static str>;
+    /// The decoded pixels of surface `surf` into planes `stride` (Y) and `stride / 2` (U, V)
+    /// bytes a row.
+    fn read(&mut self, surf: u32, y: &mut [u8], u: &mut [u8], v: &mut [u8], stride: usize) -> Result<(), &'static str>;
+    /// Surface `to` made a copy of `from` (frames missing from the stream filled in).
+    fn copy(&mut self, from: u32, to: u32) -> Result<(), &'static str>;
+    /// Surface `surf` isn't needed any more.
+    fn forget(&mut self, surf: u32);
+}
+
 // ---- pictures -------------------------------------------------------------------------------
 
 pub(crate) struct Pic {
@@ -476,15 +528,22 @@ pub(crate) struct Pic {
     pub refpoc: [Vec<i32>; 2],
     pub reflong: [Vec<bool>; 2],
     pub intra: Vec<bool>,
+    /// Its size, and its surface's number with a decoding engine.
+    pub mbw: usize,
+    pub mbh: usize,
+    pub surf: u32,
 }
 
 impl Pic {
-    fn new(mbw: usize, mbh: usize) -> Pic {
-        let n4 = mbw * mbh * 16;
+    /// `planes`: decoded here (the pixels and each block's motion kept), or by an engine
+    /// (only the bookkeeping).
+    fn new(mbw: usize, mbh: usize, planes: bool, surf: u32) -> Pic {
+        let n4 = if planes { mbw * mbh * 16 } else { 0 };
+        let px = if planes { mbw * mbh * 256 } else { 0 };
         Pic {
-            y: vec![0; mbw * mbh * 256],
-            u: vec![128; mbw * mbh * 64],
-            v: vec![128; mbw * mbh * 64],
+            y: vec![0; px],
+            u: vec![128; px / 4],
+            v: vec![128; px / 4],
             poc: 0,
             frame_num: 0,
             frame_num_wrap: 0,
@@ -499,7 +558,10 @@ impl Pic {
             refid: [vec![-1; n4], vec![-1; n4]],
             refpoc: [vec![0; n4], vec![0; n4]],
             reflong: [vec![false; n4], vec![false; n4]],
-            intra: vec![false; mbw * mbh],
+            intra: vec![false; if planes { mbw * mbh } else { 0 }],
+            mbw,
+            mbh,
+            surf,
         }
     }
     fn is_ref(&self) -> bool {
@@ -865,6 +927,13 @@ pub struct Decoder {
     /// Skip the deblocking filter (only for measuring speed).
     pub no_deblock: bool,
     mbuf: Option<alloc::boxed::Box<Mb>>,
+    /// A decoding engine doing the macroblocks (set before the first picture).
+    pub accel: Option<alloc::boxed::Box<dyn Accel>>,
+    /// An engine call failed: the pictures from then on can't be trusted.
+    pub accel_failed: bool,
+    /// The engine was given the current picture's start.
+    accel_begun: bool,
+    next_surf: u32,
 }
 
 impl Default for Decoder {
@@ -906,6 +975,10 @@ impl Decoder {
             ls_cache: None,
             no_deblock: false,
             mbuf: None,
+            accel: None,
+            accel_failed: false,
+            accel_begun: false,
+            next_surf: 0,
         }
     }
 
@@ -931,6 +1004,17 @@ impl Decoder {
             p += 2 + n;
         }
         Ok(())
+    }
+
+    /// Parameter sets given directly (the tests' stand-in for a decoding engine has them from
+    /// the decoder it serves, not from the stream).
+    #[allow(dead_code)]
+    pub fn set_parameter_sets(&mut self, sps: &Sps, pps_id: usize, pps: &Pps) {
+        if pps.sps < self.sps.len() && pps_id < self.pps.len() {
+            self.sps[pps.sps] = Some(sps.clone());
+            self.pps[pps_id] = Some(pps.clone());
+            self.ls_cache = None;
+        }
     }
 
     pub fn size(&self) -> Option<(usize, usize)> {
@@ -1025,7 +1109,7 @@ impl Decoder {
             }
             1 | 5 => {
                 let d = unescape(raw);
-                self.slice(&d, ty == 5, nal_ref)?;
+                self.slice(&d, raw, ty == 5, nal_ref)?;
             }
             _ => {}
         }
@@ -1183,7 +1267,7 @@ impl Decoder {
         Ok(s)
     }
 
-    fn slice(&mut self, d: &[u8], idr: bool, nal_ref: u32) -> Result<(), &'static str> {
+    fn slice(&mut self, d: &[u8], raw: &[u8], idr: bool, nal_ref: u32) -> Result<(), &'static str> {
         let mut b = Bits::new(d);
         let s = self.slice_header(&mut b, idr, nal_ref)?;
         let pps = self.pps[s.pps].clone().unwrap();
@@ -1201,23 +1285,67 @@ impl Decoder {
         self.stats[s.kind as usize] += 1;
         self.stats[6] += pps.cabac as u32;
         self.stats[7] += s.weights.is_some() as u32 + (s.kind == SliceKind::B && pps.bipred == 2) as u32;
+        if self.accel.is_some() {
+            return self.accel_slice(&s, &sps, &pps, raw, b.pos);
+        }
         self.decode_slice_data(&mut b, &s, &sps, &pps)
+    }
+
+    /// A slice to the decoding engine (the picture's start first, with its first slice).
+    fn accel_slice(&mut self, s: &Slice, sps: &Sps, pps: &Pps, raw: &[u8], header_bits: usize) -> Result<(), &'static str> {
+        let cur = self.cur.ok_or("no picture")?;
+        if !self.accel_begun {
+            let refs: Vec<(u32, i32, bool)> = self.pics.iter().enumerate().filter(|&(i, p)| i != cur && p.is_ref()).map(|(_, p)| (p.surf, p.poc, p.long)).collect();
+            let p = &self.pics[cur];
+            let ap = AccelPic { surf: p.surf, mbw: self.mbw, mbh: self.mbh, reference: s.nal_ref != 0, poc: p.poc, sps, pps, refs };
+            let r = self.accel.as_mut().unwrap().begin(&ap);
+            if r.is_err() {
+                self.accel_failed = true;
+                return r;
+            }
+            self.accel_begun = true;
+        }
+        let lists = [0, 1].map(|l| self.ref_lists[l].iter().map(|&i| (self.pics[i].surf, self.pics[i].long)).collect::<Vec<_>>());
+        // A slice that refers to pictures there aren't (a stream started without a key
+        // frame): left out (its macroblocks keep what was there).
+        if (s.kind != SliceKind::I && lists[0].is_empty()) || (s.kind == SliceKind::B && lists[1].is_empty()) {
+            return Err("slice refers to pictures there aren't");
+        }
+        let header_bits = if pps.cabac { (header_bits + 7) & !7 } else { header_bits };
+        let a = AccelSlice { s, lists, header_bits };
+        let r = self.accel.as_mut().unwrap().slice(&a, raw);
+        if r.is_err() {
+            self.accel_failed = true;
+        }
+        r
     }
 
     fn alloc_pic(&mut self) -> usize {
         let (mbw, mbh) = (self.mbw, self.mbh);
-        if let Some(i) = self.pics.iter().position(|p| !p.is_ref() && !p.output && !p.busy && p.y.len() == mbw * mbh * 256) {
+        if let Some(i) = self.pics.iter().position(|p| !p.is_ref() && !p.output && !p.busy && p.mbw == mbw && p.mbh == mbh) {
             return i;
         }
         // Drop pictures of another size.
+        if let Some(a) = self.accel.as_mut() {
+            for p in self.pics.iter().filter(|p| !(p.is_ref() || p.output || p.busy)) {
+                a.forget(p.surf);
+            }
+        }
         self.pics.retain(|p| p.is_ref() || p.output || p.busy);
-        self.pics.push(Pic::new(mbw, mbh));
+        let surf = self.next_surf;
+        self.next_surf = self.next_surf.wrapping_add(1);
+        self.pics.push(Pic::new(mbw, mbh, self.accel.is_none(), surf));
         self.pics.len() - 1
     }
 
     fn start_picture(&mut self, s: &Slice, sps: &Sps) -> Result<(), &'static str> {
         if sps.mbw != self.mbw || sps.mbh != self.mbh {
             self.flush();
+            if let Some(a) = self.accel.as_mut() {
+                for p in &self.pics {
+                    a.forget(p.surf);
+                }
+            }
             self.pics.clear();
             self.mbw = sps.mbw;
             self.mbh = sps.mbh;
@@ -1239,11 +1367,17 @@ impl Decoder {
                 guard += 1;
                 let i = self.alloc_pic();
                 if let Some(last) = self.pics.iter().enumerate().filter(|(_, p)| p.short).max_by_key(|(_, p)| p.frame_num_wrap).map(|(k, _)| k) {
-                    let (y, u, v) = (self.pics[last].y.clone(), self.pics[last].u.clone(), self.pics[last].v.clone());
-                    let p = &mut self.pics[i];
-                    p.y = y;
-                    p.u = u;
-                    p.v = v;
+                    if let Some(a) = self.accel.as_mut() {
+                        if a.copy(self.pics[last].surf, self.pics[i].surf).is_err() {
+                            self.accel_failed = true;
+                        }
+                    } else {
+                        let (y, u, v) = (self.pics[last].y.clone(), self.pics[last].u.clone(), self.pics[last].v.clone());
+                        let p = &mut self.pics[i];
+                        p.y = y;
+                        p.u = u;
+                        p.v = v;
+                    }
                 }
                 self.sliding_window(sps);
                 let id = self.next_id;
@@ -1282,6 +1416,7 @@ impl Decoder {
             }
         }
         self.cur = Some(i);
+        self.accel_begun = false;
         self.first_slice = Some(s.clone());
         self.info.clear();
         self.info.resize(self.mbw * self.mbh, MbInfo::default());
@@ -1480,12 +1615,23 @@ impl Decoder {
             };
             let p = &self.pics[i];
             let w = self.mbw * 16;
+            let (y, u, v) = match self.accel.as_mut() {
+                Some(a) => {
+                    let n = w * self.mbh * 16;
+                    let (mut y, mut u, mut v) = (vec![0u8; n], vec![128u8; n / 4], vec![128u8; n / 4]);
+                    if a.read(p.surf, &mut y, &mut u, &mut v, w).is_err() {
+                        self.accel_failed = true;
+                    }
+                    (y, u, v)
+                }
+                None => (p.y.clone(), p.u.clone(), p.v.clone()),
+            };
             self.out.push_back(Frame {
                 width: w - (crop[0] + crop[1]) as usize * 2,
                 height: self.mbh * 16 - (crop[2] + crop[3]) as usize * 2,
-                y: p.y.clone(),
-                u: p.u.clone(),
-                v: p.v.clone(),
+                y,
+                u,
+                v,
                 stride: w,
                 crop_x: crop[0] as usize * 2,
                 crop_y: crop[2] as usize * 2,
@@ -1501,7 +1647,13 @@ impl Decoder {
         let s = self.first_slice.take().unwrap();
         let sps = self.sps[self.active_sps].clone().unwrap();
         let pps = self.pps[self.active_pps].clone().unwrap();
-        if !self.no_deblock {
+        if let Some(a) = self.accel.as_mut() {
+            // The engine decodes (and filters) the picture.
+            if self.accel_begun && a.end().is_err() {
+                self.accel_failed = true;
+            }
+            self.accel_begun = false;
+        } else if !self.no_deblock {
             let t0 = now();
             self.deblock(cur, &pps);
             add_time(4, t0);
