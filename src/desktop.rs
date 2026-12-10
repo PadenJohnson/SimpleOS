@@ -62,7 +62,7 @@ fn hosted_apps() -> Vec<(App, crate::user::Hosted)> {
         v.push((g, Hosted::new(g.name(), &p::GAMES, g.game().unwrap() as u64)));
     }
     // The everyday tools: one program, started for one of them (`apps/tools`).
-    for (k, (app, prog)) in [(App::Lab, &p::LAB), (App::Guide, &p::GUIDE), (App::Mail, &p::MAIL), (App::Camera, &p::CAMERA), (App::Recorder, &p::RECORDER)].into_iter().enumerate() {
+    for (k, (app, prog)) in [(App::Lab, &p::LAB), (App::Guide, &p::GUIDE), (App::Mail, &p::MAIL), (App::Camera, &p::CAMERA), (App::Recorder, &p::RECORDER), (App::Clock, &p::CLOCK), (App::Calendar, &p::CALENDAR), (App::Notes, &p::NOTES), (App::Contacts, &p::CONTACTS)].into_iter().enumerate() {
         v.push((app, Hosted::new(app.name(), prog, k as u64)));
     }
     // The document and reading apps (`apps/docs` numbers them in this order).
@@ -259,10 +259,8 @@ enum Undo {
     Bin(String),
     /// Several things back from the Recycle bin (Photos' Duplicates).
     Bins(Vec<String>),
-    Note(crate::notes::Note),
-    Contact(crate::contacts::Contact),
-    Event(crate::calendar::Event),
-    Alarm(crate::clock::Alarm),
+    /// What an app that runs separately just deleted (it puts it back: `event::UNDO`).
+    App(App),
 }
 
 /// Something opened lately: its app, its file (name and size), and what to call it.
@@ -1424,55 +1422,19 @@ impl Desktop {
                     format!("Only {} of {} could be put back", back, names.len())
                 }
             }
-            Undo::Note(n) => {
-                self.notes.restore(n, now);
-                if let Some(t) = self.notes.tick(None) {
-                    self.save_everyday("Notes.txt", &t, "notes");
+            Undo::App(app) => match self.hosted(app) {
+                Some(h) if h.running() => {
+                    // (The app says what came back.)
+                    h.undo();
+                    kprintln!("undo: {} asked to put it back", app.name());
+                    self.toast = None;
+                    return;
                 }
-                String::from("The note is back")
-            }
-            Undo::Contact(p) => {
-                let name = p.name.clone();
-                let t = self.contacts.restore(p);
-                self.save_everyday("Contacts.vcf", &t, "contacts");
-                self.calendar.birthdays = self.contacts.birthdays();
-                format!("{} is back in Contacts", name)
-            }
-            Undo::Event(e) => {
-                let title = e.title.clone();
-                let t = self.calendar.restore(e);
-                self.cal_action(crate::calendar::CalAction::Save(t));
-                format!("\"{}\" is back in the calendar", title)
-            }
-            Undo::Alarm(a) => {
-                let t = self.clock_app.restore(a);
-                self.save_everyday("Clock.txt", &t, "alarms");
-                String::from("The alarm is back")
-            }
+                _ => String::from("That can't be put back now (the app was closed)"),
+            },
         };
         kprintln!("undo: {}", msg);
         self.toast = Some((msg, now + 4 * HZ));
-    }
-
-    /// Something was just deleted in Notes, Contacts, the Calendar or the Clock: the notice
-    /// says so, with Undo beside it for ten seconds.
-    fn offer_undo(&mut self, now: u64) -> bool {
-        let (what, msg) = if let Some(n) = self.notes.take_deleted() {
-            (Undo::Note(n), String::from("Note deleted"))
-        } else if let Some(p) = self.contacts.take_deleted() {
-            let msg = format!("{} deleted from Contacts", p.name);
-            (Undo::Contact(p), msg)
-        } else if let Some(e) = self.calendar.take_deleted() {
-            let msg = format!("\"{}\" deleted from the calendar", e.title);
-            (Undo::Event(e), msg)
-        } else if let Some(a) = self.clock_app.take_deleted() {
-            (Undo::Alarm(a), String::from("Alarm deleted"))
-        } else {
-            return false;
-        };
-        self.toast = Some((msg.clone(), now + 10 * HZ));
-        self.undo = Some((what, msg, now + 10 * HZ));
-        true
     }
 
     // ---- the grown-up PIN -------------------------------------------------------------------
@@ -2132,6 +2094,21 @@ impl Desktop {
             for (name, size, title) in &turn.recents {
                 redraw |= self.note_recent(app, name.clone(), *size, title.clone());
             }
+            // Its timer done; what it deleted, offered back.
+            for t in &turn.rings {
+                self.ring(t.clone());
+                redraw = true;
+            }
+            for msg in &turn.undos {
+                self.toast = Some((msg.clone(), now + 10 * HZ));
+                self.undo = Some((Undo::App(app), msg.clone(), now + 10 * HZ));
+                redraw = true;
+            }
+            // Files it wrote that the desktop keeps a copy of (the alarms ring, the events
+            // remind and show under the clock, birthdays, the search finds notes and people).
+            for name in self.hosted[i].1.take_written() {
+                self.everyday_written(&name);
+            }
             // Notices, apps to open, things to point at.
             for (t, secs) in &turn.notices {
                 self.toast = Some((t.clone(), now + secs * HZ));
@@ -2181,6 +2158,38 @@ impl Desktop {
         redraw
     }
 
+    /// One of the everyday apps' files was written: the desktop's own copy read again.
+    fn everyday_written(&mut self, name: &str) {
+        kprintln!("desktop: {} read again (an app saved it)", name);
+        let text = |d: &mut Self, own: bool| -> Option<String> {
+            let b = if own { d.read_own(name) } else { d.storage.read_root_file(&mut d.usb, name) };
+            b.and_then(|b| String::from_utf8(b).ok())
+        };
+        match name {
+            "Clock.txt" => {
+                let t = text(self, false);
+                self.clock_app.load(t.as_deref());
+            }
+            "Calendar.txt" => {
+                let t = text(self, true);
+                self.calendar.load(t.as_deref());
+            }
+            "Contacts.vcf" => {
+                let t = text(self, true);
+                self.contacts.load(t.as_deref());
+                self.calendar.birthdays = self.contacts.birthdays();
+                if let Some(h) = self.hosted(App::Calendar) {
+                    h.changed();
+                }
+            }
+            "Notes.txt" if self.notes.loaded() => {
+                let t = text(self, true);
+                self.notes.load(t.as_deref());
+            }
+            _ => {}
+        }
+    }
+
     /// An app that runs separately, if `app` is one.
     fn hosted(&mut self, app: App) -> Option<&mut crate::user::Hosted> {
         self.hosted.iter_mut().find(|(a, _)| *a == app).map(|(_, h)| h)
@@ -2225,10 +2234,6 @@ impl Desktop {
             App::Printers => swap(&mut self.printers_app, crate::printers::PrintersApp::new()),
             App::Backup => swap(&mut self.backup, crate::backup::BackupApp::new()),
             App::PhotoFrame => swap(&mut self.frame_app, crate::frame::FrameApp::new()),
-            App::Calendar => swap(&mut self.calendar, crate::calendar::CalendarApp::new()),
-            App::Clock => swap(&mut self.clock_app, crate::clock::ClockApp::new()),
-            App::Notes => swap(&mut self.notes, crate::notes::NotesApp::new()),
-            App::Contacts => swap(&mut self.contacts, crate::contacts::ContactsApp::new()),
             App::Videos => swap(&mut self.videos, VideosApp::new()),
             App::Music => swap(&mut self.music, MusicApp::new()),
             App::SoundEditor => swap(&mut self.sound_edit, SoundEditor::new()),
@@ -2315,13 +2320,6 @@ impl Desktop {
                 let n = self.net_view();
                 self.printers_app.draw(c, body, &v, s.as_ref(), &n)
             }
-            App::Calendar => {
-                self.calendar.set_today(self.date);
-                self.calendar.draw(c, body, &self.settings)
-            }
-            App::Clock => self.clock_app.draw(c, body, &self.settings, Self::now()),
-            App::Notes => self.notes.draw(c, body, &self.settings),
-            App::Contacts => self.contacts.draw(c, body),
             App::Backup => self.backup.draw(c, body, &self.settings, self.date),
             App::PhotoFrame => self.frame_app.draw(c, body, &self.settings),
             app => draw_placeholder(c, app, body),
@@ -2764,7 +2762,6 @@ impl Desktop {
             return redraw;
         }
         redraw |= self.tick_scan(now);
-        redraw |= self.offer_undo(now);
         // The menu's search: songs' titles and artists are read a few at a time, and what's
         // found is looked for again as they come in.
         if self.apps_menu.is_some() && self.find_index.as_mut().is_some_and(|i| i.step(&mut self.storage, &mut self.usb)) {
@@ -3539,7 +3536,7 @@ impl Desktop {
         }
         let open: Vec<App> = self.windows.iter().map(|w| w.app).collect();
         for a in open {
-            self.close_app(a);
+            self.close_app_as(a, true);
         }
         // What was the last person's own is saved (closing the windows saved the rest) and
         // put away; the new person's is read when it's wanted, the desktop's cards and
@@ -3803,6 +3800,11 @@ impl Desktop {
 
     fn library_changed(&mut self) {
         self.refresh_storage_view();
+        // (The apps that run separately look again: a restore may have brought back their
+        // files.)
+        for (_, h) in self.hosted.iter_mut() {
+            h.changed();
+        }
         let o = self.photos.origin();
         if o == "Solon library" || o.is_empty() || o == "Boot drive" {
             if !self.show_library() {
@@ -4185,26 +4187,6 @@ impl Desktop {
         true
     }
 
-    /// The Calendar's events changed: keep them in Solon storage.
-    fn cal_action(&mut self, a: crate::calendar::CalAction) -> bool {
-        use crate::calendar::CalAction;
-        match a {
-            CalAction::None => false,
-            CalAction::Redraw => true,
-            CalAction::Save(text) => {
-                if self.storage.library.is_some() {
-                    if let Err(e) = self.write_own("Calendar.txt", text.as_bytes()) {
-                        kprintln!("calendar: couldn't save: {:?}", e);
-                        self.toast = Some((String::from("Couldn't save the calendar"), Self::now() + 5 * HZ));
-                    }
-                } else {
-                    self.toast = Some((String::from("Events are kept until the computer is turned off (no Solon storage)"), Self::now() + 6 * HZ));
-                }
-                true
-            }
-        }
-    }
-
     /// What the desktop shows under the clock for today: holidays, events and birthdays.
     fn today_lines(&self, y: u16, m: u8, d: u8) -> Vec<String> {
         let mut v = crate::calendar::today_lines(&self.calendar.events, y, m, d, &self.settings);
@@ -4310,17 +4292,6 @@ impl Desktop {
         }
     }
 
-    fn clock_action(&mut self, a: crate::clock::ClockAction) -> bool {
-        match a {
-            crate::clock::ClockAction::None => false,
-            crate::clock::ClockAction::Redraw => true,
-            crate::clock::ClockAction::Save(t) => {
-                self.save_everyday("Clock.txt", &t, "alarms");
-                true
-            }
-        }
-    }
-
     /// A file into a folder of Photos (made if it isn't there): its name, or why not.
     fn save_in_photos(&mut self, folder: &str, name: &str, data: &[u8]) -> Result<String, String> {
         if self.storage.library.is_none() {
@@ -4348,18 +4319,6 @@ impl Desktop {
         }
     }
 
-    fn contacts_action(&mut self, a: crate::contacts::ContactsAction) -> bool {
-        match a {
-            crate::contacts::ContactsAction::None => false,
-            crate::contacts::ContactsAction::Redraw => true,
-            crate::contacts::ContactsAction::Save(t) => {
-                self.save_everyday("Contacts.vcf", &t, "contacts");
-                self.calendar.birthdays = self.contacts.birthdays();
-                true
-            }
-        }
-    }
-
     /// Ring: the reminder notice (OK, "In 10 minutes") with a chime, again every few seconds
     /// for up to five minutes or until it's dismissed.
     fn ring(&mut self, title: String) {
@@ -4374,19 +4333,11 @@ impl Desktop {
 
     /// The Clock's timer and display, notes waiting to be saved, and the ringing.
     fn tick_everyday(&mut self, now: u64) -> bool {
-        let showing = self.windows.iter().any(|w| w.app == App::Clock && !w.minimized);
-        let (mut redraw, done) = self.clock_app.tick(now, showing);
+        let mut redraw = false;
         // (The dock's red dot comes and goes with the Recording Studio's recording.)
         if self.host(App::Studio).is_some_and(|h| h.recording()) != self.studio_dot {
             self.studio_dot = !self.studio_dot;
             redraw = true;
-        }
-        if let Some(t) = done {
-            self.ring(t);
-            redraw = true;
-        }
-        if let Some(t) = self.notes.tick(Some(now)) {
-            self.save_everyday("Notes.txt", &t, "notes");
         }
         if self.reminders.is_empty() {
             self.ring_until = 0;
@@ -5208,28 +5159,8 @@ impl Desktop {
             self.set_maximized(app, true);
         }
         kprintln!("solon: open {}", app.name());
-        if app == App::Calendar {
-            if !self.calendar.loaded() {
-                let t = self.read_own("Calendar.txt");
-                self.calendar.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
-            }
-            self.calendar.opened(self.date);
-        }
         if app == App::Settings {
             self.settings_app.reload_time();
-        }
-        if app == App::Notes && !self.notes.loaded() {
-            let t = self.read_own("Notes.txt");
-            self.notes.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
-        }
-        if app == App::Clock && !self.clock_app.loaded() {
-            let t = self.storage.read_root_file(&mut self.usb, "Clock.txt");
-            self.clock_app.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
-        }
-        if app == App::Contacts && !self.contacts.loaded() {
-            let t = self.read_own("Contacts.vcf");
-            self.contacts.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
-            self.calendar.birthdays = self.contacts.birthdays();
         }
         if app == App::Files {
             self.files.refresh(&mut self.storage, &mut self.usb);
@@ -5263,26 +5194,35 @@ impl Desktop {
     }
 
     fn close_app(&mut self, app: App) {
-        // (A program of its own ends with its window, and its memory is Solon's again; the
-        // Recording Studio at work only goes out of the way.)
-        if !(app == App::Studio && self.studio_busy()) {
-            if let Some(h) = self.hosted(app) {
-                h.closed();
+        self.close_app_as(app, false);
+    }
+
+    /// `force`: even a program at work ends (someone else is using the computer now).
+    fn close_app_as(&mut self, app: App, force: bool) {
+        // (A program of its own ends with its window, given a moment to keep what needs
+        // keeping, and its memory is Solon's again; one at work, the Recording Studio
+        // recording or the Clock's timer running, only goes out of the way.)
+        let busy = !force && self.host(app).is_some_and(|h| h.busy());
+        if busy {
+            if let Some(i) = self.index_of(app) {
+                self.windows[i].minimized = true;
             }
+            let msg = match app {
+                App::Studio => String::from("Still recording - stop it in the Recording Studio, or with Ctrl+Alt+R"),
+                App::Clock => String::from("The timer is still going - it rings when it's done"),
+                _ => format!("{} is still at work", app.name()),
+            };
+            self.toast = Some((msg, Self::now() + 5 * HZ));
+            return;
+        }
+        if let Some(h) = self.hosted(app) {
+            h.close_soft();
         }
         if app == App::Viewer3d {
             self.viewer3d.closed();
         }
         if app == App::Editor3d {
             self.editor3d.closed();
-        }
-        if app == App::Studio && self.studio_busy() {
-            // (A recording goes on: the window only goes out of the way.)
-            if let Some(i) = self.index_of(App::Studio) {
-                self.windows[i].minimized = true;
-            }
-            self.toast = Some((String::from("Still recording - stop it in the Recording Studio, or with Ctrl+Alt+R"), Self::now() + 5 * HZ));
-            return;
         }
         if app == App::Movie {
             if self.movie.exporting() {
@@ -5316,9 +5256,6 @@ impl Desktop {
             self.sound_edit.closed();
         }
         if app == App::Notes {
-            if let Some(t) = self.notes.tick(None) {
-                self.save_everyday("Notes.txt", &t, "notes");
-            }
             if crate::speak::reading_for(crate::speak::DOCUMENTS) {
                 crate::speak::stop();
             }
@@ -5749,11 +5686,15 @@ impl Desktop {
             },
             Target::Contact(i) => {
                 self.open(App::Contacts);
-                self.contacts.show(i);
+                if let Some(h) = self.hosted(App::Contacts) {
+                    h.open(crate::user::ToOpen::Item(i as u32));
+                }
             }
             Target::Note(i) => {
                 self.open(App::Notes);
-                self.notes.show(i);
+                if let Some(h) = self.hosted(App::Notes) {
+                    h.open(crate::user::ToOpen::Item(i as u32));
+                }
             }
             Target::LookUp(q) => {
                 self.open(App::Encyclopedia);
@@ -6346,7 +6287,7 @@ impl Desktop {
 
     fn app_wheel_in(&mut self, app: App, wheel: i8, x: i32, y: i32, body: Rect) -> bool {
         if let Some(h) = self.hosted(app) {
-            return h.on_wheel(-(wheel as i32));
+            return h.on_wheel(-(wheel as i32), x, y, body);
         }
         match app {
             App::Photos => self.photos.on_wheel(wheel, body),
@@ -6359,9 +6300,6 @@ impl Desktop {
             App::SoundEditor => self.sound_edit.on_wheel(wheel, x, body),
             App::Viewer3d => self.viewer3d.on_wheel(wheel, x, body),
             App::Editor3d => self.editor3d.on_wheel(wheel, x, y, body),
-            App::Calendar => self.calendar.on_wheel(wheel),
-            App::Notes => self.notes.on_wheel(wheel, x, body),
-            App::Contacts => self.contacts.on_wheel(wheel, x, body),
             App::Settings => self.settings_app.on_wheel(wheel, body, &self.settings, self.screen),
             _ => false,
         }
@@ -6501,26 +6439,6 @@ impl Desktop {
                     redraw = true;
                 }
             }
-            App::Calendar => {
-                let a = self.calendar.on_press(x, y, body, now);
-                redraw |= self.cal_action(a);
-            }
-            App::Clock => {
-                let a = self.clock_app.on_press(x, y, body, now);
-                redraw |= self.clock_action(a);
-            }
-            App::Notes => match self.notes.on_press(x, y, body, now) {
-                crate::notes::NotesAction::None => {}
-                crate::notes::NotesAction::Redraw => redraw = true,
-                crate::notes::NotesAction::Toast(m) => {
-                    self.toast = Some((m, now + 4 * HZ));
-                    redraw = true;
-                }
-            },
-            App::Contacts => {
-                let a = self.contacts.on_press(x, y, body);
-                redraw |= self.contacts_action(a);
-            }
             App::PhotoFrame => match self.frame_app.on_press(x, y, body, &self.settings) {
                 crate::frame::FrameAction::None => {}
                 crate::frame::FrameAction::Change(n) => {
@@ -6655,10 +6573,6 @@ impl Desktop {
                     }
                 }
             }
-            App::Calendar => self.calendar.on_key(sc).map(|a| self.cal_action(a)),
-            App::Clock => self.clock_app.on_key(sc, Self::now()).map(|a| self.clock_action(a)),
-            App::Notes => self.notes.on_key(sc, body, Self::now()),
-            App::Contacts => self.contacts.on_key(sc, body).map(|a| self.contacts_action(a)),
             App::Settings if self.settings_app.on_key(sc) => Some(true),
             App::Backup => self.backup.on_key(sc, &mut self.storage, &mut self.usb).map(|a| self.backup_action(a, Self::now())),
             _ => None,
@@ -7793,6 +7707,9 @@ impl Desktop {
                 }
                 if let Some(t) = save {
                     self.save_everyday("Clock.txt", &t, "alarms");
+                    if let Some(h) = self.hosted(App::Clock) {
+                        h.changed();
+                    }
                 }
             }
         }

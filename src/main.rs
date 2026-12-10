@@ -26,13 +26,20 @@ mod sim;
 #[allow(dead_code)]
 mod lab;
 mod viewer3d;
+// The Clock, Calendar, Notes and Contacts run separately (apps/tools builds these files);
+// the desktop keeps reading their files with them (alarms, reminders, birthdays, search).
+#[allow(dead_code)]
 mod calendar;
+#[allow(dead_code)]
 mod clock;
 mod edid;
 mod places;
 mod holidays;
+#[allow(dead_code)]
 mod contacts;
+#[allow(dead_code)]
 mod notes;
+#[allow(dead_code)]
 mod textarea;
 mod crash;
 mod cursor;

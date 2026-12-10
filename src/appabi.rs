@@ -182,8 +182,15 @@ pub mod call {
     /// (buffer, room) -> bytes, or `NONE`: what the desktop asked the app to open
     /// (`event::OPEN`), as `wire`: 1 a file in Solon storage (its folder's entry, then its
     /// own), 2 a file on a USB drive (drive, volume, entry), 3 a file by its name (name,
-    /// size), 4 words to look up.
+    /// size), 4 words to look up, 5 the app's own item by its place in its list (a note or
+    /// a person the search found).
     pub const TAKE_OPEN: u64 = 53;
+    /// (text, bytes): ring, as an alarm does (the reminder notice and its chime, until it's
+    /// dismissed): the Clock's timer when it's done.
+    pub const RING: u64 = 54;
+    /// (text, bytes): something was just deleted: the notice says so, with Undo beside it for
+    /// ten seconds (`event::UNDO` if it's pressed).
+    pub const OFFER_UNDO: u64 = 55;
 
     /// What `READ` and `WRITE` answer when they can't.
     pub const NONE: u64 = u64::MAX;
@@ -215,7 +222,7 @@ pub mod event {
     pub const KEY: u32 = 4;
     /// The pointer moved to (`a`, `b`) with the button held (a drag).
     pub const MOVE: u32 = 5;
-    /// The wheel turned over the window: `a` steps, down positive.
+    /// The wheel turned over the window: `a` steps, down positive, the pointer at (`b`, `c`).
     pub const WHEEL: u32 = 6;
     /// The frame asked for with `call::FRAMES`: `a` is Solon's ticks now.
     pub const FRAME: u32 = 7;
@@ -236,6 +243,11 @@ pub mod event {
     /// Something to open, from elsewhere on the desktop (Files, the search, a "carry on"
     /// card): `call::TAKE_OPEN` brings it.
     pub const OPEN: u32 = 13;
+    /// The window was closed: keep what needs keeping, then end (in two seconds Solon ends
+    /// the app whatever it's doing).
+    pub const CLOSE: u32 = 14;
+    /// Undo was pressed on the notice `call::OFFER_UNDO` showed: put back what was deleted.
+    pub const UNDO: u32 = 15;
     /// For trying the layer itself (boot option "failtest"): go wrong on purpose, the way
     /// `a` says. 0: a panic; 1: read where nothing is; 2: a loop that never ends; 3: write
     /// into Solon's own memory; 4: ask for memory without end; 5: an instruction only

@@ -139,6 +139,13 @@ pub mod programs {
     pub static MAIL: Program = tool("Mail", super::right::FILES, rgb(246, 247, 250));
     pub static CAMERA: Program = tool("Camera", super::right::CAMERA | super::right::FILES, rgb(20, 22, 26));
     pub static RECORDER: Program = tool("Voice Recorder", super::right::SOUND_IN | super::right::FILES, rgb(246, 247, 250));
+    /// The Clock keeps the alarms in Clock.txt (the desktop rings them, the Clock closed or
+    /// not); the Calendar, Notes and Contacts keep each person's own (the Calendar reads
+    /// Contacts for the birthdays).
+    pub static CLOCK: Program = Program { name: "Clock", image: TOOLS, memory_mib: 256, files: &["Clock.txt"], own_files: &[], rights: 0, background: rgb(246, 247, 250) };
+    pub static CALENDAR: Program = Program { name: "Calendar", image: TOOLS, memory_mib: 256, files: &[], own_files: &["Calendar.txt", "Contacts.vcf"], rights: 0, background: rgb(246, 247, 250) };
+    pub static NOTES: Program = Program { name: "Notes", image: TOOLS, memory_mib: 256, files: &[], own_files: &["Notes.txt"], rights: 0, background: rgb(246, 247, 250) };
+    pub static CONTACTS: Program = Program { name: "Contacts", image: TOOLS, memory_mib: 256, files: &[], own_files: &["Contacts.vcf"], rights: 0, background: rgb(246, 247, 250) };
 
     /// The document and reading apps: one program, started for one of them in each window.
     static DOCS: &[u8] = include_bytes!(concat!(env!("SOLON_APPS"), "/docs"));
@@ -558,6 +565,9 @@ struct Link {
     title: Mutex<Option<String>>,
     recents: Mutex<Vec<(String, u64, String)>>,
     to_open: Mutex<VecDeque<Vec<u8>>>,
+    /// What it wants rung (`call::RING`), and Undo offered for what it deleted.
+    rings: Mutex<Vec<String>>,
+    undos: Mutex<Vec<String>>,
     /// Keys it had no use for, for the desktop.
     passed: Mutex<Vec<u8>>,
 }
@@ -937,6 +947,15 @@ impl Process {
                 }
             }
             call::PRINTERS | call::PRINT_PAGE | call::PRINT => return self.printing(n, a, b, c),
+            call::RING | call::OFFER_UNDO => {
+                if let Some(t) = self.text(a, b).map(|t| t.chars().take(200).collect::<String>()) {
+                    let mut v = if n == call::RING { link.rings.lock() } else { link.undos.lock() };
+                    if v.len() < 8 {
+                        v.push(t);
+                    }
+                }
+                self.regs.answer(0);
+            }
             call::SETTINGS => {
                 self.desk = Some(DeskCall::Settings { buf: a, room: b });
                 return After::Desk;
@@ -1805,6 +1824,9 @@ pub struct Turn {
     pub hints: Vec<(u64, u64)>,
     /// What it's reading or working on: (file name, size, title).
     pub recents: Vec<(String, u64, String)>,
+    /// What it wants rung, and the notices offering Undo for what it deleted.
+    pub rings: Vec<String>,
+    pub undos: Vec<String>,
 }
 
 /// An app that runs separately, as the desktop sees it: started when its window is first
@@ -1828,6 +1850,13 @@ pub struct Hosted {
     files: Files,
     /// What it's been asked to open before it started (`call::TAKE_OPEN`'s bytes).
     to_open: Vec<Vec<u8>>,
+    /// Files it has written since the desktop last asked (its own, or in Solon storage's
+    /// top folder), for the desktop's own copy of what they hold.
+    written: Vec<String>,
+    /// Whose files its own files are: the person it started for, whoever comes after.
+    owner: Option<u32>,
+    /// Its window was closed: when it's ended if it hasn't ended itself (`event::CLOSE`).
+    closing: Option<u64>,
 }
 
 /// Something the desktop asks an app to open (`Hosted::open`).
@@ -1840,11 +1869,13 @@ pub enum ToOpen {
     Named(String, u64),
     /// Words to look up.
     LookUp(String),
+    /// The app's own item by its place in its list (a note, a person).
+    Item(u32),
 }
 
 impl Hosted {
     pub const fn new(name: &'static str, program: &'static Program, arg: u64) -> Hosted {
-        Hosted { name, program, arg, link: None, failed: None, test: None, size: (0, 0), leftover: Vec::new(), files: Files::new(), to_open: Vec::new() }
+        Hosted { name, program, arg, link: None, failed: None, test: None, size: (0, 0), leftover: Vec::new(), files: Files::new(), to_open: Vec::new(), written: Vec::new(), owner: None, closing: None }
     }
 
     /// Open this in it (from Files, the search, a "carry on" card): the files it's given
@@ -1866,6 +1897,9 @@ impl Hosted {
             }
             ToOpen::LookUp(t) => {
                 w.u8(4).str(&t);
+            }
+            ToOpen::Item(i) => {
+                w.u8(5).u32(i);
             }
         }
         self.to_open.push(w.0);
@@ -1890,6 +1924,27 @@ impl Hosted {
             }
             kick(l);
         }
+    }
+
+    /// Its window was closed: it's told (`event::CLOSE`) and given two seconds to keep what
+    /// needs keeping and end; then it's ended.
+    pub fn close_soft(&mut self) {
+        let Some(l) = self.link.clone() else { return };
+        if self.closing.is_none() {
+            self.closing = Some(ticks() + 2 * HZ);
+            l.post(Event { kind: event::CLOSE, a: 0, b: 0, c: 0, t: 0 });
+            kick(&l);
+        }
+    }
+
+    /// Undo was pressed on the notice it offered (`call::OFFER_UNDO`).
+    pub fn undo(&mut self) {
+        let _ = self.tell(Event { kind: event::UNDO, a: 0, b: 0, c: 0, t: 0 });
+    }
+
+    /// The files it wrote since this was last asked.
+    pub fn take_written(&mut self) -> Vec<String> {
+        core::mem::take(&mut self.written)
     }
 
     /// What its window's title says now, if it said (`call::TITLE`).
@@ -2055,6 +2110,8 @@ impl Hosted {
                     title: Mutex::new(None),
                     recents: Mutex::new(Vec::new()),
                     to_open: Mutex::new(VecDeque::new()),
+                    rings: Mutex::new(Vec::new()),
+                    undos: Mutex::new(Vec::new()),
                     passed: Mutex::new(Vec::new()),
                 });
                 self.link = Some(link);
@@ -2069,6 +2126,10 @@ impl Hosted {
     }
 
     pub fn draw(&mut self, c: &mut Canvas, body: Rect) {
+        // (Opened again while the last one was still keeping its things: that one ends.)
+        if self.closing.take().is_some() {
+            self.end();
+        }
         if self.link.is_none() && self.failed.is_none() {
             self.start();
         }
@@ -2122,8 +2183,8 @@ impl Hosted {
         self.tell(Event { kind: event::RELEASE, a: x - body.x, b: y - body.y, c: 1, t: 0 })
     }
 
-    pub fn on_wheel(&mut self, steps: i32) -> bool {
-        self.tell(Event { kind: event::WHEEL, a: steps, b: 0, c: 0, t: 0 })
+    pub fn on_wheel(&mut self, steps: i32, x: i32, y: i32, body: Rect) -> bool {
+        self.tell(Event { kind: event::WHEEL, a: steps, b: x - body.x, c: y - body.y, t: 0 })
     }
 
     /// A key (down or up). The app says later if it had no use for it (`Turn::passed`).
@@ -2148,6 +2209,12 @@ impl Hosted {
     /// has stopped answering stopped, and what came of it all.
     pub fn tick(&mut self, now: u64, visible: bool) -> Turn {
         let mut t = Turn { ended: self.failed.take(), ..Turn::default() };
+        if self.closing.is_some_and(|at| now >= at) {
+            kprintln!("user: {} didn't end in time after its window closed", self.name);
+            self.closing = None;
+            self.end();
+            t.ended = Some(String::new());
+        }
         let Some(l) = self.link.clone() else { return t };
         let at = l.frame_at.load(SeqCst);
         // (A program at work, a recording say, gets its frames hidden or not.)
@@ -2177,6 +2244,8 @@ impl Hosted {
         t.opens = core::mem::take(&mut *l.opens.lock());
         t.hints = core::mem::take(&mut *l.hints.lock());
         t.recents = core::mem::take(&mut *l.recents.lock());
+        t.rings = core::mem::take(&mut *l.rings.lock());
+        t.undos = core::mem::take(&mut *l.undos.lock());
         if let Some(why) = l.ended.lock().take() {
             t.ended = Some(why);
         }
@@ -2200,6 +2269,8 @@ impl Hosted {
             }
         }
         let Some(l) = self.link.clone() else { return };
+        // (Its own files are the person's it started for, even after someone else comes.)
+        let person = *self.owner.get_or_insert(person);
         if !l.desk.load(SeqCst) || l.running.load(SeqCst) {
             return;
         }
@@ -2222,6 +2293,9 @@ impl Hosted {
                 },
                 Some(DeskCall::Write { name, data }) => {
                     let ok = have && storage.write_root_file(usb, &name, &data).map_err(|e| kprintln!("user: {} couldn't save {}: {:?}", self.name, name, e)).is_ok();
+                    if ok {
+                        self.written.push(name);
+                    }
                     p.regs.answer(if ok { 0 } else { call::NONE });
                 }
                 Some(DeskCall::SaveBegin { name, total, buf, room }) => {
@@ -2288,6 +2362,9 @@ impl Hosted {
                 Some(DeskCall::OwnWrite { name, data }) => {
                     let f = crate::people::own_file(&name, person);
                     let ok = have && storage.write_root_file(usb, &f, &data).map_err(|e| kprintln!("user: {} couldn't save {}: {:?}", self.name, f, e)).is_ok();
+                    if ok {
+                        self.written.push(name);
+                    }
                     p.regs.answer(if ok { 0 } else { call::NONE });
                 }
                 Some(DeskCall::Settings { buf, room }) => {
@@ -2356,6 +2433,8 @@ impl Hosted {
     }
 
     fn end(&mut self) {
+        self.owner = None;
+        self.closing = None;
         let Some(l) = self.link.take() else { return };
         l.ask_stop(String::from("its window was closed"));
         self.leftover.extend(l.saves.lock().iter_mut().filter_map(|s| s.take()));

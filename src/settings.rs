@@ -530,6 +530,7 @@ pub fn set_clock24(on: bool) {
     CLOCK24.store(on, core::sync::atomic::Ordering::Relaxed);
 }
 
+#[allow(dead_code)] // (the separate apps use it)
 pub fn clock24() -> bool {
     CLOCK24.load(core::sync::atomic::Ordering::Relaxed)
 }

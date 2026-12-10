@@ -268,6 +268,7 @@ pub fn today(pl: &Place, y: u16, m: u8, d: u8) -> SunToday {
 
 /// Which of the moon's four phases (0 new, 1 first quarter, 2 full, 3 last quarter) falls
 /// on this date, on a clock `off` minutes from UTC.
+#[allow(dead_code)] // (the separate apps use it)
 pub fn moon_event(y: u16, m: u8, d: u8, off: i32) -> Option<u8> {
     use crate::math::sun::{julian_day, moon};
     let start = julian_day(y as i32, m as u32, d as u32, -(off as f64));
