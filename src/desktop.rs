@@ -24,52 +24,12 @@ use crate::movieui::{MovieAction, MovieApp};
 use crate::videos::{VideosAction, VideosApp};
 use crate::music::{MusicAction, MusicApp};
 use crate::books::{BooksAction, BooksApp};
-use crate::mailui::{MailAction, MailApp};
 use crate::wiki::{WikiAction, WikiApp};
 use crate::soundedit::{EditAction, SoundEditor};
 use crate::usb::Usb;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum App {
-    Photos,
-    PhotoFrame,
-    Videos,
-    Music,
-    SoundEditor,
-    Movie,
-    Documents,
-    Printers,
-    Backup,
-    Import,
-    Files,
-    Disks,
-    Settings,
-    Mines,
-    Solitaire,
-    FreeCell,
-    Sudoku,
-    Pinball,
-    Shooter,
-    Writer,
-    Pdf,
-    TextEdit,
-    Calculator,
-    Calendar,
-    Paint,
-    Books,
-    Encyclopedia,
-    Guide,
-    Clock,
-    Notes,
-    Contacts,
-    Mail,
-    Recorder,
-    Camera,
-    Studio,
-    Viewer3d,
-    Editor3d,
-    Lab,
-}
+pub use crate::apps::{App, GAMES};
+
 
 /// The app with this name (as the Applications menu shows it), any case.
 pub fn app_named(name: &str) -> Option<App> {
@@ -84,151 +44,23 @@ pub fn app_named(name: &str) -> Option<App> {
     all.into_iter().find(|a| a.name().eq_ignore_ascii_case(name))
 }
 
-impl App {
-    pub fn name(self) -> &'static str {
-        match self {
-            App::Photos => "Photos",
-            App::PhotoFrame => "Photo Frame",
-            App::Videos => "Videos",
-            App::Music => "Music",
-            App::SoundEditor => "Sound Editor",
-            App::Movie => "Video Editor",
-            App::Documents => "Spreadsheets",
-            App::Writer => "Writer",
-            App::Pdf => "PDF",
-            App::TextEdit => "Text Editor",
-            App::Calculator => "Calculator",
-            App::Viewer3d => "3D Viewer",
-            App::Lab => "Experiments",
-            App::Editor3d => "3D Editor",
-            App::Calendar => "Calendar",
-            App::Paint => "Paint",
-            App::Books => "Books",
-            App::Encyclopedia => "Encyclopedia",
-            App::Printers => "Printers",
-            App::Backup => "Backup",
-            App::Import => "Import",
-            App::Files => "Files",
-            App::Disks => "Disks",
-            App::Settings => "Settings",
-            App::Mines => "Mines",
-            App::Solitaire => "Solitaire",
-            App::FreeCell => "FreeCell",
-            App::Sudoku => "Sudoku",
-            App::Pinball => "Neon Grill",
-            App::Shooter => "Starbase Breach",
-            App::Guide => "Show me how",
-            App::Clock => "Clock",
-            App::Notes => "Notes",
-            App::Contacts => "Contacts",
-            App::Mail => "Mail",
-            App::Recorder => "Voice Recorder",
-            App::Camera => "Camera",
-            App::Studio => "Recording Studio",
-        }
-    }
 
-
-    /// What the app is for, in a few words (the Applications menu shows it for the app the
-    /// pointer is on), and more words it can be found by when typing in the menu.
-    pub fn about(self) -> (&'static str, &'static str) {
-        match self {
-            App::Photos => ("Look at your photos, sort them into albums and touch them up", "pictures camera album"),
-            App::PhotoFrame => ("Your photos one after another, full screen", "slideshow slide show"),
-            App::Videos => ("Watch your videos and films", "movies watch player"),
-            App::Music => ("Play your songs and music CDs", "songs cd player audio"),
-            App::SoundEditor => ("Cut and tidy up recordings and songs", "audio recording wave"),
-            App::Movie => ("Make a film from your photos and videos", "movie film edit"),
-            App::Documents => ("Tables of figures: budgets, lists and sums (opens Excel files)", "excel sheet table budget"),
-            App::Writer => ("Letters and documents (opens Word files)", "word letter document type"),
-            App::Pdf => ("Read and print PDF files", "acrobat document"),
-            App::TextEdit => ("Plain text files", "notepad txt"),
-            App::Calculator => ("Add up sums, and work out percentages", "sums maths math add"),
-            App::Viewer3d => ("Turn 3D models round and look at them (STL and OBJ files)", "3d model stl obj print printer solid shape"),
-            App::Lab => ("Stir ink into water, and make ripples on a pond", "ink water pond ripples waves rain smoke fluid science play lab"),
-            App::Editor3d => ("Make and change 3D models, the way Blender does", "3d model blender make edit modelling modeling sculpt stl obj print cube"),
-            App::Calendar => ("Birthdays, appointments and holidays", "dates diary appointment"),
-            App::Paint => ("Draw and paint pictures", "draw drawing colour color"),
-            App::Books => ("Read e-books", "ebook epub reading"),
-            App::Encyclopedia => ("Look things up in Wikipedia, without the internet", "wikipedia look up"),
-            App::Printers => ("Print, scan, and see how much ink is left", "print scan scanner ink"),
-            App::Backup => ("Keep a copy of everything on a USB drive", "copy save safe"),
-            App::Import => ("Bring in photos and videos from a camera, phone or USB drive", "camera phone usb sd card"),
-            App::Files => ("Everything on this computer and on your USB drives", "folders explorer finder documents"),
-            App::Disks => ("Your drives: how full they are, and setting them up", "drive storage space"),
-            App::Settings => ("The screen, sound, text size, mouse and everything else", "control panel preferences options"),
-            App::Mines => ("Find the hidden mines", "minesweeper game"),
-            App::Solitaire => ("The classic card game", "cards patience klondike game"),
-            App::FreeCell => ("A card game where every deal can be won", "cards patience game"),
-            App::Sudoku => ("Fill the grid with the numbers 1 to 9", "numbers puzzle game"),
-            App::Pinball => ("Pinball in a 1950s diner", "pinball game"),
-            App::Shooter => ("Fight your way through a space station", "shooter space game"),
-            App::Guide => ("Step-by-step help with anything on this computer", "help how guide"),
-            App::Clock => ("Alarms, timers and a stopwatch", "alarm timer stopwatch time"),
-            App::Notes => ("Quick notes and lists", "note list reminder"),
-            App::Contacts => ("Names, phone numbers, addresses and birthdays", "address book phone people"),
-            App::Mail => ("Read email you bring on a USB stick, with its attachments", "email e-mail message inbox letter eml mbox"),
-            App::Recorder => ("Record your voice, a message or a song, from the microphone", "voice record microphone mic memo"),
-            App::Camera => ("Take photos with a webcam or the laptop's camera", "webcam photo selfie picture"),
-            App::Studio => ("Record your screen, camera and voice into a video, kept on this computer", "obs screen record recorder capture video tutorial webcam"),
-        }
+/// The apps that run separately (`user.rs`, `apps/`): each by its program and what that's
+/// started for.
+fn hosted_apps() -> Vec<(App, crate::user::Hosted)> {
+    use crate::user::{programs as p, Hosted};
+    let mut v = alloc::vec![(App::Calculator, Hosted::new("Calculator", &p::CALCULATOR, 0)), (App::Studio, Hosted::new("Recording Studio", &p::STUDIO, 0))];
+    for g in GAMES {
+        v.push((g, Hosted::new(g.name(), &p::GAMES, g.game().unwrap() as u64)));
     }
-
-    /// The game this app is, if it's one.
-    /// A game: its place among the games (what the games' program is started for, and its
-    /// place in `Desktop::games`).
-    pub fn game(self) -> Option<usize> {
-        GAMES.iter().position(|&g| g == self)
+    // The everyday tools: one program, started for one of them (`apps/tools`).
+    for (k, (app, prog)) in [(App::Lab, &p::LAB), (App::Guide, &p::GUIDE), (App::Mail, &p::MAIL), (App::Camera, &p::CAMERA), (App::Recorder, &p::RECORDER)].into_iter().enumerate() {
+        v.push((app, Hosted::new(app.name(), prog, k as u64)));
     }
-    /// The smallest its window can be made (what's in it still fits and makes sense).
-    fn min_size(self) -> (i32, i32) {
-        match self {
-            App::Calculator => (360, 480),
-            App::Editor3d => (1000, 600),
-            App::Viewer3d => (1010, 520),
-            App::Lab => (1010, 640),
-            App::Settings => (760, 460),
-            App::Mines | App::Sudoku | App::Solitaire | App::FreeCell => (520, 440),
-            App::Pinball | App::Shooter => (480, 400),
-            // Long toolbars.
-            App::Writer | App::Pdf | App::TextEdit | App::Documents => (820, 520),
-            App::Movie => (960, 600),
-            App::SoundEditor => (920, 560),
-            App::Photos | App::Paint => (760, 500),
-            App::Videos => (560, 380),
-            App::Calendar => (640, 540),
-            App::Books => (640, 480),
-            App::Encyclopedia => (720, 480),
-            App::Guide => (720, 560),
-            App::Printers => (860, 600),
-            App::Clock => (640, 520),
-            App::Notes => (640, 440),
-            App::Contacts => (680, 520),
-            App::Mail => (680, 480),
-            App::Recorder => (600, 440),
-            App::Camera => (640, 520),
-            App::Studio => (1100, 680),
-            App::PhotoFrame | App::Backup | App::Import | App::Disks | App::Files => (640, 440),
-            _ => (600, 400),
-        }
-    }
-
-    fn placeholder(self) -> [&'static str; 2] {
-        match self {
-            App::Photos => ["No photos yet.", "Plug in a USB drive or SD card, then open Import."],
-            App::Videos => ["No videos yet.", "Plug in a USB drive or SD card, then open Import."],
-            App::Documents => ["No documents yet.", "Plug in a USB drive or SD card, then open Import."],
-            App::Printers => ["No printers found.", "Connect a USB printer to this computer."],
-            App::Import => ["No USB drives or cameras detected.", "USB support arrives in an upcoming milestone."],
-            App::Settings => ["", ""],
-            _ => ["", ""],
-        }
-    }
+    v
 }
 
 /// Room kept along the bottom for the dock (windows stay above it).
-/// The games, in the order the games' program numbers them (`apps/games`).
-const GAMES: [App; 6] = [App::Mines, App::Solitaire, App::FreeCell, App::Sudoku, App::Pinball, App::Shooter];
 
 const BAR_H: i32 = 66;
 /// The dock: a floating rounded bar centred at the bottom.
@@ -734,9 +566,9 @@ pub struct Desktop {
     /// The user's own desktop picture (file bytes), once looked for in Solon storage.
     custom_wallpaper: Option<Vec<u8>>,
     custom_checked: bool,
-    /// The games: each a program of its own while its window is open (`user.rs`,
-    /// `apps/games`), in `GAMES`' order.
-    games: [crate::user::Hosted; GAMES.len()],
+    /// The apps that run separately: each a program of its own while its window is open
+    /// (`user.rs`, `apps/`), by which app it is (`hosted_apps`).
+    hosted: Vec<(App, crate::user::Hosted)>,
     photos: Photos,
     import: Import,
     usb: Usb,
@@ -836,9 +668,7 @@ pub struct Desktop {
     doc_apps: Vec<(App, alloc::boxed::Box<dyn crate::docshell::DocApp>)>,
     movie: MovieApp,
     /// The Calculator runs separately: a program of its own (`user.rs`, `apps/calculator`).
-    calculator: crate::user::Hosted,
     viewer3d: crate::viewer3d::Viewer3d,
-    lab: crate::lab::Lab,
     editor3d: crate::editor3d::Editor3d,
     printers_app: crate::printers::PrintersApp,
     /// The local network: printers and scanners in the house, never the internet.
@@ -854,13 +684,10 @@ pub struct Desktop {
     pointer: (i32, i32),
     calendar: crate::calendar::CalendarApp,
     clock_app: crate::clock::ClockApp,
-    recorder: crate::recorder::Recorder,
-    camera: crate::camera::Camera,
-    /// The Recording Studio: a program of its own (`apps/studio`), the only one that may see
-    /// the screen, hear the computer and the microphones, and see the camera.
-    studio: crate::user::Hosted,
-    /// Its red dot on the dock, as last drawn.
+    /// The Recording Studio's red dot on the dock, as last drawn.
     studio_dot: bool,
+    /// Something changed that no input or tick asked to draw (an app opened by a boot option).
+    draw_soon: bool,
     osk: crate::osk::Osk,
     notes: crate::notes::NotesApp,
     contacts: crate::contacts::ContactsApp,
@@ -871,9 +698,7 @@ pub struct Desktop {
     videos: VideosApp,
     music: MusicApp,
     books: BooksApp,
-    mail: MailApp,
     wiki: WikiApp,
-    guide: crate::guide::GuideApp,
     /// "Show me" in a guide: a ring around the real button, until then (ticks).
     hint: Option<(crate::guide::Target, u64)>,
     sound_edit: SoundEditor,
@@ -1065,7 +890,7 @@ impl Desktop {
             main_fb_phys: 0,
             custom_wallpaper: None,
             custom_checked: false,
-            games: GAMES.map(|g| crate::user::Hosted::new(g.name(), &crate::user::programs::GAMES, g.game().unwrap() as u64)),
+            hosted: hosted_apps(),
             photos,
             import: Import::new(),
             drive_ids: usb.drives.iter().map(|d| d.id).chain(usb.phones.iter().map(|p| p.id)).collect(),
@@ -1125,9 +950,7 @@ impl Desktop {
             docs: DocsApp::new(),
             doc_apps: crate::docapps::all(),
             movie: MovieApp::new(),
-            calculator: crate::user::Hosted::new("Calculator", &crate::user::programs::CALCULATOR, 0),
             viewer3d: crate::viewer3d::Viewer3d::new(),
-            lab: crate::lab::Lab::new(),
             editor3d: crate::editor3d::Editor3d::new(),
             printers_app: crate::printers::PrintersApp::new(),
             net: crate::lan::Net::new(),
@@ -1139,10 +962,8 @@ impl Desktop {
             pointer: (-1, -1),
             calendar: crate::calendar::CalendarApp::new(),
             clock_app: crate::clock::ClockApp::new(),
-            recorder: crate::recorder::Recorder::new(),
-            camera: crate::camera::Camera::new(),
-            studio: crate::user::Hosted::new("Recording Studio", &crate::user::programs::STUDIO, 0),
             studio_dot: false,
+            draw_soon: false,
             osk: crate::osk::Osk::new(),
             notes: crate::notes::NotesApp::new(),
             contacts: crate::contacts::ContactsApp::new(),
@@ -1151,9 +972,7 @@ impl Desktop {
             videos: VideosApp::new(),
             music: MusicApp::new(),
             books: BooksApp::new(),
-            mail: MailApp::new(),
             wiki: WikiApp::new(),
-            guide: crate::guide::GuideApp::new(),
             hint: None,
             sound_edit: SoundEditor::new(),
             pending_sheet_print: None,
@@ -1803,28 +1622,6 @@ impl Desktop {
 
     // ---- "Show me how" -----------------------------------------------------------------
 
-    fn guide_action(&mut self, a: crate::guide::GuideAction) -> bool {
-        use crate::guide::{GuideAction, Target};
-        match a {
-            GuideAction::None => false,
-            GuideAction::Redraw => true,
-            GuideAction::Speak(t) => {
-                crate::speak::say(crate::speak::SAMPLE, &t);
-                true
-            }
-            GuideAction::Show(t) => {
-                kprintln!("guide: showing {:?}", t);
-                if let Target::App(_) = t {
-                    // The app is in the Applications menu: open it, and ring the icon.
-                    self.folder = None;
-                    self.apps_menu = Some(0);
-                }
-                self.hint = Some((t, Self::now() + 6 * HZ));
-                true
-            }
-        }
-    }
-
     /// Where "Show me" points: the real button on the screen.
     fn hint_rect(&self) -> Option<Rect> {
         use crate::guide::Target;
@@ -2279,8 +2076,9 @@ impl Desktop {
         let front = self.focused_app();
         let showing = !self.asleep && !self.screen_off;
         let mut redraw = false;
-        for app in [App::Calculator, App::Studio].into_iter().chain(GAMES) {
-            if !self.hosted(app).is_some_and(|h| h.running()) {
+        for i in 0..self.hosted.len() {
+            let app = self.hosted[i].0;
+            if !self.hosted[i].1.running() {
                 continue;
             }
             let visible = showing && self.windows.iter().any(|w| w.app == app && !w.minimized);
@@ -2293,13 +2091,47 @@ impl Desktop {
                 continue;
             };
             // A file it asked for (in Solon storage's top folder, where its program may).
-            let (storage, usb) = (&mut self.storage, &mut self.usb);
-            let h = match app {
-                App::Calculator => &mut self.calculator,
-                App::Studio => &mut self.studio,
-                app => &mut self.games[app.game().unwrap()],
-            };
-            h.serve(storage, usb);
+            self.hosted[i].1.serve(&mut self.storage, &mut self.usb, self.person, &self.settings);
+            // What only the desktop can do for it: a photo kept where Photos sees it.
+            if let Some(req) = self.hosted[i].1.take_request() {
+                match req {
+                    crate::user::Request::SavePhoto { folder, name, data } => {
+                        let r = self.save_in_photos(&folder, &name, &data);
+                        if let Ok(n) = &r {
+                            kprintln!("{}: photo kept as Photos/{}/{} ({} KB)", app.name(), folder, n, data.len() / 1024);
+                        }
+                        self.hosted[i].1.answer(if r.is_ok() { 0 } else { crate::appabi::call::NONE });
+                    }
+                }
+            }
+            // Notices, apps to open, things to point at.
+            for (t, secs) in &turn.notices {
+                self.toast = Some((t.clone(), now + secs * HZ));
+                redraw = true;
+            }
+            for name in &turn.opens {
+                if let Some(a) = app_named(name) {
+                    self.open(a);
+                    redraw = true;
+                }
+            }
+            for &(what, which) in &turn.hints {
+                use crate::guide::Target;
+                let t = match what {
+                    1 => App::from_index(which as u16).map(Target::App),
+                    2 => Some(Target::Gather),
+                    _ => Some(Target::Power),
+                };
+                if let Some(t) = t {
+                    if let Target::App(_) = t {
+                        // (The app is in the Applications menu: it opens, and its icon rings.)
+                        self.folder = None;
+                        self.apps_menu = Some(0);
+                    }
+                    self.hint = Some((t, now + 6 * HZ));
+                    redraw = true;
+                }
+            }
             redraw |= turn.redraw && self.is_open(app);
             if turn.passed.contains(&0x01) && self.is_open(app) {
                 // (Esc it had no use for: the window closes, as it always has.)
@@ -2323,16 +2155,26 @@ impl Desktop {
 
     /// An app that runs separately, if `app` is one.
     fn hosted(&mut self, app: App) -> Option<&mut crate::user::Hosted> {
-        match app {
-            App::Calculator => Some(&mut self.calculator),
-            App::Studio => Some(&mut self.studio),
-            app => app.game().map(|g| &mut self.games[g]),
-        }
+        self.hosted.iter_mut().find(|(a, _)| *a == app).map(|(_, h)| h)
+    }
+
+    /// The same, to look at.
+    fn host(&self, app: App) -> Option<&crate::user::Hosted> {
+        self.hosted.iter().find(|(a, _)| *a == app).map(|(_, h)| h)
+    }
+
+    fn is_hosted(&self, app: App) -> bool {
+        self.host(app).is_some()
+    }
+
+    /// The Recording Studio is at work (closing its window only hides it).
+    fn studio_busy(&self) -> bool {
+        self.host(App::Studio).is_some_and(|h| h.busy())
     }
 
     /// The apps that run separately: how many ticks until one next wants looking at.
     fn hosted_soon(&self, now: u64) -> Option<u64> {
-        [&self.calculator, &self.studio].into_iter().chain(self.games.iter()).filter_map(|h| h.soon(now)).min()
+        self.hosted.iter().filter_map(|(_, h)| h.soon(now)).min()
     }
 
     /// A new state for `app`. The old one is left where it is, never dropped: it may be half
@@ -2342,31 +2184,27 @@ impl Desktop {
         fn swap<T>(slot: &mut T, new: T) {
             core::mem::forget(core::mem::replace(slot, new));
         }
+        // (Programs of their own: ending one gives all its memory back.)
+        if let Some(h) = self.hosted(app) {
+            h.closed();
+            return;
+        }
         match app {
             App::Files => swap(&mut self.files, Files::new()),
             App::Movie => swap(&mut self.movie, MovieApp::new()),
-            // (Programs of their own: ending one gives all its memory back.)
-            App::Calculator => self.calculator.closed(),
-            app if app.game().is_some() => self.games[app.game().unwrap()].closed(),
             App::Viewer3d => swap(&mut self.viewer3d, crate::viewer3d::Viewer3d::new()),
-            App::Lab => swap(&mut self.lab, crate::lab::Lab::new()),
             App::Editor3d => swap(&mut self.editor3d, crate::editor3d::Editor3d::new()),
             App::Printers => swap(&mut self.printers_app, crate::printers::PrintersApp::new()),
             App::Backup => swap(&mut self.backup, crate::backup::BackupApp::new()),
             App::PhotoFrame => swap(&mut self.frame_app, crate::frame::FrameApp::new()),
             App::Calendar => swap(&mut self.calendar, crate::calendar::CalendarApp::new()),
             App::Clock => swap(&mut self.clock_app, crate::clock::ClockApp::new()),
-            App::Recorder => swap(&mut self.recorder, crate::recorder::Recorder::new()),
-            App::Camera => swap(&mut self.camera, crate::camera::Camera::new()),
-            App::Studio => self.studio.closed(),
             App::Notes => swap(&mut self.notes, crate::notes::NotesApp::new()),
             App::Contacts => swap(&mut self.contacts, crate::contacts::ContactsApp::new()),
             App::Videos => swap(&mut self.videos, VideosApp::new()),
             App::Music => swap(&mut self.music, MusicApp::new()),
             App::Books => swap(&mut self.books, BooksApp::new()),
-            App::Mail => swap(&mut self.mail, MailApp::new()),
             App::Encyclopedia => swap(&mut self.wiki, WikiApp::new()),
-            App::Guide => swap(&mut self.guide, crate::guide::GuideApp::new()),
             App::SoundEditor => swap(&mut self.sound_edit, SoundEditor::new()),
             App::Settings => swap(&mut self.settings_app, SettingsApp::new()),
             App::Import => swap(&mut self.import, Import::new()),
@@ -2429,6 +2267,10 @@ impl Desktop {
                 }
             }
         }
+        if let Some(h) = self.hosted(app) {
+            h.draw(c, body);
+            return;
+        }
         match app {
             App::Photos => self.photos.draw(c, body),
             App::Import => self.import.draw(c, body, &self.usb, &self.storage_view),
@@ -2444,13 +2286,9 @@ impl Desktop {
             App::Videos => self.videos.draw(c, body),
             App::Music => self.music.draw(c, body),
             App::Books => self.books.draw(c, body),
-            App::Mail => self.mail.draw(c, body),
             App::Encyclopedia => self.wiki.draw(c, body, &mut self.storage, &mut self.usb),
-            App::Guide => self.guide.draw(c, body),
             App::SoundEditor => self.sound_edit.draw(c, body),
-            App::Calculator => self.calculator.draw(c, body),
             App::Viewer3d => self.viewer3d.draw(c, body),
-            App::Lab => self.lab.draw(c, body),
             App::Editor3d => self.editor3d.draw(c, body),
             App::Printers => {
                 let v = self.printer_views();
@@ -2465,12 +2303,8 @@ impl Desktop {
             App::Clock => self.clock_app.draw(c, body, &self.settings, Self::now()),
             App::Notes => self.notes.draw(c, body, &self.settings),
             App::Contacts => self.contacts.draw(c, body),
-            App::Recorder => self.recorder.draw(c, body),
-            App::Camera => self.camera.draw(c, body),
-            App::Studio => self.studio.draw(c, body),
             App::Backup => self.backup.draw(c, body, &self.settings, self.date),
             App::PhotoFrame => self.frame_app.draw(c, body, &self.settings),
-            app if app.game().is_some() => self.games[app.game().unwrap()].draw(c, body),
             app => draw_placeholder(c, app, body),
         }
         if let Some((area, max, scroll)) = self.scroll_info(app, body) {
@@ -2624,14 +2458,16 @@ impl Desktop {
     /// map), when it wants a picture.
     pub fn after_frame(&mut self, canvas: &Canvas, main: Rect, pointer: (i32, i32), changes: &crate::math::diff::TileMap, now_us: u64) {
         let _ = now_us;
-        if !self.studio.wants_screen() {
+        if !self.host(App::Studio).is_some_and(|h| h.wants_screen()) {
             return;
         }
         let visible = self.windows.iter().any(|w| w.app == App::Studio && !w.minimized);
         // (Every window but its own, back to front, by the app's place in the list of apps.)
         let windows: Vec<(u16, &str, Rect)> = self.windows.iter().filter(|w| !w.minimized && w.app != App::Studio).map(|w| (w.app as u16, w.app.name(), w.rect())).collect();
         let pointer = (!self.hide_pointer()).then_some(pointer);
-        self.studio.capture(canvas, main, pointer, changes, &windows, visible);
+        if let Some((_, h)) = self.hosted.iter_mut().find(|(a, _)| *a == App::Studio) {
+            h.capture(canvas, main, pointer, changes, &windows, visible);
+        }
     }
 
     pub fn menu_open(&self) -> bool {
@@ -2666,7 +2502,7 @@ impl Desktop {
             return 1;
         }
         let cap = hosted.unwrap_or(u64::MAX);
-        if self.busy() || (self.net.on && !self.net.settled()) || crate::hda::sounding() || crate::speak::active() || self.studio.busy() || self.videos.playing() || self.movie.playing() || self.hint.is_some() {
+        if self.busy() || (self.net.on && !self.net.settled()) || crate::hda::sounding() || crate::speak::active() || self.studio_busy() || self.videos.playing() || self.movie.playing() || self.hint.is_some() {
             return 1;
         }
         (if asked { 3 } else { 10 }).min(cap)
@@ -2675,7 +2511,7 @@ impl Desktop {
     /// The desktop's picture is being recorded or enlarged from (the Recording Studio, the
     /// magnifier): a video then has to be in it, not on the overlay plane.
     pub fn picture_is_read(&self) -> bool {
-        self.studio.busy() || self.is_open(App::Studio) || self.settings.magnifier != 0
+        self.studio_busy() || self.is_open(App::Studio) || self.settings.magnifier != 0
     }
 
     fn step_import(&mut self, now: u64) -> bool {
@@ -2850,6 +2686,7 @@ impl Desktop {
     /// Periodic work: USB plug/unplug and input, loading the next photo. Returns true to redraw.
     pub fn tick(&mut self, now: u64) -> bool {
         let mut redraw = self.close_failed(now);
+        redraw |= core::mem::take(&mut self.draw_soon);
         redraw |= self.tick_hosted(now);
         redraw |= self.tick_power(now);
         redraw |= self.tick_night(now);
@@ -3063,9 +2900,6 @@ impl Desktop {
             let visible = !win.minimized;
             let Some(a) = self.guarded(App::SoundEditor, |d| d.sound_edit.tick(now, &mut d.storage, &mut d.usb, visible)) else { return true };
             redraw |= self.edit_action(a);
-        }
-        if let Some(shown) = self.windows.iter().find(|w| w.app == App::Lab).map(|w| !w.minimized) {
-            redraw |= self.guarded(App::Lab, |d| d.lab.tick(now, shown)).unwrap_or(true);
         }
         if let Some(shown) = self.windows.iter().find(|w| w.app == App::Viewer3d).map(|w| !w.minimized) {
             redraw |= self.guarded(App::Viewer3d, |d| d.viewer3d.tick(now, shown)).unwrap_or(true);
@@ -4537,61 +4371,6 @@ impl Desktop {
         }
     }
 
-    /// What the Camera asks: keep a photo in Photos > Camera.
-    fn camera_action(&mut self, a: crate::camera::CameraAction) -> bool {
-        use crate::camera::CameraAction;
-        match a {
-            CameraAction::None => false,
-            CameraAction::Redraw => true,
-            CameraAction::Save(name, jpeg) => {
-                let r = self.save_in_photos("Camera", &name, &jpeg);
-                if let Ok(n) = &r {
-                    kprintln!("camera: photo saved as Photos/Camera/{} ({} KB)", n, jpeg.len() / 1024);
-                }
-                self.camera.saved(r, Self::now());
-                true
-            }
-        }
-    }
-
-    /// What the Voice Recorder asks: keep a recording in Music > Recordings.
-    fn recorder_action(&mut self, a: crate::recorder::RecorderAction) -> bool {
-        use crate::recorder::RecorderAction;
-        match a {
-            RecorderAction::None => false,
-            RecorderAction::Redraw => true,
-            RecorderAction::Save(name, data) => {
-                let now = Self::now();
-                if self.storage.library.is_none() {
-                    self.recorder.saved(Err(String::from("there's no Solon storage (set it up in Disks)")), now);
-                    return true;
-                }
-                let usb = &mut self.usb;
-                let r = (|| {
-                    let root = self.storage.root(usb)?;
-                    let music = match self.storage.list(usb, &root)?.into_iter().find(|e| e.is_dir && e.name.eq_ignore_ascii_case("Music")) {
-                        Some(e) => e,
-                        None => self.storage.mkdir_in(usb, &root, "Music")?,
-                    };
-                    let dir = match self.storage.list(usb, &music)?.into_iter().find(|e| e.is_dir && e.name == "Recordings") {
-                        Some(e) => e,
-                        None => self.storage.mkdir_in(usb, &music, "Recordings")?,
-                    };
-                    let names = self.storage.names_in(usb, &dir)?;
-                    let name = crate::library::unique_name(&names, &name, data.len() as u64).unwrap_or_else(|| name.replace(".flac", " (2).flac"));
-                    self.storage.save_file(usb, &dir, None, &name, &data)?;
-                    Ok::<String, crate::fs::FsError>(name)
-                })();
-                if let Ok(n) = &r {
-                    kprintln!("recorder: kept Music/Recordings/{} ({} KB)", n, data.len() / 1024);
-                }
-                self.recorder.saved(r.map_err(|e| String::from(e.message())), now);
-                self.refresh_storage_view();
-                true
-            }
-        }
-    }
-
     fn contacts_action(&mut self, a: crate::contacts::ContactsAction) -> bool {
         match a {
             crate::contacts::ContactsAction::None => false,
@@ -4620,14 +4399,8 @@ impl Desktop {
     fn tick_everyday(&mut self, now: u64) -> bool {
         let showing = self.windows.iter().any(|w| w.app == App::Clock && !w.minimized);
         let (mut redraw, done) = self.clock_app.tick(now, showing);
-        redraw |= self.recorder.tick(now) && self.is_open(App::Recorder);
-        if self.is_open(App::Camera) {
-            if let Some(a) = self.camera.tick(now) {
-                redraw |= self.camera_action(a);
-            }
-        }
         // (The dock's red dot comes and goes with the Recording Studio's recording.)
-        if self.studio.recording() != self.studio_dot {
+        if self.host(App::Studio).is_some_and(|h| h.recording()) != self.studio_dot {
             self.studio_dot = !self.studio_dot;
             redraw = true;
         }
@@ -5483,17 +5256,8 @@ impl Desktop {
         let y = work.y + ((work.h - h) / 2 + step).clamp(0, (work.h - h).max(0));
         self.windows.push(Window { app, x, y, w, h, minimized: false, restore: None });
         self.order.push(app);
-        if app == App::Recorder {
-            self.recorder.opened();
-        }
-        if app == App::Lab {
-            self.lab.opened(Self::now());
-        }
         if app == App::Viewer3d {
             self.viewer3d.opened(&mut self.storage, &mut self.usb);
-        }
-        if app == App::Camera {
-            self.camera.opened();
         }
         // The editors want all the room they can get.
         if matches!(app, App::Lab | App::Editor3d | App::Photos | App::Documents | App::Movie | App::Studio | App::Videos | App::Music | App::SoundEditor | App::Pinball | App::Shooter | App::Writer | App::Pdf | App::TextEdit | App::Calendar | App::Paint | App::Books | App::Encyclopedia) {
@@ -5566,12 +5330,6 @@ impl Desktop {
         if app == App::Encyclopedia {
             self.wiki.opened(&mut self.storage, &mut self.usb);
         }
-        if app == App::Mail {
-            self.mail.opened(&mut self.storage, &mut self.usb);
-        }
-        if app == App::Guide {
-            self.guide.opened();
-        }
         if app == App::SoundEditor {
             let a = self.sound_edit.opened();
             self.edit_action(a);
@@ -5581,17 +5339,10 @@ impl Desktop {
     fn close_app(&mut self, app: App) {
         // (A program of its own ends with its window, and its memory is Solon's again; the
         // Recording Studio at work only goes out of the way.)
-        if !(app == App::Studio && self.studio.busy()) {
+        if !(app == App::Studio && self.studio_busy()) {
             if let Some(h) = self.hosted(app) {
                 h.closed();
             }
-        }
-        if app == App::Recorder {
-            self.recorder.closed();
-        }
-        // (Ray traced pictures take tens of megabytes while they're refined.)
-        if app == App::Lab {
-            self.lab.closed();
         }
         if app == App::Viewer3d {
             self.viewer3d.closed();
@@ -5599,10 +5350,7 @@ impl Desktop {
         if app == App::Editor3d {
             self.editor3d.closed();
         }
-        if app == App::Camera {
-            self.camera.closed();
-        }
-        if app == App::Studio && self.studio.busy() {
+        if app == App::Studio && self.studio_busy() {
             // (A recording goes on: the window only goes out of the way.)
             if let Some(i) = self.index_of(App::Studio) {
                 self.windows[i].minimized = true;
@@ -5884,7 +5632,10 @@ impl Desktop {
     pub fn open_named(&mut self, name: &str) {
         let want = name.replace('_', " ");
         match app_named(&want) {
-            Some(a) => self.open(a),
+            Some(a) => {
+                self.open(a);
+                self.draw_soon = true;
+            }
             None => kprintln!("solon: no app called {:?}", want),
         }
     }
@@ -6154,7 +5905,7 @@ impl Desktop {
                     if let Some(img) = Self::icon_img(&self.dock_icons, e.icon()) {
                         c.draw_image(img, r.x, r.y);
                     }
-                    if e == MenuEntry::App(App::Studio) && self.studio.recording() {
+                    if e == MenuEntry::App(App::Studio) && self.host(App::Studio).is_some_and(|h| h.recording()) {
                         // Recording: a red dot on the studio's icon.
                         c.circle(r.x + r.w - 6, r.y + 6, 7, rgb(255, 255, 255));
                         c.circle(r.x + r.w - 6, r.y + 6, 5, rgb(224, 58, 58));
@@ -6692,7 +6443,6 @@ impl Desktop {
                 self.books_action(a)
             }
             App::Encyclopedia => self.wiki.on_wheel(wheel, body),
-            App::Mail => self.mail.on_wheel(wheel, body),
             App::SoundEditor => self.sound_edit.on_wheel(wheel, x, body),
             App::Viewer3d => self.viewer3d.on_wheel(wheel, x, body),
             App::Editor3d => self.editor3d.on_wheel(wheel, x, y, body),
@@ -6716,7 +6466,6 @@ impl Desktop {
             App::Videos => self.videos.scroll_info(body),
             App::Music => self.music.scroll_info(body),
             App::Encyclopedia => self.wiki.scroll_info(body),
-            App::Mail => self.mail.scroll_info(body),
             App::SoundEditor => self.sound_edit.scroll_info(body),
             App::Settings => self.settings_app.scroll_info(body, &self.settings, self.screen),
             app => self.doc_index(app).and_then(|k| self.doc_apps[k].1.scroll_info(body)),
@@ -6733,7 +6482,6 @@ impl Desktop {
             App::Videos => self.videos.set_scroll(v),
             App::Music => self.music.set_scroll(v),
             App::Encyclopedia => self.wiki.set_scroll(v),
-            App::Mail => self.mail.set_scroll(v),
             App::SoundEditor => self.sound_edit.set_scroll(v),
             App::Settings => self.settings_app.set_scroll(v),
             app => {
@@ -6861,14 +6609,6 @@ impl Desktop {
                 let a = self.wiki.on_press(x, y, body, &mut self.storage, &mut self.usb);
                 redraw |= matches!(a, WikiAction::Redraw);
             }
-            App::Mail => {
-                let a = self.mail.on_press(x, y, body, &mut self.storage, &mut self.usb);
-                redraw |= matches!(a, MailAction::Redraw);
-            }
-            App::Guide => {
-                let a = self.guide.on_press(x, y, body);
-                redraw |= self.guide_action(a);
-            }
             App::SoundEditor => {
                 let a = self.sound_edit.on_press(x, y, body, now, &mut self.storage, &mut self.usb);
                 self.capture = true;
@@ -6881,12 +6621,8 @@ impl Desktop {
                 let a = self.printers_app.on_press(x, y, body, &v, s.as_ref(), &n);
                 redraw |= self.printers_action(a, now);
             }
-            App::Calculator => {
-                redraw |= self.calculator.on_press(x, y, body, false);
-                self.capture = true;
-            }
-            App::Lab => {
-                redraw |= self.lab.on_press(x, y, body, Self::now());
+            app if self.is_hosted(app) => {
+                redraw |= self.hosted(app).unwrap().on_press(x, y, body, false);
                 self.capture = true;
             }
             App::Viewer3d => {
@@ -6916,18 +6652,6 @@ impl Desktop {
                     redraw = true;
                 }
             },
-            App::Recorder => {
-                let a = self.recorder.on_press(x, y, body, now);
-                redraw |= self.recorder_action(a);
-            }
-            App::Camera => {
-                let a = self.camera.on_press(x, y, body, now);
-                redraw |= self.camera_action(a);
-            }
-            App::Studio => {
-                redraw |= self.studio.on_press(x, y, body, false);
-                self.capture = true;
-            }
             App::Contacts => {
                 let a = self.contacts.on_press(x, y, body);
                 redraw |= self.contacts_action(a);
@@ -6946,10 +6670,6 @@ impl Desktop {
             App::Backup => {
                 let a = self.backup.on_press(x, y, body, &mut self.storage, &mut self.usb);
                 redraw |= self.backup_action(a, now);
-            }
-            app if app.game().is_some() => {
-                redraw |= self.games[app.game().unwrap()].on_press(x, y, body, false);
-                self.capture = true;
             }
             App::Settings => {
                 let screen = self.screen;
@@ -7063,16 +6783,11 @@ impl Desktop {
             App::Editor3d => self.editor3d.on_key(sc),
             App::Books => self.books.on_key(sc).map(|a| self.books_action(a)),
             App::Encyclopedia => self.wiki.on_key(sc, &mut self.storage, &mut self.usb).map(|a| matches!(a, WikiAction::Redraw)),
-            App::Mail => self.mail.on_key(sc, &mut self.storage, &mut self.usb).map(|a| matches!(a, MailAction::Redraw)),
-            App::Guide => {
-                let a = self.guide.on_key(sc);
-                Some(self.guide_action(a))
-            }
             App::SoundEditor => {
                 let a = self.sound_edit.on_key(sc, &mut self.storage, &mut self.usb);
                 Some(self.edit_action(a))
             }
-            App::Calculator => self.calculator.on_key(sc),
+            app if self.is_hosted(app) => self.hosted(app).unwrap().on_key(sc),
             App::Printers => {
                 let nv = self.net_view();
                 match self.printers_app.wifi_key(sc, &nv) {
@@ -7087,12 +6802,8 @@ impl Desktop {
             App::Clock => self.clock_app.on_key(sc, Self::now()).map(|a| self.clock_action(a)),
             App::Notes => self.notes.on_key(sc, body, Self::now()),
             App::Contacts => self.contacts.on_key(sc, body).map(|a| self.contacts_action(a)),
-            App::Recorder => self.recorder.on_key(sc, Self::now()).map(|a| self.recorder_action(a)),
-            App::Camera => self.camera.on_key(sc, Self::now()).map(|a| self.camera_action(a)),
-            App::Studio => self.studio.on_key(sc),
             App::Settings if self.settings_app.on_key(sc) => Some(true),
             App::Backup => self.backup.on_key(sc, &mut self.storage, &mut self.usb).map(|a| self.backup_action(a, Self::now())),
-            app if app.game().is_some() => self.games[app.game().unwrap()].on_key(sc),
             _ => None,
         }
     }
@@ -7311,11 +7022,9 @@ impl Desktop {
         if rpressed && self.apps_menu.is_none() {
             if let Some(i) = self.windows.iter().rposition(|w| !w.minimized && w.rect().contains(x, y)) {
                 let (app, body) = (self.windows[i].app, self.windows[i].body());
-                if let Some(g) = app.game() {
-                    if body.contains(x, y) {
-                        self.raise(app);
-                        return true | self.games[g].on_press(x, y, body, true);
-                    }
+                if self.is_hosted(app) && body.contains(x, y) {
+                    self.raise(app);
+                    return true | self.hosted(app).unwrap().on_press(x, y, body, true);
                 }
                 if let Some(k) = self.doc_index(app) {
                     if body.contains(x, y) {
@@ -7363,6 +7072,9 @@ impl Desktop {
                 let (app, body) = (self.windows[i].app, self.windows[i].body());
                 if released {
                     self.capture = false;
+                    if let Some(h) = self.hosted(app) {
+                        return redraw | h.on_release(x, y, body);
+                    }
                     return redraw | match app {
                         App::Documents => self.docs.on_release(),
                         app if self.doc_index(app).is_some() => {
@@ -7370,18 +7082,17 @@ impl Desktop {
                             self.doc_apps[k].1.on_release()
                         }
                         App::Movie => self.movie.on_release(),
-                        App::Studio => self.studio.on_release(x, y, body),
                         App::Videos => self.videos.on_release(),
                         App::Music => self.music.on_release(&mut self.storage, &mut self.usb),
                         App::SoundEditor => self.sound_edit.on_release(),
-                        App::Calculator => self.calculator.on_release(x, y, body),
                         App::Viewer3d => self.viewer3d.on_release(),
-                        App::Lab => self.lab.on_release(),
-                        app if app.game().is_some() => self.games[app.game().unwrap()].on_release(x, y, body),
                         _ => self.photos.on_release(),
                     };
                 }
                 if buttons & 1 != 0 {
+                    if let Some(h) = self.hosted(app) {
+                        return redraw | h.on_drag(x, y, body);
+                    }
                     return redraw | match app {
                         App::Documents => self.docs.on_drag(x, y, body),
                         app if self.doc_index(app).is_some() => {
@@ -7389,14 +7100,10 @@ impl Desktop {
                             self.doc_apps[k].1.on_drag(x, y, body)
                         }
                         App::Movie => self.movie.on_drag(x, y, body),
-                        App::Studio => self.studio.on_drag(x, y, body),
                         App::Videos => self.videos.on_drag(x, y, body),
                         App::Music => self.music.on_drag(x, y, body),
                         App::SoundEditor => self.sound_edit.on_drag(x, y, body),
                         App::Viewer3d => self.viewer3d.on_drag(x, y, body),
-                        App::Lab => self.lab.on_drag(x, y, body, Self::now()),
-                        App::Calculator => self.calculator.on_drag(x, y, body),
-                        app if app.game().is_some() => self.games[app.game().unwrap()].on_drag(x, y, body),
                         _ => self.photos.on_drag(x, y, body),
                     };
                 }
@@ -7446,7 +7153,9 @@ impl Desktop {
             return redraw;
         }
         kprintln!("solon: click at {},{}", x, y);
-        self.studio.clicked(x, y);
+        if let Some(h) = self.hosted(App::Studio) {
+            h.clicked(x, y);
+        }
         if let Some(k) = self.screens.iter().position(|r| r.contains(x, y)) {
             self.here = k;
         }
@@ -7709,11 +7418,15 @@ impl Desktop {
                         self.windows[i].minimized = true;
                     }
                 }
-                self.studio.hotkey(1);
+                if let Some(h) = self.hosted(App::Studio) {
+                    h.hotkey(1);
+                }
                 return true;
             }
-            0x19 if self.alt_held && (self.ctrl_held || self.win_down) && self.studio.recording() => {
-                self.studio.hotkey(2);
+            0x19 if self.alt_held && (self.ctrl_held || self.win_down) && self.host(App::Studio).is_some_and(|h| h.recording()) => {
+                if let Some(h) = self.hosted(App::Studio) {
+                    h.hotkey(2);
+                }
                 return true;
             }
             // Print Screen: a picture of the whole desktop; with Alt, of the window in front.

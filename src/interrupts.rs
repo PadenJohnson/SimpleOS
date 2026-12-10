@@ -245,6 +245,18 @@ pub fn apic_timer() -> bool {
 }
 
 /// `prefer_apic`: use the local APIC timer and the I/O APIC where the computer has them.
+/// The first core's local APIC ID (for waking it).
+static FIRST_ID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// Wake the first core if it's waiting for an interrupt (an app on another core wants
+/// something only it does: `user.rs`).
+pub fn wake_first_core() {
+    let id = FIRST_ID.load(Ordering::Relaxed);
+    if id != u32::MAX && ipi_possible() {
+        send_ipi(id, VEC_WAKE as u32);
+    }
+}
+
 pub fn init(prefer_apic: bool) {
     // Load our own GDT so we don't depend on the one Limine left behind.
     let (gdt, sel) = &*GDT;
@@ -258,6 +270,7 @@ pub fn init(prefer_apic: bool) {
     }
     IDT.load();
     quiet_lapic();
+    FIRST_ID.store(lapic_id(), Ordering::Relaxed);
     // The 8259s (if there are any) send their interrupts, stray ones too, to vectors 32-47.
     unsafe { pic_init() };
     if prefer_apic && apic_init() {

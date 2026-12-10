@@ -244,7 +244,7 @@ fn paint(c: &mut Canvas, app: App, x: i32, y: i32) {
             c.circle(x + 32, y + 32, 16, bg);
             c.triangle([(x + 27, y + 22), (x + 27, y + 42), (x + 43, y + 32)], WHITE);
         }
-        App::Music => crate::music::note(c, x + 34, y + 32, 64),
+        App::Music => note(c, x + 34, y + 32, 64),
         App::SoundEditor => {
             // A waveform with a part of it chosen.
             c.round_rect(x + 30, y + 12, 16, 40, 3, rgb(90, 160, 235));
@@ -627,4 +627,16 @@ pub fn empty_state(c: &mut Canvas, app: App, cx: i32, y: i32, title: &str, line:
     draw(c, app, cx - 32, y);
     c.text_centered(cx, y + 84, title, crate::gfx::Size::Medium, true, ink);
     c.text_centered(cx, y + 118, line, crate::gfx::Size::Small, false, dim);
+}
+
+/// A music note (two joined notes) centred at (cx, cy), for a box `size` across.
+pub fn note(c: &mut Canvas, cx: i32, cy: i32, size: i32) {
+    let s = size as f32 / 64.0;
+    let p = |v: f32| (v * s) as i32;
+    let (l, rr) = (cx - p(12.0), cx + p(12.0));
+    c.circle(l - p(4.0), cy + p(12.0), p(7.0).max(2), WHITE);
+    c.circle(rr - p(4.0), cy + p(8.0), p(7.0).max(2), WHITE);
+    c.fill_rect(l + p(1.0), cy - p(14.0), p(3.5).max(1), p(26.0), WHITE);
+    c.fill_rect(rr + p(1.0), cy - p(18.0), p(3.5).max(1), p(26.0), WHITE);
+    c.line_thick(l + p(2.0), cy - p(13.0), rr + p(2.0), cy - p(17.0), p(6.0).max(2), WHITE);
 }

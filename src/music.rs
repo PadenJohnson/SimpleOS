@@ -1405,7 +1405,7 @@ impl MusicApp {
                 let h = seed.bytes().fold(5381u32, |a, b| a.wrapping_mul(33) ^ b as u32);
                 let palette = [rgb(208, 46, 106), rgb(52, 120, 220), rgb(230, 126, 34), rgb(39, 174, 96), rgb(142, 68, 173), rgb(22, 160, 133), rgb(192, 57, 43), rgb(41, 128, 185)];
                 c.round_rect(x, y, size, size, (size / 12).max(3), palette[(h % 8) as usize]);
-                note(c, x + size / 2, y + size / 2, size);
+                crate::icons::note(c, x + size / 2, y + size / 2, size);
             }
         }
     }
@@ -2191,16 +2191,4 @@ impl MusicApp {
         }
         true
     }
-}
-
-/// A music note (two joined notes) centred at (cx, cy), for a box `size` across.
-pub fn note(c: &mut Canvas, cx: i32, cy: i32, size: i32) {
-    let s = size as f32 / 64.0;
-    let p = |v: f32| (v * s) as i32;
-    let (l, rr) = (cx - p(12.0), cx + p(12.0));
-    c.circle(l - p(4.0), cy + p(12.0), p(7.0).max(2), WHITE);
-    c.circle(rr - p(4.0), cy + p(8.0), p(7.0).max(2), WHITE);
-    c.fill_rect(l + p(1.0), cy - p(14.0), p(3.5).max(1), p(26.0), WHITE);
-    c.fill_rect(rr + p(1.0), cy - p(18.0), p(3.5).max(1), p(26.0), WHITE);
-    c.line_thick(l + p(2.0), cy - p(13.0), rr + p(2.0), cy - p(17.0), p(6.0).max(2), WHITE);
 }

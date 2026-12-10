@@ -74,6 +74,8 @@ pub struct Program {
     pub memory_mib: usize,
     /// The files in Solon storage it may read and write (in the storage's top folder).
     pub files: &'static [&'static str],
+    /// Its own files (each person has their own: `people::own_file`).
+    pub own_files: &'static [&'static str],
     /// What else it may do (`right`).
     pub rights: u32,
     /// What its window shows before its first picture.
@@ -92,6 +94,9 @@ pub mod right {
     pub const HOTKEYS: u32 = 8;
     /// Save big files into Videos > Recordings, a piece at a time.
     pub const VIDEOS: u32 = 16;
+    /// Read and write the person's files: Solon storage, USB drives, phones and discs, and
+    /// keep photos in Photos (through the first core, by handles: `wire`).
+    pub const FILES: u32 = 32;
 }
 
 /// The separate apps' programs, built from `apps/` along with the kernel (`build.rs`).
@@ -104,6 +109,7 @@ pub mod programs {
         image: include_bytes!(concat!(env!("SOLON_APPS"), "/calculator")),
         memory_mib: 64,
         files: &[],
+        own_files: &[],
         rights: 0,
         background: rgb(246, 247, 250),
     };
@@ -114,9 +120,23 @@ pub mod programs {
         image: include_bytes!(concat!(env!("SOLON_APPS"), "/games")),
         memory_mib: 1024,
         files: &["Games.txt"],
+        own_files: &[],
         rights: 0,
         background: rgb(16, 18, 26),
     };
+
+    /// The everyday tools: one program, started for one of them in each window.
+    static TOOLS: &[u8] = include_bytes!(concat!(env!("SOLON_APPS"), "/tools"));
+
+    const fn tool(name: &'static str, rights: u32, background: u32) -> Program {
+        Program { name, image: TOOLS, memory_mib: 1024, files: &[], own_files: &[], rights, background }
+    }
+
+    pub static LAB: Program = tool("Experiments", 0, rgb(18, 20, 28));
+    pub static GUIDE: Program = tool("Guide", 0, rgb(246, 247, 250));
+    pub static MAIL: Program = tool("Mail", super::right::FILES, rgb(246, 247, 250));
+    pub static CAMERA: Program = tool("Camera", super::right::CAMERA | super::right::FILES, rgb(20, 22, 26));
+    pub static RECORDER: Program = tool("Voice Recorder", super::right::SOUND_IN | super::right::FILES, rgb(246, 247, 250));
 
     /// The Recording Studio: the only program that may see the screen, hear the computer
     /// and the microphones, see the camera, and save recordings.
@@ -125,6 +145,7 @@ pub mod programs {
         image: include_bytes!(concat!(env!("SOLON_APPS"), "/studio")),
         memory_mib: 4096,
         files: &[],
+        own_files: &[],
         rights: super::right::SCREEN | super::right::SOUND_IN | super::right::CAMERA | super::right::HOTKEYS | super::right::VIDEOS,
         background: rgb(30, 32, 38),
     };
@@ -389,6 +410,17 @@ enum DeskCall {
     SaveBegin { name: String, total: u64, buf: u64, room: u64 },
     SavePart { handle: u64, at: u64, data: Vec<u8> },
     SaveEnd { handle: u64, keep: bool },
+    Fs { req: Vec<u8>, buf: u64, room: u64 },
+    OwnRead { name: String, buf: u64, room: u64 },
+    OwnWrite { name: String, data: Vec<u8> },
+    Settings { buf: u64, room: u64 },
+    SavePhoto { folder: String, name: String, data: Vec<u8> },
+}
+
+/// What the desktop is asked to do for an app that only it can (`Hosted::take_request`).
+pub enum Request {
+    /// Keep a photo in Photos > folder, where Photos sees it: answer `Hosted::answer`.
+    SavePhoto { folder: String, name: String, data: Vec<u8> },
 }
 
 /// The desktop's picture as an app with the screen right sees it: its main screen, kept up
@@ -488,6 +520,10 @@ struct Link {
     mic_left: Mutex<Vec<i16>>,
     /// Files it's saving (handles are places here), kept on the first core's side.
     saves: Mutex<Vec<Option<crate::fs::Pending>>>,
+    /// Notices it wants shown, apps it wants opened, things it wants pointed at.
+    notices: Mutex<Vec<(String, u64)>>,
+    opens: Mutex<Vec<String>>,
+    hints: Mutex<Vec<(u64, u64)>>,
     /// Keys it had no use for, for the desktop.
     passed: Mutex<Vec<u8>>,
 }
@@ -684,31 +720,54 @@ impl Process {
                 self.regs.answer(0);
             }
             call::SOUND_ROOM => {
-                // (Only the app in front, and not over music or a video that's playing.)
-                let room = if !link.front.load(SeqCst) || crate::hda::busy_for(crate::hda::GAMES) {
+                let owner = player(b);
+                // (A game: only in front, and not over music or a video that's playing.)
+                let room = if owner == crate::hda::GAMES && (!link.front.load(SeqCst) || crate::hda::busy_for(owner)) {
                     call::NONE
                 } else {
-                    if a != 0 && (crate::hda::owner() != crate::hda::GAMES || !crate::hda::sounding()) {
-                        crate::hda::start(crate::hda::GAMES);
+                    if a != 0 && (crate::hda::owner() != owner || !crate::hda::sounding()) {
+                        crate::hda::start(owner);
                     }
-                    crate::hda::wanted(crate::hda::GAMES) as u64
+                    crate::hda::wanted(owner) as u64
                 };
                 self.regs.answer(room);
             }
             call::SOUND => {
-                let frames = (b as usize).min(SOUND_FRAMES);
-                if link.front.load(SeqCst) {
+                let (frames, owner) = ((b as usize).min(SOUND_FRAMES), player(c));
+                if owner != crate::hda::GAMES || link.front.load(SeqCst) {
                     let Some(raw) = self.mem.lock().read(a, frames * 4) else { return self.stop(String::from("it handed over sound that isn't in its memory")) };
                     let pcm: Vec<i16> = raw.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]])).collect();
-                    crate::hda::queue(crate::hda::GAMES, &pcm);
+                    crate::hda::queue(owner, &pcm);
                 }
                 self.regs.answer(0);
             }
             call::SOUND_OFF => {
-                if link.front.load(SeqCst) {
-                    crate::hda::stop(crate::hda::GAMES);
+                let owner = player(a);
+                if owner != crate::hda::GAMES || link.front.load(SeqCst) {
+                    crate::hda::stop(owner);
                 }
                 self.regs.answer(0);
+            }
+            call::SOUND_INFO => {
+                let owner = player(a);
+                let flags = crate::hda::busy_for(owner) as u64 | (crate::hda::sounding() as u64) << 1 | (crate::hda::available() as u64) << 2;
+                self.regs.answer2(flags, crate::hda::owner() as u64);
+            }
+            call::SOUND_CLOCK => self.regs.answer2(crate::hda::played(), crate::hda::write_pos()),
+            call::CAMERA_STATE => {
+                if self.program.rights & right::CAMERA == 0 {
+                    self.regs.answer2(0, 0);
+                    return After::Run;
+                }
+                let (n, problem) = {
+                    let c = crate::uvc::CAMERA.lock();
+                    (c.cameras.len(), c.problem.clone().unwrap_or_default())
+                };
+                let k = problem.len().min(b as usize);
+                if !self.mem.lock().write(a, &problem.as_bytes()[..k]) {
+                    return self.stop(String::from("it asked for the camera's state to be put where it has no memory"));
+                }
+                self.regs.answer2(n as u64, k as u64);
             }
             call::READ | call::WRITE => {
                 let Some(name) = self.text(a, b).filter(|t| self.program.files.contains(&t.as_str())) else {
@@ -737,9 +796,99 @@ impl Process {
                 self.regs.answer(0);
             }
             n if (call::SCREEN_ON..=call::SAVE_END).contains(&n) => return self.with_rights(link, n, a, b, c, d),
+            call::NOTICE => {
+                if let Some(t) = self.text(a, b) {
+                    link.notices.lock().push((t, c.clamp(1, 30)));
+                }
+                self.regs.answer(0);
+            }
+            call::OPEN_APP => {
+                if let Some(t) = self.text(a, b) {
+                    link.opens.lock().push(t);
+                }
+                self.regs.answer(0);
+            }
+            call::HINT => {
+                link.hints.lock().push((a, b));
+                self.regs.answer(0);
+            }
+            call::SPEAK => match a {
+                crate::appabi::speak::SAY => {
+                    if let Some(t) = (d as usize <= 1 << 20).then(|| self.mem.lock().read(c, d as usize)).flatten().and_then(|t| String::from_utf8(t).ok()) {
+                        crate::speak::say(b as u32, &t);
+                    }
+                    self.regs.answer(0);
+                }
+                crate::appabi::speak::STOP => {
+                    if crate::speak::reading_for(b as u32) {
+                        crate::speak::stop();
+                    }
+                    self.regs.answer(0);
+                }
+                crate::appabi::speak::PAUSE => {
+                    if crate::speak::reading_for(b as u32) {
+                        crate::speak::toggle_pause();
+                    }
+                    self.regs.answer(0);
+                }
+                _ => {
+                    let st = crate::speak::state();
+                    let flags = crate::speak::active() as u64 | (crate::speak::reading_for(b as u32) as u64) << 1 | (crate::speak::finished(b as u32) as u64) << 2 | (st.as_ref().is_some_and(|s| s.paused) as u64) << 3;
+                    let at = st.map_or(0, |s| (s.start as u64) << 32 | s.index as u64);
+                    self.regs.answer2(flags, at);
+                }
+            },
+            call::SETTINGS => {
+                self.desk = Some(DeskCall::Settings { buf: a, room: b });
+                return After::Desk;
+            }
+            call::FS | call::OWN_READ | call::OWN_WRITE | call::SAVE_PHOTO => return self.files(n, a, b, c, d),
             other => return self.stop(format!("it asked Solon for something there isn't (call {})", other)),
         }
         After::Run
+    }
+
+    /// Files: done on the first core (`Hosted::serve`); refused to a program without the
+    /// files right (or, for its own files, not listing them).
+    fn files(&mut self, n: u64, a: u64, b: u64, c: u64, d: u64) -> After {
+        let refuse = |p: &mut Process| {
+            p.regs.answer2(call::NONE, 0);
+            After::Run
+        };
+        match n {
+            call::FS => {
+                if self.program.rights & right::FILES == 0 || b as usize > FILE_BYTES + 4096 {
+                    return refuse(self);
+                }
+                let Some(req) = self.mem.lock().read(a, b as usize) else { return self.stop(String::from("it asked for a file operation that isn't in its memory")) };
+                self.desk = Some(DeskCall::Fs { req, buf: c, room: d });
+            }
+            call::OWN_READ | call::OWN_WRITE => {
+                let Some(name) = self.text(a, b).filter(|t| self.program.own_files.contains(&t.as_str())) else { return refuse(self) };
+                self.desk = Some(if n == call::OWN_READ {
+                    DeskCall::OwnRead { name, buf: c, room: d }
+                } else {
+                    if d as usize > FILE_BYTES {
+                        return refuse(self);
+                    }
+                    let Some(data) = self.mem.lock().read(c, d as usize) else { return self.stop(String::from("it asked for something to be saved that isn't in its memory")) };
+                    DeskCall::OwnWrite { name, data }
+                });
+            }
+            _ => {
+                if self.program.rights & right::FILES == 0 || b as usize > FILE_BYTES + 4096 {
+                    return refuse(self);
+                }
+                let Some(req) = self.mem.lock().read(a, b as usize) else { return self.stop(String::from("it asked for a photo to be kept that isn't in its memory")) };
+                let mut r = crate::appabi::wire::R::new(&req);
+                let (Some(folder), Some(name), Some(data)) = (r.str(), r.str(), r.bytes()) else { return refuse(self) };
+                if folder.contains('/') || name.contains('/') || name.is_empty() {
+                    return refuse(self);
+                }
+                self.desk = Some(DeskCall::SavePhoto { folder, name, data: data.to_vec() });
+            }
+        }
+        After::Desk
     }
 
     /// The calls only a program with the right may make (`right`): refused (`call::NONE`)
@@ -890,7 +1039,11 @@ impl Process {
             }
             call::CAMERA_ON => {
                 link.camera_on.store(a != 0, SeqCst);
-                crate::uvc::CAMERA.lock().want = a != 0;
+                let mut cam = crate::uvc::CAMERA.lock();
+                if a != 0 && !cam.want {
+                    cam.problem = None;
+                }
+                cam.want = a != 0;
                 self.regs.answer(0);
             }
             call::TAKE_CAMERA => {
@@ -1128,6 +1281,248 @@ impl Drop for Process {
     }
 }
 
+/// Where an entry an app was shown lives.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Origin {
+    Storage,
+    Usb(u32, usize),
+}
+
+/// What an app has been shown of the files: each entry by the handle it was given
+/// (`wire`), kept here on the first core so an app can't ask for anything it wasn't shown;
+/// files it's writing a piece at a time; the last reply too big for its buffer.
+struct Files {
+    entries: Vec<(Origin, crate::fs::DirEntry)>,
+    index: BTreeMap<(Origin, u32, u64, String), u32>,
+    pending: Vec<Option<(Origin, crate::fs::Pending)>>,
+    cache: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+impl Files {
+    const fn new() -> Files {
+        Files { entries: Vec::new(), index: BTreeMap::new(), pending: Vec::new(), cache: None }
+    }
+
+    /// The handle for an entry (the same one each time it's shown).
+    fn give(&mut self, o: Origin, e: crate::fs::DirEntry) -> u32 {
+        let key = (o, e.first_cluster, e.loc.first().copied().unwrap_or(0), e.name.clone());
+        if let Some(&h) = self.index.get(&key) {
+            self.entries[h as usize - 1].1 = e;
+            return h;
+        }
+        self.entries.push((o, e));
+        let h = self.entries.len() as u32;
+        self.index.insert(key, h);
+        h
+    }
+
+    fn get(&self, h: u32) -> Option<(Origin, crate::fs::DirEntry)> {
+        self.entries.get((h as usize).checked_sub(1)?).cloned()
+    }
+
+    fn put(&mut self, w: &mut crate::appabi::wire::W, o: Origin, e: crate::fs::DirEntry) {
+        let (d, size, mtime, name) = (e.is_dir, e.size, e.mtime, e.name.clone());
+        let h = self.give(o, e);
+        w.entry(h, d, size, mtime, &name);
+    }
+
+    /// One request (`wire`): its reply.
+    fn serve(&mut self, storage: &mut crate::library::Storage, usb: &mut crate::usb::Usb, req: &[u8]) -> Vec<u8> {
+        use crate::appabi::wire::{op, R, W, BAD, OK};
+        use crate::fs::FsError;
+        let mut r = R::new(req);
+        let mut w = W::new();
+        let code = |e: FsError| e as u8 + 1;
+        let bad = || alloc::vec![BAD];
+        let Some(o) = r.u8() else { return bad() };
+        macro_rules! entry_or {
+            ($res:expr, $origin:expr) => {
+                match $res {
+                    Ok(e) => {
+                        w.u8(OK);
+                        self.put(&mut w, $origin, e);
+                    }
+                    Err(e) => return alloc::vec![code(e)],
+                }
+            };
+        }
+        macro_rules! list_or {
+            ($res:expr, $origin:expr) => {
+                match $res {
+                    Ok(list) => {
+                        w.u8(OK).u32(list.len() as u32);
+                        for e in list {
+                            self.put(&mut w, $origin, e);
+                        }
+                    }
+                    Err(e) => return alloc::vec![code(e)],
+                }
+            };
+        }
+        macro_rules! bytes_or {
+            ($res:expr) => {
+                match $res {
+                    Ok(b) => {
+                        w.u8(OK).bytes(&b);
+                    }
+                    Err(e) => return alloc::vec![code(e)],
+                }
+            };
+        }
+        // An entry by its handle, from where `want` says (None: any).
+        let handle = |r: &mut R, want: Option<Origin>| -> Option<(Origin, crate::fs::DirEntry)> {
+            let (o, e) = self.get(r.u32()?)?;
+            (want.is_none_or(|w| w == o)).then_some((o, e))
+        };
+        match o {
+            op::HAS => {
+                w.u8(OK).u8(storage.library.is_some() as u8);
+            }
+            op::ROOT => entry_or!(storage.root(usb), Origin::Storage),
+            op::VIDEOS_DIR => entry_or!(storage.videos_dir(usb), Origin::Storage),
+            op::DOCUMENTS_DIR => entry_or!(storage.documents_dir(usb), Origin::Storage),
+            op::IMPORT_FOLDER => {
+                let Some(name) = r.str() else { return bad() };
+                entry_or!(storage.import_folder(usb, &name), Origin::Storage)
+            }
+            op::LIST => {
+                let Some((o, d)) = handle(&mut r, None) else { return bad() };
+                match o {
+                    Origin::Storage => list_or!(storage.list(usb, &d), o),
+                    Origin::Usb(drive, vol) => list_or!(usb.list(drive, vol, &d), o),
+                }
+            }
+            op::READ => {
+                let Some((o, f)) = handle(&mut r, None) else { return bad() };
+                match o {
+                    Origin::Storage => bytes_or!(storage.read_file(usb, &f)),
+                    Origin::Usb(drive, vol) => bytes_or!(usb.read_file(drive, vol, &f)),
+                }
+            }
+            op::READ_PART => {
+                let (Some((o, f)), Some(off), Some(len)) = (handle(&mut r, None), r.u64(), r.u32()) else { return bad() };
+                let len = (len as usize).min(FILE_BYTES);
+                match o {
+                    Origin::Storage => bytes_or!(storage.read_part(usb, &f, off, len)),
+                    Origin::Usb(drive, _) if usb.is_phone(drive) => bytes_or!(usb.read_part(drive, &f, off, len)),
+                    Origin::Usb(drive, vol) => bytes_or!(usb.drive_read_part(drive, vol, &f, off, len)),
+                }
+            }
+            op::SAVE => {
+                let Some((_, dir)) = handle(&mut r, Some(Origin::Storage)) else { return bad() };
+                let Some(old) = r.u32() else { return bad() };
+                let old = if old == 0 { None } else { self.get(old).filter(|e| e.0 == Origin::Storage).map(|e| e.1) };
+                let (Some(name), Some(data)) = (r.str(), r.bytes()) else { return bad() };
+                entry_or!(storage.save_file(usb, &dir, old.as_ref(), &name, data), Origin::Storage)
+            }
+            op::CREATE => {
+                let Some((_, dir)) = handle(&mut r, Some(Origin::Storage)) else { return bad() };
+                let (Some(name), Some(data)) = (r.str(), r.bytes()) else { return bad() };
+                entry_or!(storage.create_in(usb, &dir, &name, data), Origin::Storage)
+            }
+            op::MKDIR => {
+                let Some((_, dir)) = handle(&mut r, Some(Origin::Storage)) else { return bad() };
+                let Some(name) = r.str() else { return bad() };
+                entry_or!(storage.mkdir_in(usb, &dir, &name), Origin::Storage)
+            }
+            op::NAMES => {
+                let Some((_, dir)) = handle(&mut r, Some(Origin::Storage)) else { return bad() };
+                match storage.names_in(usb, &dir) {
+                    Ok(names) => {
+                        w.u8(OK).u32(names.len() as u32);
+                        for (n, size) in names {
+                            w.str(&n).u64(size);
+                        }
+                    }
+                    Err(e) => return alloc::vec![code(e)],
+                }
+            }
+            op::ALL => {
+                let Some(kind) = r.u8() else { return bad() };
+                let all = match kind {
+                    1 => storage.all_photos(usb),
+                    2 => storage.all_documents(usb),
+                    _ => storage.all_files(usb, &|_| true),
+                };
+                w.u8(OK).u32(all.len() as u32);
+                for (d, f) in all {
+                    self.put(&mut w, Origin::Storage, d);
+                    self.put(&mut w, Origin::Storage, f);
+                }
+            }
+            op::BEGIN => {
+                let Some((_, dir)) = handle(&mut r, Some(Origin::Storage)) else { return bad() };
+                let (Some(name), Some(len)) = (r.str(), r.u64()) else { return bad() };
+                match storage.begin_file(usb, &dir, &name, len) {
+                    Ok(p) => {
+                        let id = self.pending.iter().position(|p| p.is_none()).unwrap_or(self.pending.len());
+                        if id == self.pending.len() {
+                            self.pending.push(None);
+                        }
+                        self.pending[id] = Some((Origin::Storage, p));
+                        w.u8(OK).u32(id as u32);
+                    }
+                    Err(e) => return alloc::vec![code(e)],
+                }
+            }
+            op::PART => {
+                let (Some(id), Some(off), Some(data)) = (r.u32(), r.u64(), r.bytes()) else { return bad() };
+                let Some(Some((_, p))) = self.pending.get(id as usize) else { return bad() };
+                if let Err(e) = storage.write_part(usb, p, off, data) {
+                    return alloc::vec![code(e)];
+                }
+                w.u8(OK);
+            }
+            op::FINISH | op::ABORT => {
+                let Some(id) = r.u32() else { return bad() };
+                let Some((_, p)) = self.pending.get_mut(id as usize).and_then(|p| p.take()) else { return bad() };
+                if o == op::FINISH {
+                    entry_or!(storage.finish_file(usb, p), Origin::Storage)
+                } else {
+                    let _ = storage.abort_file(usb, p);
+                    w.u8(OK);
+                }
+            }
+            op::SOURCES => {
+                let all = usb.sources();
+                w.u8(OK).u32(all.len() as u32);
+                for s in all {
+                    w.u32(s.drive).u32(s.vol as u32).str(&s.label).u8(s.phone as u8).u8(s.disc as u8);
+                }
+            }
+            op::USB_ROOT => {
+                let (Some(drive), Some(vol)) = (r.u32(), r.u32()) else { return bad() };
+                match usb.source_root(drive, vol as usize) {
+                    Some(e) => {
+                        w.u8(OK);
+                        self.put(&mut w, Origin::Usb(drive, vol as usize), e);
+                    }
+                    None => return alloc::vec![code(FsError::Io)],
+                }
+            }
+            op::USB_KIND => {
+                let (Some(drive), Some(vol)) = (r.u32(), r.u32()) else { return bad() };
+                w.u8(OK).u8(usb.volume_kind(drive, vol as usize).map_or(255, |k| k as u8));
+            }
+            op::IS_PHONE => {
+                let Some(drive) = r.u32() else { return bad() };
+                w.u8(OK).u8(usb.is_phone(drive) as u8);
+            }
+            _ => return bad(),
+        }
+        w.0
+    }
+}
+
+/// The player an app says it is (`hda`'s numbers), one an app may be (0: a game).
+fn player(v: u64) -> u32 {
+    use crate::hda::*;
+    match v as u32 {
+        p @ (VIDEOS | MUSIC | VIDEO_EDITOR | SOUND_EDITOR | RECORDER) => p,
+        _ => GAMES,
+    }
+}
+
 /// A key as `call::KEY` answers it.
 fn key_code(k: Option<crate::keys::Key>) -> u64 {
     use crate::keys::Key;
@@ -1181,6 +1576,11 @@ fn run_turns(link: &Arc<Link>, one_core: bool) {
             }
         }
         link.running.store(false, SeqCst);
+        // (Waiting for the first core, on another: it's woken to see to it now, not at its
+        // next tick.)
+        if !one_core && link.desk.load(SeqCst) {
+            crate::interrupts::wake_first_core();
+        }
         if one_core || !link.wants_turn() || link.running.compare_exchange(false, true, SeqCst, SeqCst).is_err() {
             return;
         }
@@ -1230,6 +1630,11 @@ pub struct Turn {
     pub passed: Vec<u8>,
     /// It's over: "" if it just finished, or why it was stopped.
     pub ended: Option<String>,
+    /// Notices it wants shown (with how many seconds), apps it wants opened, things on the
+    /// desktop it wants pointed at (`call::HINT`).
+    pub notices: Vec<(String, u64)>,
+    pub opens: Vec<String>,
+    pub hints: Vec<(u64, u64)>,
 }
 
 /// An app that runs separately, as the desktop sees it: started when its window is first
@@ -1249,11 +1654,13 @@ pub struct Hosted {
     size: (i32, i32),
     /// Files it was saving when it ended, to be given up on the first core.
     leftover: Vec<crate::fs::Pending>,
+    /// What it has been shown of the files (`wire`'s handles), on the first core's side.
+    files: Files,
 }
 
 impl Hosted {
     pub const fn new(name: &'static str, program: &'static Program, arg: u64) -> Hosted {
-        Hosted { name, program, arg, link: None, failed: None, test: None, size: (0, 0), leftover: Vec::new() }
+        Hosted { name, program, arg, link: None, failed: None, test: None, size: (0, 0), leftover: Vec::new(), files: Files::new() }
     }
 
     /// Start it without its window being drawn (a hotkey with the window hidden).
@@ -1393,6 +1800,9 @@ impl Hosted {
                     desk_left: Mutex::new(VecDeque::new()),
                     mic_left: Mutex::new(Vec::new()),
                     saves: Mutex::new(Vec::new()),
+                    notices: Mutex::new(Vec::new()),
+                    opens: Mutex::new(Vec::new()),
+                    hints: Mutex::new(Vec::new()),
                     passed: Mutex::new(Vec::new()),
                 });
                 self.link = Some(link);
@@ -1510,6 +1920,9 @@ impl Hosted {
             pic.fresh = false;
         }
         t.passed = core::mem::take(&mut *l.passed.lock());
+        t.notices = core::mem::take(&mut *l.notices.lock());
+        t.opens = core::mem::take(&mut *l.opens.lock());
+        t.hints = core::mem::take(&mut *l.hints.lock());
         if let Some(why) = l.ended.lock().take() {
             t.ended = Some(why);
         }
@@ -1523,9 +1936,14 @@ impl Hosted {
     /// it ended given up, and the file it asked for, if it waits for one: read or written
     /// (in Solon storage's top folder, where its program may), or a recording begun, a piece
     /// of it written, finished (in Videos > Recordings).
-    pub fn serve(&mut self, storage: &mut crate::library::Storage, usb: &mut crate::usb::Usb) {
+    pub fn serve(&mut self, storage: &mut crate::library::Storage, usb: &mut crate::usb::Usb, person: u32, settings: &crate::settings::Settings) {
         for p in core::mem::take(&mut self.leftover) {
             let _ = storage.abort_file(usb, p);
+        }
+        for (_, p) in self.files.pending.iter_mut().filter_map(|p| p.take()) {
+            if self.link.is_none() {
+                let _ = storage.abort_file(usb, p);
+            }
         }
         let Some(l) = self.link.clone() else { return };
         if !l.desk.load(SeqCst) || l.running.load(SeqCst) {
@@ -1587,6 +2005,48 @@ impl Hosted {
                     let ok = saves.get(handle as usize).and_then(|s| s.as_ref()).is_some_and(|pending| storage.write_part(usb, pending, at, &data).is_ok());
                     p.regs.answer(if ok { 0 } else { call::NONE });
                 }
+                Some(DeskCall::Fs { req, buf, room }) => {
+                    let reply = match self.files.cache.take() {
+                        Some((q, r)) if q == req => r,
+                        _ => self.files.serve(storage, usb, &req),
+                    };
+                    if reply.len() > room as usize {
+                        p.regs.answer2(call::NONE, reply.len() as u64);
+                        self.files.cache = Some((req, reply));
+                    } else if p.mem.lock().write(buf, &reply) {
+                        p.regs.answer(reply.len() as u64);
+                    } else {
+                        p.stopped = Some(String::from("it asked for a file's reply to be put where it has no memory"));
+                        *l.ended.lock() = p.stopped.clone();
+                    }
+                }
+                Some(DeskCall::OwnRead { name, buf, room }) => {
+                    let f = crate::people::own_file(&name, person);
+                    match have.then(|| storage.read_root_file(usb, &f)).flatten() {
+                        Some(data) => {
+                            let n = data.len().min(room as usize);
+                            let _ = p.mem.lock().write(buf, &data[..n]);
+                            p.regs.answer(data.len() as u64);
+                        }
+                        None => p.regs.answer(call::NONE),
+                    }
+                }
+                Some(DeskCall::OwnWrite { name, data }) => {
+                    let f = crate::people::own_file(&name, person);
+                    let ok = have && storage.write_root_file(usb, &f, &data).map_err(|e| kprintln!("user: {} couldn't save {}: {:?}", self.name, f, e)).is_ok();
+                    p.regs.answer(if ok { 0 } else { call::NONE });
+                }
+                Some(DeskCall::Settings { buf, room }) => {
+                    let t = settings.to_text();
+                    let n = t.len().min(room as usize);
+                    let _ = p.mem.lock().write(buf, &t.as_bytes()[..n]);
+                    p.regs.answer(n as u64);
+                }
+                Some(DeskCall::SavePhoto { folder, name, data }) => {
+                    // (The desktop does it, where its Photos sees it: `take_request`.)
+                    p.desk = Some(DeskCall::SavePhoto { folder, name, data });
+                    return;
+                }
                 Some(DeskCall::SaveEnd { handle, keep }) => {
                     let pending = l.saves.lock().get_mut(handle as usize).and_then(|s| s.take());
                     let ok = match pending {
@@ -1598,6 +2058,34 @@ impl Hosted {
                 }
                 None => {}
             }
+        }
+        l.desk.store(false, SeqCst);
+        kick(&l);
+    }
+
+    /// Something only the desktop itself can do for it (a photo kept in Photos), if it waits
+    /// for one: done, the desktop answers with `answer`.
+    pub fn take_request(&mut self) -> Option<Request> {
+        let l = self.link.clone()?;
+        if !l.desk.load(SeqCst) || l.running.load(SeqCst) {
+            return None;
+        }
+        let mut g = l.proc.lock();
+        let p = g.as_mut()?;
+        match p.desk.take() {
+            Some(DeskCall::SavePhoto { folder, name, data }) => Some(Request::SavePhoto { folder, name, data }),
+            other => {
+                p.desk = other;
+                None
+            }
+        }
+    }
+
+    /// The desktop's answer to a request (`take_request`): 0 done, or `call::NONE`.
+    pub fn answer(&mut self, v: u64) {
+        let Some(l) = self.link.clone() else { return };
+        if let Some(p) = l.proc.lock().as_mut() {
+            p.regs.answer(v);
         }
         l.desk.store(false, SeqCst);
         kick(&l);

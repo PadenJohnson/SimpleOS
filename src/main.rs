@@ -13,18 +13,21 @@ extern crate alloc;
 #[macro_use]
 mod serial; // must come first so kprintln! is visible to later modules
 mod appabi;
+mod apps;
 mod backup;
 mod bootscreen;
 mod editor3d;
 mod g3d;
 mod math;
+// Experiments and the Guide run as the tools program (apps/tools builds these same files);
+// the kernel keeps only the screensavers, the Guide's targets and icon, and the self-test.
+#[allow(dead_code)]
 mod sim;
+#[allow(dead_code)]
 mod lab;
 mod viewer3d;
 mod calendar;
 mod clock;
-mod camera;
-mod recorder;
 mod edid;
 mod places;
 mod holidays;
@@ -159,6 +162,7 @@ mod settings;
 mod settingsui;
 mod clicks;
 mod speak;
+#[allow(dead_code)]
 mod guide;
 mod speech;
 mod smbios;
@@ -174,8 +178,6 @@ mod html;
 mod reader;
 mod epub;
 mod books;
-mod mail;
-mod mailui;
 mod optical;
 mod search;
 mod stamp;

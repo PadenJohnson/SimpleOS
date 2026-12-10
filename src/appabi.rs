@@ -48,12 +48,15 @@ pub mod call {
     /// (scancode): a key the app has no use for; the desktop does what it does with it
     /// (Esc closes the window).
     pub const PASS: u64 = 11;
-    /// -> how many sound frames the app may queue now (stereo, 48,000 a second): none
-    /// unless its window is the one in front and nothing else (music, a video) is playing.
+    /// (start, player) -> how many sound frames the app may queue now (stereo, 48,000 a
+    /// second), as the player it says it is (`hda`'s numbers: 1 videos, 2 music, 3 the video
+    /// editor, 4 the sound editor, 5 a game, 7 a recorder; 0 is a game); `start` 1: it starts
+    /// playing (taking the sound from whoever had it). `NONE`: not now. A game's sound only
+    /// while its window is in front and nothing else is playing.
     pub const SOUND_ROOM: u64 = 12;
-    /// (frames, how many): queued to play after what's queued (16-bit, left and right).
+    /// (frames, how many, player): queued to play after what's queued (16-bit, left and right).
     pub const SOUND: u64 = 13;
-    /// The app's sound stops.
+    /// (player): its sound stops.
     pub const SOUND_OFF: u64 = 14;
     /// (name, bytes, buffer, room) -> the file's length (`NONE` if there's no such file or
     /// the app may not read it); as much as fits is copied. Only the files its program may
@@ -124,6 +127,42 @@ pub mod call {
     /// (handle, keep) -> 0, or `NONE`: the file finished (`keep` 1) or given up.
     pub const SAVE_END: u64 = 35;
 
+    // Files and the other services every app with the files right may use.
+
+    /// (request, bytes, reply buffer, room) -> the reply's length, or `NONE` and the length
+    /// it needs (asking again with as much room gets the same reply, not done twice): a file
+    /// operation in Solon storage, on a USB drive or on the boot stick (`wire::op`), done on
+    /// the first core. Entries come with handles (`wire`); only what Solon has shown the app
+    /// can be read or written (the files right).
+    pub const FS: u64 = 36;
+    /// (text, bytes, seconds): a notice along the bottom of the desktop.
+    pub const NOTICE: u64 = 37;
+    /// (name, bytes): the app with that name opened (as the Applications menu names it).
+    pub const OPEN_APP: u64 = 38;
+    /// (what, value, text, bytes) -> answers: reading aloud with Solon's voice (`speak`).
+    pub const SPEAK: u64 = 39;
+    /// (buffer, room) -> bytes: the settings, as Settings.txt holds them.
+    pub const SETTINGS: u64 = 40;
+    /// (name, bytes, buffer, room) -> length, or `NONE`: one of the app's own files in Solon
+    /// storage (each person has their own; only those its program lists).
+    pub const OWN_READ: u64 = 41;
+    /// (name, bytes, data, length) -> 0, or `NONE`.
+    pub const OWN_WRITE: u64 = 42;
+    /// (what, which) : point at something on the desktop for the Guide (`what` 1: an app's
+    /// icon, 2: the Applications button, 3: the power button...).
+    pub const HINT: u64 = 43;
+    /// (folder, bytes, name, bytes) packed as `wire` text in a buffer: (request, bytes) -> 0
+    /// or `NONE`: a photo (JPEG) kept in Photos > folder, where Photos sees it at once.
+    pub const SAVE_PHOTO: u64 = 44;
+    /// (player) -> `busy_for(player) | sounding << 1 | available << 2` and who has the sound
+    /// now; `SOUND_CLOCK` -> frames played since it started, and where the next queued one
+    /// will play.
+    pub const SOUND_INFO: u64 = 45;
+    pub const SOUND_CLOCK: u64 = 46;
+    /// (buffer, room) -> how many cameras there are, and why the camera didn't start (its
+    /// length; the words in the buffer; 0: it did, or hasn't been asked to).
+    pub const CAMERA_STATE: u64 = 47;
+
     /// What `READ` and `WRITE` answer when they can't.
     pub const NONE: u64 = u64::MAX;
 }
@@ -172,6 +211,135 @@ pub mod event {
     /// Solon may use; 6: run out of stack; 7: a call with values that make no sense; 8: a
     /// loop that never ends in a part of shared work; 9: a fault in one.
     pub const TEST: u32 = 99;
+}
+
+/// What `call::SPEAK` does.
+pub mod speak {
+    /// (from, text): read it aloud for `from` (the kernel's `speak` numbers apps by).
+    pub const SAY: u64 = 1;
+    pub const STOP: u64 = 2;
+    /// (from) -> `active | reading_for(from) << 1 | finished(from) << 2 | paused << 3`, and
+    /// where in the sentence it is (`start << 32 | index`).
+    pub const STATE: u64 = 3;
+    pub const PAUSE: u64 = 4;
+}
+
+/// How file requests and replies are put (`call::FS`): little-endian numbers, text as a
+/// 16-bit length and its bytes, data as a 32-bit length and its bytes. An entry: its
+/// handle (32 bits, never 0), folder or not (8), size (64), last change (32), name.
+pub mod wire {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    pub mod op {
+        pub const ROOT: u8 = 1;
+        pub const LIST: u8 = 2;
+        pub const READ: u8 = 3;
+        pub const READ_PART: u8 = 4;
+        pub const SAVE: u8 = 5;
+        pub const CREATE: u8 = 6;
+        pub const MKDIR: u8 = 7;
+        pub const NAMES: u8 = 8;
+        pub const VIDEOS_DIR: u8 = 9;
+        pub const DOCUMENTS_DIR: u8 = 10;
+        pub const IMPORT_FOLDER: u8 = 11;
+        pub const ALL: u8 = 12;
+        pub const BEGIN: u8 = 13;
+        pub const PART: u8 = 14;
+        pub const FINISH: u8 = 15;
+        pub const ABORT: u8 = 16;
+        pub const HAS: u8 = 17;
+        pub const SOURCES: u8 = 30;
+        pub const USB_ROOT: u8 = 31;
+        pub const USB_LIST: u8 = 32;
+        pub const USB_READ: u8 = 33;
+        pub const USB_READ_PART: u8 = 34;
+        pub const DRIVE_READ_PART: u8 = 35;
+        pub const USB_KIND: u8 = 36;
+        pub const IS_PHONE: u8 = 37;
+        pub const BOOT_READ_PART: u8 = 40;
+    }
+
+    /// A reply's first byte: 0 all went well; 1-8 the file system's error (`FsError`, in its
+    /// order, plus one); `BAD` a handle Solon never gave, or a request it can't read.
+    pub const OK: u8 = 0;
+    pub const BAD: u8 = 100;
+
+    #[derive(Default)]
+    pub struct W(pub Vec<u8>);
+
+    impl W {
+        pub fn new() -> W {
+            W(Vec::new())
+        }
+        pub fn u8(&mut self, v: u8) -> &mut W {
+            self.0.push(v);
+            self
+        }
+        pub fn u32(&mut self, v: u32) -> &mut W {
+            self.0.extend_from_slice(&v.to_le_bytes());
+            self
+        }
+        pub fn u64(&mut self, v: u64) -> &mut W {
+            self.0.extend_from_slice(&v.to_le_bytes());
+            self
+        }
+        pub fn str(&mut self, s: &str) -> &mut W {
+            let n = s.len().min(u16::MAX as usize);
+            let mut n = n;
+            while !s.is_char_boundary(n) {
+                n -= 1;
+            }
+            self.0.extend_from_slice(&(n as u16).to_le_bytes());
+            self.0.extend_from_slice(&s.as_bytes()[..n]);
+            self
+        }
+        pub fn bytes(&mut self, b: &[u8]) -> &mut W {
+            self.0.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            self.0.extend_from_slice(b);
+            self
+        }
+        pub fn entry(&mut self, handle: u32, is_dir: bool, size: u64, mtime: u32, name: &str) -> &mut W {
+            self.u32(handle).u8(is_dir as u8).u64(size).u32(mtime).str(name)
+        }
+    }
+
+    pub struct R<'a> {
+        b: &'a [u8],
+        at: usize,
+    }
+
+    impl<'a> R<'a> {
+        pub fn new(b: &'a [u8]) -> R<'a> {
+            R { b, at: 0 }
+        }
+        fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+            let s = self.b.get(self.at..self.at.checked_add(n)?)?;
+            self.at += n;
+            Some(s)
+        }
+        pub fn u8(&mut self) -> Option<u8> {
+            self.take(1).map(|b| b[0])
+        }
+        pub fn u32(&mut self) -> Option<u32> {
+            self.take(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        }
+        pub fn u64(&mut self) -> Option<u64> {
+            self.take(8).map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+        }
+        pub fn str(&mut self) -> Option<String> {
+            let n = u16::from_le_bytes(self.take(2)?.try_into().unwrap()) as usize;
+            String::from_utf8(self.take(n)?.to_vec()).ok()
+        }
+        pub fn bytes(&mut self) -> Option<&'a [u8]> {
+            let n = self.u32()? as usize;
+            self.take(n)
+        }
+        /// An entry: (handle, folder, size, last change, name).
+        pub fn entry(&mut self) -> Option<(u32, bool, u64, u32, String)> {
+            Some((self.u32()?, self.u8()? != 0, self.u64()?, self.u32()?, self.str()?))
+        }
+    }
 }
 
 /// `call::STATUS`'s flags.

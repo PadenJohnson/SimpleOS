@@ -226,6 +226,24 @@ extern "C" fn solon_exception(kind: u64, frame: &mut Frame) {
     }
 }
 
+/// The software interrupt that wakes the first core, and the first core's CPU interface
+/// (as the distributor's target lists name it).
+const WAKE_SGI: u32 = 1;
+static FIRST_TARGET: AtomicU64 = AtomicU64::new(0);
+
+/// Wake the first core if it's waiting for an interrupt (an app on another core wants
+/// something only it does: `user.rs`).
+pub fn wake_first_core() {
+    let t = FIRST_TARGET.load(Relaxed);
+    if t != 0 && GICD.load(Relaxed) != 0 {
+        gicd_w(0xF00, (t as u32) << 16 | WAKE_SGI);
+    }
+}
+
+fn gicd_r(off: u64) -> u32 {
+    unsafe { core::ptr::read_volatile((GICD.load(Relaxed) + off) as *const u32) }
+}
+
 fn gicd_w(off: u64, v: u32) {
     unsafe { core::ptr::write_volatile((GICD.load(Relaxed) + off) as *mut u32, v) };
 }
@@ -255,6 +273,8 @@ fn irq(in_app: bool) {
             TICKS.fetch_add(1, Relaxed);
         }
         TIMER_WAKES.fetch_add(1, Relaxed);
+    } else if id == WAKE_SGI {
+        // (The first core woken for an app: nothing more to do here.)
     } else if id < 1020 {
         STRAY.fetch_add(1, Relaxed);
     }
@@ -321,9 +341,13 @@ fn start_core() {
     if GICC.load(Relaxed) == 0 {
         return;
     }
-    // The timer's interrupt: enabled, a middling priority (banked per core).
-    gicd_w(0x100, 1 << TIMER_IRQ);
-    unsafe { core::ptr::write_volatile((GICD.load(Relaxed) + 0x400 + TIMER_IRQ as u64) as *mut u8, 0xA0) };
+    // The timer's interrupt and the wake-up call: enabled, a middling priority (banked per
+    // core).
+    gicd_w(0x100, 1 << TIMER_IRQ | 1 << WAKE_SGI);
+    unsafe {
+        core::ptr::write_volatile((GICD.load(Relaxed) + 0x400 + TIMER_IRQ as u64) as *mut u8, 0xA0);
+        core::ptr::write_volatile((GICD.load(Relaxed) + 0x400 + WAKE_SGI as u64) as *mut u8, 0xA0);
+    }
     gicc_w(0x04, 0xFF); // let every priority through
     gicc_w(0x00, 1); // CPU interface on
     let freq: u64;
@@ -361,6 +385,9 @@ pub fn init(_prefer_apic: bool) {
                 GICD.store(crate::memory::map_mmio(gicd, 0x1000), Relaxed);
                 GICC.store(crate::memory::map_mmio(gicc, 0x2000), Relaxed);
                 gicd_w(0x000, 1); // distributor on
+                // (This core's own CPU interface, as target lists name it: the first byte of
+                // the first target register reads as the core reading it.)
+                FIRST_TARGET.store((gicd_r(0x800) & 0xFF) as u64, Relaxed);
             }
         }
         None => kprintln!("interrupts: no interrupt controller in the firmware's tables"),
