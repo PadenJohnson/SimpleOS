@@ -23,7 +23,8 @@ pub mod call {
     pub const EXIT: u64 = 0;
     /// (text, bytes): a line for Solon's log.
     pub const LOG: u64 = 1;
-    /// (bytes) -> where the new memory starts, 0 if the app has had its share.
+    /// (bytes) -> where the new memory starts, 0 if the app has had its share. (0) -> how
+    /// many more bytes it may have.
     pub const GROW: u64 = 2;
     /// (where to put an `Event`): waits until there is one.
     pub const EVENT: u64 = 3;
@@ -225,6 +226,9 @@ pub mod call {
     /// (what, ...): H.264 decoded by Solon with the graphics chip's video engine, for a
     /// computer that has one (`h264` below).
     pub const H264: u64 = 65;
+    /// (what, ...): a model's triangles drawn by the graphics chip's render engine, for a
+    /// computer whose engine Solon uses (`render3d` below).
+    pub const RENDER3D: u64 = 66;
 
     /// What `READ` and `WRITE` answer when they can't.
     pub const NONE: u64 = u64::MAX;
@@ -286,6 +290,12 @@ pub mod event {
     /// For the app that plays music: a media key (`a`: 1 play or pause, 2 next, 3 previous,
     /// 4 stop), or 5: pause, the computer is going to sleep.
     pub const MEDIA: u32 = 16;
+    /// For an app that wants every move and every button (the 3D Editor: the middle button
+    /// turns the view, a move with none held carries what's being moved): `a`, `b` where,
+    /// `c` the buttons held now (1 left, 2 right, 4 middle) and before, times 256. Sent
+    /// instead of PRESS, MOVE and RELEASE once the app has asked (`call::STATUS`'s
+    /// `status::MOUSE`).
+    pub const MOUSE: u32 = 17;
     /// For trying the layer itself (boot option "failtest"): go wrong on purpose, the way
     /// `a` says. 0: a panic; 1: read where nothing is; 2: a loop that never ends; 3: write
     /// into Solon's own memory; 4: ask for memory without end; 5: an instruction only
@@ -327,6 +337,21 @@ pub mod h264 {
     pub const FLUSH: u64 = 4;
     pub const RESET: u64 = 5;
     pub const CLOSE: u64 = 6;
+}
+
+/// What `call::RENDER3D` does. `CAN` -> 0 if the render engine draws triangles here, else
+/// `NONE` (the app draws them itself). `DRAW` (request, bytes; `wire`: width, height, then
+/// as (address, count) pairs the picture (32-bit pixels: drawn over, and the result left in
+/// it), the corners (nine floats each: x, y in pixels, z 0 near to 1 far, the texture's u, v
+/// and 1 over the distance, the light's three), the highlights' corners (the same, the
+/// light being the shine; 0 for none) and the triangles (three corner numbers each); then
+/// the texture's width and height (up to 256 each), its address and count, and 1 if it
+/// repeats) -> 0, or `NONE` if it couldn't this time. `FREE`: the engine's memory for it let
+/// go.
+pub mod render3d {
+    pub const CAN: u64 = 1;
+    pub const DRAW: u64 = 2;
+    pub const FREE: u64 = 3;
 }
 
 /// How file requests and replies are put (`call::FS`): little-endian numbers, text as a
@@ -470,6 +495,11 @@ pub mod status {
     pub const RECORDING: u64 = 2;
     /// Something is playing: no screensaver, no sleeping when idle.
     pub const AWAKE: u64 = 4;
+    /// Every move and button as `event::MOUSE`.
+    pub const MOUSE: u64 = 8;
+    /// It holds the pointer (something follows it about): every move comes to it, wherever
+    /// the pointer is, as while a button is held.
+    pub const CAPTURED: u64 = 16;
 }
 
 /// A key as `call::KEY` answers it: `kind << 32 | value` (a character, or F's number).

@@ -16,7 +16,6 @@ mod appabi;
 mod apps;
 mod backup;
 mod bootscreen;
-mod editor3d;
 mod g3d;
 mod math;
 // Experiments and the Guide run as the tools program (apps/tools builds these same files);
@@ -25,7 +24,6 @@ mod math;
 mod sim;
 #[allow(dead_code)]
 mod lab;
-mod viewer3d;
 // The Clock, Calendar, Notes and Contacts run separately (apps/tools builds these files);
 // the desktop keeps reading their files with them (alarms, reminders, birthdays, search).
 #[allow(dead_code)]

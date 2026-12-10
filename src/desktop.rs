@@ -63,6 +63,10 @@ fn hosted_apps() -> Vec<(App, crate::user::Hosted)> {
     for (k, (app, prog)) in [(App::Music, &p::MUSIC), (App::SoundEditor, &p::SOUND_EDITOR), (App::Movie, &p::VIDEO_EDITOR), (App::Photos, &p::PHOTOS), (App::Videos, &p::VIDEOS)].into_iter().enumerate() {
         v.push((app, Hosted::new(app.name(), prog, k as u64)));
     }
+    // The 3D Viewer and the 3D Editor (`apps/models` numbers them in this order).
+    for (k, (app, prog)) in [(App::Viewer3d, &p::VIEWER3D), (App::Editor3d, &p::EDITOR3D)].into_iter().enumerate() {
+        v.push((app, Hosted::new(app.name(), prog, k as u64)));
+    }
     // The document and reading apps (`apps/docs` numbers them in this order).
     for (k, (app, prog)) in [(App::Writer, &p::WRITER), (App::Pdf, &p::PDF), (App::TextEdit, &p::TEXT_EDITOR), (App::Paint, &p::PAINT), (App::Documents, &p::SPREADSHEETS), (App::Books, &p::BOOKS), (App::Encyclopedia, &p::ENCYCLOPEDIA)].into_iter().enumerate() {
         v.push((app, Hosted::new(app.name(), prog, k as u64)));
@@ -669,8 +673,6 @@ pub struct Desktop {
     disks: DiskMgr,
     copy: Option<CopyJob>,
     /// The Calculator runs separately: a program of its own (`user.rs`, `apps/calculator`).
-    viewer3d: crate::viewer3d::Viewer3d,
-    editor3d: crate::editor3d::Editor3d,
     printers_app: crate::printers::PrintersApp,
     /// The local network: printers and scanners in the house, never the internet.
     net: crate::lan::Net,
@@ -921,8 +923,6 @@ impl Desktop {
             files: Files::new(),
             disks: DiskMgr::new(),
             copy: None,
-            viewer3d: crate::viewer3d::Viewer3d::new(),
-            editor3d: crate::editor3d::Editor3d::new(),
             printers_app: crate::printers::PrintersApp::new(),
             net: crate::lan::Net::new(),
             backup: crate::backup::BackupApp::new(),
@@ -2100,6 +2100,16 @@ impl Desktop {
             }
             // A file it had open, opened in another app (Music's song in the Sound Editor).
             for (name, file, dir) in &turn.open_in {
+                // (No file: the item numbered `dir` of its own, as the 3D Viewer's solids.)
+                if *file == 0 {
+                    let Some(target) = app_named(name) else { continue };
+                    self.open(target);
+                    if let Some(h) = self.hosted(target) {
+                        h.open(crate::user::ToOpen::Item(*dir));
+                    }
+                    redraw = true;
+                    continue;
+                }
                 let (Some(target), Some(f)) = (app_named(name), self.hosted[i].1.file(*file)) else { continue };
                 let d = if *dir == 0 { None } else { self.hosted[i].1.file(*dir) };
                 self.open(target);
@@ -2112,6 +2122,10 @@ impl Desktop {
             // remind and show under the clock, birthdays, the search finds notes and people).
             for name in self.hosted[i].1.take_written() {
                 self.everyday_written(&name);
+            }
+            // (The 3D Editor saved a model or a picture: the apps showing the library look again.)
+            if self.hosted[i].1.take_stored() && app == App::Editor3d {
+                self.library_changed();
             }
             // Notices, apps to open, things to point at.
             for (t, secs) in &turn.notices {
@@ -2245,8 +2259,6 @@ impl Desktop {
         }
         match app {
             App::Files => swap(&mut self.files, Files::new()),
-            App::Viewer3d => swap(&mut self.viewer3d, crate::viewer3d::Viewer3d::new()),
-            App::Editor3d => swap(&mut self.editor3d, crate::editor3d::Editor3d::new()),
             App::Printers => swap(&mut self.printers_app, crate::printers::PrintersApp::new()),
             App::Backup => swap(&mut self.backup, crate::backup::BackupApp::new()),
             App::Settings => swap(&mut self.settings_app, SettingsApp::new()),
@@ -2319,8 +2331,6 @@ impl Desktop {
             App::Settings => self.settings_app.draw(c, body, &self.settings, self.screen, self.storage.library.is_some()),
             App::Files => self.files.draw(c, body, &self.storage, &self.usb),
             App::Disks => self.disks.draw(c, body, &self.storage),
-            App::Viewer3d => self.viewer3d.draw(c, body),
-            App::Editor3d => self.editor3d.draw(c, body),
             App::Printers => {
                 let v = self.printer_views();
                 let s = self.scan_view();
@@ -2880,12 +2890,6 @@ impl Desktop {
             } else if now % 5 == 0 {
                 redraw = true;
             }
-        }
-        if let Some(shown) = self.windows.iter().find(|w| w.app == App::Viewer3d).map(|w| !w.minimized) {
-            redraw |= self.guarded(App::Viewer3d, |d| d.viewer3d.tick(now, shown)).unwrap_or(true);
-        }
-        if self.is_open(App::Editor3d) {
-            redraw |= self.guarded(App::Editor3d, |d| d.editor3d.tick(now)).unwrap_or(true);
         }
         // (Videos ticks on its own: `tick_videos`.)
         // Started in a resolution being tried? Ask whether to keep it; go back if nobody answers.
@@ -3579,9 +3583,9 @@ impl Desktop {
 
     /// Solon storage changed (Files, Disks): refresh what shows it.
     /// A ray traced picture is being refined in the 3D Viewer or Editor: someone is waiting
-    /// for it, so the screensaver and sleep hold off.
+    /// for it, so the screensaver and sleep hold off (they run separately: kept awake).
     fn tracing(&self) -> bool {
-        (self.is_open(App::Viewer3d) && self.viewer3d.refining()) || (self.is_open(App::Editor3d) && self.editor3d.refining())
+        [App::Viewer3d, App::Editor3d].into_iter().any(|a| self.is_open(a) && self.host(a).is_some_and(|h| h.awake()))
     }
 
     fn library_changed(&mut self) {
@@ -4931,9 +4935,6 @@ impl Desktop {
         let y = work.y + ((work.h - h) / 2 + step).clamp(0, (work.h - h).max(0));
         self.windows.push(Window { app, x, y, w, h, minimized: false, restore: None });
         self.order.push(app);
-        if app == App::Viewer3d {
-            self.viewer3d.opened(&mut self.storage, &mut self.usb);
-        }
         // The editors want all the room they can get.
         if matches!(app, App::Lab | App::Editor3d | App::Photos | App::Documents | App::Movie | App::Studio | App::Videos | App::Music | App::SoundEditor | App::Pinball | App::Shooter | App::Writer | App::Pdf | App::TextEdit | App::Calendar | App::Paint | App::Books | App::Encyclopedia) {
             self.set_maximized(app, true);
@@ -4977,12 +4978,6 @@ impl Desktop {
         }
         if let Some(h) = self.hosted(app) {
             h.close_soft();
-        }
-        if app == App::Viewer3d {
-            self.viewer3d.closed();
-        }
-        if app == App::Editor3d {
-            self.editor3d.closed();
         }
         if app == App::Videos {
             crate::intel::overlay_off();
@@ -5986,36 +5981,33 @@ impl Desktop {
 
     // ---- input --------------------------------------------------------------------------
 
-    /// The 3D Editor's mouse: Blender works with all three buttons and with the pointer
-    /// moving while none is held (G, R and S follow it). Everything over its window's body
-    /// goes to it (but not its edges, which resize the window), and everything while it
-    /// holds the mouse. None: not for it.
-    fn editor3d_mouse(&mut self, x: i32, y: i32, buttons: u8, prev: u8, moved: bool) -> Option<bool> {
+    /// For an app that wants every button and move as they are (`Hosted::wants_mouse`: the
+    /// 3D Editor, which works as Blender does with all three buttons and with the pointer
+    /// moving while none is held, G, R and S following it). Everything over its window's
+    /// body goes to it (but not its edges, which resize the window), and everything while it
+    /// holds the pointer. None: not for such an app.
+    fn raw_mouse(&mut self, x: i32, y: i32, buttons: u8, prev: u8, moved: bool) -> Option<bool> {
         if self.apps_menu.is_some() || self.power_menu || self.dock_menu.is_some() || self.desk_menu.is_some() || self.resize.is_some() || self.drag.is_some() {
             return None;
         }
-        let i = self.index_of(App::Editor3d)?;
-        if self.windows[i].minimized {
-            return None;
-        }
-        let body = self.windows[i].body();
+        // (It runs separately and asks for them: `Hosted::wants_mouse`.)
+        let i = self.windows.iter().rposition(|w| !w.minimized && self.host(w.app).is_some_and(|h| h.wants_mouse() && h.captured())).or_else(|| {
+            let top = self.windows.iter().rposition(|w| !w.minimized && w.rect().contains(x, y))?;
+            self.host(self.windows[top].app).is_some_and(|h| h.wants_mouse()).then_some(top)
+        })?;
+        let (app, body) = (self.windows[i].app, self.windows[i].body());
         let pressed = buttons & !prev != 0;
-        if !self.editor3d.captured() {
-            let top = self.windows.iter().rposition(|w| !w.minimized && w.rect().contains(x, y));
-            if top != Some(i) || !body.contains(x, y) || (pressed && self.resize_target(x, y).is_some()) {
-                return None;
-            }
+        let captured = self.host(app).is_some_and(|h| h.captured());
+        if !captured && (!body.contains(x, y) || (pressed && self.resize_target(x, y).is_some())) {
+            return None;
         }
         if !(moved || buttons != prev) {
             return None;
         }
         if pressed && self.focused() != Some(i) {
-            self.raise(App::Editor3d);
+            self.raise(app);
         }
-        let r = self.editor3d.on_mouse(x, y, buttons, prev, body, &mut self.storage, &mut self.usb);
-        if self.editor3d.take_saved() {
-            self.library_changed();
-        }
+        let r = self.hosted(app)?.on_mouse(x, y, buttons, prev, body);
         Some(r || pressed)
     }
 
@@ -6031,8 +6023,6 @@ impl Desktop {
             App::Import => self.import.on_wheel(wheel, body, &self.usb),
             App::Files => self.files.on_wheel(wheel, body),
             App::Disks => self.disks.on_wheel(wheel, body),
-            App::Viewer3d => self.viewer3d.on_wheel(wheel, x, body),
-            App::Editor3d => self.editor3d.on_wheel(wheel, x, y, body),
             App::Settings => self.settings_app.on_wheel(wheel, body, &self.settings, self.screen),
             _ => false,
         }
@@ -6097,17 +6087,6 @@ impl Desktop {
             app if self.is_hosted(app) => {
                 redraw |= self.hosted(app).unwrap().on_press(x, y, body, false);
                 self.capture = true;
-            }
-            App::Viewer3d => {
-                redraw |= self.viewer3d.on_press(x, y, body, &mut self.storage, &mut self.usb);
-                self.capture = true;
-                // Its Edit button: the solid or model goes to the 3D Editor.
-                if let Some(what) = self.viewer3d.take_edit() {
-                    self.open(App::Editor3d);
-                    self.editor3d.take_from_viewer(what, &mut self.storage, &mut self.usb);
-                    self.capture = false;
-                    redraw = true;
-                }
             }
             App::Backup => {
                 let a = self.backup.on_press(x, y, body, &mut self.storage, &mut self.usb);
@@ -6201,7 +6180,6 @@ impl Desktop {
             App::Import => self.import.on_key(sc, body, &mut self.usb, &self.storage_view).map(|a| self.apply(a)),
             App::Files => self.files.on_key(sc, body, &mut self.storage, &mut self.usb).map(|a| self.files_action(a, Self::now())),
             App::Disks => self.disks.on_key(sc).map(|a| self.disk_action(a, Self::now())),
-            App::Editor3d => self.editor3d.on_key(sc),
             app if self.is_hosted(app) => self.hosted(app).unwrap().on_key(sc),
             App::Printers => {
                 let nv = self.net_view();
@@ -6434,14 +6412,14 @@ impl Desktop {
         if rpressed && self.apps_menu.is_none() {
             if let Some(i) = self.windows.iter().rposition(|w| !w.minimized && w.rect().contains(x, y)) {
                 let (app, body) = (self.windows[i].app, self.windows[i].body());
-                if self.is_hosted(app) && body.contains(x, y) {
+                if self.is_hosted(app) && body.contains(x, y) && !self.host(app).is_some_and(|h| h.wants_mouse()) {
                     self.raise(app);
                     return true | self.hosted(app).unwrap().on_press(x, y, body, true);
                 }
             }
         }
-        // The 3D Editor takes every button and the pointer's movement with none held.
-        if let Some(r) = self.editor3d_mouse(x, y, buttons, prev, moved) {
+        // An app that wants every button and move (the 3D Editor) takes them.
+        if let Some(r) = self.raw_mouse(x, y, buttons, prev, moved) {
             return redraw | r;
         }
         // A press inside Photos/Documents keeps getting moves until release (editor drags).
@@ -6469,19 +6447,13 @@ impl Desktop {
                     if let Some(h) = self.hosted(app) {
                         return redraw | h.on_release(x, y, body);
                     }
-                    return redraw | match app {
-                        App::Viewer3d => self.viewer3d.on_release(),
-                        _ => false,
-                    };
+                    return redraw;
                 }
                 if buttons & 1 != 0 {
                     if let Some(h) = self.hosted(app) {
                         return redraw | h.on_drag(x, y, body);
                     }
-                    return redraw | match app {
-                        App::Viewer3d => self.viewer3d.on_drag(x, y, body),
-                        _ => false,
-                    };
+                    return redraw;
                 }
             }
             self.capture = false;

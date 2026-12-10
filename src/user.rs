@@ -168,6 +168,12 @@ pub mod programs {
     /// everyone's; People.txt says whether "My picture" is offered.
     pub static PHOTOS: Program = Program { name: "Photos", image: MEDIA, memory_mib: 4096, files: &["Albums.txt", "PhotoDates.txt", "People.txt"], own_files: &["Favorites.txt"], rights: super::right::FILES | super::right::PRINT, settings: &[], background: rgb(250, 250, 252) };
 
+    /// The 3D Viewer and the 3D Editor: one program, started for one of them in each window.
+    static MODELS: &[u8] = include_bytes!(concat!(env!("SOLON_APPS"), "/models"));
+
+    pub static VIEWER3D: Program = Program { name: "3D Viewer", image: MODELS, memory_mib: 4096, files: &[], own_files: &[], rights: super::right::FILES, settings: &[], background: rgb(246, 247, 250) };
+    pub static EDITOR3D: Program = Program { name: "3D Editor", image: MODELS, memory_mib: 4096, files: &[], own_files: &[], rights: super::right::FILES, settings: &[], background: rgb(43, 45, 50) };
+
     /// The document and reading apps: one program, started for one of them in each window.
     static DOCS: &[u8] = include_bytes!(concat!(env!("SOLON_APPS"), "/docs"));
 
@@ -335,6 +341,19 @@ impl Memory {
         self.pieces(addr, len, false, |p, n| out.extend_from_slice(unsafe { core::slice::from_raw_parts(p, n) })).then_some(out)
     }
 
+    /// A copy of `n` 32-bit words of the app's memory at `addr`.
+    fn read_words(&self, addr: u64, n: usize) -> Option<Vec<u32>> {
+        let mut out = alloc::vec![0u32; n];
+        let mut done = 0;
+        // SAFETY: the words' bytes, written one piece after another.
+        let bytes = unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr() as *mut u8, n * 4) };
+        self.pieces(addr, n * 4, false, |p, k| {
+            bytes[done..done + k].copy_from_slice(unsafe { core::slice::from_raw_parts(p, k) });
+            done += k;
+        })
+        .then_some(out)
+    }
+
     /// `data` into the app's memory at `addr`.
     fn write(&self, addr: u64, data: &[u8]) -> bool {
         // (Looked up first, so nothing is written if part of it isn't the app's.)
@@ -350,6 +369,11 @@ impl Memory {
 
     /// More memory for the app's heap: answers where it starts, 0 if it can't have it.
     fn grow(&mut self, bytes: u64) -> u64 {
+        // (0: how much more it may have: the rest of its share, if Solon's heap has it free.)
+        if bytes == 0 {
+            let (heap, used) = crate::memory::heap_use();
+            return self.share.saturating_sub(self.used).min(heap.saturating_sub(used)) as u64;
+        }
         let bytes = bytes.min(layout::HEAP_END).div_ceil(PAGE) * PAGE;
         if bytes == 0 || self.brk + bytes > layout::HEAP_END || self.add(self.brk, bytes, true, false).is_none() {
             return 0;
@@ -506,6 +530,19 @@ struct ScreenCopy {
     pointer: (i32, i32),
 }
 
+/// The graphics chip's memory an app's models are drawn in (`call::RENDER3D`): the picture
+/// and its depths, the texture, and the light's and the highlights' ramps.
+struct Chip3d {
+    w: usize,
+    h: usize,
+    tex: (usize, usize),
+    target: crate::intelgt::Mem,
+    depth: crate::intelrender::Depth,
+    colour: crate::intelgt::Mem,
+    ramp: crate::intelgt::Mem,
+    white: crate::intelgt::Mem,
+}
+
 /// A program running separately: what only the core running it touches.
 struct Process {
     name: &'static str,
@@ -523,6 +560,8 @@ struct Process {
     /// it didn't have room for yet.
     h264: Option<Box<dyn crate::media::dec::VideoDec>>,
     h264_out: Option<Vec<u8>>,
+    /// What the graphics chip's render engine draws its models in (`call::RENDER3D`).
+    chip3d: Option<Chip3d>,
     /// A call waiting for the desktop.
     desk: Option<DeskCall>,
     /// Keys it had no use for.
@@ -684,6 +723,7 @@ impl Process {
             pages: Vec::new(),
             h264: None,
             h264_out: None,
+            chip3d: None,
             desk: None,
             passed: Vec::new(),
             stopped: None,
@@ -889,7 +929,8 @@ impl Process {
                 self.regs.answer2((y as u64) << 16 | (mo as u64) << 8 | da as u64, (hh as u64) << 16 | (mi as u64) << 8 | ss as u64);
             }
             call::STATUS => {
-                link.status.store(a & (crate::appabi::status::BUSY | crate::appabi::status::RECORDING | crate::appabi::status::AWAKE), SeqCst);
+                use crate::appabi::status as st;
+                link.status.store(a & (st::BUSY | st::RECORDING | st::AWAKE | st::MOUSE | st::CAPTURED), SeqCst);
                 self.regs.answer(0);
             }
             n if (call::SCREEN_ON..=call::SAVE_END).contains(&n) => return self.with_rights(link, n, a, b, c, d),
@@ -1008,6 +1049,19 @@ impl Process {
                 self.regs.answer(0);
             }
             call::H264 => return self.h264(a, b, c, d),
+            call::RENDER3D => {
+                use crate::appabi::render3d as op;
+                let ok = match a {
+                    op::CAN => crate::intelgt::can(crate::intelgt::Can::Triangles),
+                    op::DRAW => self.render3d(b, c),
+                    op::FREE => {
+                        self.chip3d = None;
+                        true
+                    }
+                    _ => false,
+                };
+                self.regs.answer(if ok { 0 } else { call::NONE });
+            }
             call::CHANGE_SETTINGS => {
                 let Some(text) = self.text(a, b) else {
                     self.regs.answer(call::NONE);
@@ -1095,6 +1149,79 @@ impl Process {
         link.video_new.store(true, SeqCst);
         self.regs.answer(0);
         After::Run
+    }
+
+    /// A model's triangles drawn by the graphics chip's render engine (`call::RENDER3D`'s
+    /// `DRAW`): the app works out each corner (on all its cores), the engine fills them in
+    /// with the hidden surfaces left out, over the picture the app gave, which gets the
+    /// result. False: it couldn't this time (the app draws them itself).
+    fn render3d(&mut self, a: u64, b: u64) -> bool {
+        use crate::intelgt::Mem;
+        use crate::intelrender::{self as ir, Blend, Depth, DepthUse, Format, Surf};
+        if !crate::intelgt::can(crate::intelgt::Can::Triangles) {
+            return false;
+        }
+        let req = (b as usize <= 256).then(|| self.mem.lock().read(a, b as usize)).flatten().unwrap_or_default();
+        let mut r = crate::appabi::wire::R::new(&req);
+        let (Some(w), Some(h)) = (r.u32(), r.u32()) else { return false };
+        let (w, h) = (w as usize, h as usize);
+        let pair = |r: &mut crate::appabi::wire::R| Some((r.u64()?, r.u32()? as usize));
+        let (Some(pic), Some(corners), Some(shine), Some(tris)) = (pair(&mut r), pair(&mut r), pair(&mut r), pair(&mut r)) else { return false };
+        let (Some(tw), Some(th), Some(tex), Some(repeat)) = (r.u32(), r.u32(), pair(&mut r), r.u8()) else { return false };
+        let (tw, th) = (tw as usize, th as usize);
+        // Every number bounded before the engine sees it: a picture its size, nine floats a
+        // corner, the highlights as many, every triangle's corners among them.
+        const MOST: usize = 9 << 21;
+        let fits = (8..=8192).contains(&w) && (8..=8192).contains(&h) && pic.1 == w * h
+            && corners.1 % 9 == 0 && corners.1 > 0 && corners.1 <= MOST && (shine.1 == 0 || shine.1 == corners.1)
+            && tris.1 % 3 == 0 && tris.1 <= MOST && (1..=256).contains(&tw) && (1..=256).contains(&th) && tex.1 == tw * th;
+        if !fits {
+            return false;
+        }
+        let read = |(at, n): (u64, usize)| self.mem.lock().read_words(at, n);
+        let (Some(px), Some(cs), Some(ix), Some(tx)) = (read(pic), read(corners), read(tris), read(tex)) else { return false };
+        let n = (cs.len() / 9) as u32;
+        if ix.iter().any(|&i| i >= n) {
+            return false;
+        }
+        let sh = if shine.1 > 0 { read(shine) } else { None };
+        // SAFETY: f32 and u32 are the same size and alignment, and every bit pattern is a float.
+        let floats = |v: &Vec<u32>| unsafe { core::slice::from_raw_parts(v.as_ptr() as *const f32, v.len()) };
+        // The engine's memory for it: kept while the size stays the same.
+        if self.chip3d.as_ref().is_none_or(|c| c.w != w || c.h != h || c.tex != (tw, th)) {
+            let (Some(target), Some(depth), Some(colour), Some(mut ramp), Some(mut white)) = (Mem::new(w * h * 4), Depth::new(w as u32, h as u32), Mem::new(tw * th * 4), Mem::new(256), Mem::new(4096)) else {
+                self.chip3d = None;
+                return false;
+            };
+            for (i, b) in ramp.bytes_mut()[..256].iter_mut().enumerate() {
+                *b = i as u8;
+            }
+            white.words_mut()[0] = 0xFFFF_FFFF;
+            self.chip3d = Some(Chip3d { w, h, tex: (tw, th), target, depth, colour, ramp, white });
+        }
+        let ch = self.chip3d.as_mut().unwrap();
+        ch.colour.words_mut()[..tw * th].copy_from_slice(&tx);
+        ch.target.words_mut()[..w * h].copy_from_slice(&px);
+        ch.depth.clear();
+        let to = Surf { gtt: ch.target.gtt(), w: w as u32, h: h as u32, pitch: (w * 4) as u32, format: Format::Bgra };
+        let picture = Surf { gtt: ch.colour.gtt(), w: tw as u32, h: th as u32, pitch: (tw * 4) as u32, format: Format::Bgra };
+        let ramp = Surf { gtt: ch.ramp.gtt(), w: 256, h: 1, pitch: 256, format: Format::A8 };
+        let white = Surf { gtt: ch.white.gtt(), w: 1, h: 1, pitch: 4, format: Format::Bgra };
+        let filter = if repeat != 0 { ir::Filter::LinearRepeat } else { ir::Filter::Linear };
+        // The picture times the light; then the highlights added where the same surface is.
+        let Some(_) = ir::triangles(&to, (&ch.depth, DepthUse::Less), &picture, Some(&ramp), floats(&cs), Some(&ix), filter, Blend::Copy) else { return false };
+        let last = match &sh {
+            Some(sh) => ir::triangles(&to, (&ch.depth, DepthUse::Equal), &white, Some(&ramp), floats(sh), Some(&ix), ir::Filter::Linear, Blend::Add),
+            None => Some(0),
+        };
+        let Some(job) = last else { return false };
+        if !ir::wait(job) {
+            return false;
+        }
+        let out: Vec<u32> = ch.target.words()[..w * h].iter().map(|p| p | 0xFF00_0000).collect();
+        // SAFETY: the words' bytes.
+        let bytes = unsafe { core::slice::from_raw_parts(out.as_ptr() as *const u8, out.len() * 4) };
+        self.mem.lock().write(pic.0, bytes)
     }
 
     /// H.264 with the graphics chip's video engine (`call::H264`), on whatever core it runs.
@@ -1678,11 +1805,13 @@ struct Files {
     index: BTreeMap<(Origin, u32, u64, String), u32>,
     pending: Vec<Option<(Origin, crate::fs::Pending)>>,
     cache: Option<(Vec<u8>, Vec<u8>)>,
+    /// It saved something in Solon storage since the desktop last asked.
+    stored: bool,
 }
 
 impl Files {
     const fn new() -> Files {
-        Files { entries: Vec::new(), index: BTreeMap::new(), pending: Vec::new(), cache: None }
+        Files { entries: Vec::new(), index: BTreeMap::new(), pending: Vec::new(), cache: None, stored: false }
     }
 
     /// The handle for an entry (the same one each time it's shown).
@@ -2140,6 +2269,8 @@ pub struct Hosted {
     media_waiting: Option<i32>,
     /// Its video picture converted for the screen: which, at what size, the pixels.
     video_px: Option<(u64, usize, usize, Vec<u32>)>,
+    /// A button went down in it and is still held (every move goes to it meanwhile).
+    held: bool,
 }
 
 /// Something the desktop asks an app to open (`Hosted::open`).
@@ -2165,7 +2296,7 @@ pub struct Shown(Origin, crate::fs::DirEntry);
 
 impl Hosted {
     pub const fn new(name: &'static str, program: &'static Program, arg: u64) -> Hosted {
-        Hosted { name, program, arg, link: None, failed: None, test: None, size: (0, 0), leftover: Vec::new(), files: Files::new(), to_open: Vec::new(), written: Vec::new(), owner: None, closing: None, media_waiting: None, video_px: None }
+        Hosted { name, program, arg, link: None, failed: None, test: None, size: (0, 0), leftover: Vec::new(), files: Files::new(), to_open: Vec::new(), written: Vec::new(), owner: None, closing: None, media_waiting: None, video_px: None, held: false }
     }
 
     /// Open this in it (from Files, the search, a "carry on" card): the files it's given
@@ -2346,6 +2477,11 @@ impl Hosted {
     /// The files it wrote since this was last asked.
     pub fn take_written(&mut self) -> Vec<String> {
         core::mem::take(&mut self.written)
+    }
+
+    /// It saved something in Solon storage since this was last asked.
+    pub fn take_stored(&mut self) -> bool {
+        core::mem::take(&mut self.files.stored)
     }
 
     /// What its window's title says now, if it said (`call::TITLE`).
@@ -2636,6 +2772,35 @@ impl Hosted {
         Some(Rect::new(body.x + r.x, body.y + r.y, r.w.min(body.w - r.x), r.h.min(body.h - r.y)))
     }
 
+    /// It wants every move and button as they are (`event::MOUSE`: the 3D Editor).
+    pub fn wants_mouse(&self) -> bool {
+        self.link.as_ref().is_some_and(|l| l.status.load(SeqCst) & crate::appabi::status::MOUSE != 0)
+    }
+
+    /// It holds the pointer: a button went down in it and is held, or something follows the
+    /// pointer about (`status::CAPTURED`). Every move goes to it, wherever the pointer is.
+    pub fn captured(&self) -> bool {
+        self.held || self.link.as_ref().is_some_and(|l| l.status.load(SeqCst) & crate::appabi::status::CAPTURED != 0)
+    }
+
+    /// The pointer moved or a button changed, for an app that wants them as they are
+    /// (`wants_mouse`): `buttons` held now and `prev` before (1 left, 2 right, 4 middle).
+    pub fn on_mouse(&mut self, x: i32, y: i32, buttons: u8, prev: u8, body: Rect) -> bool {
+        self.held = buttons != 0 && (self.held || prev == 0);
+        let (a, b, c) = (x - body.x, y - body.y, buttons as i32 | (prev as i32) << 8);
+        // (Several moves with the same buttons before the app's next turn: only the last.)
+        if buttons == prev {
+            if let Some(l) = &self.link {
+                let mut q = l.inbox.lock();
+                if let Some(e) = q.back_mut().filter(|e| e.kind == event::MOUSE && e.c == c) {
+                    (e.a, e.b) = (a, b);
+                    return false;
+                }
+            }
+        }
+        self.tell(Event { kind: event::MOUSE, a, b, c, t: 0 })
+    }
+
     /// It wants the main screen to itself (a video full screen: `call::FULLSCREEN`).
     pub fn wants_full(&self) -> bool {
         self.link.as_ref().is_some_and(|l| l.full.load(SeqCst))
@@ -2818,7 +2983,15 @@ impl Hosted {
                 Some(DeskCall::Fs { req, buf, room }) => {
                     let reply = match self.files.cache.take() {
                         Some((q, r)) if q == req => r,
-                        _ => self.files.serve(storage, usb, &req),
+                        _ => {
+                            use crate::appabi::wire::{op, OK};
+                            let reply = self.files.serve(storage, usb, &req);
+                            let writes = [op::SAVE, op::CREATE, op::MKDIR, op::FINISH, op::REPLACE, op::SAVE_COPY, op::REVERT, op::RECYCLE, op::UNRECYCLE];
+                            if reply.first() == Some(&OK) && req.first().is_some_and(|o| writes.contains(o)) {
+                                self.files.stored = true;
+                            }
+                            reply
+                        }
                     };
                     if reply.len() > room as usize {
                         p.regs.answer2(call::NONE, reply.len() as u64);
@@ -2922,6 +3095,7 @@ impl Hosted {
         self.owner = None;
         self.closing = None;
         self.video_px = None;
+        self.held = false;
         let Some(l) = self.link.take() else { return };
         l.ask_stop(String::from("its window was closed"));
         self.leftover.extend(l.saves.lock().iter_mut().filter_map(|s| s.take()));
