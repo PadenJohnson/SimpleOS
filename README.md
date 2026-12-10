@@ -189,8 +189,8 @@ measured, not estimated.
   and Linux. Each runs alongside the desktop on a core of its own and can share its work
   out over all of them; whatever goes wrong in it, only it is closed, and all its memory
   is back at once. The Calculator, all six games, the Recording Studio, Experiments, Show
-  me how, Mail, the Camera, the Voice Recorder, Writer, PDF, the Text Editor, Paint,
-  Spreadsheets, Books and the Encyclopedia run on it, unchanged to look at and use; each
+  me how, Mail, the Camera, the Voice Recorder, the Clock, the Calendar, Notes, Contacts,
+  Writer, PDF, the Text Editor, Paint, Spreadsheets, Books and the Encyclopedia run on it, unchanged to look at and use; each
   gets only what it needs (the studio alone sees the screen; the apps that open files may
   use your files, the document apps your printers, the Camera the camera, the Recorder the
   microphone). Works in the test emulator; not yet tried on a real computer.
