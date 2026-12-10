@@ -191,7 +191,7 @@ measured, not estimated.
   is back at once. The Calculator, all six games, the Recording Studio, Experiments, Show
   me how, Mail, the Camera, the Voice Recorder, the Clock, the Calendar, Notes, Contacts,
   Writer, PDF, the Text Editor, Paint, Spreadsheets, Books, the Encyclopedia, Music, the
-  Sound Editor, the Video Editor, Photos, Photo Frame and Videos run on it, unchanged to look at and use; each
+  Sound Editor, the Video Editor, Photos, Photo Frame, Videos, the 3D Viewer and the 3D Editor run on it (every app; Solon's own tools stay in it), unchanged to look at and use; each
   gets only what it needs (the studio alone sees the screen; the apps that open files may
   use your files, the document apps your printers, the Camera the camera, the Recorder the
   microphone). Works in the test emulator; not yet tried on a real computer.
