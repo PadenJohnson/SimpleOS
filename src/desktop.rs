@@ -11,10 +11,8 @@ use crate::fs::{DirEntry, FsError};
 use crate::import::{Action, Import, StorageView};
 use crate::library::{unique_name, SaveResult, Storage};
 use crate::interrupts::HZ;
-use crate::edit::Edits;
 use crate::print::{self, Layout, PrinterId, PrinterInfo};
-use crate::editor::SaveChoice;
-use crate::photos::{Bytes, PhotoAction, Photos, Source};
+use crate::photos::{Bytes, Source};
 use crate::settings::{self, Settings};
 use crate::settingsui::{Page, SettingsAction, SettingsApp};
 use crate::files::{CopyJob, Files, FilesAction};
@@ -59,11 +57,11 @@ fn hosted_apps() -> Vec<(App, crate::user::Hosted)> {
         v.push((g, Hosted::new(g.name(), &p::GAMES, g.game().unwrap() as u64)));
     }
     // The everyday tools: one program, started for one of them (`apps/tools`).
-    for (k, (app, prog)) in [(App::Lab, &p::LAB), (App::Guide, &p::GUIDE), (App::Mail, &p::MAIL), (App::Camera, &p::CAMERA), (App::Recorder, &p::RECORDER), (App::Clock, &p::CLOCK), (App::Calendar, &p::CALENDAR), (App::Notes, &p::NOTES), (App::Contacts, &p::CONTACTS)].into_iter().enumerate() {
+    for (k, (app, prog)) in [(App::Lab, &p::LAB), (App::Guide, &p::GUIDE), (App::Mail, &p::MAIL), (App::Camera, &p::CAMERA), (App::Recorder, &p::RECORDER), (App::Clock, &p::CLOCK), (App::Calendar, &p::CALENDAR), (App::Notes, &p::NOTES), (App::Contacts, &p::CONTACTS), (App::PhotoFrame, &p::PHOTO_FRAME)].into_iter().enumerate() {
         v.push((app, Hosted::new(app.name(), prog, k as u64)));
     }
     // Music and the media editors (`apps/media` numbers them in this order).
-    for (k, (app, prog)) in [(App::Music, &p::MUSIC), (App::SoundEditor, &p::SOUND_EDITOR), (App::Movie, &p::VIDEO_EDITOR)].into_iter().enumerate() {
+    for (k, (app, prog)) in [(App::Music, &p::MUSIC), (App::SoundEditor, &p::SOUND_EDITOR), (App::Movie, &p::VIDEO_EDITOR), (App::Photos, &p::PHOTOS)].into_iter().enumerate() {
         v.push((app, Hosted::new(app.name(), prog, k as u64)));
     }
     // The document and reading apps (`apps/docs` numbers them in this order).
@@ -255,11 +253,9 @@ const MENU_COL: i32 = 124;
 const MENU_ROW: i32 = 110;
 const MENU_FOOT: i32 = 44;
 /// What the notice's Undo button brings back: something sent to the Recycle bin (its name
-/// there), or a note, person, event or alarm that was just deleted.
+/// there), or what a separate app just deleted.
 enum Undo {
     Bin(String),
-    /// Several things back from the Recycle bin (Photos' Duplicates).
-    Bins(Vec<String>),
     /// What an app that runs separately just deleted (it puts it back: `event::UNDO`).
     App(App),
 }
@@ -580,7 +576,6 @@ pub struct Desktop {
     /// The apps that run separately: each a program of its own while its window is open
     /// (`user.rs`, `apps/`), by which app it is (`hosted_apps`).
     hosted: Vec<(App, crate::user::Hosted)>,
-    photos: Photos,
     import: Import,
     usb: Usb,
     /// Short notice in the top bar, with the tick it disappears at.
@@ -681,7 +676,6 @@ pub struct Desktop {
     /// The local network: printers and scanners in the house, never the internet.
     net: crate::lan::Net,
     backup: crate::backup::BackupApp,
-    frame_app: crate::frame::FrameApp,
     /// The photo frame / screensaver, while it's showing.
     slideshow: Option<crate::frame::Slideshow>,
     /// A scroll bar being dragged: the app, and where on the bar it was grabbed.
@@ -710,7 +704,6 @@ pub struct Desktop {
     /// A phone import to start on the next tick (after the "looking" notice shows).
     pending_phone_import: Option<(String, u32, usize)>,
     /// An edited photo to save on the next tick (after the "saving" notice shows).
-    pending_save: Option<(usize, SaveChoice, Edits, Vec<crate::edit::Spot>)>,
     request: Option<PowerRequest>,
 }
 
@@ -779,11 +772,6 @@ fn phone_key(serial: &Option<String>, f: &DirEntry) -> String {
 }
 
 impl Desktop {
-    /// Library photos as Photos-app items.
-    fn library_items(storage: &mut Storage, usb: &mut Usb) -> Vec<(String, Source)> {
-        storage.all_photos(usb).into_iter().map(|(dir, e)| (e.name.clone(), Source::Library { dir, entry: e })).collect()
-    }
-
     fn refresh_storage_view(&mut self) {
         let library = self.storage.library.as_ref().map(|l| (l.disk_name.clone(), 0, 0));
         let library = library.map(|(n, _, _)| (n, self.storage.free_bytes(), self.storage.size()));
@@ -797,25 +785,11 @@ impl Desktop {
 
     /// Show the library in Photos (used at boot and after imports).
     pub fn show_library(&mut self) -> bool {
-        let items = Self::library_items(&mut self.storage, &mut self.usb);
-        if items.is_empty() {
-            return false;
+        // (Photos runs separately: it lists the library itself, and looks again when told.)
+        if let Some(h) = self.hosted(App::Photos) {
+            h.changed();
         }
-        self.photos.set(String::from("Solon library"), items, None);
-        self.load_collections();
-        let dates = self.storage.read_root_file(&mut self.usb, "PhotoDates.txt");
-        let dates = dates.as_deref().and_then(|b| core::str::from_utf8(b).ok()).map(String::from);
-        self.photos.set_dates(dates.as_deref());
         true
-    }
-
-    /// Photos' favourites (the person's own) and albums (everyone's), from Solon storage.
-    fn load_collections(&mut self) {
-        let fav = self.read_own("Favorites.txt");
-        let alb = self.storage.read_root_file(&mut self.usb, "Albums.txt");
-        let text = |b: &Option<Vec<u8>>| b.as_deref().and_then(|b| core::str::from_utf8(b).ok()).map(String::from);
-        let (fav, alb) = (text(&fav), text(&alb));
-        self.photos.set_collections(fav.as_deref(), alb.as_deref());
     }
 
     /// The name of one of the library's files for the person using the computer: their own
@@ -835,7 +809,7 @@ impl Desktop {
     }
 
     /// `w`, `h`: the (possibly scaled-down) desktop size; `screen`: the physical screen size.
-    pub fn new(w: usize, h: usize, photos: Photos, usb: Usb, storage: Storage, settings: Settings, screen: (usize, usize)) -> Self {
+    pub fn new(w: usize, h: usize, usb: Usb, storage: Storage, settings: Settings, screen: (usize, usize)) -> Self {
         let mut d = Self {
             w: w as i32,
             h: h as i32,
@@ -894,7 +868,6 @@ impl Desktop {
             custom_wallpaper: None,
             custom_checked: false,
             hosted: hosted_apps(),
-            photos,
             import: Import::new(),
             drive_ids: usb.drives.iter().map(|d| d.id).chain(usb.phones.iter().map(|p| p.id)).collect(),
             usb,
@@ -955,7 +928,6 @@ impl Desktop {
             printers_app: crate::printers::PrintersApp::new(),
             net: crate::lan::Net::new(),
             backup: crate::backup::BackupApp::new(),
-            frame_app: crate::frame::FrameApp::new(),
             slideshow: None,
             sb_drag: None,
             last_input: 0,
@@ -973,7 +945,6 @@ impl Desktop {
             hint: None,
             pending_sheet_print: None,
             pending_phone_import: None,
-            pending_save: None,
             request: None,
         };
         d.refresh_storage_view();
@@ -1408,16 +1379,6 @@ impl Desktop {
                 self.files.refresh(&mut self.storage, &mut self.usb);
                 self.library_changed();
                 msg
-            }
-            Undo::Bins(names) => {
-                let back = names.iter().filter(|n| self.storage.unrecycle(&mut self.usb, n).is_ok()).count();
-                self.files.refresh(&mut self.storage, &mut self.usb);
-                self.library_changed();
-                if back == names.len() {
-                    format!("{} back", if back == 1 { String::from("1 photo is") } else { format!("{} photos are", back) })
-                } else {
-                    format!("Only {} of {} could be put back", back, names.len())
-                }
             }
             Undo::App(app) => match self.hosted(app) {
                 Some(h) if h.running() => {
@@ -2076,6 +2037,45 @@ impl Desktop {
                         }
                         self.hosted[i].1.answer_printers(buf, room, &w.0);
                     }
+                    crate::user::Request::Wallpaper { file, picture } => {
+                        let bytes = self.hosted[i].1.read_file(file, &mut self.storage, &mut self.usb);
+                        if picture {
+                            self.use_as_picture(bytes);
+                        } else {
+                            self.use_as_wallpaper(bytes);
+                        }
+                        self.hosted[i].1.answer(0);
+                        redraw = true;
+                    }
+                    crate::user::Request::PrintPhotos { printer, layout, photos } => {
+                        let sources: Vec<Source> = photos.iter().filter_map(|&(f, d)| self.hosted[i].1.source(f, d)).collect();
+                        match self.printers().into_iter().find(|p| printer_number(p.id) == printer) {
+                            Some(pr) if !sources.is_empty() => {
+                                self.toast = Some((format!("Preparing {} page(s) for {}...", (sources.len() + layout.per_page as usize - 1) / layout.per_page as usize, pr.name), now + 60 * HZ));
+                                self.pending_print = Some((sources, layout, pr));
+                                self.hosted[i].1.answer(0);
+                            }
+                            _ => self.hosted[i].1.answer(crate::appabi::call::NONE),
+                        }
+                        redraw = true;
+                    }
+                    crate::user::Request::ChangeSettings { changes } => {
+                        // (Only keys its program may change: the kernel checked.)
+                        let mut text = self.settings.to_text();
+                        for (k, v) in &changes {
+                            text = text.lines().map(|l| if l.split_once('=').is_some_and(|(lk, _)| lk == k) { format!("{}={}", k, v) } else { String::from(l) }).collect::<Vec<String>>().join("\n");
+                        }
+                        let n = crate::settings::Settings::from_text(&text, self.screen.0, self.screen.1);
+                        kprintln!("settings: {} changed {:?}", app.name(), changes.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>());
+                        self.apply_settings(n);
+                        self.hosted[i].1.answer(0);
+                        redraw = true;
+                    }
+                    crate::user::Request::Slideshow => {
+                        self.hosted[i].1.answer(0);
+                        self.start_slideshow(true);
+                        redraw = true;
+                    }
                     crate::user::Request::Print { pages, printer, layout } => match self.printers().into_iter().find(|p| printer_number(p.id) == printer) {
                         Some(pr) => {
                             self.toast = Some((format!("Preparing {} page(s) for {}...", pages.len(), pr.name), now + 60 * HZ));
@@ -2165,6 +2165,14 @@ impl Desktop {
         redraw
     }
 
+    /// Photos opened on these photos (from Import, Files, the search).
+    fn show_photos(&mut self, origin: String, items: Vec<(String, Source)>, open_at: Option<usize>) {
+        self.open(App::Photos);
+        if let Some(h) = self.hosted(App::Photos) {
+            h.open(crate::user::ToOpen::Photos { origin, items: items.into_iter().map(|(_, s)| s).collect(), open_at });
+        }
+    }
+
     /// One of the everyday apps' files was written: the desktop's own copy read again.
     fn everyday_written(&mut self, name: &str) {
         kprintln!("desktop: {} read again (an app saved it)", name);
@@ -2244,7 +2252,6 @@ impl Desktop {
             App::Editor3d => swap(&mut self.editor3d, crate::editor3d::Editor3d::new()),
             App::Printers => swap(&mut self.printers_app, crate::printers::PrintersApp::new()),
             App::Backup => swap(&mut self.backup, crate::backup::BackupApp::new()),
-            App::PhotoFrame => swap(&mut self.frame_app, crate::frame::FrameApp::new()),
             App::Videos => swap(&mut self.videos, VideosApp::new()),
             App::Settings => swap(&mut self.settings_app, SettingsApp::new()),
             App::Import => swap(&mut self.import, Import::new()),
@@ -2312,7 +2319,6 @@ impl Desktop {
             return;
         }
         match app {
-            App::Photos => self.photos.draw(c, body),
             App::Import => self.import.draw(c, body, &self.usb, &self.storage_view),
             App::Settings => self.settings_app.draw(c, body, &self.settings, self.screen, self.storage.library.is_some()),
             App::Files => self.files.draw(c, body, &self.storage, &self.usb),
@@ -2327,7 +2333,6 @@ impl Desktop {
                 self.printers_app.draw(c, body, &v, s.as_ref(), &n)
             }
             App::Backup => self.backup.draw(c, body, &self.settings, self.date),
-            App::PhotoFrame => self.frame_app.draw(c, body, &self.settings),
             app => draw_placeholder(c, app, body),
         }
         if let Some((area, max, scroll)) = self.scroll_info(app, body) {
@@ -2494,7 +2499,7 @@ impl Desktop {
 
     pub fn busy(&self) -> bool {
         // (Something fading in is drawn again each tick until it's all there.)
-        !self.appear.is_empty() || self.photos.needs_loading() || self.job.is_some() || self.copy.is_some() || self.disks.busy() || self.backup.busy() || self.import.busy() || self.slideshow.as_ref().map_or(false, |s| s.busy())
+        !self.appear.is_empty() || self.job.is_some() || self.copy.is_some() || self.disks.busy() || self.backup.busy() || self.import.busy() || self.slideshow.as_ref().map_or(false, |s| s.busy())
     }
 
     /// How many ticks the main loop may sleep when nothing has just happened (the timer is set
@@ -2622,9 +2627,7 @@ impl Desktop {
             if phone && !keys.is_empty() {
                 self.remember_phone_imports(&keys);
             }
-            if self.photos.origin() == "Solon library" || self.photos.origin().is_empty() || self.photos.origin() == "Boot drive" {
-                self.show_library();
-            }
+            self.show_library();
         }
         self.refresh_storage_view();
         true
@@ -2855,7 +2858,7 @@ impl Desktop {
                 h.changed();
             }
             let usb = &self.usb;
-            self.photos.drive_removed(&|id| !usb.has_drive(id));
+            let _ = usb;
             redraw = true;
         }
         if self.slideshow.is_none() && !self.screen_off && self.display_trial.is_none() && !self.videos.playing() && !self.hosted_awake() && !self.tracing() {
@@ -3018,20 +3021,6 @@ impl Desktop {
                 redraw = true;
             }
         }
-        if let Some((i, choice, edits, spots)) = self.pending_save.take() {
-            match self.save_edit(i, choice, edits, &spots) {
-                Ok(()) => {
-                    if matches!(&self.toast, Some((m, _)) if m.starts_with("Saving")) {
-                        self.toast = Some((String::from("Photo saved"), now + 3 * HZ));
-                    }
-                }
-                Err(e) => {
-                    kprintln!("editor: save failed: {}", e);
-                    self.toast = Some((format!("Couldn't save: {}", e), now + 6 * HZ));
-                }
-            }
-            return true;
-        }
         if let Some((source, drive, vol)) = self.pending_phone_import.take() {
             self.start_phone_import(&source, drive, vol, now);
             return true;
@@ -3065,17 +3054,6 @@ impl Desktop {
             redraw |= self.step_copy(now);
         } else         if self.job.is_some() {
             redraw |= self.step_import(now);
-        } else if self.photos.needs_loading() {
-            let usb = &mut self.usb;
-            let storage = &mut self.storage;
-            redraw |= self.photos.load_next(&mut |src: &Source| match src {
-                Source::Memory(b) => Ok(Bytes::Static(b)),
-                Source::Usb { drive, vol, entry } => {
-                    usb.read_file(*drive, *vol, entry).map(Bytes::Owned).map_err(|e| e.message())
-                }
-                Source::Library { entry, .. } => storage.read_file(usb, entry).map(Bytes::Owned).map_err(|e| e.message()),
-                Source::Boot { entry } => crate::display::boot_read_part(storage, usb, entry, 0, entry.size as usize).map(Bytes::Owned).ok_or("can't read the boot drive"),
-            });
         }
         // A list gliding to where the wheel sent it: a frame's step of the spring. (If nothing
         // else wants drawing and it's the window in front, only its inside is drawn.)
@@ -3196,112 +3174,8 @@ impl Desktop {
         }
     }
 
-    fn fetch(&mut self, src: &Source) -> Result<Bytes, &'static str> {
-        match src {
-            Source::Memory(b) => Ok(Bytes::Static(b)),
-            Source::Usb { drive, vol, entry } => self.usb.read_file(*drive, *vol, entry).map(Bytes::Owned).map_err(|e| e.message()),
-            Source::Library { entry, .. } => self.storage.read_file(&mut self.usb, entry).map(Bytes::Owned).map_err(|e| e.message()),
-            Source::Boot { entry } => crate::display::boot_read_part(&mut self.storage, &mut self.usb, entry, 0, entry.size as usize).map(Bytes::Owned).ok_or("can't read the boot drive"),
-        }
-    }
-
     fn now() -> u64 {
         crate::interrupts::TICKS.load(core::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// Carry out what the Photos app asked for (editing needs storage, which we own).
-    fn photo_action(&mut self) -> bool {
-        let Some(a) = self.photos.take_action() else { return false };
-        match a {
-            PhotoAction::Edit(i) => {
-                let can_save = self.storage.library.is_some();
-                let (can_replace, has_original) = match self.photos.source(i).cloned() {
-                    Some(Source::Library { dir, entry }) => (true, self.storage.backup_of(&mut self.usb, &dir, &entry).is_some()),
-                    _ => (false, false),
-                };
-                self.photos.start_edit(i, can_save, can_save && can_replace, has_original);
-            }
-            PhotoAction::Save(i, choice, edits, spots) => {
-                // Show the notice first; the (slow, full-size) save runs on the next tick.
-                self.toast = Some((String::from("Saving your photo..."), Self::now() + 120 * HZ));
-                self.pending_save = Some((i, choice, edits, spots));
-            }
-            PhotoAction::Wallpaper(i) => self.use_as_wallpaper(i),
-            PhotoAction::Picture(i) => self.use_as_picture(i),
-            PhotoAction::Dates(text) => {
-                if let Err(e) = self.storage.write_root_file(&mut self.usb, "PhotoDates.txt", text.as_bytes()) {
-                    kprintln!("photos: couldn't save PhotoDates.txt: {:?}", e);
-                }
-            }
-            PhotoAction::Collections(fav, alb) => {
-                // (Favourites are each person's own; the albums are everyone's.)
-                for (name, text) in [(self.own("Favorites.txt"), fav), (String::from("Albums.txt"), alb)] {
-                    if let Err(e) = self.storage.write_root_file(&mut self.usb, &name, text.as_bytes()) {
-                        kprintln!("photos: couldn't save {}: {:?}", name, e);
-                    }
-                }
-                kprintln!("photos: favorites and albums saved");
-            }
-            PhotoAction::Print(i) => {
-                let printers = self.printers();
-                kprintln!("print: dialog opened, {} printer(s)", printers.len());
-                self.photos.start_print(i, printers);
-            }
-            PhotoAction::DoPrint { indices, layout, printer } => {
-                let sources: Vec<Source> = indices.iter().filter_map(|&i| self.photos.source(i).cloned()).collect();
-                // Show the notice first; the job runs on the next tick.
-                self.toast = Some((format!("Preparing {} page(s) for {}...", (sources.len() + layout.per_page as usize - 1) / layout.per_page as usize, printer.name), Self::now() + 60 * HZ));
-                self.pending_print = Some((sources, layout, printer));
-            }
-            PhotoAction::Revert(i) => {
-                let r = match self.photos.source(i).cloned() {
-                    Some(Source::Library { dir, entry }) => self.storage.revert(&mut self.usb, &dir, &entry).map(|e| (dir, e)),
-                    _ => Err(FsError::ReadOnly),
-                };
-                match r {
-                    Ok((dir, e)) => {
-                        kprintln!("editor: reverted to \"{}\"", e.name);
-                        self.photos.end_edit();
-                        self.photos.replace_item(i, e.name.clone(), Source::Library { dir, entry: e });
-                        self.toast = Some((String::from("Original restored"), Self::now() + 5 * HZ));
-                    }
-                    Err(e) => self.toast = Some((format!("Couldn't revert: {}", e.message()), Self::now() + 6 * HZ)),
-                }
-                self.refresh_storage_view();
-            }
-            PhotoAction::Recycle(list) => {
-                // Copies from Duplicates go to the Recycle bin, from wherever they are.
-                let mut bin_names = Vec::new();
-                let mut gone = Vec::new();
-                let mut failed = None;
-                for i in list {
-                    let Some(Source::Library { dir, entry }) = self.photos.source(i).cloned() else { continue };
-                    let from = self.storage.folder_path(&mut self.usb, &dir).unwrap_or_default();
-                    match self.storage.recycle(&mut self.usb, &entry, &from) {
-                        Ok(name) => {
-                            kprintln!("photos: \"{}/{}\" moved to the Recycle bin", from, entry.name);
-                            bin_names.push(name);
-                            gone.push(i);
-                        }
-                        Err(e) => failed = Some(e.message()),
-                    }
-                }
-                self.photos.remove_items(&gone);
-                let now = Self::now();
-                let msg = match (gone.len(), failed) {
-                    (_, Some(e)) => format!("Couldn't move every copy to the Recycle bin: {}", e),
-                    (1, None) => String::from("1 photo moved to the Recycle bin"),
-                    (n, None) => format!("{} photos moved to the Recycle bin", n),
-                };
-                self.toast = Some((msg.clone(), now + 10 * HZ));
-                if !bin_names.is_empty() {
-                    self.undo = Some((Undo::Bins(bin_names), msg, now + 10 * HZ));
-                }
-                self.files.refresh(&mut self.storage, &mut self.usb);
-                self.refresh_storage_view();
-            }
-        }
-        true
     }
 
     /// Printers the user can print to right now.
@@ -3405,15 +3279,8 @@ impl Desktop {
     }
 
     /// Photos: "My picture" on photo `i`: a square of it is the person's picture from now on.
-    fn use_as_picture(&mut self, i: usize) {
-        let bytes = match self.photos.source(i).cloned() {
-            Some(Source::Memory(b)) => Ok(b.to_vec()),
-            Some(Source::Usb { drive, vol, entry }) => self.usb.read_file(drive, vol, &entry),
-            Some(Source::Library { entry, .. }) => self.storage.read_file(&mut self.usb, &entry),
-            Some(Source::Boot { entry }) => crate::display::boot_read_part(&mut self.storage, &mut self.usb, &entry, 0, entry.size as usize).ok_or(crate::fs::FsError::Corrupt),
-            None => return,
-        };
-        let Some(img) = bytes.ok().and_then(|b| crate::image::decode(&b).ok()) else {
+    fn use_as_picture(&mut self, bytes: Option<Vec<u8>>) {
+        let Some(img) = bytes.and_then(|b| crate::image::decode(&b).ok()) else {
             self.toast = Some((String::from("Couldn't read that photo"), Self::now() + 5 * HZ));
             return;
         };
@@ -3541,9 +3408,6 @@ impl Desktop {
         .with_computer(&self.settings);
         kprintln!("people: person {} is using the computer ({} window(s) left open)", id, self.windows.len());
         self.person = id;
-        if self.photos.has_collections() {
-            self.load_collections();
-        }
         self.people_status();
         self.apply_settings(n);
         if let Some(p) = self.people.get(id) {
@@ -3728,47 +3592,6 @@ impl Desktop {
         Ok(format!("Sent {} page{} to {}", pages, if pages == 1 { "" } else { "s" }, printer.name))
     }
 
-    /// Re-decode the original at full resolution, apply the edits, save as JPEG (PNG if it has transparency).
-    fn save_edit(&mut self, i: usize, choice: SaveChoice, edits: Edits, spots: &[crate::edit::Spot]) -> Result<(), &'static str> {
-        let src = self.photos.source(i).cloned().ok_or("Photo not found")?;
-        let name = String::from(self.photos.name(i).unwrap_or("photo"));
-        let t0 = Self::now();
-        kprintln!("editor: edits {:?}, {} spots", edits, spots.len());
-        let full = {
-            let bytes = self.fetch(&src)?;
-            crate::image::decode(&bytes)?
-        };
-        let mut out = crate::edit::apply(full, &edits, spots);
-        // Photos with transparent parts (PNG, GIF, WebP...) stay PNG; the rest become JPEG.
-        let (jpeg, ext) = if out.opaque { (crate::edit::encode_jpeg(&mut out, 92)?, "jpg") } else { (crate::image::encode_png(&out), "png") };
-        let (w, h) = (out.w, out.h);
-        drop(out);
-        let saved = match (choice, &src) {
-            (SaveChoice::Replace, Source::Library { dir, entry }) => {
-                let e = self.storage.replace(&mut self.usb, dir, entry, &jpeg, ext).map_err(|e| e.message())?;
-                kprintln!("editor: replaced \"{}\" with \"{}\" {}x{} {} bytes", entry.name, e.name, w, h, jpeg.len());
-                self.photos.end_edit();
-                self.photos.replace_item(i, e.name.clone(), Source::Library { dir: dir.clone(), entry: e.clone() });
-                e.name
-            }
-            _ => {
-                let folder = match &src {
-                    Source::Library { dir, .. } => Some(dir),
-                    _ => None,
-                };
-                let (dir, e) = self.storage.save_copy(&mut self.usb, folder, &name, &jpeg, ext).map_err(|e| e.message())?;
-                kprintln!("editor: saved copy \"{}\" in \"{}\" {}x{} {} bytes", e.name, dir.name, w, h, jpeg.len());
-                self.photos.end_edit();
-                self.photos.insert_after(i, e.name.clone(), Source::Library { dir, entry: e.clone() });
-                e.name
-            }
-        };
-        kprintln!("editor: save took {} ms", (Self::now() - t0) * 1000 / HZ);
-        self.toast = Some((format!("Saved {}", saved), Self::now() + 5 * HZ));
-        self.refresh_storage_view();
-        Ok(())
-    }
-
     /// Solon storage changed (Files, Disks): refresh what shows it.
     /// A ray traced picture is being refined in the 3D Viewer or Editor: someone is waiting
     /// for it, so the screensaver and sleep hold off.
@@ -3782,12 +3605,6 @@ impl Desktop {
         // files.)
         for (_, h) in self.hosted.iter_mut() {
             h.changed();
-        }
-        let o = self.photos.origin();
-        if o == "Solon library" || o.is_empty() || o == "Boot drive" {
-            if !self.show_library() {
-                self.photos.set(String::from("Solon library"), Vec::new(), None);
-            }
         }
     }
 
@@ -3962,8 +3779,7 @@ impl Desktop {
             FilesAction::None => false,
             FilesAction::Redraw => true,
             FilesAction::ShowPhotos { origin, items, open_at } => {
-                self.photos.set(origin, items, open_at);
-                self.open(App::Photos);
+                self.show_photos(origin, items, open_at);
                 true
             }
             FilesAction::OpenDocument(src) => self.open_document(src, now),
@@ -4065,15 +3881,8 @@ impl Desktop {
     }
 
     /// Photos: "Desktop picture" on photo `i`.
-    fn use_as_wallpaper(&mut self, i: usize) {
-        let bytes = match self.photos.source(i).cloned() {
-            Some(Source::Memory(b)) => Ok(b.to_vec()),
-            Some(Source::Usb { drive, vol, entry }) => self.usb.read_file(drive, vol, &entry),
-            Some(Source::Library { entry, .. }) => self.storage.read_file(&mut self.usb, &entry),
-            Some(Source::Boot { entry }) => crate::display::boot_read_part(&mut self.storage, &mut self.usb, &entry, 0, entry.size as usize).ok_or(crate::fs::FsError::Corrupt),
-            None => return,
-        };
-        let Ok(bytes) = bytes else {
+    fn use_as_wallpaper(&mut self, bytes: Option<Vec<u8>>) {
+        let Some(bytes) = bytes else {
             self.toast = Some((String::from("Couldn't read that photo"), Self::now() + 5 * HZ));
             return;
         };
@@ -4656,8 +4465,7 @@ impl Desktop {
             Action::None => false,
             Action::Redraw => true,
             Action::ShowPhotos { origin, items, open_at } => {
-                self.photos.set(origin, items, open_at);
-                self.open(App::Photos);
+                self.show_photos(origin, items, open_at);
                 true
             }
             Action::ImportPhotos { source, drive, vol, files } => {
@@ -5147,9 +4955,6 @@ impl Desktop {
         if app == App::Disks {
             self.disks.refresh(&mut self.storage, &mut self.usb);
         }
-        if app == App::PhotoFrame {
-            self.frame_app.photos = self.storage.all_photos(&mut self.usb).len();
-        }
         if app == App::Backup && !self.backup.busy() {
             self.backup.refresh(&mut self.storage, &mut self.usb);
         }
@@ -5616,8 +5421,7 @@ impl Desktop {
                     let open_at = beside.iter().position(|(_, e)| e.name == entry.name);
                     let items: Vec<(String, Source)> = beside.into_iter().map(|(d, e)| (e.name.clone(), Source::Library { dir: d, entry: e })).collect();
                     let origin = if dir.name.is_empty() { String::from("Solon storage") } else { format!("Solon storage / {}", dir.name) };
-                    self.photos.set(origin, items, open_at);
-                    self.open(App::Photos);
+                    self.show_photos(origin, items, open_at);
                 }
                 App::Music => {
                     self.open(App::Music);
@@ -6145,7 +5949,6 @@ impl Desktop {
             }
             let body = win.body();
             let kind = match win.app {
-                App::Photos => self.photos.touch_kind(),
                 App::Settings | App::Files | App::Import | App::Music | App::Videos | App::Books | App::Mail | App::Encyclopedia | App::Guide | App::Contacts | App::Disks | App::Printers | App::Backup | App::Pdf => Kind::Scroll,
                 _ => Kind::Drag,
             };
@@ -6240,7 +6043,6 @@ impl Desktop {
             return h.on_wheel(-(wheel as i32), x, y, body);
         }
         match app {
-            App::Photos => self.photos.on_wheel(wheel, body),
             App::Import => self.import.on_wheel(wheel, body, &self.usb),
             App::Files => self.files.on_wheel(wheel, body),
             App::Disks => self.disks.on_wheel(wheel, body),
@@ -6256,7 +6058,6 @@ impl Desktop {
     /// scroll bar the desktop draws). None = no list to scroll right now.
     fn scroll_info(&self, app: App, body: Rect) -> Option<(Rect, i32, i32)> {
         match app {
-            App::Photos => self.photos.scroll_info(body),
             App::Import => self.import.scroll_info(body, &self.usb),
             App::Files => self.files.scroll_info(body),
             App::Disks => self.disks.scroll_info(body),
@@ -6268,7 +6069,6 @@ impl Desktop {
 
     fn set_scroll(&mut self, app: App, _body: Rect, v: i32) {
         match app {
-            App::Photos => self.photos.set_scroll(v),
             App::Import => self.import.set_scroll(v),
             App::Files => self.files.set_scroll(v),
             App::Disks => self.disks.set_scroll(v),
@@ -6293,11 +6093,6 @@ impl Desktop {
             }
         }
         match app {
-            App::Photos => {
-                redraw |= self.photos.on_press(x, y, body, now);
-                self.capture = true;
-                redraw |= self.photo_action();
-            }
             App::Import => {
                 let a = self.import.on_press(x, y, body, now, &mut self.usb, &self.storage_view);
                 redraw |= self.apply(a);
@@ -6337,17 +6132,6 @@ impl Desktop {
                     redraw = true;
                 }
             }
-            App::PhotoFrame => match self.frame_app.on_press(x, y, body, &self.settings) {
-                crate::frame::FrameAction::None => {}
-                crate::frame::FrameAction::Change(n) => {
-                    self.apply_settings(n);
-                    redraw = true;
-                }
-                crate::frame::FrameAction::Start => {
-                    self.start_slideshow(true);
-                    return true;
-                }
-            },
             App::Backup => {
                 let a = self.backup.on_press(x, y, body, &mut self.storage, &mut self.usb);
                 redraw |= self.backup_action(a, now);
@@ -6437,7 +6221,6 @@ impl Desktop {
 
     fn app_key_in(&mut self, app: App, sc: u8, body: Rect) -> Option<bool> {
         match app {
-            App::Photos => self.photos.on_key(sc, body).map(|r| r | self.photo_action()),
             App::Import => self.import.on_key(sc, body, &mut self.usb, &self.storage_view).map(|a| self.apply(a)),
             App::Files => self.files.on_key(sc, body, &mut self.storage, &mut self.usb).map(|a| self.files_action(a, Self::now())),
             App::Disks => self.disks.on_key(sc).map(|a| self.disk_action(a, Self::now())),
@@ -6712,7 +6495,7 @@ impl Desktop {
                     return redraw | match app {
                         App::Videos => self.videos.on_release(),
                         App::Viewer3d => self.viewer3d.on_release(),
-                        _ => self.photos.on_release(),
+                        _ => false,
                     };
                 }
                 if buttons & 1 != 0 {
@@ -6722,7 +6505,7 @@ impl Desktop {
                     return redraw | match app {
                         App::Videos => self.videos.on_drag(x, y, body),
                         App::Viewer3d => self.viewer3d.on_drag(x, y, body),
-                        _ => self.photos.on_drag(x, y, body),
+                        _ => false,
                     };
                 }
             }
@@ -6762,10 +6545,14 @@ impl Desktop {
 
         if !pressed {
             // (The photo editor's brush follows the pointer.)
-            if moved && self.photos.editing() {
+            if moved {
                 if let Some(i) = self.focused().filter(|&i| self.windows[i].app == App::Photos) {
                     let body = self.windows[i].body();
-                    redraw |= self.photos.on_hover(x, y, body);
+                    if body.contains(x, y) {
+                        if let Some(h) = self.hosted(App::Photos) {
+                            redraw |= h.on_hover(x, y, body);
+                        }
+                    }
                 }
             }
             return redraw;

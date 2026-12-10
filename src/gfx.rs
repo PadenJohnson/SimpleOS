@@ -777,6 +777,7 @@ impl Canvas {
     }
 
     /// Every place within `r` of a path through `pts`, shaded once (where the brush went).
+    #[allow(dead_code)] // (the separate apps use it)
     pub fn stroke_alpha(&mut self, pts: &[(i32, i32)], r: i32, c: u32, alpha: u32) {
         if pts.is_empty() {
             return;
@@ -813,6 +814,7 @@ impl Canvas {
     }
 
     /// A circle's outline `thick` wide (inside `r`), with smooth edges.
+    #[allow(dead_code)] // (the separate apps use it)
     pub fn ring(&mut self, cx: i32, cy: i32, r: i32, thick: i32, c: u32, alpha: u32) {
         let r_in = (r - thick).max(0);
         for dy in -r - 1..=r + 1 {

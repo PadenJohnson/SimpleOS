@@ -183,7 +183,10 @@ pub mod call {
     /// (`event::OPEN`), as `wire`: 1 a file in Solon storage (its folder's entry, then its
     /// own), 2 a file on a USB drive (drive, volume, entry), 3 a file by its name (name,
     /// size), 4 words to look up, 5 the app's own item by its place in its list (a note or
-    /// a person the search found), 6 a file on the drive Solon started from (its entry).
+    /// a person the search found), 6 a file on the drive Solon started from (its entry), 7
+    /// photos to show (where they're from, which to open or `u32::MAX`, how many, and each:
+    /// 0 in Solon storage (folder, file), 1 on a USB drive (drive, volume, file), 2 on the
+    /// drive Solon started from or loaded with it (file)).
     pub const TAKE_OPEN: u64 = 53;
     /// (text, bytes): ring, as an alarm does (the reminder notice and its chime, until it's
     /// dismissed): the Clock's timer when it's done.
@@ -194,6 +197,19 @@ pub mod call {
     /// (app's name, bytes, file's handle, its folder's handle or 0): open that file in that
     /// app (Music's "Edit" in the Sound Editor).
     pub const OPEN_IN: u64 = 56;
+    /// (file's handle): use this photo as the desktop's background (`SET_PICTURE`: as the
+    /// person's picture, for People). The files right.
+    pub const SET_WALLPAPER: u64 = 57;
+    pub const SET_PICTURE: u64 = 58;
+    /// (request, bytes): print these photos as Photos always has (`wire`: the printer's kind
+    /// and number, paper, photos per sheet, fill, colour, copies, then how many and each
+    /// photo's handle and its folder's or 0) -> 0, or `NONE`. The print right.
+    pub const PRINT_PHOTOS: u64 = 59;
+    /// (text, bytes): change these settings ("key=value" lines), only the keys its program
+    /// lists (Photo Frame's four) -> 0, or `NONE`.
+    pub const CHANGE_SETTINGS: u64 = 60;
+    /// The photos full screen now, one after another (Photo Frame's Start).
+    pub const SLIDESHOW: u64 = 61;
 
     /// What `READ` and `WRITE` answer when they can't.
     pub const NONE: u64 = u64::MAX;
@@ -223,7 +239,8 @@ pub mod event {
     /// A key went down or came up: scancode `a` (set 1, as keyboards send them, 0x80 added
     /// when it comes up; `call::KEY` says what it types).
     pub const KEY: u32 = 4;
-    /// The pointer moved to (`a`, `b`) with the button held (a drag).
+    /// The pointer moved to (`a`, `b`) with the button held (a drag; `c` 1), or over the
+    /// window with no button held (`c` 0; only some apps are told: Photos' editor).
     pub const MOVE: u32 = 5;
     /// The wheel turned over the window: `a` steps, down positive, the pointer at (`b`, `c`).
     pub const WHEEL: u32 = 6;
@@ -315,6 +332,21 @@ pub mod wire {
         /// The files in a folder of the drive Solon started from (the books and songs that
         /// come on the stick): its name -> entries.
         pub const BOOT_LIST: u8 = 40;
+        /// The photos the boot loader loaded with Solon (shown when there's no Solon
+        /// storage): entries, read like any.
+        pub const LOADED_PHOTOS: u8 = 41;
+        /// Photos' editing in Solon storage: (folder, file) -> whether a copy of the original
+        /// is kept (`BACKUP_OF`); the original put back (`REVERT`, -> its entry); the file
+        /// replaced by an edited one, the original kept (`REPLACE`: folder, file, ext, bytes
+        /// -> the entry); an edited copy beside it (`SAVE_COPY`: folder or 0, name, ext, bytes
+        /// -> folder's and file's entries); into the Recycle bin (`RECYCLE`: folder, file ->
+        /// its name there); and back (`UNRECYCLE`: that name).
+        pub const BACKUP_OF: u8 = 18;
+        pub const REVERT: u8 = 19;
+        pub const REPLACE: u8 = 20;
+        pub const SAVE_COPY: u8 = 21;
+        pub const RECYCLE: u8 = 22;
+        pub const UNRECYCLE: u8 = 23;
     }
 
     /// A reply's first byte: 0 all went well; 1-8 the file system's error (`FsError`, in its

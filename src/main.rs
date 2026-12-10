@@ -96,8 +96,11 @@ mod diskmgr;
 mod docapps;
 #[allow(dead_code)]
 mod docshell;
-mod editor;
+// The photo editor's steps, shared with Photos (apps/media) and printing.
+#[allow(dead_code)]
 mod edit;
+// Photo retouching, shared with Photos (apps/media).
+#[allow(dead_code)]
 mod retouch;
 mod soundfx;
 mod tlsf;
@@ -119,7 +122,10 @@ mod uhci;
 mod icons;
 mod ide;
 mod import;
+// Picture formats, shared with the separate apps (the library builds these files too).
+#[allow(dead_code)]
 mod image;
+#[allow(dead_code)]
 mod imgfmt;
 mod install;
 #[cfg(target_arch = "x86_64")]
@@ -155,7 +161,6 @@ mod print;
 mod printers;
 mod people;
 mod printlang;
-mod printui;
 mod ps2;
 mod osk;
 mod touch;
@@ -211,7 +216,6 @@ use desktop::{Desktop, PowerRequest};
 use settings::Settings;
 use gfx::Canvas;
 use interrupts::{HZ, TICKS};
-use photos::{Photos, Source};
 use library::Storage;
 use usb::Usb;
 use ps2::Event;
@@ -710,28 +714,14 @@ extern "C" fn kernel_main() -> ! {
     let (mut lw, mut lh) = view.logical(scale);
     ps2::set_bounds(lw, lh);
 
-    // Photos on the boot drive (loaded into memory by the bootloader); decoded in the background.
+    // Files on the boot drive (loaded into memory by the bootloader): for the media apps
+    // (the Video Editor's clips, Photos' pictures when there's no Solon storage).
     let files = MODULE_REQUEST.get_response().map(|r| r.modules()).unwrap_or(&[]);
-    let mut photos = Photos::new(w, h);
-    // Everything on the boot drive is available to the video editor; photos also go to Photos.
     for f in files.iter() {
         let path = f.path().to_str().unwrap_or("?");
         let name = String::from(path.rsplit('/').next().unwrap_or(path));
         let bytes: &'static [u8] = unsafe { core::slice::from_raw_parts(f.addr(), f.size() as usize) };
         movie::BOOT_FILES.lock().push((name, bytes));
-    }
-    let files: alloc::vec::Vec<_> = files.iter().filter(|f| !matches!(movie::media_kind(f.path().to_str().unwrap_or("")), Some(movie::Kind::Video | movie::Kind::Music))).collect();
-    if !files.is_empty() {
-        let items = files
-            .iter()
-            .map(|f| {
-                let path = f.path().to_str().unwrap_or("?");
-                let name = String::from(path.rsplit('/').next().unwrap_or(path));
-                let bytes: &'static [u8] = unsafe { core::slice::from_raw_parts(f.addr(), f.size() as usize) };
-                (name, Source::Memory(bytes))
-            })
-            .collect();
-        photos.set(String::from("Boot drive"), items, None);
     }
 
     // A second monitor: lit by Solon's NVIDIA driver now (unless Settings say to use the main
@@ -756,7 +746,7 @@ extern "C" fn kernel_main() -> ! {
     // What changed on the desktop this turn (tiles of 16 by 16), as the screens found it
     // while sending only that: the second monitor and the Recording Studio use it too.
     let mut changes = math::diff::TileMap::new(lw, lh);
-    let mut desktop = Desktop::new(lw, lh, photos, usb, storage, settings, view.res);
+    let mut desktop = Desktop::new(lw, lh, usb, storage, settings, view.res);
     desktop.main_fb_phys = memory::phys_of(screen.base_addr() as *const u8);
     // The pointer by the graphics chip's own pointer plane where it has one Solon can use
     // (boot option "cursor=software": always drawn in the picture).

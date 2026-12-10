@@ -78,6 +78,8 @@ pub struct Program {
     pub own_files: &'static [&'static str],
     /// What else it may do (`right`).
     pub rights: u32,
+    /// The settings it may change (`call::CHANGE_SETTINGS`): their keys in Settings.txt.
+    pub settings: &'static [&'static str],
     /// What its window shows before its first picture.
     pub background: u32,
 }
@@ -113,6 +115,7 @@ pub mod programs {
         files: &[],
         own_files: &[],
         rights: 0,
+        settings: &[],
         background: rgb(246, 247, 250),
     };
 
@@ -124,6 +127,7 @@ pub mod programs {
         files: &["Games.txt"],
         own_files: &[],
         rights: 0,
+        settings: &[],
         background: rgb(16, 18, 26),
     };
 
@@ -131,7 +135,7 @@ pub mod programs {
     static TOOLS: &[u8] = include_bytes!(concat!(env!("SOLON_APPS"), "/tools"));
 
     const fn tool(name: &'static str, rights: u32, background: u32) -> Program {
-        Program { name, image: TOOLS, memory_mib: 1024, files: &[], own_files: &[], rights, background }
+        Program { name, image: TOOLS, memory_mib: 1024, files: &[], own_files: &[], rights, settings: &[], background }
     }
 
     pub static LAB: Program = tool("Experiments", 0, rgb(18, 20, 28));
@@ -142,23 +146,28 @@ pub mod programs {
     /// The Clock keeps the alarms in Clock.txt (the desktop rings them, the Clock closed or
     /// not); the Calendar, Notes and Contacts keep each person's own (the Calendar reads
     /// Contacts for the birthdays).
-    pub static CLOCK: Program = Program { name: "Clock", image: TOOLS, memory_mib: 256, files: &["Clock.txt"], own_files: &[], rights: 0, background: rgb(246, 247, 250) };
-    pub static CALENDAR: Program = Program { name: "Calendar", image: TOOLS, memory_mib: 256, files: &[], own_files: &["Calendar.txt", "Contacts.vcf"], rights: 0, background: rgb(246, 247, 250) };
-    pub static NOTES: Program = Program { name: "Notes", image: TOOLS, memory_mib: 256, files: &[], own_files: &["Notes.txt"], rights: 0, background: rgb(246, 247, 250) };
-    pub static CONTACTS: Program = Program { name: "Contacts", image: TOOLS, memory_mib: 256, files: &[], own_files: &["Contacts.vcf"], rights: 0, background: rgb(246, 247, 250) };
+    pub static CLOCK: Program = Program { name: "Clock", image: TOOLS, memory_mib: 256, files: &["Clock.txt"], own_files: &[], rights: 0, settings: &[], background: rgb(246, 247, 250) };
+    pub static CALENDAR: Program = Program { name: "Calendar", image: TOOLS, memory_mib: 256, files: &[], own_files: &["Calendar.txt", "Contacts.vcf"], rights: 0, settings: &[], background: rgb(246, 247, 250) };
+    pub static NOTES: Program = Program { name: "Notes", image: TOOLS, memory_mib: 256, files: &[], own_files: &["Notes.txt"], rights: 0, settings: &[], background: rgb(246, 247, 250) };
+    /// Photo Frame: the screensaver's and the photo frame's four choices, which it may change.
+    pub static PHOTO_FRAME: Program = Program { name: "Photo Frame", image: TOOLS, memory_mib: 256, files: &[], own_files: &[], rights: super::right::FILES, settings: &["saver", "saver_wait", "slide_time", "shuffle"], background: rgb(246, 247, 250) };
+    pub static CONTACTS: Program = Program { name: "Contacts", image: TOOLS, memory_mib: 256, files: &[], own_files: &["Contacts.vcf"], rights: 0, settings: &[], background: rgb(246, 247, 250) };
 
     /// Music and the media editors: one program, started for one of them in each window.
     static MEDIA: &[u8] = include_bytes!(concat!(env!("SOLON_APPS"), "/media"));
 
-    pub static MUSIC: Program = Program { name: "Music", image: MEDIA, memory_mib: 2048, files: &[], own_files: &["Playlists.txt"], rights: super::right::FILES, background: rgb(24, 26, 32) };
-    pub static SOUND_EDITOR: Program = Program { name: "Sound Editor", image: MEDIA, memory_mib: 2048, files: &[], own_files: &[], rights: super::right::FILES, background: rgb(24, 26, 32) };
-    pub static VIDEO_EDITOR: Program = Program { name: "Video Editor", image: MEDIA, memory_mib: 4096, files: &[], own_files: &[], rights: super::right::FILES, background: rgb(36, 39, 44) };
+    pub static MUSIC: Program = Program { name: "Music", image: MEDIA, memory_mib: 2048, files: &[], own_files: &["Playlists.txt"], rights: super::right::FILES, settings: &[], background: rgb(24, 26, 32) };
+    pub static SOUND_EDITOR: Program = Program { name: "Sound Editor", image: MEDIA, memory_mib: 2048, files: &[], own_files: &[], rights: super::right::FILES, settings: &[], background: rgb(24, 26, 32) };
+    pub static VIDEO_EDITOR: Program = Program { name: "Video Editor", image: MEDIA, memory_mib: 4096, files: &[], own_files: &[], rights: super::right::FILES, settings: &[], background: rgb(36, 39, 44) };
+    /// Photos: favourites are each person's own, albums and when photos were taken
+    /// everyone's; People.txt says whether "My picture" is offered.
+    pub static PHOTOS: Program = Program { name: "Photos", image: MEDIA, memory_mib: 4096, files: &["Albums.txt", "PhotoDates.txt", "People.txt"], own_files: &["Favorites.txt"], rights: super::right::FILES | super::right::PRINT, settings: &[], background: rgb(250, 250, 252) };
 
     /// The document and reading apps: one program, started for one of them in each window.
     static DOCS: &[u8] = include_bytes!(concat!(env!("SOLON_APPS"), "/docs"));
 
     const fn doc(name: &'static str, own_files: &'static [&'static str], background: u32) -> Program {
-        Program { name, image: DOCS, memory_mib: 2048, files: &["Dictionary.txt"], own_files, rights: super::right::FILES | super::right::PRINT, background }
+        Program { name, image: DOCS, memory_mib: 2048, files: &["Dictionary.txt"], own_files, rights: super::right::FILES | super::right::PRINT, settings: &[], background }
     }
 
     pub static WRITER: Program = doc("Writer", &[], rgb(250, 250, 252));
@@ -178,6 +187,7 @@ pub mod programs {
         files: &[],
         own_files: &[],
         rights: super::right::SCREEN | super::right::SOUND_IN | super::right::CAMERA | super::right::HOTKEYS | super::right::VIDEOS,
+        settings: &[],
         background: rgb(30, 32, 38),
     };
 }
@@ -448,6 +458,10 @@ enum DeskCall {
     SavePhoto { folder: String, name: String, data: Vec<u8> },
     Printers { buf: u64, room: u64 },
     Print { printer: (u8, u32), layout: crate::print::Layout },
+    Wallpaper { file: u32, picture: bool },
+    PrintPhotos { printer: (u8, u32), layout: crate::print::Layout, photos: Vec<(u32, u32)> },
+    Settings2 { changes: Vec<(String, String)> },
+    Slideshow,
 }
 
 /// What the desktop is asked to do for an app that only it can (`Hosted::take_request`).
@@ -459,6 +473,15 @@ pub enum Request {
     /// Print these pages (100 pixels per inch) on the printer of this kind and number
     /// (`call::PRINTERS`): answer `Hosted::answer`.
     Print { pages: Vec<Canvas>, printer: (u8, u32), layout: crate::print::Layout },
+    /// This photo (a handle: `Hosted::read_file`) as the desktop's background, or (`picture`)
+    /// as the person's picture: answer `Hosted::answer`.
+    Wallpaper { file: u32, picture: bool },
+    /// Print these photos (file and folder handles: `Hosted::source`): answer `Hosted::answer`.
+    PrintPhotos { printer: (u8, u32), layout: crate::print::Layout, photos: Vec<(u32, u32)> },
+    /// Change these settings (keys its program may change): answer `Hosted::answer`.
+    ChangeSettings { changes: Vec<(String, String)> },
+    /// The photos full screen now: answer `Hosted::answer`.
+    Slideshow,
 }
 
 /// The desktop's picture as an app with the screen right sees it: its main screen, kept up
@@ -956,7 +979,32 @@ impl Process {
                     None => self.regs.answer2(call::NONE, 0),
                 }
             }
-            call::PRINTERS | call::PRINT_PAGE | call::PRINT => return self.printing(n, a, b, c),
+            call::PRINTERS | call::PRINT_PAGE | call::PRINT | call::PRINT_PHOTOS => return self.printing(n, a, b, c),
+            call::CHANGE_SETTINGS => {
+                let Some(text) = self.text(a, b) else {
+                    self.regs.answer(call::NONE);
+                    return After::Run;
+                };
+                let changes: Vec<(String, String)> = text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (String::from(k.trim()), String::from(v.trim()))).collect();
+                if changes.is_empty() || changes.iter().any(|(k, _)| !self.program.settings.contains(&k.as_str())) {
+                    self.regs.answer(call::NONE);
+                    return After::Run;
+                }
+                self.desk = Some(DeskCall::Settings2 { changes });
+                return After::Desk;
+            }
+            call::SLIDESHOW => {
+                self.desk = Some(DeskCall::Slideshow);
+                return After::Desk;
+            }
+            call::SET_WALLPAPER | call::SET_PICTURE => {
+                if self.program.rights & right::FILES == 0 {
+                    self.regs.answer(call::NONE);
+                    return After::Run;
+                }
+                self.desk = Some(DeskCall::Wallpaper { file: a as u32, picture: n == call::SET_PICTURE });
+                return After::Desk;
+            }
             call::OPEN_IN => {
                 if let Some(name) = self.text(a, b) {
                     let mut v = link.open_in.lock();
@@ -1015,7 +1063,7 @@ impl Process {
                 After::Run
             }
             _ => {
-                let req = (b as usize <= 256).then(|| self.mem.lock().read(a, b as usize)).flatten().unwrap_or_default();
+                let req = (b as usize <= 8192).then(|| self.mem.lock().read(a, b as usize)).flatten().unwrap_or_default();
                 let mut r = crate::appabi::wire::R::new(&req);
                 let (Some(kind), Some(id), Some(paper), Some(per_page), Some(fill), Some(color), Some(copies)) = (r.u8(), r.u32(), r.u8(), r.u8(), r.u8(), r.u8(), r.u8()) else {
                     self.regs.answer(call::NONE);
@@ -1025,11 +1073,21 @@ impl Process {
                     self.regs.answer(call::NONE);
                     return After::Run;
                 };
+                let layout = crate::print::Layout { paper, per_page: (per_page as u32).clamp(1, 9), fill: fill != 0, color: color != 0, copies: (copies as u32).clamp(1, 99) };
+                if n == call::PRINT_PHOTOS {
+                    let count = r.u32().unwrap_or(0).min(500);
+                    let photos: Vec<(u32, u32)> = (0..count).map_while(|_| Some((r.u32()?, r.u32()?))).collect();
+                    if photos.is_empty() {
+                        self.regs.answer(call::NONE);
+                        return After::Run;
+                    }
+                    self.desk = Some(DeskCall::PrintPhotos { printer: (kind, id), layout, photos });
+                    return After::Desk;
+                }
                 if self.pages.is_empty() {
                     self.regs.answer(call::NONE);
                     return After::Run;
                 }
-                let layout = crate::print::Layout { paper, per_page: (per_page as u32).clamp(1, 9), fill: fill != 0, color: color != 0, copies: (copies as u32).clamp(1, 99) };
                 self.desk = Some(DeskCall::Print { printer: (kind, id), layout });
                 After::Desk
             }
@@ -1476,6 +1534,8 @@ enum Origin {
     Usb(u32, usize),
     /// The drive Solon started from (the books and songs that come on the stick).
     Boot,
+    /// A file the boot loader loaded with Solon (`movie::BOOT_FILES`, by its place there).
+    Loaded,
 }
 
 /// What an app has been shown of the files: each entry by the handle it was given
@@ -1580,7 +1640,7 @@ impl Files {
                 match o {
                     Origin::Storage => list_or!(storage.list(usb, &d), o),
                     Origin::Usb(drive, vol) => list_or!(usb.list(drive, vol, &d), o),
-                    Origin::Boot => return bad(),
+                    Origin::Boot | Origin::Loaded => return bad(),
                 }
             }
             op::READ => {
@@ -1590,6 +1650,7 @@ impl Files {
                     Origin::Usb(drive, vol) => bytes_or!(usb.read_file(drive, vol, &f)),
                     Origin::Boot if f.size as usize <= FILE_BYTES => bytes_or!(crate::display::boot_read_part(storage, usb, &f, 0, f.size as usize).ok_or(FsError::Io)),
                     Origin::Boot => return alloc::vec![code(FsError::Io)],
+                    Origin::Loaded => bytes_or!(loaded(&f, 0, FILE_BYTES).ok_or(FsError::Io)),
                 }
             }
             op::READ_PART => {
@@ -1600,6 +1661,7 @@ impl Files {
                     Origin::Usb(drive, _) if usb.is_phone(drive) => bytes_or!(usb.read_part(drive, &f, off, len)),
                     Origin::Usb(drive, vol) => bytes_or!(usb.drive_read_part(drive, vol, &f, off, len)),
                     Origin::Boot => bytes_or!(crate::display::boot_read_part(storage, usb, &f, off, len).ok_or(FsError::Io)),
+                    Origin::Loaded => bytes_or!(loaded(&f, off, len).ok_or(FsError::Io)),
                 }
             }
             op::SAVE => {
@@ -1698,6 +1760,61 @@ impl Files {
                 let (Some(drive), Some(vol)) = (r.u32(), r.u32()) else { return bad() };
                 w.u8(OK).u8(usb.volume_kind(drive, vol as usize).map_or(255, |k| k as u8));
             }
+            op::LOADED_PHOTOS => {
+                let files = crate::movie::BOOT_FILES.lock();
+                let photos: Vec<crate::fs::DirEntry> = files
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (name, _))| crate::movie::media_kind(name) == Some(crate::movie::Kind::Photo))
+                    .map(|(i, (name, bytes))| crate::fs::DirEntry { name: name.clone(), is_dir: false, size: bytes.len() as u64, first_cluster: i as u32, contiguous: true, loc: Vec::new(), mtime: 0 })
+                    .collect();
+                drop(files);
+                list_or!(Ok::<_, FsError>(photos), Origin::Loaded)
+            }
+            op::BACKUP_OF | op::REVERT | op::REPLACE | op::RECYCLE => {
+                let (Some((_, dir)), Some((_, f))) = (handle(&mut r, Some(Origin::Storage)), handle(&mut r, Some(Origin::Storage))) else { return bad() };
+                match o {
+                    op::BACKUP_OF => {
+                        w.u8(OK).u8(storage.backup_of(usb, &dir, &f).is_some() as u8);
+                    }
+                    op::REVERT => entry_or!(storage.revert(usb, &dir, &f), Origin::Storage),
+                    op::REPLACE => {
+                        let (Some(ext), Some(data)) = (r.str(), r.bytes()) else { return bad() };
+                        entry_or!(storage.replace(usb, &dir, &f, data, &ext), Origin::Storage)
+                    }
+                    _ => {
+                        let from = storage.folder_path(usb, &dir).unwrap_or_default();
+                        match storage.recycle(usb, &f, &from) {
+                            Ok(name) => {
+                                w.u8(OK).str(&name);
+                            }
+                            Err(e) => return alloc::vec![code(e)],
+                        }
+                    }
+                }
+            }
+            op::SAVE_COPY => {
+                let Some(d) = r.u32() else { return bad() };
+                let dir = if d == 0 { None } else { self.get(d).filter(|e| e.0 == Origin::Storage).map(|e| e.1) };
+                let (Some(name), Some(ext), Some(data)) = (r.str(), r.str(), r.bytes()) else { return bad() };
+                match storage.save_copy(usb, dir.as_ref(), &name, data, &ext) {
+                    Ok((dir, e)) => {
+                        w.u8(OK);
+                        self.put(&mut w, Origin::Storage, dir);
+                        self.put(&mut w, Origin::Storage, e);
+                    }
+                    Err(e) => return alloc::vec![code(e)],
+                }
+            }
+            op::UNRECYCLE => {
+                let Some(name) = r.str() else { return bad() };
+                match storage.unrecycle(usb, &name) {
+                    Ok(back) => {
+                        w.u8(OK).str(&back);
+                    }
+                    Err(e) => return alloc::vec![code(e)],
+                }
+            }
             op::BOOT_LIST => {
                 let Some(folder) = r.str() else { return bad() };
                 match crate::display::boot_folder(storage, usb, &folder) {
@@ -1718,6 +1835,14 @@ impl Files {
         }
         w.0
     }
+}
+
+/// Part of a file the boot loader loaded (`Origin::Loaded`: its place in `BOOT_FILES`).
+fn loaded(f: &crate::fs::DirEntry, off: u64, len: usize) -> Option<Vec<u8>> {
+    let files = crate::movie::BOOT_FILES.lock();
+    let (_, bytes) = files.get(f.first_cluster as usize)?;
+    let s = (off as usize).min(bytes.len());
+    Some(bytes[s..(s + len).min(bytes.len())].to_vec())
 }
 
 /// The player an app says it is (`hda`'s numbers), one an app may be (0: a game).
@@ -1897,6 +2022,8 @@ pub enum ToOpen {
     Item(u32),
     /// A file another app had open (`Hosted::file`), and its folder.
     Shown(Shown, Option<Shown>),
+    /// Photos to show (from Import, Files, the search): where they're from, which to open.
+    Photos { origin: String, items: Vec<crate::photos::Source>, open_at: Option<usize> },
 }
 
 /// A folder or file one app was shown, to be shown to another (`ToOpen::Shown`).
@@ -1946,7 +2073,43 @@ impl Hosted {
                 }
                 // (A file in Solon storage without its folder: what holds it, looked up.)
                 (Origin::Storage, _) => return,
+                (Origin::Loaded, _) => return,
             },
+            ToOpen::Photos { origin, items, open_at } => {
+                use crate::photos::Source;
+                w.u8(7).str(&origin).u32(open_at.map_or(u32::MAX, |i| i as u32));
+                let mut body = crate::appabi::wire::W::new();
+                let mut n = 0u32;
+                for src in items {
+                    match src {
+                        Source::Library { dir, entry } => {
+                            body.u8(0);
+                            self.files.put(&mut body, Origin::Storage, dir);
+                            self.files.put(&mut body, Origin::Storage, entry);
+                        }
+                        Source::Usb { drive, vol, entry } => {
+                            body.u8(1).u32(drive).u32(vol as u32);
+                            self.files.put(&mut body, Origin::Usb(drive, vol), entry);
+                        }
+                        Source::Boot { entry } => {
+                            body.u8(2);
+                            self.files.put(&mut body, Origin::Boot, entry);
+                        }
+                        // (Loaded with Solon: by its place among the boot loader's files.)
+                        Source::Memory(b) => {
+                            let files = crate::movie::BOOT_FILES.lock();
+                            let Some(k) = files.iter().position(|(_, f)| f.as_ptr() == b.as_ptr()) else { continue };
+                            let e = crate::fs::DirEntry { name: files[k].0.clone(), is_dir: false, size: b.len() as u64, first_cluster: k as u32, contiguous: true, loc: Vec::new(), mtime: 0 };
+                            drop(files);
+                            body.u8(2);
+                            self.files.put(&mut body, Origin::Loaded, e);
+                        }
+                    }
+                    n += 1;
+                }
+                w.u32(n);
+                w.0.extend_from_slice(&body.0);
+            }
         }
         self.to_open.push(w.0);
         self.pass_opens();
@@ -1981,6 +2144,45 @@ impl Hosted {
             l.post(Event { kind: event::CLOSE, a: 0, b: 0, c: 0, t: 0 });
             kick(&l);
         }
+    }
+
+    /// A file it was shown, read whole (for `Request::Wallpaper`).
+    pub fn read_file(&mut self, handle: u32, storage: &mut crate::library::Storage, usb: &mut crate::usb::Usb) -> Option<Vec<u8>> {
+        let (o, f) = self.files.get(handle)?;
+        match o {
+            Origin::Storage => storage.read_file(usb, &f).ok(),
+            Origin::Usb(drive, vol) => usb.read_file(drive, vol, &f).ok(),
+            Origin::Boot => crate::display::boot_read_part(storage, usb, &f, 0, f.size as usize),
+            Origin::Loaded => loaded(&f, 0, FILE_BYTES),
+        }
+    }
+
+    /// A file it was shown (and its folder's handle, or 0), as the desktop reads one (for
+    /// `Request::PrintPhotos`).
+    pub fn source(&self, file: u32, dir: u32) -> Option<crate::photos::Source> {
+        use crate::photos::Source;
+        let (o, f) = self.files.get(file)?;
+        Some(match o {
+            Origin::Storage => Source::Library { dir: self.files.get(dir).filter(|d| d.0 == Origin::Storage)?.1, entry: f },
+            Origin::Usb(drive, vol) => Source::Usb { drive, vol, entry: f },
+            Origin::Boot => Source::Boot { entry: f },
+            Origin::Loaded => {
+                let files = crate::movie::BOOT_FILES.lock();
+                Source::Memory(files.get(f.first_cluster as usize)?.1)
+            }
+        })
+    }
+
+    /// The pointer moved over its window with no button held (only for apps that use it).
+    pub fn on_hover(&mut self, x: i32, y: i32, body: Rect) -> bool {
+        if let Some(l) = &self.link {
+            let mut q = l.inbox.lock();
+            if let Some(e) = q.back_mut().filter(|e| e.kind == event::MOVE && e.c == 0) {
+                (e.a, e.b) = (x - body.x, y - body.y);
+                return false;
+            }
+        }
+        self.tell(Event { kind: event::MOVE, a: x - body.x, b: y - body.y, c: 0, t: 0 })
     }
 
     /// A folder or file it was shown, by its handle (for `ToOpen::Shown`).
@@ -2444,7 +2646,7 @@ impl Hosted {
                     let _ = p.mem.lock().write(buf, &t.as_bytes()[..n]);
                     p.regs.answer(n as u64);
                 }
-                Some(d @ (DeskCall::SavePhoto { .. } | DeskCall::Printers { .. } | DeskCall::Print { .. })) => {
+                Some(d @ (DeskCall::SavePhoto { .. } | DeskCall::Printers { .. } | DeskCall::Print { .. } | DeskCall::Wallpaper { .. } | DeskCall::PrintPhotos { .. } | DeskCall::Settings2 { .. } | DeskCall::Slideshow)) => {
                     // (The desktop does these: `take_request`.)
                     p.desk = Some(d);
                     return;
@@ -2478,6 +2680,10 @@ impl Hosted {
             Some(DeskCall::SavePhoto { folder, name, data }) => Some(Request::SavePhoto { folder, name, data }),
             Some(DeskCall::Printers { buf, room }) => Some(Request::Printers { buf, room }),
             Some(DeskCall::Print { printer, layout }) => Some(Request::Print { pages: core::mem::take(&mut p.pages), printer, layout }),
+            Some(DeskCall::Wallpaper { file, picture }) => Some(Request::Wallpaper { file, picture }),
+            Some(DeskCall::PrintPhotos { printer, layout, photos }) => Some(Request::PrintPhotos { printer, layout, photos }),
+            Some(DeskCall::Settings2 { changes }) => Some(Request::ChangeSettings { changes }),
+            Some(DeskCall::Slideshow) => Some(Request::Slideshow),
             other => {
                 p.desk = other;
                 None
