@@ -247,6 +247,17 @@ unsafe impl GlobalAlloc for Heap {
     }
 }
 
+/// How big the heap may get and how much of it is used (as the kernel's `memory::heap_use`):
+/// what it has, and what more Solon would give it.
+pub fn heap_use() -> (usize, usize) {
+    let (size, free) = {
+        let t = HEAP.0.lock();
+        (t.size(), t.free_bytes())
+    };
+    let room = sys(call::GROW, 0, 0, 0).0 as usize;
+    (size + room, size - free)
+}
+
 // ---- work on every core ---------------------------------------------------------------------
 
 /// `f(0) .. f(n - 1)`, spread over every core Solon has, each in this app's memory; comes
@@ -936,6 +947,45 @@ pub fn status_all(busy: bool, recording: bool, awake: bool) {
     sys(call::STATUS, busy as u64 * abi::status::BUSY | recording as u64 * abi::status::RECORDING | awake as u64 * abi::status::AWAKE, 0, 0);
 }
 
+/// Its state as `abi::status`'s bits (with `MOUSE`: every move and button as they are, to
+/// `App::mouse`; `CAPTURED`: every move, wherever the pointer is).
+pub fn status_bits(bits: u64) {
+    sys(call::STATUS, bits, 0, 0);
+}
+
+/// The graphics chip's render engine, through Solon (`call::RENDER3D`).
+pub mod render3d {
+    use super::{abi, call, sys};
+
+    /// Solon draws triangles with the render engine on this computer.
+    pub fn can() -> bool {
+        sys(call::RENDER3D, abi::render3d::CAN, 0, 0).0 == 0
+    }
+
+    /// Triangles drawn over `picture` (`w` x `h`, which gets the result): `corners` nine
+    /// floats each (x, y in pixels, z 0 near to 1 far, the texture's u, v and 1 over the
+    /// distance, each times that, then the light), `shine` the highlights' corners (the same,
+    /// the shine for the light), three corner numbers a triangle, the texture `tex_w` x
+    /// `tex_h` (repeating or not). False: it couldn't this time (draw them yourself).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(w: usize, h: usize, picture: &mut [u32], corners: &[f32], shine: Option<&[f32]>, triangles: &[u32], tex_w: usize, tex_h: usize, tex: &[u32], repeat: bool) -> bool {
+        let mut q = abi::wire::W::new();
+        let sh = shine.unwrap_or(&[]);
+        q.u32(w as u32).u32(h as u32);
+        q.u64(picture.as_mut_ptr() as u64).u32(picture.len() as u32);
+        q.u64(corners.as_ptr() as u64).u32(corners.len() as u32);
+        q.u64(sh.as_ptr() as u64).u32(sh.len() as u32);
+        q.u64(triangles.as_ptr() as u64).u32(triangles.len() as u32);
+        q.u32(tex_w as u32).u32(tex_h as u32).u64(tex.as_ptr() as u64).u32(tex.len() as u32).u8(repeat as u8);
+        sys(call::RENDER3D, abi::render3d::DRAW, q.0.as_ptr() as u64, q.0.len() as u64).0 == 0
+    }
+
+    /// The engine's memory for this app let go (the window's picture isn't drawn so any more).
+    pub fn free() {
+        sys(call::RENDER3D, abi::render3d::FREE, 0, 0);
+    }
+}
+
 /// Open this file (as the app was given it: a handle, and its folder's or 0) in another app,
 /// by the name the Applications menu knows it by.
 pub fn open_in(app: &str, file: u32, dir: u32) {
@@ -1117,6 +1167,12 @@ pub trait App {
     }
     /// The pointer moved over the window with no button held (Photos' editor's brush).
     fn hover(&mut self, _x: i32, _y: i32, _r: gfx::Rect) -> bool {
+        false
+    }
+    /// Every move and button as they are, once asked for (`status_bits` with
+    /// `abi::status::MOUSE`): where, the buttons held now and before (1 left, 2 right, 4
+    /// middle). Instead of `press`, `drag`, `release` and `hover`.
+    fn mouse(&mut self, _x: i32, _y: i32, _buttons: u8, _prev: u8, _r: gfx::Rect) -> bool {
         false
     }
     /// A media key (`abi::event::MEDIA`'s numbers), or 5: pause, the computer is going to
@@ -1329,6 +1385,7 @@ pub fn run(mut app: impl App) -> ! {
             }
             event::PRESS => app.press(e.a, e.b, r, e.c == 2),
             event::MOVE if e.c == 0 => app.hover(e.a, e.b, r),
+            event::MOUSE => app.mouse(e.a, e.b, e.c as u8, (e.c >> 8) as u8, r),
             event::MOVE => app.drag(e.a, e.b, r),
             event::RELEASE => app.release(e.a, e.b, r),
             event::KEY => match app.key(e.a as u8, r) {

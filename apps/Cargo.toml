@@ -7,7 +7,7 @@
 #   calculator  the Calculator (written for inside the kernel, and unchanged from that)
 
 [workspace]
-members = ["sdk", "calculator", "games", "studio", "tools", "docs", "media"]
+members = ["sdk", "calculator", "games", "studio", "tools", "docs", "media", "models"]
 resolver = "2"
 
 [profile.release]
