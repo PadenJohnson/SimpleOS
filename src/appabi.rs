@@ -183,7 +183,7 @@ pub mod call {
     /// (`event::OPEN`), as `wire`: 1 a file in Solon storage (its folder's entry, then its
     /// own), 2 a file on a USB drive (drive, volume, entry), 3 a file by its name (name,
     /// size), 4 words to look up, 5 the app's own item by its place in its list (a note or
-    /// a person the search found).
+    /// a person the search found), 6 a file on the drive Solon started from (its entry).
     pub const TAKE_OPEN: u64 = 53;
     /// (text, bytes): ring, as an alarm does (the reminder notice and its chime, until it's
     /// dismissed): the Clock's timer when it's done.
@@ -191,6 +191,9 @@ pub mod call {
     /// (text, bytes): something was just deleted: the notice says so, with Undo beside it for
     /// ten seconds (`event::UNDO` if it's pressed).
     pub const OFFER_UNDO: u64 = 55;
+    /// (app's name, bytes, file's handle, its folder's handle or 0): open that file in that
+    /// app (Music's "Edit" in the Sound Editor).
+    pub const OPEN_IN: u64 = 56;
 
     /// What `READ` and `WRITE` answer when they can't.
     pub const NONE: u64 = u64::MAX;
@@ -248,6 +251,9 @@ pub mod event {
     pub const CLOSE: u32 = 14;
     /// Undo was pressed on the notice `call::OFFER_UNDO` showed: put back what was deleted.
     pub const UNDO: u32 = 15;
+    /// For the app that plays music: a media key (`a`: 1 play or pause, 2 next, 3 previous,
+    /// 4 stop), or 5: pause, the computer is going to sleep.
+    pub const MEDIA: u32 = 16;
     /// For trying the layer itself (boot option "failtest"): go wrong on purpose, the way
     /// `a` says. 0: a panic; 1: read where nothing is; 2: a loop that never ends; 3: write
     /// into Solon's own memory; 4: ask for memory without end; 5: an instruction only
@@ -397,6 +403,8 @@ pub mod wire {
 pub mod status {
     pub const BUSY: u64 = 1;
     pub const RECORDING: u64 = 2;
+    /// Something is playing: no screensaver, no sleeping when idle.
+    pub const AWAKE: u64 = 4;
 }
 
 /// A key as `call::KEY` answers it: `kind << 32 | value` (a character, or F's number).

@@ -468,7 +468,7 @@ impl Files {
             } else if is_photo(&e.name) {
                 c.round_rect(gx + 2, gy, 24, 26, 4, icons::tile_color(App::Photos));
                 c.triangle([(gx + 6, gy + 21), (gx + 12, gy + 12), (gx + 18, gy + 21)], rgb(255, 255, 255));
-            } else if crate::music::is_music(&e.name) {
+            } else if crate::movie::is_music(&e.name) {
                 // A song: a note on the Music app's colour.
                 c.round_rect(gx + 2, gy, 24, 26, 4, icons::tile_color(App::Music));
                 c.circle(gx + 11, gy + 19, 4, rgb(255, 255, 255));

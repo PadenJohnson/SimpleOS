@@ -152,7 +152,7 @@ pub fn media_kind(name: &str) -> Option<Kind> {
         Some(Kind::Photo)
     } else if [".avi", ".mp4", ".mov", ".m4v", ".3gp"].iter().any(|e| n.ends_with(e)) {
         Some(Kind::Video)
-    } else if crate::music::is_music(&n) {
+    } else if is_music(&n) {
         Some(Kind::Music)
     } else {
         None
@@ -941,5 +941,62 @@ impl Export {
         }
         let head = self.mux.header();
         (head, self.mux.take_payload())
+    }
+}
+
+/// File names Solon tries as songs (what's inside decides whether they play).
+pub fn is_music(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    [".mp3", ".m4a", ".caf", ".m4b", ".aac", ".flac", ".ogg", ".oga", ".opus", ".wav", ".aif", ".aiff", ".aifc", ".amr", ".mka", ".mp2", ".mpa", ".ac3", ".dts", ".wma"].iter().any(|e| n.ends_with(e))
+}
+
+/// A picture that serves as the cover of the songs beside it (Windows Media Player's and
+/// iTunes' names), rather than a photo.
+pub fn is_cover_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    ["folder.jpg", "folder.png", "cover.jpg", "cover.png", "front.jpg", "album.jpg"].contains(&n.as_str()) || (n.starts_with("albumart") && (n.ends_with(".jpg") || n.ends_with(".png")))
+}
+
+/// Files the bootloader loaded (development and test boots): name and bytes.
+pub static BOOT_FILES: spin::Mutex<Vec<(String, &'static [u8])>> = spin::Mutex::new(Vec::new());
+
+/// Reads media from Solon storage and the boot drive.
+pub struct LibIo<'a> {
+    pub storage: &'a mut crate::library::Storage,
+    pub usb: &'a mut crate::usb::Usb,
+}
+
+impl Io for LibIo<'_> {
+    fn read(&mut self, src: &Source, off: u64, len: usize) -> Option<Vec<u8>> {
+        match src {
+            Source::Memory(b) => {
+                let s = (off as usize).min(b.len());
+                Some(b[s..(s + len).min(b.len())].to_vec())
+            }
+            Source::Library { entry, .. } => {
+                let len = (len as u64).min(entry.size.saturating_sub(off)) as usize;
+                self.storage.read_part(self.usb, entry, off, len).ok()
+            }
+            Source::Usb { drive, vol, entry } => {
+                let len = (len as u64).min(entry.size.saturating_sub(off)) as usize;
+                if self.usb.is_phone(*drive) {
+                    self.usb.read_part(*drive, entry, off, len).ok()
+                } else {
+                    self.usb.drive_read_part(*drive, *vol, entry, off, len).ok()
+                }
+            }
+            Source::Boot { entry } => {
+                let len = (len as u64).min(entry.size.saturating_sub(off)) as usize;
+                crate::display::boot_read_part(self.storage, self.usb, entry, off, len)
+            }
+        }
+    }
+    fn read_all(&mut self, src: &Source) -> Option<Vec<u8>> {
+        match src {
+            Source::Memory(b) => Some(b.to_vec()),
+            Source::Library { entry, .. } => self.storage.read_file(self.usb, entry).ok(),
+            Source::Usb { drive, vol, entry } => self.usb.read_file(*drive, *vol, entry).ok(),
+            Source::Boot { entry } => crate::display::boot_read_part(self.storage, self.usb, entry, 0, entry.size as usize),
+        }
     }
 }

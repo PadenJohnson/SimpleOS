@@ -91,7 +91,7 @@ pub fn app_for(name: &str) -> Option<App> {
     }
     Some(match ext {
         _ if crate::image::is_photo_name(name) => App::Photos,
-        _ if crate::music::is_music(name) => App::Music,
+        _ if crate::movie::is_music(name) => App::Music,
         _ if crate::videos::is_video(name) => App::Videos,
         "epub" => App::Books,
         "zim" => App::Encyclopedia,
@@ -129,7 +129,7 @@ impl Index {
                     continue;
                 }
                 // (A folder's cover picture isn't one of your photos.)
-                if app == App::Photos && crate::music::is_cover_name(&entry.name) {
+                if app == App::Photos && crate::movie::is_cover_name(&entry.name) {
                     continue;
                 }
                 let stem = entry.name.rfind('.').map_or(entry.name.as_str(), |k| &entry.name[..k]);
@@ -147,7 +147,7 @@ impl Index {
         use crate::movie::Io;
         let t0 = crate::cpu::now_us();
         let mut read_any = false;
-        let mut io = crate::movieui::LibIo { storage, usb };
+        let mut io = crate::movie::LibIo { storage, usb };
         for f in self.files.iter_mut().filter(|f| !f.tags_read) {
             if crate::cpu::now_us() - t0 > 12_000 {
                 break;

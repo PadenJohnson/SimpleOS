@@ -147,6 +147,13 @@ pub mod programs {
     pub static NOTES: Program = Program { name: "Notes", image: TOOLS, memory_mib: 256, files: &[], own_files: &["Notes.txt"], rights: 0, background: rgb(246, 247, 250) };
     pub static CONTACTS: Program = Program { name: "Contacts", image: TOOLS, memory_mib: 256, files: &[], own_files: &["Contacts.vcf"], rights: 0, background: rgb(246, 247, 250) };
 
+    /// Music and the media editors: one program, started for one of them in each window.
+    static MEDIA: &[u8] = include_bytes!(concat!(env!("SOLON_APPS"), "/media"));
+
+    pub static MUSIC: Program = Program { name: "Music", image: MEDIA, memory_mib: 2048, files: &[], own_files: &["Playlists.txt"], rights: super::right::FILES, background: rgb(24, 26, 32) };
+    pub static SOUND_EDITOR: Program = Program { name: "Sound Editor", image: MEDIA, memory_mib: 2048, files: &[], own_files: &[], rights: super::right::FILES, background: rgb(24, 26, 32) };
+    pub static VIDEO_EDITOR: Program = Program { name: "Video Editor", image: MEDIA, memory_mib: 4096, files: &[], own_files: &[], rights: super::right::FILES, background: rgb(36, 39, 44) };
+
     /// The document and reading apps: one program, started for one of them in each window.
     static DOCS: &[u8] = include_bytes!(concat!(env!("SOLON_APPS"), "/docs"));
 
@@ -568,6 +575,9 @@ struct Link {
     /// What it wants rung (`call::RING`), and Undo offered for what it deleted.
     rings: Mutex<Vec<String>>,
     undos: Mutex<Vec<String>>,
+    /// Files it wants opened in another app (`call::OPEN_IN`): the app, the file's handle
+    /// and its folder's.
+    open_in: Mutex<Vec<(String, u32, u32)>>,
     /// Keys it had no use for, for the desktop.
     passed: Mutex<Vec<u8>>,
 }
@@ -839,7 +849,7 @@ impl Process {
                 self.regs.answer2((y as u64) << 16 | (mo as u64) << 8 | da as u64, (hh as u64) << 16 | (mi as u64) << 8 | ss as u64);
             }
             call::STATUS => {
-                link.status.store(a & (crate::appabi::status::BUSY | crate::appabi::status::RECORDING), SeqCst);
+                link.status.store(a & (crate::appabi::status::BUSY | crate::appabi::status::RECORDING | crate::appabi::status::AWAKE), SeqCst);
                 self.regs.answer(0);
             }
             n if (call::SCREEN_ON..=call::SAVE_END).contains(&n) => return self.with_rights(link, n, a, b, c, d),
@@ -947,6 +957,15 @@ impl Process {
                 }
             }
             call::PRINTERS | call::PRINT_PAGE | call::PRINT => return self.printing(n, a, b, c),
+            call::OPEN_IN => {
+                if let Some(name) = self.text(a, b) {
+                    let mut v = link.open_in.lock();
+                    if v.len() < 4 {
+                        v.push((name, c as u32, d as u32));
+                    }
+                }
+                self.regs.answer(0);
+            }
             call::RING | call::OFFER_UNDO => {
                 if let Some(t) = self.text(a, b).map(|t| t.chars().take(200).collect::<String>()) {
                     let mut v = if n == call::RING { link.rings.lock() } else { link.undos.lock() };
@@ -1827,6 +1846,9 @@ pub struct Turn {
     /// What it wants rung, and the notices offering Undo for what it deleted.
     pub rings: Vec<String>,
     pub undos: Vec<String>,
+    /// Files it wants opened in another app: (the app's name, the file, its folder), as
+    /// `Hosted::file` gives them.
+    pub open_in: Vec<(String, u32, u32)>,
 }
 
 /// An app that runs separately, as the desktop sees it: started when its window is first
@@ -1857,6 +1879,8 @@ pub struct Hosted {
     owner: Option<u32>,
     /// Its window was closed: when it's ended if it hasn't ended itself (`event::CLOSE`).
     closing: Option<u64>,
+    /// A media key pressed before it started (the play key opening Music).
+    media_waiting: Option<i32>,
 }
 
 /// Something the desktop asks an app to open (`Hosted::open`).
@@ -1871,11 +1895,16 @@ pub enum ToOpen {
     LookUp(String),
     /// The app's own item by its place in its list (a note, a person).
     Item(u32),
+    /// A file another app had open (`Hosted::file`), and its folder.
+    Shown(Shown, Option<Shown>),
 }
+
+/// A folder or file one app was shown, to be shown to another (`ToOpen::Shown`).
+pub struct Shown(Origin, crate::fs::DirEntry);
 
 impl Hosted {
     pub const fn new(name: &'static str, program: &'static Program, arg: u64) -> Hosted {
-        Hosted { name, program, arg, link: None, failed: None, test: None, size: (0, 0), leftover: Vec::new(), files: Files::new(), to_open: Vec::new(), written: Vec::new(), owner: None, closing: None }
+        Hosted { name, program, arg, link: None, failed: None, test: None, size: (0, 0), leftover: Vec::new(), files: Files::new(), to_open: Vec::new(), written: Vec::new(), owner: None, closing: None, media_waiting: None }
     }
 
     /// Open this in it (from Files, the search, a "carry on" card): the files it's given
@@ -1901,6 +1930,23 @@ impl Hosted {
             ToOpen::Item(i) => {
                 w.u8(5).u32(i);
             }
+            ToOpen::Shown(Shown(o, entry), dir) => match (o, dir) {
+                (Origin::Storage, Some(Shown(Origin::Storage, dir))) => {
+                    w.u8(1);
+                    self.files.put(&mut w, Origin::Storage, dir);
+                    self.files.put(&mut w, Origin::Storage, entry);
+                }
+                (Origin::Usb(drive, vol), _) => {
+                    w.u8(2).u32(drive).u32(vol as u32);
+                    self.files.put(&mut w, o, entry);
+                }
+                (Origin::Boot, _) => {
+                    w.u8(6);
+                    self.files.put(&mut w, Origin::Boot, entry);
+                }
+                // (A file in Solon storage without its folder: what holds it, looked up.)
+                (Origin::Storage, _) => return,
+            },
         }
         self.to_open.push(w.0);
         self.pass_opens();
@@ -1935,6 +1981,25 @@ impl Hosted {
             l.post(Event { kind: event::CLOSE, a: 0, b: 0, c: 0, t: 0 });
             kick(&l);
         }
+    }
+
+    /// A folder or file it was shown, by its handle (for `ToOpen::Shown`).
+    pub fn file(&self, handle: u32) -> Option<Shown> {
+        self.files.get(handle).map(|(o, e)| Shown(o, e))
+    }
+
+    /// A media key, or "pause: the computer is going to sleep" (`event::MEDIA`).
+    pub fn media(&mut self, what: i32) {
+        if self.link.is_none() {
+            self.media_waiting = Some(what);
+            return;
+        }
+        let _ = self.tell(Event { kind: event::MEDIA, a: what, b: 0, c: 0, t: 0 });
+    }
+
+    /// Something it plays keeps the computer awake (`status::AWAKE`).
+    pub fn awake(&self) -> bool {
+        self.link.as_ref().is_some_and(|l| l.status.load(SeqCst) & crate::appabi::status::AWAKE != 0)
     }
 
     /// Undo was pressed on the notice it offered (`call::OFFER_UNDO`).
@@ -2112,11 +2177,15 @@ impl Hosted {
                     to_open: Mutex::new(VecDeque::new()),
                     rings: Mutex::new(Vec::new()),
                     undos: Mutex::new(Vec::new()),
+                    open_in: Mutex::new(Vec::new()),
                     passed: Mutex::new(Vec::new()),
                 });
                 self.link = Some(link);
                 self.size = (0, 0);
                 self.pass_opens();
+                if let Some(what) = self.media_waiting.take() {
+                    self.media(what);
+                }
             }
             Err(why) => {
                 kprintln!("user: {} couldn't be started: {}", self.name, why);
@@ -2246,6 +2315,7 @@ impl Hosted {
         t.recents = core::mem::take(&mut *l.recents.lock());
         t.rings = core::mem::take(&mut *l.rings.lock());
         t.undos = core::mem::take(&mut *l.undos.lock());
+        t.open_in = core::mem::take(&mut *l.open_in.lock());
         if let Some(why) = l.ended.lock().take() {
             t.ended = Some(why);
         }
@@ -2263,8 +2333,9 @@ impl Hosted {
         for p in core::mem::take(&mut self.leftover) {
             let _ = storage.abort_file(usb, p);
         }
-        for (_, p) in self.files.pending.iter_mut().filter_map(|p| p.take()) {
-            if self.link.is_none() {
+        // (Files it was writing a piece at a time when it ended: given up.)
+        if self.link.is_none() {
+            for (_, p) in self.files.pending.iter_mut().filter_map(|p| p.take()) {
                 let _ = storage.abort_file(usb, p);
             }
         }

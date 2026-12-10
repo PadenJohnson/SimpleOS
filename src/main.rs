@@ -131,10 +131,9 @@ mod keymaps;
 mod keys;
 mod library;
 mod memory;
-mod movieui;
+// The media files' helpers, shared with the media apps (apps/media builds this file too).
+#[allow(dead_code)]
 mod movie;
-mod music;
-mod soundedit;
 mod msc;
 #[cfg(target_arch = "x86_64")]
 mod cpu;
@@ -184,7 +183,6 @@ mod user;
 mod optical;
 mod search;
 mod stamp;
-mod cdcopy;
 mod xz;
 mod update;
 mod usbaudio;
@@ -720,7 +718,7 @@ extern "C" fn kernel_main() -> ! {
         let path = f.path().to_str().unwrap_or("?");
         let name = String::from(path.rsplit('/').next().unwrap_or(path));
         let bytes: &'static [u8] = unsafe { core::slice::from_raw_parts(f.addr(), f.size() as usize) };
-        movieui::BOOT_FILES.lock().push((name, bytes));
+        movie::BOOT_FILES.lock().push((name, bytes));
     }
     let files: alloc::vec::Vec<_> = files.iter().filter(|f| !matches!(movie::media_kind(f.path().to_str().unwrap_or("")), Some(movie::Kind::Video | movie::Kind::Music))).collect();
     if !files.is_empty() {

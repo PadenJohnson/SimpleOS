@@ -16,7 +16,7 @@ use crate::media::dec::Pic;
 use crate::media::Engine;
 use crate::video::h264d::Frame;
 use crate::movie::Io;
-use crate::movieui::{LibIo, BOOT_FILES};
+use crate::movie::{LibIo, BOOT_FILES};
 use crate::photos::{ellipsize, Source};
 use crate::usb::Usb;
 

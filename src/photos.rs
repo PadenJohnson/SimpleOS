@@ -41,7 +41,9 @@ pub enum Source {
     Usb { drive: u32, vol: usize, entry: DirEntry },
     /// A file in Solon's library on the internal disk (and the folder it's in).
     Library { dir: DirEntry, entry: DirEntry },
-    /// A file in the boot partition Solon started from (the demo songs).
+    /// A file in the boot partition Solon started from (the demo songs: Music's, now a
+    /// program of its own, which has its own copy of this).
+    #[allow(dead_code)]
     Boot { entry: DirEntry },
 }
 
