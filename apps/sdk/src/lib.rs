@@ -705,7 +705,10 @@ pub mod mediaio {
                     let len = (len as u64).min(entry.size.saturating_sub(off)) as usize;
                     self.usb.drive_read_part(*drive, *vol, entry, off, len).ok()
                 }
-                Source::Boot { .. } => None,
+                Source::Boot { entry } => {
+                    let len = (len as u64).min(entry.size.saturating_sub(off)) as usize;
+                    crate::library::boot_read_part(entry, off, len)
+                }
             }
         }
         fn read_all(&mut self, src: &Source) -> Option<Vec<u8>> {
@@ -713,7 +716,7 @@ pub mod mediaio {
                 Source::Memory(b) => Some(b.to_vec()),
                 Source::Library { entry, .. } => self.storage.read_file(self.usb, entry).ok(),
                 Source::Usb { drive, vol, entry } => self.usb.read_file(*drive, *vol, entry).ok(),
-                Source::Boot { .. } => None,
+                Source::Boot { entry } => crate::library::boot_read_part(entry, 0, entry.size as usize),
             }
         }
     }
@@ -925,7 +928,18 @@ pub mod speak {
 /// Tell the desktop what the app is doing: `busy` (closing its window only hides it),
 /// `recording` (a red dot on its icon).
 pub fn status(busy: bool, recording: bool) {
-    sys(call::STATUS, busy as u64 * abi::status::BUSY | recording as u64 * abi::status::RECORDING, 0, 0);
+    status_all(busy, recording, false);
+}
+
+/// The same, and `awake`: something is playing (no screensaver, no sleeping when idle).
+pub fn status_all(busy: bool, recording: bool, awake: bool) {
+    sys(call::STATUS, busy as u64 * abi::status::BUSY | recording as u64 * abi::status::RECORDING | awake as u64 * abi::status::AWAKE, 0, 0);
+}
+
+/// Open this file (as the app was given it: a handle, and its folder's or 0) in another app,
+/// by the name the Applications menu knows it by.
+pub fn open_in(app: &str, file: u32, dir: u32) {
+    sys4(call::OPEN_IN, app.as_ptr() as u64, app.len() as u64, file as u64, dir as u64);
 }
 
 pub mod keys {
@@ -1101,6 +1115,11 @@ pub trait App {
     fn undo(&mut self) -> bool {
         false
     }
+    /// A media key (`abi::event::MEDIA`'s numbers), or 5: pause, the computer is going to
+    /// sleep.
+    fn media(&mut self, _what: i32) -> bool {
+        false
+    }
 }
 
 /// What the desktop asks an app to open (`App::open`).
@@ -1115,6 +1134,8 @@ pub enum Open {
     LookUp(alloc::string::String),
     /// The app's own item by its place in its list (a note, a person the search found).
     Item(usize),
+    /// A file on the drive Solon started from.
+    Boot { entry: fs::DirEntry },
 }
 
 /// What the desktop asked to be opened, if anything waits (`event::OPEN`).
@@ -1145,6 +1166,7 @@ fn take_open() -> Option<Open> {
         3 => Some(Open::Named(r.str()?, r.u64()?)),
         4 => Some(Open::LookUp(r.str()?)),
         5 => Some(Open::Item(r.u32()? as usize)),
+        6 => Some(Open::Boot { entry: entry(&mut r)? }),
         _ => None,
     }
 }
@@ -1271,6 +1293,7 @@ pub fn run(mut app: impl App) -> ! {
                 exit("");
             }
             event::UNDO => app.undo(),
+            event::MEDIA => app.media(e.a),
             event::TEST => go_wrong(e.a),
             _ => false,
         };

@@ -295,6 +295,9 @@ pub mod library {
         }
     }
 
+    /// The Recycle bin's folder in Solon storage (lists leave it out).
+    pub const BIN: &str = "Recycle bin";
+
     /// A spreadsheet (what Spreadsheets lists).
     pub fn is_document(name: &str) -> bool {
         let n = name.to_ascii_lowercase();
