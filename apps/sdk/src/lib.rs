@@ -53,6 +53,16 @@ pub mod raster;
 #[path = "../../../src/math/mod.rs"]
 pub mod math;
 pub mod image;
+/// The apps there are (the kernel's list: names, what each is for).
+#[allow(dead_code)]
+#[path = "../../../src/apps.rs"]
+pub mod apps;
+/// The scroll bar the desktop draws over a scrolling list (here the run loop draws it).
+#[allow(dead_code)]
+#[path = "../../../src/scrollbar.rs"]
+pub mod scrollbar;
+mod files;
+pub use files::{fs, library, read_own, save_photo, setting, settings_text, usb, write_own};
 
 use abi::{call, event, Event};
 
@@ -297,42 +307,77 @@ pub mod smp {
 }
 
 pub mod hda {
-    //! The kernel's sound for apps: the app's sound goes to the speakers while its window is
-    //! the one in front and nothing else (music, a video) is playing.
+    //! The kernel's sound for apps, as its `hda` is used: an app plays as one of the players
+    //! the kernel knows (music, videos, a game...), one at a time; a game only while its
+    //! window is in front and nothing else is playing.
 
     use crate::abi::call;
     use crate::sys;
 
+    pub const VIDEOS: u32 = 1;
+    pub const MUSIC: u32 = 2;
+    pub const VIDEO_EDITOR: u32 = 3;
+    pub const SOUND_EDITOR: u32 = 4;
     pub const GAMES: u32 = 5;
+    pub const RECORDER: u32 = 7;
+    /// How far ahead of the speakers the player should keep the buffer filled.
+    pub const LEAD: usize = 48_000 * 3 / 10;
+
+    fn info(owner: u32) -> (u64, u32) {
+        let (f, o) = sys(call::SOUND_INFO, owner as u64, 0, 0);
+        (f, o as u32)
+    }
 
     pub fn available() -> bool {
-        true
+        info(GAMES).0 & 4 != 0
     }
 
-    /// Something else is playing (or the window isn't in front): stay quiet.
-    pub fn busy_for(_owner: u32) -> bool {
-        sys(call::SOUND_ROOM, 0, 0, 0).0 == call::NONE
+    /// Another player has the sound (or, for a game, its window isn't in front).
+    pub fn busy_for(owner: u32) -> bool {
+        if owner == GAMES {
+            return sys(call::SOUND_ROOM, 0, owner as u64, 0).0 == call::NONE;
+        }
+        info(owner).0 & 1 != 0
     }
 
-    pub fn start(_owner: u32) {
-        sys(call::SOUND_ROOM, 1, 0, 0);
+    pub fn sounding() -> bool {
+        info(GAMES).0 & 2 != 0
     }
 
-    pub fn stop(_owner: u32) {
-        sys(call::SOUND_OFF, 0, 0, 0);
+    /// Who has the sound now.
+    pub fn owner() -> u32 {
+        info(GAMES).1
+    }
+
+    pub fn start(owner: u32) {
+        sys(call::SOUND_ROOM, 1, owner as u64, 0);
+    }
+
+    pub fn stop(owner: u32) {
+        sys(call::SOUND_OFF, owner as u64, 0, 0);
     }
 
     /// How many frames may be queued now.
-    pub fn wanted(_owner: u32) -> usize {
-        match sys(call::SOUND_ROOM, 0, 0, 0).0 {
+    pub fn wanted(owner: u32) -> usize {
+        match sys(call::SOUND_ROOM, 0, owner as u64, 0).0 {
             call::NONE => 0,
             n => n as usize,
         }
     }
 
     /// Interleaved stereo frames, after what's queued.
-    pub fn queue(_owner: u32, pcm: &[i16]) {
-        sys(call::SOUND, pcm.as_ptr() as u64, (pcm.len() / 2) as u64, 0);
+    pub fn queue(owner: u32, pcm: &[i16]) {
+        sys(call::SOUND, pcm.as_ptr() as u64, (pcm.len() / 2) as u64, owner as u64);
+    }
+
+    /// Frames played since `start`.
+    pub fn played() -> u64 {
+        sys(call::SOUND_CLOCK, 0, 0, 0).0
+    }
+
+    /// Where the next queued frame will play.
+    pub fn write_pos() -> u64 {
+        sys(call::SOUND_CLOCK, 0, 0, 0).1
     }
 
     // Hearing (for a program with the sound-in right).
@@ -439,6 +484,14 @@ pub mod camera {
 
     pub fn want(on: bool) {
         crate::sys(call::CAMERA_ON, on as u64, 0, 0);
+    }
+
+    /// How many cameras there are, and why the camera didn't start (if it didn't).
+    pub fn state() -> (usize, Option<alloc::string::String>) {
+        let mut buf = alloc::vec![0u8; 512];
+        let (n, k) = crate::sys(call::CAMERA_STATE, buf.as_mut_ptr() as u64, buf.len() as u64, 0);
+        buf.truncate(k as usize);
+        (n as usize, (k > 0).then(|| alloc::string::String::from_utf8(buf).unwrap_or_default()))
     }
 
     /// The camera's newest picture, if there's a new one.
@@ -565,6 +618,169 @@ pub mod save {
     /// Finished (`keep`), or given up.
     pub fn end(handle: u64, keep: bool) -> bool {
         crate::sys(call::SAVE_END, handle, keep as u64, 0).0 == 0
+    }
+}
+
+pub mod media {
+    //! Where a file's bytes come from, and reading them, as the kernel's `photos::Source`,
+    //! `movie::Io` and `movieui::LibIo` are used.
+
+    use crate::files::{fs::DirEntry, library::Storage, usb::Usb};
+    use alloc::vec::Vec;
+
+    #[derive(Clone)]
+    pub enum Source {
+        /// In memory already.
+        Memory(&'static [u8]),
+        /// A file on a USB drive (read on demand).
+        Usb { drive: u32, vol: usize, entry: DirEntry },
+        /// A file in Solon storage (and the folder it's in).
+        Library { dir: DirEntry, entry: DirEntry },
+        /// A file on the stick Solon started from.
+        Boot { entry: DirEntry },
+    }
+
+    pub trait Io {
+        fn read(&mut self, src: &Source, off: u64, len: usize) -> Option<Vec<u8>>;
+        fn read_all(&mut self, src: &Source) -> Option<Vec<u8>>;
+    }
+
+    /// Reads from Solon storage and USB drives.
+    pub struct LibIo<'a> {
+        pub storage: &'a mut Storage,
+        pub usb: &'a mut Usb,
+    }
+
+    impl Io for LibIo<'_> {
+        fn read(&mut self, src: &Source, off: u64, len: usize) -> Option<Vec<u8>> {
+            match src {
+                Source::Memory(b) => {
+                    let s = (off as usize).min(b.len());
+                    Some(b[s..(s + len).min(b.len())].to_vec())
+                }
+                Source::Library { entry, .. } => {
+                    let len = (len as u64).min(entry.size.saturating_sub(off)) as usize;
+                    self.storage.read_part(self.usb, entry, off, len).ok()
+                }
+                Source::Usb { drive, vol, entry } => {
+                    let len = (len as u64).min(entry.size.saturating_sub(off)) as usize;
+                    self.usb.drive_read_part(*drive, *vol, entry, off, len).ok()
+                }
+                Source::Boot { .. } => None,
+            }
+        }
+        fn read_all(&mut self, src: &Source) -> Option<Vec<u8>> {
+            match src {
+                Source::Memory(b) => Some(b.to_vec()),
+                Source::Library { entry, .. } => self.storage.read_file(self.usb, entry).ok(),
+                Source::Usb { drive, vol, entry } => self.usb.read_file(*drive, *vol, entry).ok(),
+                Source::Boot { .. } => None,
+            }
+        }
+    }
+}
+
+pub mod text {
+    //! Text laid out in lines (the kernel's `docshell::wrap_lines`).
+
+    use crate::gfx::{text_width, Size};
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    /// Words in lines at most `w` pixels wide (Small text), at most `max` lines (the last
+    /// ending in "..." if it was cut short).
+    pub fn wrap_lines(m: &str, w: i32, max: usize) -> Vec<String> {
+        let mut lines: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        for word in m.split(' ') {
+            let t = if cur.is_empty() { String::from(word) } else { alloc::format!("{} {}", cur, word) };
+            if text_width(&t, Size::Small, false) <= w || cur.is_empty() {
+                cur = t;
+            } else {
+                lines.push(core::mem::replace(&mut cur, String::from(word)));
+            }
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+        if lines.len() > max {
+            lines.truncate(max);
+            let last = lines.last_mut().unwrap();
+            *last = crate::gfx::ellipsize(&alloc::format!("{}...", last), w, Size::Small, false);
+        }
+        for l in lines.iter_mut() {
+            if text_width(l, Size::Small, false) > w {
+                *l = crate::gfx::ellipsize(l, w, Size::Small, false);
+            }
+        }
+        lines
+    }
+}
+
+/// A notice along the bottom of the desktop for `seconds`.
+pub fn notice(text: &str, seconds: u64) {
+    sys(call::NOTICE, text.as_ptr() as u64, text.len() as u64, seconds);
+}
+
+/// Open the app with this name (as the Applications menu names it).
+pub fn open_app(name: &str) {
+    sys(call::OPEN_APP, name.as_ptr() as u64, name.len() as u64, 0);
+}
+
+/// Point at something on the desktop (the Guide): 1 an app's icon (its place in the list
+/// of apps), 2 the button that brings all windows back, 3 the power button.
+pub fn hint(what: u64, which: u64) {
+    sys(call::HINT, what, which, 0);
+}
+
+pub mod speak {
+    //! Reading aloud with Solon's voice, as the kernel's `speak` is used.
+
+    use crate::abi::{call, speak as op};
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+    pub const BOOKS: u32 = 1;
+    pub const ENCYCLOPEDIA: u32 = 2;
+    pub const DOCUMENTS: u32 = 3;
+    pub const NOTICE: u32 = 4;
+    pub const SAMPLE: u32 = 5;
+
+    /// Who this app last read aloud for.
+    static FROM: AtomicU32 = AtomicU32::new(SAMPLE);
+
+    pub fn say(from: u32, text: &str) {
+        FROM.store(from, Relaxed);
+        crate::sys4(call::SPEAK, op::SAY, from as u64, text.as_ptr() as u64, text.len() as u64);
+    }
+
+    /// Stop what this app is having read.
+    pub fn stop() {
+        crate::sys(call::SPEAK, op::STOP, FROM.load(Relaxed) as u64, 0);
+    }
+
+    pub fn toggle_pause() {
+        crate::sys(call::SPEAK, op::PAUSE, FROM.load(Relaxed) as u64, 0);
+    }
+
+    fn flags(from: u32) -> u64 {
+        crate::sys(call::SPEAK, op::STATE, from as u64, 0).0
+    }
+
+    pub fn active() -> bool {
+        flags(FROM.load(Relaxed)) & 1 != 0
+    }
+
+    pub fn reading_for(from: u32) -> bool {
+        flags(from) & 2 != 0
+    }
+
+    pub fn finished(from: u32) -> bool {
+        flags(from) & 4 != 0
+    }
+
+    /// Paused, and where it is (the word's start and its number in the sentence).
+    pub fn paused() -> bool {
+        flags(FROM.load(Relaxed)) & 8 != 0
     }
 }
 
@@ -719,6 +935,13 @@ pub trait App {
     fn hotkey(&mut self, _k: i32) -> bool {
         false
     }
+    /// A scrolling list: where it is, how far it scrolls, where it is now (the run loop
+    /// draws a scroll bar there and lets it be dragged, as the desktop does for its apps).
+    fn scroll_info(&self, _r: gfx::Rect) -> Option<(gfx::Rect, i32, i32)> {
+        None
+    }
+    /// The list scrolled to `v` (by its scroll bar).
+    fn set_scroll(&mut self, _v: i32) {}
 }
 
 /// Wait for the next thing that happens in the window.
@@ -752,8 +975,34 @@ pub fn start<A: App>(arg: u64, per_us: u64, threads: u64, make: impl FnOnce() ->
 pub fn run(mut app: impl App) -> ! {
     let mut c = gfx::Canvas::new(1, 1);
     let mut r = gfx::Rect::new(0, 0, 0, 0);
+    // The scroll bar being dragged: where in it it was grabbed.
+    let mut grab: Option<i32> = None;
     loop {
         let e = next_event();
+        // The scroll bar takes presses on it, and drags that began there.
+        if let Some((area, max, scroll)) = app.scroll_info(r).filter(|s| s.1 > 0) {
+            let bar = match e.kind {
+                event::PRESS if e.c == 1 && scrollbar::hit(area).contains(e.a, e.b) => {
+                    let (v, g) = scrollbar::press(area, max, scroll, e.b);
+                    grab = Some(g);
+                    Some(v)
+                }
+                event::MOVE if grab.is_some() => Some(scrollbar::drag_to(area, max, e.b, grab.unwrap())),
+                event::RELEASE if grab.is_some() => {
+                    grab = None;
+                    Some(scroll)
+                }
+                _ => None,
+            };
+            if let Some(v) = bar {
+                app.set_scroll(v);
+                c.reset_clip();
+                app.draw(&mut c, r);
+                scrollbar::draw(&mut c, area, max, v);
+                present(&c);
+                continue;
+            }
+        }
         let redraw = match e.kind {
             event::SIZE => {
                 r = gfx::Rect::new(0, 0, e.a, e.b);
@@ -782,6 +1031,10 @@ pub fn run(mut app: impl App) -> ! {
         if redraw && r.w > 0 {
             c.reset_clip();
             app.draw(&mut c, r);
+            if let Some((area, max, scroll)) = app.scroll_info(r).filter(|s| s.1 > 0) {
+                c.reset_clip();
+                scrollbar::draw(&mut c, area, max, scroll);
+            }
             present(&c);
         }
     }
