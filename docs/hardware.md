@@ -1605,7 +1605,8 @@ own. `guard` gives a built-in app somewhere to fail back to but can't promise it
 an app on the engine can't reach anything to break, because the processor keeps it apart.
 The Calculator, all six games, the Recording Studio, Experiments, Show me how, Mail, the
 Camera, the Voice Recorder, the Clock, the Calendar, Notes, Contacts, Writer, PDF, the Text
-Editor, Paint, Spreadsheets, Books and the Encyclopedia run this way.
+Editor, Paint, Spreadsheets, Books, the Encyclopedia, Music, the Sound Editor and the Video
+Editor run this way.
 
 **What an app has.**
 
@@ -1625,16 +1626,18 @@ Editor, Paint, Spreadsheets, Books and the Encyclopedia run this way.
   so an app can't mask interrupts, and CNTKCTL_EL1 lets it read the counter (its clock,
   with no call).
 - *Calls.* `appabi.rs` is the whole agreement, one file that is part of both sides:
-  fifty-six calls (the next event, frames, hand over a picture, the look chosen in
+  fifty-seven calls (the next event, frames, hand over a picture, the look chosen in
   Settings, what a key types, clipboard, ticks, the date and time, pass a key back, sound
   room, sound, sound off, how the sound is doing and its clock, read a file, write a file,
   work on every core, a part done, more memory, the log, what it's doing, exit, a notice,
   open another app, point at something on the desktop, read aloud, Settings' text, the
   person's own files, the window's title, what's being read, what to open, ring, offer
-  Undo, and those that need a right, below) and sixteen events (the window's size, press
+  Undo, open a file in another app, and those that need a right, below) and seventeen
+  events (the window's size, press
   with which button, drag, release, key down or up, the wheel with where the pointer is,
   frame, focus, the screen changed, a click, a hotkey, storage or a drive came or went,
-  something to open, the window closed, Undo pressed, and one for trying it), each
+  something to open, the window closed, Undo pressed, a media key, and one for trying it),
+  each
   stamped with the tick it happened at, so a double-click is a double-click however busy
   the app was in between. The kernel never follows an address an app
   gives it: `Memory::pieces` looks it up in the app's own stretches of memory and uses the
@@ -1874,6 +1877,35 @@ The same on the PC build in the emulator. Twice in about a dozen runs on ARM a c
 emulator didn't reach the app until the pointer moved again; three more runs of the same
 steps didn't show it, and it isn't explained yet.
 
+**Music, the Sound Editor and the Video Editor** (`apps/media`), one program started for one
+of them in each window, their source moved out as it was; what the kernel still uses of
+it (whether a file is a song or an album's cover, reading a song from wherever it is, the
+files the boot loader loaded) moved into `movie.rs`, which both build. Music decodes and
+plays in its own turns as Music's player; the Sound Editor finds its songs with a Music of
+its own; the Video Editor reads its clips, draws its previews and codes its video in the
+app, on every core. What the engine gained:
+
+- *Keeping the computer awake* (`status::AWAKE`): while something plays, no screensaver
+  and no sleeping when idle, as before for the built-in players.
+- *Media keys* (`event::MEDIA`): play/pause, next, previous and stop go to Music (the play
+  key opens it if it isn't open, and is kept for it until it has started); before the
+  computer sleeps Music is told to pause.
+- *A file opened in another app* (`OPEN_IN`): "Open in Sound Editor" in Music hands the
+  kernel the song's handle; the kernel looks it up in Music's table and gives the Sound
+  Editor a handle of its own for the same file (`ToOpen::Shown`).
+- The playlists are each person's own (`Playlists.txt`); the Video Editor making a video is
+  busy, so closing its window only puts it out of the way until the video is saved.
+
+A fault found on the way: the kernel's table of files an app is writing a piece at a time
+was emptied at every tick (it was meant to be emptied only when the app had ended), so
+nothing big could be saved piecewise. Fixed. Tried on ARM with a library holding two photos
+and a song: Music listed it with its tags and played it to the end (the emulator's sound
+card took all twelve seconds of it); "Open in Sound Editor" opened it there, decoded, 12 s;
+the Video Editor showed its photos, took one into a movie and, its window closed while it
+worked, saved `My movie.mp4` (854 x 480, five seconds, H.264; FFmpeg decodes it without an
+error). On the PC build in the emulator the song played and opened in the Sound Editor; the
+export began, but the emulated processor codes too slowly to finish it in two minutes.
+
 **What it costs.** Neon Grill on ARM: 24 ms a picture at 692x655 on 4 cores, against 18 ms
 built in, and 1,363 µs of physics a 10 ms tick (290 bodies). The difference is the cores'
 switching into and out of the app's memory for each spread-out job (a fresh TLB each time)
@@ -1881,8 +1913,9 @@ and the picture copied once more on its way to the screen. An app that's idle co
 nothing: it's waiting in a call and has no turns; a game that's still asks for ten frames a
 second.
 
-**Not done.** The rest of the apps (the media apps; the 3D Viewer and Editor) are still
-built in, and are moving. A document app closed with changes not saved still loses them, as
+**Not done.** Videos, Photos, Photo Frame and the 3D Viewer and Editor are still built in,
+and are moving next, with the services they need from the kernel to stay as fast: the video
+player and the display engine's overlay plane, the graphics chip's video and render engines. A document app closed with changes not saved still loses them, as
 it did built in: it's told its window closed, but there's no window left to ask "Save
 changes?" in. Settings, Files, Disks, Import, Printers and Backup stay in the kernel by
 design: they are the system's own tools, working on the drives, the network and the other

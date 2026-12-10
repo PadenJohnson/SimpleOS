@@ -914,14 +914,16 @@ privilege, alongside the desktop on a free core (`src/user.rs`; how it works is 
 [hardware.md](hardware.md), "The app engine"). Such an app can't take anything else down
 with it, and everything it had is handed back when it ends. The Calculator, the six games,
 the Recording Studio, Experiments, Show me how, Mail, the Camera, the Voice Recorder, the
-Clock, the Calendar, Notes, Contacts, the document apps (Writer, PDF, the Text Editor, Paint, Spreadsheets) and the reading apps
+Clock, the Calendar, Notes, Contacts, Music, the Sound Editor, the Video Editor, the
+document apps (Writer, PDF, the Text Editor, Paint, Spreadsheets) and the reading apps
 (Books, the Encyclopedia) are.
 
 - **Where things are.** `apps/sdk` is the library an app is built with; `apps/calculator`,
   `apps/games`, `apps/studio`, `apps/tools` (Experiments, Show me how, Mail, the Camera,
   the Voice Recorder, the Clock, the Calendar, Notes, Contacts: one program, started for one
-  in each window) and `apps/docs` (the
-  document and reading apps, likewise) are apps; `src/appabi.rs` is the agreement between an app and the
+  in each window), `apps/docs` (the
+  document and reading apps, likewise) and `apps/media` (Music, the Sound Editor, the Video
+  Editor) are apps; `src/appabi.rs` is the agreement between an app and the
   kernel (the calls, the events, where an app's memory is), one file that both sides
   compile. `apps/app.ld` puts a program at the address every app starts at. The games'
   source moved from `src/games` to `apps/games/src/games`; they're built with the kernel's
@@ -965,7 +967,9 @@ Clock, the Calendar, Notes, Contacts, the document apps (Writer, PDF, the Text E
   needs keeping: the program ends straight after, and Solon ends it two seconds later
   whatever it's doing); `ring(text)` rings as an alarm does; `offer_undo(text)` shows the
   notice with Undo, and `App::undo` puts back what was deleted; `App::wheel_at` has where
-  the pointer is. The desktop reads again a file an app saved when it keeps a copy
+  the pointer is. `status_all(busy, recording, awake)`: awake while something plays (no
+  screensaver or idle sleep); `App::media` gets the media keys (Music); `open_in(app,
+  file, folder)` opens a file the app has in another app. The desktop reads again a file an app saved when it keeps a copy
   (`Desktop::everyday_written`). The library has the kernel's image decoders and
   codecs (`image`, `imgfmt`, `media`, `video`), so pictures in a file are decoded in the
   app.
