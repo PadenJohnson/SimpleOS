@@ -49,7 +49,38 @@ pub trait AudioDec {
     fn reset(&mut self);
 }
 
+/// Where a whole H.264 decoder comes from instead, if somewhere offers one (an app's player:
+/// Solon's own, run with the graphics chip's video engine, when this computer has one).
+static H264_ELSEWHERE: spin::Mutex<Option<fn(&[u8], bool) -> Option<Box<dyn VideoDec>>>> = spin::Mutex::new(None);
+
+/// From now on H.264 videos ask `make` for their decoder first (`avcc`, or `annexb`).
+pub fn set_h264_elsewhere(make: fn(&[u8], bool) -> Option<Box<dyn VideoDec>>) {
+    *H264_ELSEWHERE.lock() = Some(make);
+}
+
+/// An H.264 decoder that uses the graphics chip's video engine, if this computer has one
+/// that works (for an app's player: `user.rs`).
+pub fn engine_h264(avcc: &[u8], annexb: bool) -> Option<Box<dyn VideoDec>> {
+    let engine = h264_engine()?;
+    if !annexb {
+        let mut d = H264::new();
+        d.configure(avcc).ok()?;
+    }
+    Some(Box::new(EngineH264::new(engine, if annexb { &[] } else { avcc }, annexb)))
+}
+
 pub fn video(info: &VideoInfo) -> Result<Box<dyn VideoDec>, String> {
+    let elsewhere = *H264_ELSEWHERE.lock();
+    if let Some(make) = elsewhere {
+        let d = match &info.codec {
+            VCodec::H264 { avcc } => make(avcc, false),
+            VCodec::H264AnnexB => make(&[], true),
+            _ => None,
+        };
+        if let Some(d) = d {
+            return Ok(d);
+        }
+    }
     match &info.codec {
         VCodec::H264 { avcc } => {
             let mut d = H264::new();

@@ -193,7 +193,7 @@ mod update;
 mod usbaudio;
 mod usbprint;
 mod uvc;
-mod videos;
+mod videoplane;
 mod wallpaper;
 mod video;
 mod xhci;

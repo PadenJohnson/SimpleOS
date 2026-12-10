@@ -210,6 +210,21 @@ pub mod call {
     pub const CHANGE_SETTINGS: u64 = 60;
     /// The photos full screen now, one after another (Photo Frame's Start).
     pub const SLIDESHOW: u64 = 61;
+    /// (request, bytes): show this video picture in the window (`wire`: the Y, U and V planes
+    /// as an address and a length each, the Y stride, where the picture starts in them, its
+    /// width and height, 1 BT.709 + 2 full range, then where in the window: x, y, w, h).
+    /// Solon puts it on the display engine's overlay plane where it can, else converts it on
+    /// every core, and draws just that part of the screen again when only it changed.
+    /// The app paints the picture's place in this colour (`VIDEO_KEY`) where the picture
+    /// shows, and draws whatever goes over it (titles, buttons) in other colours.
+    pub const VIDEO_FRAME: u64 = 62;
+    /// No video picture in the window any more.
+    pub const VIDEO_OFF: u64 = 63;
+    /// (on): the window fills the main screen (a video full screen), or not.
+    pub const FULLSCREEN: u64 = 64;
+    /// (what, ...): H.264 decoded by Solon with the graphics chip's video engine, for a
+    /// computer that has one (`h264` below).
+    pub const H264: u64 = 65;
 
     /// What `READ` and `WRITE` answer when they can't.
     pub const NONE: u64 = u64::MAX;
@@ -294,6 +309,24 @@ pub mod speak {
     pub const NOW: u64 = 5;
     /// (from) -> 1 if reading for `from` has come to its end since this was last asked.
     pub const FINISHED: u64 = 6;
+}
+
+/// Where an app's video picture shows through its own (`call::VIDEO_FRAME`): the colour the
+/// display engine's overlay plane shows through too.
+pub const VIDEO_KEY: u32 = 0x0B_02_14;
+
+/// What `call::H264` does: `OPEN` (avcC, bytes, Annex B or not) -> 0, or `NONE` (no engine:
+/// decode it yourself); `DECODE` (packet, bytes); `POP` (buffer, room) -> the next picture in
+/// display order (`wire`: width, height, stride, crop x, crop y, 1 BT.709 + 2 full range,
+/// then the Y, U and V planes as data), `NONE` and the room needed, or `NONE` and 0 if there
+/// is none; `FLUSH`, `RESET`, `CLOSE`.
+pub mod h264 {
+    pub const OPEN: u64 = 1;
+    pub const DECODE: u64 = 2;
+    pub const POP: u64 = 3;
+    pub const FLUSH: u64 = 4;
+    pub const RESET: u64 = 5;
+    pub const CLOSE: u64 = 6;
 }
 
 /// How file requests and replies are put (`call::FS`): little-endian numbers, text as a

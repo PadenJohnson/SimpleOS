@@ -1000,3 +1000,11 @@ impl Io for LibIo<'_> {
         }
     }
 }
+
+/// File names Solon tries as videos (what's inside decides whether it can play them).
+pub fn is_video(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    [".mp4", ".mov", ".m4v", ".3gp", ".3g2", ".avi", ".mkv", ".webm", ".mpg", ".mpeg", ".vob", ".ts", ".m2ts", ".mts", ".m2t", ".wmv", ".asf", ".flv", ".divx", ".xvid", ".ogv", ".mod", ".tod"]
+        .iter()
+        .any(|e| n.ends_with(e))
+}

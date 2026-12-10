@@ -18,7 +18,6 @@ use crate::settingsui::{Page, SettingsAction, SettingsApp};
 use crate::files::{CopyJob, Files, FilesAction};
 use crate::diskmgr::{DiskAction, DiskMgr};
 use crate::docshell::DocSrc;
-use crate::videos::{VideosAction, VideosApp};
 use crate::usb::Usb;
 
 pub use crate::apps::{App, GAMES};
@@ -61,7 +60,7 @@ fn hosted_apps() -> Vec<(App, crate::user::Hosted)> {
         v.push((app, Hosted::new(app.name(), prog, k as u64)));
     }
     // Music and the media editors (`apps/media` numbers them in this order).
-    for (k, (app, prog)) in [(App::Music, &p::MUSIC), (App::SoundEditor, &p::SOUND_EDITOR), (App::Movie, &p::VIDEO_EDITOR), (App::Photos, &p::PHOTOS)].into_iter().enumerate() {
+    for (k, (app, prog)) in [(App::Music, &p::MUSIC), (App::SoundEditor, &p::SOUND_EDITOR), (App::Movie, &p::VIDEO_EDITOR), (App::Photos, &p::PHOTOS), (App::Videos, &p::VIDEOS)].into_iter().enumerate() {
         v.push((app, Hosted::new(app.name(), prog, k as u64)));
     }
     // The document and reading apps (`apps/docs` numbers them in this order).
@@ -696,7 +695,6 @@ pub struct Desktop {
     /// it's dismissed); when it last chimed.
     ring_until: u64,
     last_ring: u64,
-    videos: VideosApp,
     /// "Show me" in a guide: a ring around the real button, until then (ticks).
     hint: Option<(crate::guide::Target, u64)>,
     /// Spreadsheet pages waiting to be printed (on the next tick, after the notice shows).
@@ -941,7 +939,6 @@ impl Desktop {
             contacts: crate::contacts::ContactsApp::new(),
             ring_until: 0,
             last_ring: 0,
-            videos: VideosApp::new(),
             hint: None,
             pending_sheet_print: None,
             pending_phone_import: None,
@@ -1275,8 +1272,8 @@ impl Desktop {
         if let Some(h) = self.hosted(App::Music) {
             h.media(5);
         }
-        if self.videos.playing() {
-            self.videos.play_pause();
+        if let Some(h) = self.hosted(App::Videos) {
+            h.media(5);
         }
         crate::speak::stop();
         self.apps_menu = None;
@@ -1844,7 +1841,7 @@ impl Desktop {
             Some(r) => r.edges,
             None => {
                 let busy = self.apps_menu.is_some() || self.dock_menu.is_some() || self.desk_menu.is_some() || self.power_menu || self.install_notice || self.display_trial.is_some();
-                if busy || self.drag.is_some() || self.capture || self.sb_drag.is_some() || self.videos.fullscreen() {
+                if busy || self.drag.is_some() || self.capture || self.sb_drag.is_some() || self.full_video() {
                     return Shape::Arrow;
                 }
                 self.resize_target(x, y).map(|t| t.1).unwrap_or(0)
@@ -1918,31 +1915,31 @@ impl Desktop {
     /// The video player's turn (separate from `tick`, so that when only the video changed the
     /// main loop can draw just its window: `fast_area`). True = something to redraw.
     pub fn tick_videos(&mut self, now: u64) -> bool {
+        let _ = now;
+        let full = self.full_video();
         let Some(win) = self.windows.iter().find(|w| w.app == App::Videos) else {
             // (No player: nothing on the display engine's overlay plane.)
             crate::intel::overlay_off();
             return false;
         };
-        let visible = !win.minimized || self.videos.fullscreen();
+        let visible = !win.minimized || full;
         if !visible {
             crate::intel::overlay_off();
         }
-        // Where a video was stopped: saved for next time.
-        if let Some(t) = self.videos.take_resume() {
-            if self.storage.library.is_some() {
-                if let Err(e) = self.write_own("Videos.txt", t.as_bytes()) {
-                    kprintln!("videos: couldn't save Videos.txt: {:?}", e);
-                }
-            }
-        }
-        self.guarded(App::Videos, |d| matches!(d.videos.tick(now, &mut d.storage, &mut d.usb, visible), VideosAction::Redraw)).unwrap_or(true)
+        // (Videos runs separately: a new picture it handed over is all that's for here.)
+        self.hosted(App::Videos).is_some_and(|h| h.video_new()) && visible
+    }
+
+    /// Videos wants the main screen to itself (a video full screen).
+    fn full_video(&self) -> bool {
+        self.host(App::Videos).is_some_and(|h| h.wants_full())
     }
 
     /// For a video-only redraw: the part of the Videos window that changed (to send to the
     /// screen), within `fast_area`.
     pub fn video_dirty(&mut self) -> Option<Rect> {
         let area = self.fast_area()?;
-        let d = self.videos.take_dirty().unwrap_or(area);
+        let d = self.host(App::Videos).and_then(|h| h.video_place(area)).unwrap_or(area);
         let (x0, y0) = (d.x.max(area.x), d.y.max(area.y));
         let (x1, y1) = ((d.x + d.w).min(area.x + area.w), (d.y + d.h).min(area.y + area.h));
         Some(if x1 > x0 && y1 > y0 { Rect::new(x0, y0, x1 - x0, y1 - y0) } else { area })
@@ -2252,7 +2249,6 @@ impl Desktop {
             App::Editor3d => swap(&mut self.editor3d, crate::editor3d::Editor3d::new()),
             App::Printers => swap(&mut self.printers_app, crate::printers::PrintersApp::new()),
             App::Backup => swap(&mut self.backup, crate::backup::BackupApp::new()),
-            App::Videos => swap(&mut self.videos, VideosApp::new()),
             App::Settings => swap(&mut self.settings_app, SettingsApp::new()),
             App::Import => swap(&mut self.import, Import::new()),
             App::Disks => swap(&mut self.disks, DiskMgr::new()),
@@ -2323,7 +2319,6 @@ impl Desktop {
             App::Settings => self.settings_app.draw(c, body, &self.settings, self.screen, self.storage.library.is_some()),
             App::Files => self.files.draw(c, body, &self.storage, &self.usb),
             App::Disks => self.disks.draw(c, body, &self.storage),
-            App::Videos => self.videos.draw(c, body),
             App::Viewer3d => self.viewer3d.draw(c, body),
             App::Editor3d => self.editor3d.draw(c, body),
             App::Printers => {
@@ -2432,7 +2427,7 @@ impl Desktop {
         if self.fast_area_blocked() {
             return None;
         }
-        if self.videos.fullscreen() {
+        if self.full_video() {
             return Some(self.main_screen());
         }
         let top = self.windows.iter().rposition(|w| !w.minimized)?;
@@ -2466,13 +2461,15 @@ impl Desktop {
     pub fn draw_fast(&mut self, c: &mut Canvas) {
         let Some(area) = self.fast_area() else { return };
         c.set_clip(area);
-        self.videos.draw(c, area);
+        if let Some(h) = self.hosted(App::Videos) {
+            h.draw(c, area);
+        }
         c.reset_clip();
     }
 
     /// A video is playing (for the main loop's timing log).
     pub fn video_playing(&self) -> bool {
-        self.videos.playing()
+        self.host(App::Videos).is_some_and(|h| h.awake())
     }
 
     /// The Applications menu is open (and not fading in any more).
@@ -2525,7 +2522,7 @@ impl Desktop {
             return 1;
         }
         let cap = hosted.unwrap_or(u64::MAX);
-        if self.busy() || (self.net.on && !self.net.settled()) || crate::hda::sounding() || crate::speak::active() || self.studio_busy() || self.videos.playing() || self.hosted_awake() || self.hint.is_some() {
+        if self.busy() || (self.net.on && !self.net.settled()) || crate::hda::sounding() || crate::speak::active() || self.studio_busy() || self.hosted_awake() || self.hint.is_some() {
             return 1;
         }
         (if asked { 3 } else { 10 }).min(cap)
@@ -2832,15 +2829,8 @@ impl Desktop {
             self.drive_ids = ids;
             self.import.drives_changed(&self.usb);
             self.files.drives_changed(&mut self.storage, &mut self.usb);
-            // A disc or drive with songs or videos: Music and Videos look again if open.
-            if self.is_open(App::Videos) {
-                self.videos.opened(&mut self.storage, &mut self.usb);
-            }
             if self.is_open(App::Disks) {
                 self.disks.refresh(&mut self.storage, &mut self.usb);
-            }
-            if self.is_open(App::Videos) && !self.videos.playing() {
-                self.videos.opened(&mut self.storage, &mut self.usb);
             }
             if !self.backup.busy() {
                 let before: Vec<(u32, usize)> = self.backup.drives.iter().map(|d| (d.drive, d.vol)).collect();
@@ -2861,7 +2851,7 @@ impl Desktop {
             let _ = usb;
             redraw = true;
         }
-        if self.slideshow.is_none() && !self.screen_off && self.display_trial.is_none() && !self.videos.playing() && !self.hosted_awake() && !self.tracing() {
+        if self.slideshow.is_none() && !self.screen_off && self.display_trial.is_none() && !self.hosted_awake() && !self.tracing() {
             if let Some(wait) = crate::frame::wait_ticks(&self.settings) {
                 if now >= self.last_input + wait {
                     self.start_slideshow(false);
@@ -2928,10 +2918,6 @@ impl Desktop {
         }
         if now >= self.recent_check {
             self.recent_check = now + HZ;
-            if let Some((name, size)) = self.videos.now_playing() {
-                let title = String::from(name.rfind('.').map_or(name.as_str(), |k| &name[..k]));
-                redraw |= self.note_recent(App::Videos, name, size, title);
-            }
         }
         // The alarms (they ring with the Clock closed) and the birthdays (for the Calendar and
         // the desktop), likewise.
@@ -3392,7 +3378,6 @@ impl Desktop {
         self.calendar = crate::calendar::CalendarApp::new();
         self.recent.clear();
         self.recent_loaded = false;
-        self.videos.forget_resume();
         self.find_index = None;
         self.custom_wallpaper = None;
         self.custom_checked = false;
@@ -3783,6 +3768,13 @@ impl Desktop {
                 true
             }
             FilesAction::OpenDocument(src) => self.open_document(src, now),
+            FilesAction::OpenNamed(app, name, size) => {
+                self.open(app);
+                if let Some(h) = self.hosted(app) {
+                    h.open(crate::user::ToOpen::Named(name, size));
+                }
+                true
+            }
             FilesAction::Copy(spec) => {
                 kprintln!("files: copy \"{}\" from {:?} to {:?} \"{}\"", spec.item.name, spec.from, spec.to, spec.dest.name);
                 let job = CopyJob::new(spec);
@@ -4035,9 +4027,10 @@ impl Desktop {
         };
         match r.app {
             App::Videos => {
+                // (Videos says so itself if the video has gone.)
                 self.open(App::Videos);
-                if !self.videos.play_file(&r.name, r.size, &mut self.storage, &mut self.usb) {
-                    gone(self);
+                if let Some(h) = self.hosted(App::Videos) {
+                    h.open(crate::user::ToOpen::Named(r.name.clone(), r.size));
                 }
             }
             App::Music => {
@@ -4958,13 +4951,6 @@ impl Desktop {
         if app == App::Backup && !self.backup.busy() {
             self.backup.refresh(&mut self.storage, &mut self.usb);
         }
-        if app == App::Videos {
-            if !self.videos.resume_loaded() {
-                let t = self.read_own("Videos.txt");
-                self.videos.load_resume(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
-            }
-            self.videos.opened(&mut self.storage, &mut self.usb);
-        }
     }
 
     fn close_app(&mut self, app: App) {
@@ -4999,12 +4985,7 @@ impl Desktop {
             self.editor3d.closed();
         }
         if app == App::Videos {
-            self.videos.closed();
-            if let Some(t) = self.videos.take_resume() {
-                if self.storage.library.is_some() {
-                    let _ = self.write_own("Videos.txt", t.as_bytes());
-                }
-            }
+            crate::intel::overlay_off();
         }
         // Closing what's being read aloud stops the reading.
         let reader = match app {
@@ -5431,7 +5412,9 @@ impl Desktop {
                 }
                 App::Videos => {
                     self.open(App::Videos);
-                    self.videos.play_file(&entry.name, entry.size, &mut self.storage, &mut self.usb);
+                    if let Some(h) = self.hosted(App::Videos) {
+                        h.open(crate::user::ToOpen::Named(entry.name.clone(), entry.size));
+                    }
                 }
                 App::Books => {
                     self.open(App::Books);
@@ -5734,12 +5717,14 @@ impl Desktop {
             self.slideshow = Some(ss);
             return;
         }
-        if self.videos.fullscreen() {
+        if self.full_video() {
             if self.screens.len() > 1 {
                 c.fill_rect(0, 0, w, h, 0);
             }
             let main = self.main_screen();
-            self.videos.draw(c, main);
+            if let Some(hv) = self.hosted(App::Videos) {
+                hv.draw(c, main);
+            }
             return;
         }
 
@@ -6046,7 +6031,6 @@ impl Desktop {
             App::Import => self.import.on_wheel(wheel, body, &self.usb),
             App::Files => self.files.on_wheel(wheel, body),
             App::Disks => self.disks.on_wheel(wheel, body),
-            App::Videos => self.videos.on_wheel(wheel, body),
             App::Viewer3d => self.viewer3d.on_wheel(wheel, x, body),
             App::Editor3d => self.editor3d.on_wheel(wheel, x, y, body),
             App::Settings => self.settings_app.on_wheel(wheel, body, &self.settings, self.screen),
@@ -6061,7 +6045,6 @@ impl Desktop {
             App::Import => self.import.scroll_info(body, &self.usb),
             App::Files => self.files.scroll_info(body),
             App::Disks => self.disks.scroll_info(body),
-            App::Videos => self.videos.scroll_info(body),
             App::Settings => self.settings_app.scroll_info(body, &self.settings, self.screen),
             _ => None,
         }
@@ -6072,7 +6055,6 @@ impl Desktop {
             App::Import => self.import.set_scroll(v),
             App::Files => self.files.set_scroll(v),
             App::Disks => self.disks.set_scroll(v),
-            App::Videos => self.videos.set_scroll(v),
             App::Settings => self.settings_app.set_scroll(v),
             _ => {}
         }
@@ -6104,11 +6086,6 @@ impl Desktop {
             App::Disks => {
                 let a = self.disks.on_press(x, y, body, &self.storage, &self.usb);
                 redraw |= self.disk_action(a, now);
-            }
-            App::Videos => {
-                let a = self.videos.on_press(x, y, body, now, &mut self.storage, &mut self.usb);
-                self.capture = true;
-                redraw |= matches!(a, VideosAction::Redraw);
             }
             App::Printers => {
                 let v = self.printer_views();
@@ -6224,7 +6201,6 @@ impl Desktop {
             App::Import => self.import.on_key(sc, body, &mut self.usb, &self.storage_view).map(|a| self.apply(a)),
             App::Files => self.files.on_key(sc, body, &mut self.storage, &mut self.usb).map(|a| self.files_action(a, Self::now())),
             App::Disks => self.disks.on_key(sc).map(|a| self.disk_action(a, Self::now())),
-            App::Videos => self.videos.on_key(sc).map(|a| matches!(a, VideosAction::Redraw)),
             App::Editor3d => self.editor3d.on_key(sc),
             app if self.is_hosted(app) => self.hosted(app).unwrap().on_key(sc),
             App::Printers => {
@@ -6317,25 +6293,26 @@ impl Desktop {
             }
             self.last_input = now;
         }
-        if self.videos.fullscreen() && !self.screen_off {
+        if self.full_video() && !self.screen_off {
             let full = self.main_screen();
             let released = buttons & 1 == 0 && prev & 1 != 0;
-            let mut redraw = moved && self.videos.on_move();
+            let capture = self.capture;
+            let Some(h) = self.hosted(App::Videos) else { return false };
+            // (The controls come back when the pointer moves.)
+            let mut redraw = moved && buttons & 1 == 0 && h.on_hover(x, y, full);
             if wheel != 0 {
-                redraw |= self.videos.on_wheel(wheel, full);
+                redraw |= h.on_wheel(-(wheel as i32), x, y, full);
             }
             if pressed {
-                let a = self.videos.on_press(x, y, full, now, &mut self.storage, &mut self.usb);
+                redraw |= h.on_press(x, y, full, false);
                 self.capture = true;
-                redraw |= matches!(a, VideosAction::Redraw);
-            } else if released && self.capture {
+            } else if released && capture {
+                redraw |= h.on_release(x, y, full);
                 self.capture = false;
-                redraw |= self.videos.on_release();
-            } else if buttons & 1 != 0 && self.capture {
-                redraw |= self.videos.on_drag(x, y, full);
+            } else if buttons & 1 != 0 && capture {
+                redraw |= h.on_drag(x, y, full);
             }
-            // Leaving full screen (Back or Exit full) shows the desktop again.
-            return redraw || !self.videos.fullscreen();
+            return redraw;
         }
         if self.screen_off {
             // Any mouse movement or click wakes the screen.
@@ -6493,7 +6470,6 @@ impl Desktop {
                         return redraw | h.on_release(x, y, body);
                     }
                     return redraw | match app {
-                        App::Videos => self.videos.on_release(),
                         App::Viewer3d => self.viewer3d.on_release(),
                         _ => false,
                     };
@@ -6503,7 +6479,6 @@ impl Desktop {
                         return redraw | h.on_drag(x, y, body);
                     }
                     return redraw | match app {
-                        App::Videos => self.videos.on_drag(x, y, body),
                         App::Viewer3d => self.viewer3d.on_drag(x, y, body),
                         _ => false,
                     };
@@ -6546,10 +6521,10 @@ impl Desktop {
         if !pressed {
             // (The photo editor's brush follows the pointer.)
             if moved {
-                if let Some(i) = self.focused().filter(|&i| self.windows[i].app == App::Photos) {
-                    let body = self.windows[i].body();
+                if let Some(i) = self.focused().filter(|&i| matches!(self.windows[i].app, App::Photos | App::Videos)) {
+                    let (app, body) = (self.windows[i].app, self.windows[i].body());
                     if body.contains(x, y) {
-                        if let Some(h) = self.hosted(App::Photos) {
+                        if let Some(h) = self.hosted(app) {
                             redraw |= h.on_hover(x, y, body);
                         }
                     }
@@ -6890,8 +6865,8 @@ impl Desktop {
             self.end_slideshow();
             return true;
         }
-        if self.videos.fullscreen() {
-            return self.videos.on_key(sc).is_some_and(|a| matches!(a, VideosAction::Redraw));
+        if self.full_video() {
+            return self.hosted(App::Videos).and_then(|h| h.on_key(sc)).unwrap_or(false);
         }
         if self.display_trial.is_some() && sc & 0x80 == 0 {
             match sc {
@@ -7072,8 +7047,8 @@ impl Desktop {
         if let Some(h) = self.hosted(App::Music) {
             h.media(5);
         }
-        if self.videos.playing() {
-            self.videos.play_pause();
+        if let Some(h) = self.hosted(App::Videos) {
+            h.media(5);
         }
         self.apps_menu = None;
         self.power_menu = false;
@@ -7145,7 +7120,7 @@ impl Desktop {
 
     /// Before deep sleep: USB controllers and sound stopped (they'd write into memory).
     pub fn prepare_deep_sleep(&mut self) {
-        self.videos.closed();
+        crate::intel::overlay_off();
         self.usb.shutdown();
         crate::hda::shutdown();
     }
@@ -7248,7 +7223,7 @@ impl Desktop {
         let wait = crate::settings::SLEEP_WAIT[self.settings.sleep_wait.min(crate::settings::SLEEP_WAIT.len() - 1)].1 * 60 * HZ;
         // (Nor while a ray traced picture is being refined: that's being waited for.)
         let tracing = self.tracing();
-        let busy = self.videos.playing() || self.hosted_awake() || self.slideshow.as_ref().is_some_and(|s| s.manual) || self.backup.busy() || tracing;
+        let busy = self.hosted_awake() || self.slideshow.as_ref().is_some_and(|s| s.manual) || self.backup.busy() || tracing;
         if !self.asleep && wait > 0 && !busy && now >= self.last_input + wait {
             self.sleep("unused");
             redraw = true;
@@ -7341,7 +7316,12 @@ impl Desktop {
                 if self.asleep { self.wake("the sleep key") } else { self.sleep("the sleep key") }
                 true
             }
-            Media::PlayPause if self.is_open(App::Videos) && self.videos.play_pause() => true,
+            Media::PlayPause if self.is_open(App::Videos) => {
+                if let Some(h) = self.hosted(App::Videos) {
+                    h.media(1);
+                }
+                true
+            }
             _ if self.is_open(App::Music) || m == Media::PlayPause => {
                 if !self.is_open(App::Music) && m == Media::PlayPause {
                     self.open(App::Music);

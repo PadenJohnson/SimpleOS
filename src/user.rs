@@ -103,6 +103,9 @@ pub mod right {
     pub const PRINT: u32 = 64;
 }
 
+// (An app's video key is the overlay plane's: where the app paints it, the plane shows.)
+const _: () = assert!(crate::appabi::VIDEO_KEY == crate::intel::OVERLAY_KEY);
+
 /// The separate apps' programs, built from `apps/` along with the kernel (`build.rs`).
 pub mod programs {
     use super::Program;
@@ -159,6 +162,8 @@ pub mod programs {
     pub static MUSIC: Program = Program { name: "Music", image: MEDIA, memory_mib: 2048, files: &[], own_files: &["Playlists.txt"], rights: super::right::FILES, settings: &[], background: rgb(24, 26, 32) };
     pub static SOUND_EDITOR: Program = Program { name: "Sound Editor", image: MEDIA, memory_mib: 2048, files: &[], own_files: &[], rights: super::right::FILES, settings: &[], background: rgb(24, 26, 32) };
     pub static VIDEO_EDITOR: Program = Program { name: "Video Editor", image: MEDIA, memory_mib: 4096, files: &[], own_files: &[], rights: super::right::FILES, settings: &[], background: rgb(36, 39, 44) };
+    /// Videos: where each video was stopped is each person's own.
+    pub static VIDEOS: Program = Program { name: "Videos", image: MEDIA, memory_mib: 4096, files: &[], own_files: &["Videos.txt"], rights: super::right::FILES, settings: &[], background: rgb(24, 26, 30) };
     /// Photos: favourites are each person's own, albums and when photos were taken
     /// everyone's; People.txt says whether "My picture" is offered.
     pub static PHOTOS: Program = Program { name: "Photos", image: MEDIA, memory_mib: 4096, files: &["Albums.txt", "PhotoDates.txt", "People.txt"], own_files: &["Favorites.txt"], rights: super::right::FILES | super::right::PRINT, settings: &[], background: rgb(250, 250, 252) };
@@ -514,6 +519,10 @@ struct Process {
     speak_done: u32,
     /// Pages handed over to print (`call::PRINT_PAGE`).
     pages: Vec<Canvas>,
+    /// Its H.264 decoder with the graphics chip's video engine (`call::H264`), and a picture
+    /// it didn't have room for yet.
+    h264: Option<Box<dyn crate::media::dec::VideoDec>>,
+    h264_out: Option<Vec<u8>>,
     /// A call waiting for the desktop.
     desk: Option<DeskCall>,
     /// Keys it had no use for.
@@ -601,6 +610,12 @@ struct Link {
     /// Files it wants opened in another app (`call::OPEN_IN`): the app, the file's handle
     /// and its folder's.
     open_in: Mutex<Vec<(String, u32, u32)>>,
+    /// The video picture it shows (`call::VIDEO_FRAME`): the picture, where in the window,
+    /// and a count that tells a new one; whether a new one came; whether it wants the main
+    /// screen to itself (`call::FULLSCREEN`).
+    video: Mutex<Option<(crate::video::h264d::Frame, Rect, u64)>>,
+    video_new: AtomicBool,
+    full: AtomicBool,
     /// Keys it had no use for, for the desktop.
     passed: Mutex<Vec<u8>>,
 }
@@ -667,6 +682,8 @@ impl Process {
             waiting: None,
             speak_done: 0,
             pages: Vec::new(),
+            h264: None,
+            h264_out: None,
             desk: None,
             passed: Vec::new(),
             stopped: None,
@@ -980,6 +997,17 @@ impl Process {
                 }
             }
             call::PRINTERS | call::PRINT_PAGE | call::PRINT | call::PRINT_PHOTOS => return self.printing(n, a, b, c),
+            call::VIDEO_FRAME => return self.video_frame(link, a, b),
+            call::VIDEO_OFF => {
+                *link.video.lock() = None;
+                link.video_new.store(true, SeqCst);
+                self.regs.answer(0);
+            }
+            call::FULLSCREEN => {
+                link.full.store(a != 0, SeqCst);
+                self.regs.answer(0);
+            }
+            call::H264 => return self.h264(a, b, c, d),
             call::CHANGE_SETTINGS => {
                 let Some(text) = self.text(a, b) else {
                     self.regs.answer(call::NONE);
@@ -1029,6 +1057,110 @@ impl Process {
             }
             call::FS | call::OWN_READ | call::OWN_WRITE | call::SAVE_PHOTO => return self.files(n, a, b, c, d),
             other => return self.stop(format!("it asked Solon for something there isn't (call {})", other)),
+        }
+        After::Run
+    }
+
+    /// A video picture to show in its window (`call::VIDEO_FRAME`): its planes copied, checked
+    /// to hold the picture they say they do.
+    fn video_frame(&mut self, link: &Link, a: u64, b: u64) -> After {
+        let req = (b as usize <= 256).then(|| self.mem.lock().read(a, b as usize)).flatten().unwrap_or_default();
+        let mut r = crate::appabi::wire::R::new(&req);
+        let mut plane = || Some((r.u64()?, r.u32()? as usize));
+        let (Some(y), Some(u), Some(v)) = (plane(), plane(), plane()) else { return self.stop(String::from("it asked for a video picture to be shown that made no sense")) };
+        let nums: Option<Vec<u32>> = (0..10).map(|_| r.u32()).collect();
+        let Some(n) = nums else { return self.stop(String::from("it asked for a video picture to be shown that made no sense")) };
+        let (stride, crop_x, crop_y, width, height, flags) = (n[0] as usize, n[1] as usize, n[2] as usize, n[3] as usize, n[4] as usize, n[5]);
+        let rect = Rect::new(n[6] as i32, n[7] as i32, n[8] as i32, n[9] as i32);
+        let rows = crop_y + height;
+        let fits = width > 0 && height > 0 && width <= 8192 && height <= 8192 && stride >= crop_x + width && stride <= 16384
+            && y.1 >= stride * rows && u.1 >= (stride / 2) * rows.div_ceil(2) && v.1 >= (stride / 2) * rows.div_ceil(2)
+            && rect.w > 0 && rect.h > 0 && rect.w <= 8192 && rect.h <= 8192;
+        if !fits || y.1 + u.1 + v.1 > 3 * 8192 * 8192 {
+            self.regs.answer(call::NONE);
+            return After::Run;
+        }
+        let planes = {
+            let mem = self.mem.lock();
+            (mem.read(y.0, y.1), mem.read(u.0, u.1), mem.read(v.0, v.1))
+        };
+        let (Some(yp), Some(up), Some(vp)) = planes else {
+            return self.stop(String::from("it asked for a video picture to be shown that isn't in its memory"));
+        };
+        let frame = crate::video::h264d::Frame { width, height, y: yp, u: up, v: vp, stride, crop_x, crop_y, bt709: flags & 1 != 0, full_range: flags & 2 != 0, poc: 0 };
+        let mut g = link.video.lock();
+        let id = g.as_ref().map_or(1, |v| v.2 + 1);
+        *g = Some((frame, rect, id));
+        drop(g);
+        link.video_new.store(true, SeqCst);
+        self.regs.answer(0);
+        After::Run
+    }
+
+    /// H.264 with the graphics chip's video engine (`call::H264`), on whatever core it runs.
+    fn h264(&mut self, what: u64, a: u64, b: u64, c: u64) -> After {
+        use crate::appabi::h264 as op;
+        match what {
+            op::OPEN => {
+                let avcc = (b as usize <= 1 << 16).then(|| self.mem.lock().read(a, b as usize)).flatten().unwrap_or_default();
+                self.h264 = crate::media::dec::engine_h264(&avcc, c != 0);
+                self.h264_out = None;
+                self.regs.answer(if self.h264.is_some() { 0 } else { call::NONE });
+            }
+            op::DECODE => {
+                let Some(d) = self.h264.as_mut() else {
+                    self.regs.answer(call::NONE);
+                    return After::Run;
+                };
+                if b as usize > FILE_BYTES {
+                    self.regs.answer(call::NONE);
+                    return After::Run;
+                }
+                let Some(data) = self.mem.lock().read(a, b as usize) else { return self.stop(String::from("it handed over a video packet that isn't in its memory")) };
+                d.decode(&data);
+                self.regs.answer(0);
+            }
+            op::POP => {
+                if self.h264_out.is_none() {
+                    if let Some(crate::media::dec::Pic::Yuv(f)) = self.h264.as_mut().and_then(|d| d.pop()) {
+                        let mut w = crate::appabi::wire::W::new();
+                        w.u32(f.width as u32).u32(f.height as u32).u32(f.stride as u32).u32(f.crop_x as u32).u32(f.crop_y as u32).u8(f.bt709 as u8 | (f.full_range as u8) << 1);
+                        w.bytes(&f.y).bytes(&f.u).bytes(&f.v);
+                        self.h264_out = Some(w.0);
+                    }
+                }
+                match self.h264_out.take() {
+                    Some(bytes) if bytes.len() <= b as usize => {
+                        if !self.mem.lock().write(a, &bytes) {
+                            return self.stop(String::from("it asked for a video picture to be put where it has no memory"));
+                        }
+                        self.regs.answer(bytes.len() as u64);
+                    }
+                    Some(bytes) => {
+                        self.regs.answer2(call::NONE, bytes.len() as u64);
+                        self.h264_out = Some(bytes);
+                    }
+                    None => self.regs.answer2(call::NONE, 0),
+                }
+            }
+            op::FLUSH => {
+                if let Some(d) = self.h264.as_mut() {
+                    d.flush();
+                }
+                self.regs.answer(0);
+            }
+            op::RESET => {
+                if let Some(d) = self.h264.as_mut() {
+                    d.reset();
+                }
+                self.h264_out = None;
+                self.regs.answer(0);
+            }
+            _ => {
+                self.h264 = None;
+                self.h264_out = None;
+                self.regs.answer(0);
+            }
         }
         After::Run
     }
@@ -2006,6 +2138,8 @@ pub struct Hosted {
     closing: Option<u64>,
     /// A media key pressed before it started (the play key opening Music).
     media_waiting: Option<i32>,
+    /// Its video picture converted for the screen: which, at what size, the pixels.
+    video_px: Option<(u64, usize, usize, Vec<u32>)>,
 }
 
 /// Something the desktop asks an app to open (`Hosted::open`).
@@ -2031,7 +2165,7 @@ pub struct Shown(Origin, crate::fs::DirEntry);
 
 impl Hosted {
     pub const fn new(name: &'static str, program: &'static Program, arg: u64) -> Hosted {
-        Hosted { name, program, arg, link: None, failed: None, test: None, size: (0, 0), leftover: Vec::new(), files: Files::new(), to_open: Vec::new(), written: Vec::new(), owner: None, closing: None, media_waiting: None }
+        Hosted { name, program, arg, link: None, failed: None, test: None, size: (0, 0), leftover: Vec::new(), files: Files::new(), to_open: Vec::new(), written: Vec::new(), owner: None, closing: None, media_waiting: None, video_px: None }
     }
 
     /// Open this in it (from Files, the search, a "carry on" card): the files it's given
@@ -2380,6 +2514,9 @@ impl Hosted {
                     rings: Mutex::new(Vec::new()),
                     undos: Mutex::new(Vec::new()),
                     open_in: Mutex::new(Vec::new()),
+                    video: Mutex::new(None),
+                    video_new: AtomicBool::new(false),
+                    full: AtomicBool::new(false),
                     passed: Mutex::new(Vec::new()),
                 });
                 self.link = Some(link);
@@ -2430,6 +2567,78 @@ impl Hosted {
         }
         c.put_pixels(&pic.px, pic.w, pic.h, body.x, body.y);
         pic.fresh = false;
+        drop(pic);
+        self.draw_video(c, body);
+    }
+
+    /// Its video picture (`call::VIDEO_FRAME`) over its window: on the display engine's overlay
+    /// plane where that can be (the key colour where it shows through), else converted on
+    /// every core (once a picture: kept for redraws).
+    pub fn draw_video(&mut self, c: &mut Canvas, body: Rect) {
+        let Some(l) = self.link.clone() else { return };
+        let g = l.video.lock();
+        let Some((f, r, id)) = g.as_ref() else {
+            self.video_px = None;
+            return;
+        };
+        let place = Rect::new(body.x + r.x, body.y + r.y, r.w.min(body.w - r.x), r.h.min(body.h - r.y));
+        if place.w <= 1 || place.h <= 1 {
+            return;
+        }
+        // (The overlay plane takes screen places: a picture wholly on the screen. It shows
+        // through where the app painted the key colour.)
+        if crate::intel::overlay_ok() && place.x >= 0 && place.y >= 0 {
+            let at = (place.x as u32, place.y as u32, place.w as u32, place.h as u32);
+            if crate::intel::overlay_frame(&f.y, &f.u, &f.v, f.stride, (f.crop_x, f.crop_y), f.width, f.height, f.bt709, f.full_range, at) {
+                self.video_px = None;
+                return;
+            }
+        }
+        let (w, h) = (place.w as usize, place.h as usize);
+        if !self.video_px.as_ref().is_some_and(|v| v.0 == *id && v.1 == w && v.2 == h) {
+            self.video_px = Some((*id, w, h, crate::videoplane::to_screen(f, w, h)));
+        }
+        drop(g);
+        // Where the app left the key colour, the picture; what it drew over it stays.
+        let Some((_, w, h, px)) = &self.video_px else { return };
+        let clip = c.clip_rect();
+        for row in 0..*h as i32 {
+            let y = place.y + row;
+            if y < clip.y || y >= clip.y + clip.h || y < 0 || y as usize >= c.h {
+                continue;
+            }
+            let x0 = place.x.max(clip.x).max(0);
+            let x1 = (place.x + *w as i32).min(clip.x + clip.w).min(c.w as i32);
+            if x1 <= x0 {
+                continue;
+            }
+            let base = y as usize * c.w;
+            let src = row as usize * w;
+            for x in x0..x1 {
+                let d = &mut c.px[base + x as usize];
+                if *d & 0xFF_FFFF == crate::appabi::VIDEO_KEY {
+                    *d = px[src + (x - place.x) as usize];
+                }
+            }
+        }
+    }
+
+    /// A new video picture came (or it went) since this was last asked.
+    pub fn video_new(&mut self) -> bool {
+        self.link.as_ref().is_some_and(|l| l.video_new.swap(false, SeqCst))
+    }
+
+    /// Where its video picture is on the screen, inside its window's `body`.
+    pub fn video_place(&self, body: Rect) -> Option<Rect> {
+        let l = self.link.as_ref()?;
+        let g = l.video.lock();
+        let (_, r, _) = g.as_ref()?;
+        Some(Rect::new(body.x + r.x, body.y + r.y, r.w.min(body.w - r.x), r.h.min(body.h - r.y)))
+    }
+
+    /// It wants the main screen to itself (a video full screen: `call::FULLSCREEN`).
+    pub fn wants_full(&self) -> bool {
+        self.link.as_ref().is_some_and(|l| l.full.load(SeqCst))
     }
 
     /// A button went down in its window (`right`: the right one).
@@ -2712,6 +2921,7 @@ impl Hosted {
     fn end(&mut self) {
         self.owner = None;
         self.closing = None;
+        self.video_px = None;
         let Some(l) = self.link.take() else { return };
         l.ask_stop(String::from("its window was closed"));
         self.leftover.extend(l.saves.lock().iter_mut().filter_map(|s| s.take()));
@@ -2766,6 +2976,8 @@ impl Drop for Link {
             let what: Vec<&str> = ["the computer's sound", "the microphone", "the camera"].into_iter().zip(held).filter(|w| w.1).map(|w| w.0).collect();
             kprintln!("user: let go of {} for it", what.join(", "));
         }
+        // (Its last video picture let go first, so the heap's figure is what's left.)
+        self.video.lock().take();
         if let Some(p) = self.proc.get_mut().take() {
             let (name, before) = (p.name, p.heap_before);
             drop(p);

@@ -92,7 +92,7 @@ pub fn app_for(name: &str) -> Option<App> {
     Some(match ext {
         _ if crate::image::is_photo_name(name) => App::Photos,
         _ if crate::movie::is_music(name) => App::Music,
-        _ if crate::videos::is_video(name) => App::Videos,
+        _ if crate::movie::is_video(name) => App::Videos,
         "epub" => App::Books,
         "zim" => App::Encyclopedia,
         "xlsx" | "csv" => App::Documents,

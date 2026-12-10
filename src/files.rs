@@ -56,6 +56,8 @@ pub enum FilesAction {
     ShowPhotos { origin: String, items: Vec<(String, Source)>, open_at: Option<usize> },
     /// Open a spreadsheet in Documents.
     OpenDocument(crate::docshell::DocSrc),
+    /// A video or a song: played in Videos or Music (which find it by its name and size).
+    OpenNamed(App, String, u64),
     Copy(CopySpec),
     /// Solon storage changed (Photos should refresh).
     Changed(String),
@@ -474,7 +476,7 @@ impl Files {
                 c.circle(gx + 11, gy + 19, 4, rgb(255, 255, 255));
                 c.fill_rect(gx + 13, gy + 6, 2, 13, rgb(255, 255, 255));
                 c.fill_rect(gx + 13, gy + 6, 7, 2, rgb(255, 255, 255));
-            } else if crate::videos::is_video(&e.name) {
+            } else if crate::movie::is_video(&e.name) {
                 // A video: a play sign on the Videos app's colour.
                 c.round_rect(gx + 2, gy, 24, 26, 4, icons::tile_color(App::Videos));
                 c.triangle([(gx + 10, gy + 7), (gx + 10, gy + 19), (gx + 20, gy + 13)], rgb(255, 255, 255));
@@ -732,6 +734,10 @@ impl Files {
             })
         } else if is_photo(&e.name) {
             self.photos_here(&e)
+        } else if crate::movie::is_video(&e.name) {
+            FilesAction::OpenNamed(App::Videos, e.name.clone(), e.size)
+        } else if crate::movie::is_music(&e.name) {
+            FilesAction::OpenNamed(App::Music, e.name.clone(), e.size)
         } else if is_zip(&e) {
             // A ZIP is opened by unpacking it (after asking).
             self.selected = Some(i);

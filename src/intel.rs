@@ -2820,6 +2820,7 @@ fn overlay_arm(g: &Gpu, o: &mut Overlay, place: (u32, u32, u32, u32), colours: (
 
 /// The overlay at another place on the screen (the player's window moved or changed size),
 /// with the frame it shows.
+#[allow(dead_code)] // (Videos runs separately now: Solon shows its picture itself)
 pub fn overlay_place(place: (u32, u32, u32, u32)) {
     let guard = GPU.lock();
     let Some(g) = guard.as_ref() else { return };
@@ -2833,6 +2834,7 @@ pub fn overlay_place(place: (u32, u32, u32, u32)) {
 }
 
 /// Whether a video is on the overlay now.
+#[allow(dead_code)] // (Videos runs separately now: Solon shows its picture itself)
 pub fn overlay_on() -> bool {
     OVERLAY.lock().as_ref().is_some_and(|o| o.on)
 }
