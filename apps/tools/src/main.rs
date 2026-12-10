@@ -1,9 +1,11 @@
 //! Solon's everyday tools as a program of their own, started for one of them in each
-//! window (`solon_app::arg`): Experiments, the Guide, Mail, the Camera and the Voice
-//! Recorder. Each is its source as it was written inside the kernel (`lab.rs`, `guide.rs`
-//! and the icons from `src/`, the rest moved here), with what the desktop used to do for it
-//! (keeping a photo, saving a recording, pointing at something for the Guide) done here
-//! through Solon's calls.
+//! window (`solon_app::arg`): Experiments, the Guide, Mail, the Camera, the Voice Recorder,
+//! the Clock, the Calendar, Notes and Contacts. Each is its source as it was written inside
+//! the kernel (`lab.rs`, `guide.rs`, the Clock's, Calendar's, Notes' and Contacts' files and
+//! the icons from `src/`, which the desktop still reads their files with; Mail, the Camera
+//! and the Voice Recorder moved here), with what the desktop used to do for it (keeping a
+//! photo, saving a recording, pointing at something, keeping the notes and the alarms,
+//! ringing, Undo) done here through Solon's calls.
 
 #![no_std]
 #![no_main]
@@ -12,11 +14,24 @@ extern crate alloc;
 #[macro_use]
 extern crate solon_app;
 
-pub use solon_app::{cpu, font, fs, gfx, hda, image, interrupts, keys, library, math, raster, rtc, smp, usb, video};
+pub use solon_app::{apps, clicks, cpu, font, fs, gfx, hda, image, interrupts, keys, library, math, raster, rtc, smp, speak, usb, video};
 
 #[allow(dead_code)]
 mod camera;
 #[allow(dead_code)]
+#[path = "../../../src/calendar.rs"]
+mod calendar;
+#[allow(dead_code)]
+#[path = "../../../src/clock.rs"]
+mod clock;
+#[allow(dead_code)]
+#[path = "../../../src/contacts.rs"]
+mod contacts;
+#[allow(dead_code)]
+#[path = "../../../src/docshell.rs"]
+mod docshell;
+#[allow(dead_code, unused_imports)]
+#[path = "../../../src/edit.rs"]
 mod edit;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../src/g3d/mod.rs"]
@@ -38,6 +53,18 @@ mod mail;
 #[allow(dead_code)]
 mod mailui;
 #[allow(dead_code)]
+#[path = "../../../src/holidays.rs"]
+mod holidays;
+#[allow(dead_code)]
+#[path = "../../../src/notes.rs"]
+mod notes;
+#[allow(dead_code)]
+#[path = "../../../src/places.rs"]
+mod places;
+#[allow(dead_code)]
+#[path = "../../../src/print.rs"]
+mod print;
+#[allow(dead_code)]
 mod recorder;
 #[allow(dead_code)]
 #[path = "../../../src/retouch.rs"]
@@ -45,10 +72,83 @@ mod retouch;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../src/sim/mod.rs"]
 pub mod sim;
+#[allow(dead_code)]
+#[path = "../../../src/spell.rs"]
+mod spell;
+#[allow(dead_code)]
+#[path = "../../../src/textarea.rs"]
+mod textarea;
+#[allow(dead_code)]
+#[path = "../../../src/textfield.rs"]
+mod textfield;
 
 /// Names the kernel's code looks for.
 pub mod desktop {
     pub use solon_app::apps::App;
+
+    /// The app with this name (as the Applications menu names it).
+    pub fn app_named(name: &str) -> Option<App> {
+        solon_app::apps::ALL.iter().copied().find(|a| a.name().eq_ignore_ascii_case(name))
+    }
+}
+pub mod disk {
+    pub use solon_app::text::human;
+}
+pub mod settings {
+    //! What the Clock, Calendar and Notes take from Settings: the 24-hour clock, the town
+    //! (its time zone, holidays, sunrise and sunset), and the date words.
+    use alloc::format;
+    use alloc::string::String;
+
+    pub use solon_app::text::{clock24, when_text};
+
+    pub struct Settings {
+        pub clock24: bool,
+        pub place: u16,
+    }
+
+    impl Settings {
+        /// As chosen in Settings now.
+        pub fn now() -> Settings {
+            let t = solon_app::settings_text();
+            let n = |k: &str| solon_app::setting(&t, k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            let s = Settings { clock24: n("clock24") != 0, place: n("place") as u16 };
+            solon_app::text::set_clock24(s.clock24);
+            crate::holidays::set_country(crate::places::country(s.place));
+            s
+        }
+
+        pub fn clock_text(&self, h: u8, m: u8) -> String {
+            if self.clock24 {
+                format!("{:02}:{:02}", h, m)
+            } else {
+                let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+                format!("{}:{:02} {}", h12, m, if h < 12 { "AM" } else { "PM" })
+            }
+        }
+    }
+
+    pub const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    pub const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+    /// Day of the week (0 = Sunday), Sakamoto's method.
+    pub fn weekday(y: u16, m: u8, d: u8) -> usize {
+        const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+        let mut y = y as i32;
+        if m < 3 {
+            y -= 1;
+        }
+        ((y + y / 4 - y / 100 + y / 400 + T[(m as usize - 1) % 12] + d as i32) % 7) as usize
+    }
+
+    pub fn days_in_month(y: u16, m: u8) -> u8 {
+        match m {
+            2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        }
+    }
 }
 pub mod photos {
     pub use solon_app::gfx::{ellipsize, ellipsize_left};
@@ -59,9 +159,6 @@ pub mod movie {
 }
 pub mod movieui {
     pub use solon_app::mediaio::LibIo;
-}
-pub mod docshell {
-    pub use solon_app::text::wrap_lines;
 }
 
 use gfx::{Canvas, Rect};
@@ -74,12 +171,35 @@ enum Tool {
     Mail(mailui::MailApp),
     Camera(camera::Camera),
     Recorder(recorder::Recorder),
+    Clock(clock::ClockApp),
+    Calendar(calendar::CalendarApp),
+    Notes(notes::NotesApp),
+    Contacts(contacts::ContactsApp),
+}
+
+/// Something just deleted in the Clock, Calendar, Notes or Contacts, until Undo or the next.
+enum Deleted {
+    Alarm(clock::Alarm),
+    Event(calendar::Event),
+    Note(notes::Note),
+    Contact(contacts::Contact),
 }
 
 struct Window {
     tool: Tool,
     storage: Storage,
     usb: Usb,
+    settings: settings::Settings,
+    deleted: Option<Deleted>,
+    /// Notes: typing until then keeps the frames coming, to save once it stops.
+    typing_until: u64,
+    /// The Clock: whether it last said it's busy (a timer running).
+    busy: bool,
+}
+
+/// One of the person's own files, as text.
+fn own_text(name: &str) -> Option<alloc::string::String> {
+    solon_app::read_own(name).and_then(|b| alloc::string::String::from_utf8(b).ok())
 }
 
 fn now() -> u64 {
@@ -113,14 +233,126 @@ impl Window {
                 solon_app::frame_in(1);
                 Tool::Camera(c)
             }
-            _ => {
+            4 => {
                 let mut r = recorder::Recorder::new();
                 r.opened();
                 solon_app::frame_in(1);
                 Tool::Recorder(r)
             }
+            5 => {
+                let mut c = clock::ClockApp::new();
+                c.load(solon_app::read_file("Clock.txt").and_then(|b| alloc::string::String::from_utf8(b).ok()).as_deref());
+                solon_app::frame_in(1);
+                Tool::Clock(c)
+            }
+            6 => {
+                let mut cal = calendar::CalendarApp::new();
+                cal.load(own_text("Calendar.txt").as_deref());
+                let mut people = contacts::ContactsApp::new();
+                people.load(own_text("Contacts.vcf").as_deref());
+                cal.birthdays = people.birthdays();
+                cal.opened(rtc::date());
+                Tool::Calendar(cal)
+            }
+            7 => {
+                let mut n = notes::NotesApp::new();
+                n.load(own_text("Notes.txt").as_deref());
+                Tool::Notes(n)
+            }
+            _ => {
+                let mut p = contacts::ContactsApp::new();
+                p.load(own_text("Contacts.vcf").as_deref());
+                Tool::Contacts(p)
+            }
         };
-        Window { tool, storage, usb }
+        Window { tool, storage, usb, settings: settings::Settings::now(), deleted: None, typing_until: 0, busy: false }
+    }
+
+    /// After anything in the Clock, Calendar, Notes or Contacts: what was deleted offered back
+    /// (the notice's Undo), and the Clock busy while its timer runs (closing it then only
+    /// hides it, and it rings when it's done).
+    fn everyday_after(&mut self) {
+        let deleted = match &mut self.tool {
+            Tool::Clock(c) => c.take_deleted().map(|a| (Deleted::Alarm(a), alloc::string::String::from("Alarm deleted"))),
+            Tool::Calendar(c) => c.take_deleted().map(|e| {
+                let m = alloc::format!("\"{}\" deleted from the calendar", e.title);
+                (Deleted::Event(e), m)
+            }),
+            Tool::Notes(n) => n.take_deleted().map(|n| (Deleted::Note(n), alloc::string::String::from("Note deleted"))),
+            Tool::Contacts(p) => p.take_deleted().map(|c| {
+                let m = alloc::format!("{} deleted from Contacts", c.name);
+                (Deleted::Contact(c), m)
+            }),
+            _ => None,
+        };
+        if let Some((d, msg)) = deleted {
+            solon_app::offer_undo(&msg);
+            self.deleted = Some(d);
+        }
+        if let Tool::Clock(c) = &self.tool {
+            if c.timer_running() != self.busy {
+                self.busy = c.timer_running();
+                solon_app::status(self.busy, false);
+            }
+        }
+    }
+
+    fn save_alarms(t: &str) {
+        if !solon_app::write_file("Clock.txt", t.as_bytes()) {
+            solon_app::notice("Couldn't save the alarms", 5);
+        }
+    }
+
+    fn save_own(name: &str, t: &str, what: &str) {
+        if !solon_app::write_own(name, t.as_bytes()) {
+            solon_app::notice(&alloc::format!("Couldn't save your {}", what), 5);
+        }
+    }
+
+    fn clock(a: clock::ClockAction) -> bool {
+        match a {
+            clock::ClockAction::None => false,
+            clock::ClockAction::Redraw => true,
+            clock::ClockAction::Save(t) => {
+                Self::save_alarms(&t);
+                true
+            }
+        }
+    }
+
+    fn cal(a: calendar::CalAction) -> bool {
+        match a {
+            calendar::CalAction::None => false,
+            calendar::CalAction::Redraw => true,
+            calendar::CalAction::Save(t) => {
+                Self::save_own("Calendar.txt", &t, "calendar");
+                true
+            }
+        }
+    }
+
+    fn people(a: contacts::ContactsAction) -> bool {
+        match a {
+            contacts::ContactsAction::None => false,
+            contacts::ContactsAction::Redraw => true,
+            contacts::ContactsAction::Save(t) => {
+                Self::save_own("Contacts.vcf", &t, "contacts");
+                true
+            }
+        }
+    }
+
+    fn notes(&mut self, a: notes::NotesAction) -> bool {
+        self.typing_until = now() + 3 * interrupts::HZ;
+        solon_app::frame_in(50);
+        match a {
+            notes::NotesAction::None => false,
+            notes::NotesAction::Redraw => true,
+            notes::NotesAction::Toast(m) => {
+                solon_app::notice(&m, 4);
+                true
+            }
+        }
     }
 
     /// What the Guide asks for: read aloud, or something on the desktop pointed at.
@@ -204,6 +436,13 @@ impl solon_app::App for Window {
             Tool::Mail(m) => m.draw(c, r),
             Tool::Camera(cam) => cam.draw(c, r),
             Tool::Recorder(rec) => rec.draw(c, r),
+            Tool::Clock(k) => k.draw(c, r, &self.settings, now()),
+            Tool::Calendar(cal) => {
+                cal.set_today(rtc::date());
+                cal.draw(c, r, &self.settings)
+            }
+            Tool::Notes(n) => n.draw(c, r, &self.settings),
+            Tool::Contacts(p) => p.draw(c, r),
         }
     }
 
@@ -225,6 +464,30 @@ impl solon_app::App for Window {
             Tool::Recorder(rec) => {
                 let a = rec.on_press(x, y, r, now());
                 self.recorder(a)
+            }
+            Tool::Clock(k) => {
+                let a = k.on_press(x, y, r, now());
+                let redraw = Self::clock(a);
+                self.everyday_after();
+                redraw
+            }
+            Tool::Calendar(cal) => {
+                let a = cal.on_press(x, y, r, solon_app::event_ticks());
+                let redraw = Self::cal(a);
+                self.everyday_after();
+                redraw
+            }
+            Tool::Notes(n) => {
+                let a = n.on_press(x, y, r, solon_app::event_ticks());
+                let redraw = self.notes(a);
+                self.everyday_after();
+                redraw
+            }
+            Tool::Contacts(p) => {
+                let a = p.on_press(x, y, r);
+                let redraw = Self::people(a);
+                self.everyday_after();
+                redraw
             }
         }
     }
@@ -259,7 +522,19 @@ impl solon_app::App for Window {
                 let a = rec.on_key(sc, now());
                 a.map(|a| self.recorder(a))
             }
+            Tool::Clock(k) => k.on_key(sc, now()).map(Self::clock),
+            Tool::Calendar(cal) => cal.on_key(sc).map(Self::cal),
+            Tool::Notes(n) => {
+                let k = n.on_key(sc, _r, now());
+                if k.is_some() {
+                    self.typing_until = now() + 3 * interrupts::HZ;
+                    solon_app::frame_in(50);
+                }
+                k
+            }
+            Tool::Contacts(p) => p.on_key(sc, _r).map(Self::people),
         };
+        self.everyday_after();
         // (A key coming up isn't one the desktop wants passed on.)
         if k.is_none() && (sc & 0x80 != 0 || sc == 0xE0) {
             return Some(false);
@@ -267,9 +542,13 @@ impl solon_app::App for Window {
         k
     }
 
-    fn wheel(&mut self, steps: i32, r: Rect) -> bool {
+    fn wheel_at(&mut self, steps: i32, x: i32, _y: i32, r: Rect) -> bool {
+        let delta = (-steps).clamp(-127, 127) as i8;
         match &mut self.tool {
-            Tool::Mail(m) => m.on_wheel((-steps).clamp(-127, 127) as i8, r),
+            Tool::Mail(m) => m.on_wheel(delta, r),
+            Tool::Calendar(cal) => cal.on_wheel(delta),
+            Tool::Notes(n) => n.on_wheel(delta, x, r),
+            Tool::Contacts(p) => p.on_wheel(delta, x, r),
             _ => false,
         }
     }
@@ -282,10 +561,104 @@ impl solon_app::App for Window {
                 None => false,
             },
             Tool::Recorder(rec) => rec.tick(now),
+            Tool::Clock(k) => {
+                let (redraw, done) = k.tick(now, true);
+                if let Some(t) = done {
+                    solon_app::ring(&t);
+                }
+                self.everyday_after();
+                // (Ten a second keeps the timer and the stopwatch moving.)
+                solon_app::frame_in(10);
+                return redraw;
+            }
+            Tool::Notes(n) => {
+                if let Some(t) = n.tick(Some(now)) {
+                    Self::save_own("Notes.txt", &t, "notes");
+                } else if now < self.typing_until {
+                    solon_app::frame_in(50);
+                }
+                return false;
+            }
             _ => return false,
         };
         solon_app::frame_in(1);
         redraw
+    }
+
+    fn changed(&mut self) -> bool {
+        // (The desktop wrote the alarms itself: a one-time alarm that rang is off now.)
+        match &mut self.tool {
+            Tool::Clock(k) => {
+                k.load(solon_app::read_file("Clock.txt").and_then(|b| alloc::string::String::from_utf8(b).ok()).as_deref());
+                true
+            }
+            Tool::Mail(m) => {
+                m.opened(&mut self.storage, &mut self.usb);
+                true
+            }
+            // (Contacts changed: the birthdays; a restore from a backup: the events too.)
+            Tool::Calendar(cal) => {
+                cal.load(own_text("Calendar.txt").as_deref());
+                let mut people = contacts::ContactsApp::new();
+                people.load(own_text("Contacts.vcf").as_deref());
+                cal.birthdays = people.birthdays();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn open(&mut self, what: solon_app::Open) -> bool {
+        match (&mut self.tool, what) {
+            (Tool::Notes(n), solon_app::Open::Item(i)) => {
+                n.show(i);
+                true
+            }
+            (Tool::Contacts(p), solon_app::Open::Item(i)) => {
+                p.show(i);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn closing(&mut self) {
+        // Notes typed a moment ago: kept before the program ends.
+        if let Tool::Notes(n) = &mut self.tool {
+            if let Some(t) = n.tick(None) {
+                Self::save_own("Notes.txt", &t, "notes");
+            }
+        }
+    }
+
+    fn undo(&mut self) -> bool {
+        let Some(d) = self.deleted.take() else { return false };
+        let back = match (&mut self.tool, d) {
+            (Tool::Clock(k), Deleted::Alarm(a)) => {
+                Self::save_alarms(&k.restore(a));
+                alloc::string::String::from("The alarm is back")
+            }
+            (Tool::Calendar(cal), Deleted::Event(e)) => {
+                let m = alloc::format!("\"{}\" is back in the calendar", e.title);
+                Self::save_own("Calendar.txt", &cal.restore(e), "calendar");
+                m
+            }
+            (Tool::Notes(n), Deleted::Note(x)) => {
+                n.restore(x, now());
+                if let Some(t) = n.tick(None) {
+                    Self::save_own("Notes.txt", &t, "notes");
+                }
+                alloc::string::String::from("The note is back")
+            }
+            (Tool::Contacts(p), Deleted::Contact(c)) => {
+                let m = alloc::format!("{} is back in Contacts", c.name);
+                Self::save_own("Contacts.vcf", &p.restore(c), "contacts");
+                m
+            }
+            _ => return false,
+        };
+        solon_app::notice(&back, 4);
+        true
     }
 
     fn scroll_info(&self, r: Rect) -> Option<(Rect, i32, i32)> {

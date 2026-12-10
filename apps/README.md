@@ -16,12 +16,12 @@ without the right. If it goes wrong, whatever way, only it is closed, and all it
 | [`calculator/`](calculator) | The Calculator: `calculator.rs` as it was written for inside the kernel, and a few lines round it |
 | [`games/`](games) | The games (Mines, Solitaire, FreeCell, Sudoku, Neon Grill, Starbase Breach): `games/` as they were written for inside the kernel, the kernel's 3D core (`src/g3d`), and `main.rs`, which runs the one game each window is started for and keeps the best scores in `Games.txt` |
 | [`studio/`](studio) | The Recording Studio: `studio.rs` and `studiorec.rs` as they were written for inside the kernel, with the screen, the sound, the camera and saving reached through Solon's calls (it's the only program with the rights to them); the kernel's video encoders (`src/video`) and text box (`src/textfield.rs`) built in |
-| [`tools/`](tools) | The everyday tools, one program started for one of them in each window: Experiments and Show me how (the kernel's `lab.rs`, `sim/`, `g3d/` and `guide.rs`, built in), Mail, the Camera and the Voice Recorder (moved here), with Solon's calls doing what the desktop used to do for them (files, a photo kept in Photos, pointing at something, reading aloud) |
+| [`tools/`](tools) | The everyday tools, one program started for one of them in each window: Experiments and Show me how (the kernel's `lab.rs`, `sim/`, `g3d/` and `guide.rs`, built in), Mail, the Camera and the Voice Recorder (moved here), the Clock, the Calendar, Notes and Contacts (the kernel's files, which the desktop still reads their files with), with Solon's calls doing what the desktop used to do for them (files, a photo kept in Photos, pointing at something, reading aloud, ringing, Undo) |
 | [`docs/`](docs) | The document and reading apps, one program started for one of them in each window: Writer, PDF, the Text Editor, Paint, Spreadsheets, Books and the Encyclopedia (moved here), with the kernel's shared document shell, document formats (`src/doc`), PDF (`src/pdf`), spelling and printing's papers built in; printing, opening files sent from Files and the search, the window's title and where each book was left through Solon's calls |
 | `app.ld` | Where a program sits in its own address space (from 4 MiB: code, then what it only reads, then what it writes) |
 | `x86_64-solon-app.json` | The build target for PC apps: bare-metal x86-64 like the kernel's, but for an app's place in memory (ARM apps use Rust's own `aarch64-unknown-none`) |
 
-The agreement between an app and the kernel (fifty-four calls, fourteen events, the little
+The agreement between an app and the kernel (fifty-six calls, sixteen events, the little
 format file requests are written in, and where an app's memory is) is one file,
 [`src/appabi.rs`](../src/appabi.rs), which both sides compile.
 

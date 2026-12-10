@@ -734,6 +734,10 @@ pub mod text {
         CLOCK24.store(on, Relaxed);
     }
 
+    pub fn clock24() -> bool {
+        CLOCK24.load(Relaxed)
+    }
+
     /// "1.2 MB".
     pub fn human(n: u64) -> String {
         const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
@@ -1048,6 +1052,10 @@ pub trait App {
     fn wheel(&mut self, _steps: i32, _r: gfx::Rect) -> bool {
         false
     }
+    /// The same, with where the pointer is (for an app with more than one part to scroll).
+    fn wheel_at(&mut self, steps: i32, _x: i32, _y: i32, r: gfx::Rect) -> bool {
+        self.wheel(steps, r)
+    }
     /// The frame asked for with `frame_in` (`now`: Solon's ticks).
     fn frame(&mut self, _now: u64, _r: gfx::Rect) -> bool {
         false
@@ -1086,6 +1094,13 @@ pub trait App {
     fn open(&mut self, _what: Open) -> bool {
         false
     }
+    /// The window was closed: keep what needs keeping (the program ends straight after, and
+    /// in two seconds whatever it's doing).
+    fn closing(&mut self) {}
+    /// Undo was pressed on the notice `offer_undo` showed.
+    fn undo(&mut self) -> bool {
+        false
+    }
 }
 
 /// What the desktop asks an app to open (`App::open`).
@@ -1098,6 +1113,8 @@ pub enum Open {
     Named(alloc::string::String, u64),
     /// Words to look up.
     LookUp(alloc::string::String),
+    /// The app's own item by its place in its list (a note, a person the search found).
+    Item(usize),
 }
 
 /// What the desktop asked to be opened, if anything waits (`event::OPEN`).
@@ -1127,8 +1144,19 @@ fn take_open() -> Option<Open> {
         }
         3 => Some(Open::Named(r.str()?, r.u64()?)),
         4 => Some(Open::LookUp(r.str()?)),
+        5 => Some(Open::Item(r.u32()? as usize)),
         _ => None,
     }
+}
+
+/// Ring, as an alarm does: the reminder notice with its chime until it's dismissed.
+pub fn ring(text: &str) {
+    sys(call::RING, text.as_ptr() as u64, text.len() as u64, 0);
+}
+
+/// Something was just deleted: the notice says so with Undo beside it (`App::undo`).
+pub fn offer_undo(text: &str) {
+    sys(call::OFFER_UNDO, text.as_ptr() as u64, text.len() as u64, 0);
 }
 
 /// What the window's title says (a document's name; "" for the app's own name).
@@ -1227,7 +1255,7 @@ pub fn run(mut app: impl App) -> ! {
                     false
                 }
             },
-            event::WHEEL => app.wheel(e.a, r),
+            event::WHEEL => app.wheel_at(e.a, e.b, e.c, r),
             event::FRAME => app.frame(e.a as u64, r),
             event::FOCUS => app.focus(e.a != 0),
             event::SCREEN => app.screen((e.a >= 0).then_some((e.a, e.b)), e.c != 0),
@@ -1238,6 +1266,11 @@ pub fn run(mut app: impl App) -> ! {
                 Some(o) => app.open(o),
                 None => false,
             },
+            event::CLOSE => {
+                app.closing();
+                exit("");
+            }
+            event::UNDO => app.undo(),
             event::TEST => go_wrong(e.a),
             _ => false,
         };

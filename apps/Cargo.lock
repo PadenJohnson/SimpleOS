@@ -141,6 +141,7 @@ version = "0.1.0"
 dependencies = [
  "jpeg-encoder",
  "libm",
+ "miniz_oxide",
  "solon-app",
  "spin",
 ]
