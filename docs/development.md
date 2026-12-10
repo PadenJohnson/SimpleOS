@@ -912,11 +912,12 @@ Most of Solon's apps are part of the kernel. An app can instead be a program of 
 which the kernel's app engine runs in its own address space at the processor's lowest
 privilege, alongside the desktop on a free core (`src/user.rs`; how it works is in
 [hardware.md](hardware.md), "The app engine"). Such an app can't take anything else down
-with it, and everything it had is handed back when it ends. The Calculator, the six games
-and the Recording Studio are.
+with it, and everything it had is handed back when it ends. The Calculator, the six games,
+the Recording Studio, Experiments, Show me how, Mail, the Camera and the Voice Recorder are.
 
 - **Where things are.** `apps/sdk` is the library an app is built with; `apps/calculator`,
-  `apps/games` and `apps/studio` are apps; `src/appabi.rs` is the agreement between an app and the
+  `apps/games`, `apps/studio` and `apps/tools` (Experiments, Show me how, Mail, the Camera,
+  the Voice Recorder: one program, started for one in each window) are apps; `src/appabi.rs` is the agreement between an app and the
   kernel (the calls, the events, where an app's memory is), one file that both sides
   compile. `apps/app.ld` puts a program at the address every app starts at. The games'
   source moved from `src/games` to `apps/games/src/games`; they're built with the kernel's
@@ -941,10 +942,16 @@ and the Recording Studio are.
   desktop where the app's own state was (`draw`, `on_press`, `on_drag`, `on_release`,
   `on_key`, `on_wheel`), and `Desktop::hosted` / `tick_hosted` know it.
 - **What only some programs may do** (`Program::rights` in `user.rs`: the screen, sound
-  coming in, the camera, hotkeys, saving videos) is asked for with the calls in
-  `appabi::call` from `SCREEN_ON` on; `Process::with_rights` refuses them to any other
-  program. The library wraps them as `solon_app::{screen, camera, save}` and the input half
-  of `hda`.
+  coming in, the camera, hotkeys, saving videos, the person's files) is asked for with the
+  calls in `appabi::call` from `SCREEN_ON` on; `Process::with_rights` refuses them to any other
+  program. The library wraps them as `solon_app::{screen, camera, save}`, the input half
+  of `hda`, and `solon_app::{library, usb, fs}`: stand-ins with the kernel's names
+  (`Storage::list`, `read_file`, `save_file`, `Usb::sources`, `DirEntry` ...) that ask the
+  kernel by `call::FS`, so code written for the kernel's file system builds unchanged. A
+  `DirEntry` an app holds is a handle (its `first_cluster` is the number the kernel gave it,
+  nothing on the disk); requests and answers are `appabi::wire` bytes, served by
+  `user::Files` on the first core. Also for any app: `notice`, `open_app`, `hint`, `speak`,
+  `settings_text`, `read_own` / `write_own` (a person's own files its program lists).
 - **A new call.** Add its number to `appabi.rs`, serve it in `Process::call` (`user.rs`),
   and wrap it in `apps/sdk`. Serve it as if the app were hostile: look every address up
   with `Memory::read` / `write` (never use it as a pointer), bound every number before

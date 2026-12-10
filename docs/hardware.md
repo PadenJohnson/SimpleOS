@@ -1603,7 +1603,8 @@ is still one program (the drivers, the file systems, the desktop and the built-i
 calling each other directly), and above it an engine runs apps that are programs of their
 own. `guard` gives a built-in app somewhere to fail back to but can't promise it gets there;
 an app on the engine can't reach anything to break, because the processor keeps it apart.
-The Calculator, all six games and the Recording Studio run this way.
+The Calculator, all six games, the Recording Studio, Experiments, Show me how, Mail, the
+Camera and the Voice Recorder run this way.
 
 **What an app has.**
 
@@ -1623,17 +1624,20 @@ The Calculator, all six games and the Recording Studio run this way.
   so an app can't mask interrupts, and CNTKCTL_EL1 lets it read the counter (its clock,
   with no call).
 - *Calls.* `appabi.rs` is the whole agreement, one file that is part of both sides:
-  thirty-six calls (the next event, frames, hand over a picture, the look chosen in
+  forty-eight calls (the next event, frames, hand over a picture, the look chosen in
   Settings, what a key types, clipboard, ticks, the date and time, pass a key back, sound
-  room, sound, sound off, read a file, write a file, work on every core, a part done, more
-  memory, the log, what it's doing, exit, and fifteen that need a right, below) and twelve
+  room, sound, sound off, how the sound is doing and its clock, read a file, write a file,
+  work on every core, a part done, more memory, the log, what it's doing, exit, a notice,
+  open another app, point at something on the desktop, read aloud, Settings' text, the
+  person's own files, and those that need a right, below) and twelve
   events (the window's size, press with which button, drag, release, key down or up,
   wheel, frame, focus, the screen changed, a click, a hotkey, and one for trying it). The kernel never follows an address an app
   gives it: `Memory::pieces` looks it up in the app's own stretches of memory and uses the
   kernel's view of them, so a pointer into the kernel, or into nothing, is a refused call.
-- *What its program may do*, written down with it (`Program`): its memory, and the files
-  in Solon storage it may read and write (the games: `Games.txt`, where the best scores
-  have always been; the Calculator: none).
+- *What its program may do*, written down with it (`Program`): its memory, the files in
+  Solon storage's top folder it may read and write (the games: `Games.txt`, where the best
+  scores have always been; the Calculator: none), the files of its own it keeps for each
+  person, and its rights (below).
 
 **Alongside, on the other cores.** An app's turn (from something happening in its window
 until it waits for the next thing) is handed to a free core (`smp::spawn`), so a game
@@ -1692,10 +1696,13 @@ Settings (the highlight colour, bold text) comes with `LOOK` at start.
 now while something moves, ten while nothing does) and is sent one when it's due if its
 window is showing; asking again each time keeps a still game from waking the computer a
 hundred times a second. It's told every key down and up, presses with which button,
-drags, releases, the wheel, and when its window comes to the front or leaves it. Only the
-app in front has the sound, and only while nothing else (music, a video) is playing; its
-sound goes through Settings > Sound's changes like everyone's. Files: only those its
-program lists, read and written whole through the first core.
+drags, releases, the wheel, and when its window comes to the front or leaves it. A game
+has the sound only while it's in front and nothing else (music, a video) is playing; an
+app that plays things as Music does (the Voice Recorder playing back what it recorded) is
+a player of its own, as Music and Videos are inside the kernel, and asks how the sound is
+doing and where its clock is. Its sound goes through Settings > Sound's changes like
+everyone's. Files: those its program lists, read and written whole through the first core;
+with the files right, anything the person's files hold (below).
 
 **The apps' side** (`apps/`). `apps/sdk` (`solon-app`) is the library: the calls, the start
 and the panic handler (a panic says why and ends the app, from a part too), a heap behind
@@ -1753,6 +1760,39 @@ three ways to fail, each only closing it, Solon's heap the same after each. On t
 build in the emulator it records and saves too (the emulated processor codes too slowly to
 keep up, so most pictures are sent again, as before the move).
 
+**The everyday tools** (`apps/tools`): Experiments, Show me how, Mail, the Camera and the
+Voice Recorder, one program started for one of them in each window, as the games are.
+Each is its source as it was inside the kernel (`lab.rs`, `guide.rs`, the 3D core and the
+simulations from `src/`; Mail, the Camera and the Voice Recorder moved here), with what the
+desktop used to do for it done through calls. With them the engine serves what an ordinary
+app wants from the desktop:
+
+- *The person's files* (`right::FILES`, `call::FS`). Lists, reads and writes in Solon
+  storage, and reads of USB drives, phones and discs, all through the first core. Requests
+  and answers are bytes in a little format of their own (`appabi::wire`: an operation, then
+  numbers and names), and every folder or file the kernel shows the app is a number in a
+  table it keeps for that app (where it is: Solon storage, or which drive and volume; and
+  the file system's own entry). The app asks by number, so it never sees a disk address or
+  a cluster, and a number the kernel didn't give it is refused. Big files are read and
+  written a piece at a time (the 64 KB answer room grows when one doesn't fit). The kernel's
+  `library::Storage`, `usb::Usb` and `fs::DirEntry` have stand-ins in the apps' library
+  with the same names, so Mail's and the Recorder's code is unchanged.
+- *What only the desktop can do*: keep a photo in Photos where Photos sees it at once
+  (`SAVE_PHOTO`, the Camera), show a notice, open another app, point at an app's icon, the
+  Applications button or the power button (the Guide's "Show me"), read aloud with Solon's
+  voice, Settings' text, and a person's own files.
+- *The first core woken*: a call only the first core may serve, made on another core, sends
+  the first core an interrupt of its own (`VEC_WAKE` on a PC, software interrupt 1 on ARM),
+  so it's served at once rather than at the timer's next tick.
+
+The camera needs the camera right, the microphone the sound-coming-in right, and Mail,
+the Camera and the Recorder the files right; Experiments and the Guide have none. Tried on
+ARM: Ink in water stirred (49 ms a picture at 828 x 605 on 4 cores, 6 ms a step of the
+water), a mailbox on a USB stick listed and a message read with the keyboard, a photo taken
+of the pretend camera (boot option `testcamera`) kept in Photos > Camera and shown by Photos,
+and three seconds recorded from QEMU's microphone, played back and kept as a FLAC file in
+Music > Recordings (FFmpeg reads it: 4.0 s, 48 kHz).
+
 **What it costs.** Neon Grill on ARM: 24 ms a picture at 692x655 on 4 cores, against 18 ms
 built in, and 1,363 µs of physics a 10 ms tick (290 bodies). The difference is the cores'
 switching into and out of the app's memory for each spread-out job (a fresh TLB each time)
@@ -1760,8 +1800,11 @@ and the picture copied once more on its way to the screen. An app that's idle co
 nothing: it's waiting in a call and has no turns; a game that's still asks for ten frames a
 second.
 
-**Not done.** The other apps are still built in. Nothing lets an app be more than one
-window, or load a program from a drive. On real hardware it's untried
+**Not done.** The rest of the apps (the document apps, Books and the Encyclopedia; Clock,
+Calendar, Notes and Contacts; the media apps; the 3D Viewer and Editor) are still built in,
+and are moving. Settings, Files, Disks, Import, Printers and Backup stay in the kernel by
+design: they are the system's own tools, working on the drives, the network and the other
+apps' files. Nothing lets an app be more than one window, or load a program from a drive. On real hardware it's untried
 on both kinds of computer: the lines to look for are `user: <app> started` and `user: <app>
 closed: ... ms in all, ... ms of it Solon answering its calls`.
 

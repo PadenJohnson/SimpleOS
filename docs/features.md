@@ -1507,8 +1507,18 @@ In sections with a sidebar, saved in Solon storage:
   emulator: 19 seconds recorded at 1024 x 768 with the camera, 575 pictures at 5 ms each on
   the Raspberry Pi 4's four cores, the file playing back cleanly in FFmpeg; Ctrl+Alt+R with
   it closed while using the Calculator, recorded and saved; made to go wrong three ways,
-  only it closed each time. Not yet tried on a real computer.* The other apps are still
-  built in.
+  only it closed each time. Not yet tried on a real computer.*
+- **Five everyday apps on it too** (new): Experiments, Show me how, Mail, the Camera and
+  the Voice Recorder are programs on the engine now, working as before. Mail reads your
+  email files from Solon storage and USB drives, the Camera keeps photos in Photos, the
+  Voice Recorder keeps recordings in Music: through Solon, which hands each only what its
+  program may have (the files for those three, the camera for the Camera, the microphone
+  for the Recorder; Experiments and Show me how get none of them). *Tried in the emulator
+  on the Raspberry Pi 4 build: ink stirred in Experiments, a mailbox read from a USB stick,
+  a photo taken and shown in Photos, a recording made, played back and kept (FFmpeg plays
+  the file). Not yet tried on a real computer.* The document apps, the reading apps, the
+  Clock, Calendar, Notes and Contacts, and the media apps are moving next; Settings, Files,
+  Disks, Import, Printers and Backup stay part of Solon itself.
 
 ## Planned
 
