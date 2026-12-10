@@ -1541,9 +1541,15 @@ In sections with a sidebar, saved in Solon storage:
   Editor goes on making your video with its window closed. *Tried in the emulator on the
   Raspberry Pi 4 build: a song played to the end, opened in the Sound Editor, a photo made
   into a five-second video and saved (FFmpeg plays it). Not yet tried on a real computer.*
-  Videos, Photos, Photo Frame and the 3D apps are moving next, with the graphics chip's
-  help they use kept as Solon's services; Settings, Files, Disks, Import, Printers and
-  Backup stay part of Solon itself.
+- **Photos and Photo Frame on it too** (new), working as before: Photos shows your library
+  (or the photos on the stick), its favourites and albums, opens on what you double-click
+  in Files, edits and saves (keeping the original), prints, sets the desktop picture and
+  your picture, and sends copies to the Recycle bin with Undo; Photo Frame keeps the
+  screensaver's choices and starts the photos. A broken photo can only upset Photos now:
+  it's decoded there, not in Solon itself. *Tried in the emulator on the Raspberry Pi 4
+  build. Not yet tried on a real computer.* Videos and the 3D apps are moving next, with the
+  graphics chip's help they use kept as Solon's services; Settings, Files, Disks, Import,
+  Printers and Backup stay part of Solon itself.
 
 ## Planned
 

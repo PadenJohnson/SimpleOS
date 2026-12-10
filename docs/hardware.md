@@ -1605,8 +1605,8 @@ own. `guard` gives a built-in app somewhere to fail back to but can't promise it
 an app on the engine can't reach anything to break, because the processor keeps it apart.
 The Calculator, all six games, the Recording Studio, Experiments, Show me how, Mail, the
 Camera, the Voice Recorder, the Clock, the Calendar, Notes, Contacts, Writer, PDF, the Text
-Editor, Paint, Spreadsheets, Books, the Encyclopedia, Music, the Sound Editor and the Video
-Editor run this way.
+Editor, Paint, Spreadsheets, Books, the Encyclopedia, Music, the Sound Editor, the Video
+Editor, Photos and Photo Frame run this way.
 
 **What an app has.**
 
@@ -1626,13 +1626,14 @@ Editor run this way.
   so an app can't mask interrupts, and CNTKCTL_EL1 lets it read the counter (its clock,
   with no call).
 - *Calls.* `appabi.rs` is the whole agreement, one file that is part of both sides:
-  fifty-seven calls (the next event, frames, hand over a picture, the look chosen in
+  sixty-two calls (the next event, frames, hand over a picture, the look chosen in
   Settings, what a key types, clipboard, ticks, the date and time, pass a key back, sound
   room, sound, sound off, how the sound is doing and its clock, read a file, write a file,
   work on every core, a part done, more memory, the log, what it's doing, exit, a notice,
   open another app, point at something on the desktop, read aloud, Settings' text, the
   person's own files, the window's title, what's being read, what to open, ring, offer
-  Undo, open a file in another app, and those that need a right, below) and seventeen
+  Undo, open a file in another app, start the photos full screen, and those that need a
+  right, below) and seventeen
   events (the window's size, press
   with which button, drag, release, key down or up, the wheel with where the pointer is,
   frame, focus, the screen changed, a click, a hotkey, storage or a drive came or went,
@@ -1906,6 +1907,39 @@ worked, saved `My movie.mp4` (854 x 480, five seconds, H.264; FFmpeg decodes it 
 error). On the PC build in the emulator the song played and opened in the Sound Editor; the
 export began, but the emulated processor codes too slowly to finish it in two minutes.
 
+**Photos and Photo Frame.** Photos joined the media program (its source, the photo editor
+and its print dialog moved out; what the kernel still uses, where a file's bytes come from,
+stayed in a small `photos.rs`); Photo Frame the everyday tools'. Photos lists the library
+itself, decodes its thumbnails and photos in its own turns on every core, keeps the
+favourites (each person's), the albums and when photos were taken, and saves an edit
+itself: the editor's steps and the JPEG and PNG coders are in the app. From the kernel it
+needed:
+
+- *The photo-safe ways of changing files*, as file operations: whether a copy of the
+  original is kept, replacing a photo by an edited one with the original kept in
+  `Originals`, saving an edited copy beside it, putting the original back, and the Recycle
+  bin and back again (Undo on the notice, as before).
+- *What only the desktop does with a photo*: as the desktop's background or the person's
+  picture (`SET_WALLPAPER`, `SET_PICTURE`: the kernel reads the file by the app's handle),
+  printing photos at the printer's own resolution as it always has (`PRINT_PHOTOS`, the
+  print right), and the photos the boot loader loaded with Solon, which Photos shows when
+  there's no Solon storage (`LOADED_PHOTOS`, read like any file).
+- *Being opened on a set of photos* (from Import, Files, the search: `ToOpen::Photos`), and
+  the pointer's moves over its window with no button held (`event::MOVE` with `c` 0) for the
+  editor's brush.
+- Photo Frame changes four of Settings' choices (the screensaver, its wait, how long each
+  photo stays, mixed up or in order): `CHANGE_SETTINGS`, refused for any key its program
+  doesn't list (`Program::settings`); `SLIDESHOW` starts the photos.
+
+The apps' library now paints a window's inside before the app draws, as the desktop always
+has for its own apps (Photos leaves parts of it alone). Tried on ARM with a library of two
+photos: Photos listed and decoded them (four cores, 330 ms), showed one, opened from Files
+on the photo double-clicked ("1 of 2" in its folder), made it the desktop picture, and its
+editor's Auto, saved as "Replace original", left the edited photo in place and the original
+in `Originals`. Photo Frame showed Settings' choices and the library's photo count, changed
+two of them (`Settings.txt` saved them) and started the photos full screen. On the PC build in
+the emulator Photos listed, decoded and showed the photos too.
+
 **What it costs.** Neon Grill on ARM: 24 ms a picture at 692x655 on 4 cores, against 18 ms
 built in, and 1,363 µs of physics a 10 ms tick (290 bodies). The difference is the cores'
 switching into and out of the app's memory for each spread-out job (a fresh TLB each time)
@@ -1913,9 +1947,9 @@ and the picture copied once more on its way to the screen. An app that's idle co
 nothing: it's waiting in a call and has no turns; a game that's still asks for ten frames a
 second.
 
-**Not done.** Videos, Photos, Photo Frame and the 3D Viewer and Editor are still built in,
-and are moving next, with the services they need from the kernel to stay as fast: the video
-player and the display engine's overlay plane, the graphics chip's video and render engines. A document app closed with changes not saved still loses them, as
+**Not done.** Videos and the 3D Viewer and Editor are still built in, and are moving next,
+with the services they need from the kernel to stay as fast: the video player and the
+display engine's overlay plane, the graphics chip's video and render engines. A document app closed with changes not saved still loses them, as
 it did built in: it's told its window closed, but there's no window left to ask "Save
 changes?" in. Settings, Files, Disks, Import, Printers and Backup stay in the kernel by
 design: they are the system's own tools, working on the drives, the network and the other
