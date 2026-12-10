@@ -915,7 +915,7 @@ privilege, alongside the desktop on a free core (`src/user.rs`; how it works is 
 with it, and everything it had is handed back when it ends. The Calculator, the six games,
 the Recording Studio, Experiments, Show me how, Mail, the Camera, the Voice Recorder, the
 Clock, the Calendar, Notes, Contacts, Photo Frame, Music, the Sound Editor, the Video
-Editor, Photos, the document apps (Writer, PDF, the Text Editor, Paint, Spreadsheets) and the reading apps
+Editor, Photos, Videos, the document apps (Writer, PDF, the Text Editor, Paint, Spreadsheets) and the reading apps
 (Books, the Encyclopedia) are.
 
 - **Where things are.** `apps/sdk` is the library an app is built with; `apps/calculator`,
@@ -923,7 +923,7 @@ Editor, Photos, the document apps (Writer, PDF, the Text Editor, Paint, Spreadsh
   the Voice Recorder, the Clock, the Calendar, Notes, Contacts: one program, started for one
   in each window), `apps/docs` (the
   document and reading apps, likewise) and `apps/media` (Music, the Sound Editor, the Video
-  Editor, Photos) are apps; `src/appabi.rs` is the agreement between an app and the
+  Editor, Photos, Videos) are apps; `src/appabi.rs` is the agreement between an app and the
   kernel (the calls, the events, where an app's memory is), one file that both sides
   compile. `apps/app.ld` puts a program at the address every app starts at. The games'
   source moved from `src/games` to `apps/games/src/games`; they're built with the kernel's
@@ -970,8 +970,14 @@ Editor, Photos, the document apps (Writer, PDF, the Text Editor, Paint, Spreadsh
   the pointer is. `status_all(busy, recording, awake)`: awake while something plays (no
   screensaver or idle sleep); `App::media` gets the media keys (Music); `open_in(app,
   file, folder)` opens a file the app has in another app. `App::hover` gets the pointer's
-  moves with no button held (only Photos is sent them). A program may change only the
-  settings its `Program::settings` lists (`call::CHANGE_SETTINGS`). The desktop reads again a file an app saved when it keeps a copy
+  moves with no button held (only Photos and Videos are sent them). A program may change only the
+  settings its `Program::settings` lists (`call::CHANGE_SETTINGS`). A video player hands
+  each decoded picture to Solon with `video_frame(frame, place)` and paints the place in
+  `abi::VIDEO_KEY` (Solon puts the picture there: on the overlay plane, or converted on
+  every core, only where the key colour is left), `video_off()` when it stops, and
+  `fullscreen(on)` for the main screen to itself; H.264 through the graphics chip is
+  `call::H264` (`apps/media` registers it as the player's decoder with
+  `media::dec::set_h264_elsewhere`). The desktop reads again a file an app saved when it keeps a copy
   (`Desktop::everyday_written`). The library has the kernel's image decoders and
   codecs (`image`, `imgfmt`, `media`, `video`), so pictures in a file are decoded in the
   app.

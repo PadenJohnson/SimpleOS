@@ -1547,9 +1547,16 @@ In sections with a sidebar, saved in Solon storage:
   your picture, and sends copies to the Recycle bin with Undo; Photo Frame keeps the
   screensaver's choices and starts the photos. A broken photo can only upset Photos now:
   it's decoded there, not in Solon itself. *Tried in the emulator on the Raspberry Pi 4
-  build. Not yet tried on a real computer.* Videos and the 3D apps are moving next, with the
-  graphics chip's help they use kept as Solon's services; Settings, Files, Disks, Import,
-  Printers and Backup stay part of Solon itself.
+  build. Not yet tried on a real computer.*
+- **Videos on it too** (new), working as before: it plays with its sound, full screen,
+  answers the play key, keeps the computer awake while playing and carries on where you
+  stopped. Its pictures still go through the graphics chip where Solon can use it (the
+  display engine's overlay plane, and the video engine for H.264), as Solon's own services.
+  Double-clicking a video in Files now plays it in Videos, and a song in Music. *Tried in
+  the emulator on the Raspberry Pi 4 build: three videos played, full screen and back, a
+  place kept after a restart, a video opened from Files. Not yet tried on a real
+  computer.* The 3D apps are moving next; Settings, Files, Disks, Import, Printers and
+  Backup stay part of Solon itself.
 
 ## Planned
 

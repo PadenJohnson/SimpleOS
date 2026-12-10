@@ -305,7 +305,8 @@ job, how long a job may take, and which of the above it does). `intelvd.rs` and
    is decoded by both for its first 48 pictures: if one picture differs, or the engine fails,
    Solon's own decoder carries straight on from there (it has decoded everything so far), and
    the log says which picture and where. Progressive 8-bit 4:2:0 video (what Solon's decoder
-   plays), up to 4096x4096.
+   plays), up to 4096x4096. Videos runs separately, so it asks for this by a call
+   (`call::H264`); Solon runs the engine and the check for it and hands back the pictures.
 
 5. **A careful first start** (as for the processor's deep idle states): before the engines
    are started the settings note "being tried", and "working" 20 seconds after the desktop is
@@ -403,8 +404,9 @@ opacity multiplies it, the result written.
 **The overlay plane** (`intel::overlay_*`, used by Videos). Each pipe can lay one more
 picture into its main one: the sprite plane. It takes video as decoders make it (YUV 4:2:2,
 two bytes a pixel), converts it to RGB and enlarges it as the picture goes to the screen.
-Videos copies each decoded frame into the plane's hidden frame (two frames, shown in turn:
-never half copied) and the display engine does the rest, where before the processor
+Each decoded frame Videos hands Solon (Videos runs separately: `call::VIDEO_FRAME`) is
+copied into the plane's hidden frame (two frames, shown in turn: never half copied) and the
+display engine does the rest, where before the processor
 converted and scaled every pixel and then sent the result. Where the video shows is decided
 pixel by pixel by a key colour (a dark purple nothing else uses): the player paints its
 picture's rectangle in it once, and its controls, menus and other windows cover the video

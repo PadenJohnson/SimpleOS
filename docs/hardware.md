@@ -1606,7 +1606,7 @@ an app on the engine can't reach anything to break, because the processor keeps 
 The Calculator, all six games, the Recording Studio, Experiments, Show me how, Mail, the
 Camera, the Voice Recorder, the Clock, the Calendar, Notes, Contacts, Writer, PDF, the Text
 Editor, Paint, Spreadsheets, Books, the Encyclopedia, Music, the Sound Editor, the Video
-Editor, Photos and Photo Frame run this way.
+Editor, Photos, Photo Frame and Videos run this way.
 
 **What an app has.**
 
@@ -1708,7 +1708,7 @@ hundred times a second. It's told every key down and up, presses with which butt
 drags, releases, the wheel, and when its window comes to the front or leaves it. A game
 has the sound only while it's in front and nothing else (music, a video) is playing; an
 app that plays things as Music does (the Voice Recorder playing back what it recorded) is
-a player of its own, as Music and Videos are inside the kernel, and asks how the sound is
+a player of its own, as Music and Videos are, and asks how the sound is
 doing and where its clock is. Its sound goes through Settings > Sound's changes like
 everyone's. Files: those its program lists, read and written whole through the first core;
 with the files right, anything the person's files hold (below).
@@ -1940,6 +1940,38 @@ in `Originals`. Photo Frame showed Settings' choices and the library's photo cou
 two of them (`Settings.txt` saved them) and started the photos full screen. On the PC build in
 the emulator Photos listed, decoded and showed the photos too.
 
+**Videos** joined the media program too (`videos.rs` moved out as it was; `movie.rs` keeps
+which files are videos, for Files and the search). It lists the videos itself, reads and
+decodes them in its own turns, plays their sound as Videos' player and keeps each person's
+places (`Videos.txt`). What stayed in the kernel is what needs the display engine or the
+graphics chip, offered as calls:
+
+- *The picture shown by Solon* (`VIDEO_FRAME`): the app hands over each decoded picture
+  (its YUV planes, and where it goes in the window) and paints that place in the overlay's
+  key colour. On an Intel chip whose overlay plane works, the display engine converts and
+  enlarges it there, as it did for the built-in player; anywhere else Solon converts it on
+  every core (`videoplane.rs`), keeps it for redraws and puts it only where the key colour
+  is left, so the name and the controls drawn over it stay on top. When only the picture
+  changed, only the Videos window is drawn again and sent, as before. `VIDEO_OFF` when there
+  isn't one any more (a rotated video, or one Solon can't take, is drawn by the app).
+- *Full screen* (`FULLSCREEN`): the window takes the main screen, and the pointer, the
+  wheel and the keys go to it there.
+- *H.264 through the graphics chip's video engine* (`H264`: opened with the stream's
+  parameter sets, packets in, pictures out in display order), where Solon has the Ivy
+  Bridge engine; the engine is still checked against Solon's own decoder for each video's
+  first 48 pictures. Elsewhere the app decodes it itself, as the built-in player did.
+- The play key plays and pauses it, it's told to pause before the computer sleeps, and the
+  computer stays awake while it plays, as with Music.
+
+Files now opens a video in Videos and a song in Music with a double-click (it said it
+couldn't open them). Tried on ARM with a library of three videos (H.264 854 x 480 with FLAC
+sound, a minute of H.264 with AAC, the Theora and Vorbis Steamboat Willie clip): Videos
+listed them with their first pictures and lengths and played each with its sound, went
+full screen and back, kept the minute-long one's place (0:21) and carried on from it after
+the computer was started again, and opened the clip double-clicked in Files. In its window
+the clip was drawn 260 times in 10 seconds, 172 of them just the video, 8 ms drawing and
+2 ms sending each.
+
 **What it costs.** Neon Grill on ARM: 24 ms a picture at 692x655 on 4 cores, against 18 ms
 built in, and 1,363 µs of physics a 10 ms tick (290 bodies). The difference is the cores'
 switching into and out of the app's memory for each spread-out job (a fresh TLB each time)
@@ -1947,9 +1979,9 @@ and the picture copied once more on its way to the screen. An app that's idle co
 nothing: it's waiting in a call and has no turns; a game that's still asks for ten frames a
 second.
 
-**Not done.** Videos and the 3D Viewer and Editor are still built in, and are moving next,
-with the services they need from the kernel to stay as fast: the video player and the
-display engine's overlay plane, the graphics chip's video and render engines. A document app closed with changes not saved still loses them, as
+**Not done.** The 3D Viewer and Editor are still built in, and are moving next, with the
+graphics chip's render engine kept as Solon's service. Videos' picture on the overlay plane
+and its H.264 through the video engine, since the move, can only be tried on an Intel chip. A document app closed with changes not saved still loses them, as
 it did built in: it's told its window closed, but there's no window left to ask "Save
 changes?" in. Settings, Files, Disks, Import, Printers and Backup stay in the kernel by
 design: they are the system's own tools, working on the drives, the network and the other
