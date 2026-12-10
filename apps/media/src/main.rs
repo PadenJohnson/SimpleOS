@@ -1,5 +1,6 @@
-//! Solon's music and media editing apps as a program of their own, started for one of them in
-//! each window (`solon_app::arg`): Music, the Sound Editor and the Video Editor. Each is its
+//! Solon's music, photo and media editing apps as a program of their own, started for one of
+//! them in each window (`solon_app::arg`): Music, the Sound Editor, the Video Editor and
+//! Photos. Each is its
 //! source as it was written inside the kernel (moved here; the media files' helpers in
 //! `src/movie.rs` the kernel shares), with what the desktop did for it done through Solon's
 //! calls: playing as Music, Videos' and the editors' own players, keeping the computer awake
@@ -17,6 +18,11 @@ pub use solon_app::{apps, clicks, cpu, font, fs, gfx, hda, image, imgfmt, interr
 
 #[allow(dead_code)]
 mod cdcopy;
+#[allow(dead_code, unused_imports)]
+#[path = "../../../src/edit.rs"]
+mod edit;
+#[allow(dead_code)]
+mod editor;
 #[allow(dead_code)]
 #[path = "../../../src/guide.rs"]
 mod guide;
@@ -30,6 +36,19 @@ mod movie;
 mod movieui;
 #[allow(dead_code)]
 mod music;
+#[allow(dead_code)]
+#[path = "../../../src/photos.rs"]
+pub mod photos;
+#[allow(dead_code)]
+mod photosui;
+#[allow(dead_code)]
+#[path = "../../../src/print.rs"]
+mod print;
+#[allow(dead_code)]
+mod printui;
+#[allow(dead_code, unused_imports)]
+#[path = "../../../src/retouch.rs"]
+mod retouch;
 #[allow(dead_code)]
 mod soundedit;
 #[allow(dead_code)]
@@ -48,11 +67,21 @@ pub mod desktop {
         solon_app::apps::ALL.iter().copied().find(|a| a.name().eq_ignore_ascii_case(name))
     }
 }
-pub mod photos {
-    pub use solon_app::gfx::{ellipsize, ellipsize_left};
-    pub use solon_app::mediaio::Source;
+pub mod people {
+    //! Whether there are people set up (Photos offers "My picture" then).
+    pub fn offered() -> bool {
+        solon_app::read_file("People.txt").is_some_and(|t| !t.is_empty())
+    }
 }
-pub mod disk {
+pub mod touch {
+    /// What a finger does in a window (the desktop asks Photos; here it's Photos' own).
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Kind {
+        Drag,
+        Scroll,
+        Pages,
+    }
+}pub mod disk {
     pub use solon_app::text::human;
 }
 pub mod settings {
@@ -96,6 +125,7 @@ enum Tool {
     Music(alloc::boxed::Box<music::MusicApp>),
     Sound(alloc::boxed::Box<soundedit::SoundEditor>),
     Movie(alloc::boxed::Box<movieui::MovieApp>),
+    Photos(alloc::boxed::Box<photosui::Photos>),
 }
 
 struct Window {
@@ -106,6 +136,8 @@ struct Window {
     /// and what was last said to be playing (for the "carry on" cards).
     said: (bool, bool),
     playing: Option<(alloc::string::String, u64)>,
+    /// Photos: what went to the Recycle bin last (its names there), for Undo.
+    binned: alloc::vec::Vec<alloc::string::String>,
 }
 
 impl Window {
@@ -124,19 +156,24 @@ impl Window {
             1 => {
                 let mut s = alloc::boxed::Box::new(soundedit::SoundEditor::new());
                 let a = s.opened();
-                let mut w = Window { tool: Tool::Sound(s), storage, usb, said: (false, false), playing: None };
+                let mut w = Window { tool: Tool::Sound(s), storage, usb, said: (false, false), playing: None, binned: alloc::vec::Vec::new() };
                 w.sound(a);
                 solon_app::frame_in(1);
                 return w;
             }
-            _ => {
+            2 => {
                 let mut m = alloc::boxed::Box::new(movieui::MovieApp::new());
                 m.opened(&mut storage, &mut usb);
                 Tool::Movie(m)
             }
+            _ => {
+                let mut p = alloc::boxed::Box::new(photosui::Photos::new(1920, 1200));
+                show_library(&mut p, &mut storage, &mut usb);
+                Tool::Photos(p)
+            }
         };
         solon_app::frame_in(1);
-        Window { tool, storage, usb, said: (false, false), playing: None }
+        Window { tool, storage, usb, said: (false, false), playing: None, binned: alloc::vec::Vec::new() }
     }
 
     /// What Music asked for: a song opened in the Sound Editor.
@@ -183,6 +220,104 @@ impl Window {
         }
     }
 
+    /// What Photos asked for: saving an edit, the Recycle bin, the files it keeps, printing,
+    /// a photo as the desktop's background or the person's picture.
+    fn photos(&mut self) -> bool {
+        let Tool::Photos(p) = &mut self.tool else { return false };
+        let (storage, usb) = (&mut self.storage, &mut self.usb);
+        let Some(a) = p.take_action() else { return false };
+        use photosui::PhotoAction;
+        match a {
+            PhotoAction::Edit(i) => {
+                let can_save = storage.library.is_some();
+                let (can_replace, has_original) = match p.source(i).cloned() {
+                    Some(Source::Library { dir, entry }) => (true, storage.backup_of(usb, &dir, &entry)),
+                    _ => (false, false),
+                };
+                p.start_edit(i, can_save, can_save && can_replace, has_original);
+            }
+            PhotoAction::Save(i, choice, edits, spots) => {
+                solon_app::notice("Saving your photo...", 60);
+                let r = save_edit(p, storage, usb, i, choice, edits, &spots);
+                solon_app::notice(&match r {
+                    Ok(name) => alloc::format!("Saved {}", name),
+                    Err(e) => alloc::format!("Couldn't save: {}", e),
+                }, 5);
+            }
+            PhotoAction::Revert(i) => {
+                let r = match p.source(i).cloned() {
+                    Some(Source::Library { dir, entry }) => storage.revert(usb, &dir, &entry).map(|e| (dir, e)),
+                    _ => Err(fs::FsError::ReadOnly),
+                };
+                match r {
+                    Ok((dir, e)) => {
+                        p.end_edit();
+                        p.replace_item(i, e.name.clone(), Source::Library { dir, entry: e });
+                        solon_app::notice("Original restored", 5);
+                    }
+                    Err(e) => solon_app::notice(&alloc::format!("Couldn't revert: {}", e.message()), 6),
+                }
+            }
+            PhotoAction::Dates(text) => {
+                solon_app::write_file("PhotoDates.txt", text.as_bytes());
+            }
+            PhotoAction::Collections(fav, alb) => {
+                // (Favourites are each person's own; the albums are everyone's.)
+                solon_app::write_own("Favorites.txt", fav.as_bytes());
+                solon_app::write_file("Albums.txt", alb.as_bytes());
+            }
+            PhotoAction::Print(i) => p.start_print(i, printers()),
+            PhotoAction::DoPrint { indices, layout, printer } => {
+                let photos: alloc::vec::Vec<(u32, u32)> = indices.iter().filter_map(|&i| handles(p.source(i)?)).collect();
+                let (kind, id) = printer_number(printer.id);
+                let paper = print::Paper::ALL.iter().position(|x| *x == layout.paper).unwrap_or(0) as u8;
+                let mut w = solon_app::abi::wire::W::new();
+                w.u8(kind).u32(id).u8(paper).u8(layout.per_page.min(9) as u8).u8(layout.fill as u8).u8(layout.color as u8).u8(layout.copies.min(99) as u8).u32(photos.len() as u32);
+                for (f, d) in photos {
+                    w.u32(f).u32(d);
+                }
+                if solon_app::sys(solon_app::abi::call::PRINT_PHOTOS, w.0.as_ptr() as u64, w.0.len() as u64, 0).0 != 0 {
+                    solon_app::notice("Couldn't print: that printer isn't there any more", 6);
+                }
+            }
+            PhotoAction::Wallpaper(i) | PhotoAction::Picture(i) => {
+                let picture = matches!(a, PhotoAction::Picture(_));
+                if let Some((file, _)) = p.source(i).and_then(handles) {
+                    let call = if picture { solon_app::abi::call::SET_PICTURE } else { solon_app::abi::call::SET_WALLPAPER };
+                    solon_app::sys(call, file as u64, 0, 0);
+                }
+            }
+            PhotoAction::Recycle(list) => {
+                let mut gone = alloc::vec::Vec::new();
+                let mut names = alloc::vec::Vec::new();
+                let mut failed = None;
+                for i in list {
+                    let Some(Source::Library { dir, entry }) = p.source(i).cloned() else { continue };
+                    match storage.recycle_in(usb, &dir, &entry) {
+                        Ok(name) => {
+                            names.push(name);
+                            gone.push(i);
+                        }
+                        Err(e) => failed = Some(e.message()),
+                    }
+                }
+                p.remove_items(&gone);
+                let msg = match (gone.len(), failed) {
+                    (_, Some(e)) => alloc::format!("Couldn't move every copy to the Recycle bin: {}", e),
+                    (1, None) => alloc::string::String::from("1 photo moved to the Recycle bin"),
+                    (n, None) => alloc::format!("{} photos moved to the Recycle bin", n),
+                };
+                if names.is_empty() {
+                    solon_app::notice(&msg, 8);
+                } else {
+                    solon_app::offer_undo(&msg);
+                    self.binned = names;
+                }
+            }
+        }
+        true
+    }
+
     /// After anything: busy (the Video Editor making a video), playing (no screensaver or
     /// sleep meanwhile), and what Music is playing, for the "carry on" cards.
     fn after(&mut self) {
@@ -191,6 +326,7 @@ impl Window {
             Tool::Music(m) => (false, m.is_playing()),
             Tool::Sound(_) => (false, hda::busy_for(hda::SOUND_EDITOR)),
             Tool::Movie(m) => (m.exporting(), m.playing() || m.exporting()),
+            Tool::Photos(_) => (false, false),
         };
         if (busy, awake) != self.said {
             self.said = (busy, awake);
@@ -208,12 +344,124 @@ impl Window {
     }
 }
 
+/// The library's photos in Photos (or, with no Solon storage, those loaded with Solon), with
+/// the favourites, albums and when they were taken.
+fn show_library(p: &mut photosui::Photos, storage: &mut Storage, usb: &mut Usb) {
+    let items: alloc::vec::Vec<(alloc::string::String, Source)> = storage.all_photos(usb).into_iter().map(|(dir, e)| (e.name.clone(), Source::Library { dir, entry: e })).collect();
+    if items.is_empty() {
+        let loaded: alloc::vec::Vec<_> = storage.loaded_photos().into_iter().map(|e| (e.name.clone(), Source::Boot { entry: e })).collect();
+        p.set(alloc::string::String::from(if loaded.is_empty() { "Solon library" } else { "Boot drive" }), loaded, None);
+    } else {
+        p.set(alloc::string::String::from("Solon library"), items, None);
+    }
+    let text = |b: Option<alloc::vec::Vec<u8>>| b.and_then(|b| alloc::string::String::from_utf8(b).ok());
+    let (fav, alb) = (text(solon_app::read_own("Favorites.txt")), text(solon_app::read_file("Albums.txt")));
+    p.set_collections(fav.as_deref(), alb.as_deref());
+    p.set_dates(text(solon_app::read_file("PhotoDates.txt")).as_deref());
+    solon_app::frame_in(1);
+}
+
+/// A photo's bytes, from wherever it is.
+fn fetch(storage: &mut Storage, usb: &mut Usb, src: &Source) -> Result<photos::Bytes, &'static str> {
+    use photos::Bytes;
+    match src {
+        Source::Memory(b) => Ok(Bytes::Static(b)),
+        Source::Usb { drive, vol, entry } => usb.read_file(*drive, *vol, entry).map(Bytes::Owned).map_err(|e| e.message()),
+        Source::Library { entry, .. } => storage.read_file(usb, entry).map(Bytes::Owned).map_err(|e| e.message()),
+        Source::Boot { entry } => library::boot_read_part(entry, 0, entry.size as usize).map(Bytes::Owned).ok_or("can't read the boot drive"),
+    }
+}
+
+/// A photo's handles for Solon's calls: its own and its folder's (0 if none).
+fn handles(src: &Source) -> Option<(u32, u32)> {
+    match src {
+        Source::Library { dir, entry } => Some((entry.first_cluster, dir.first_cluster)),
+        Source::Usb { entry, .. } | Source::Boot { entry } => Some((entry.first_cluster, 0)),
+        Source::Memory(_) => None,
+    }
+}
+
+/// The original decoded at full size, the edits applied, saved as JPEG (PNG if it has
+/// transparency): replacing it (the original kept) or as a copy beside it. Its name.
+fn save_edit(p: &mut photosui::Photos, storage: &mut Storage, usb: &mut Usb, i: usize, choice: editor::SaveChoice, edits: edit::Edits, spots: &[edit::Spot]) -> Result<alloc::string::String, &'static str> {
+    let src = p.source(i).cloned().ok_or("Photo not found")?;
+    let name = alloc::string::String::from(p.name(i).unwrap_or("photo"));
+    let full = {
+        let bytes = fetch(storage, usb, &src)?;
+        image::decode(&bytes)?
+    };
+    let mut out = edit::apply(full, &edits, spots);
+    let (data, ext) = if out.opaque { (edit::encode_jpeg(&mut out, 92)?, "jpg") } else { (image::encode_png(&out), "png") };
+    drop(out);
+    match (choice, &src) {
+        (editor::SaveChoice::Replace, Source::Library { dir, entry }) => {
+            let e = storage.replace(usb, dir, entry, &data, ext).map_err(|e| e.message())?;
+            p.end_edit();
+            p.replace_item(i, e.name.clone(), Source::Library { dir: dir.clone(), entry: e.clone() });
+            Ok(e.name)
+        }
+        _ => {
+            let folder = match &src {
+                Source::Library { dir, .. } => Some(dir),
+                _ => None,
+            };
+            let (dir, e) = storage.save_copy(usb, folder, &name, &data, ext).map_err(|e| e.message())?;
+            p.end_edit();
+            p.insert_after(i, e.name.clone(), Source::Library { dir, entry: e.clone() });
+            Ok(e.name)
+        }
+    }
+}
+
+/// A printer's kind and number as Solon's calls give them.
+fn printer_number(id: print::PrinterId) -> (u8, u32) {
+    match id {
+        print::PrinterId::Usb(n) => (1, n),
+        print::PrinterId::Net(n) => (2, n),
+        print::PrinterId::Test => (3, 0),
+        print::PrinterId::TestScanner => (4, 0),
+    }
+}
+
+/// The printers there are, as the print dialog wants them.
+fn printers() -> alloc::vec::Vec<print::PrinterInfo> {
+    use solon_app::abi::{call, wire};
+    let mut buf = alloc::vec![0u8; 4096];
+    let n = loop {
+        let (n, need) = solon_app::sys(call::PRINTERS, buf.as_mut_ptr() as u64, buf.len() as u64, 0);
+        if n != call::NONE {
+            break n as usize;
+        }
+        if need as usize > buf.len() {
+            buf = alloc::vec![0; need as usize];
+            continue;
+        }
+        return alloc::vec::Vec::new();
+    };
+    let mut r = wire::R::new(&buf[..n]);
+    let count = r.u32().unwrap_or(0);
+    let mut out = alloc::vec::Vec::new();
+    for _ in 0..count {
+        let (Some(kind), Some(id), Some(name), Some(color), Some(papers), Some(dpi)) = (r.u8(), r.u32(), r.str(), r.u8(), r.u8(), r.u32()) else { break };
+        let id = match kind {
+            1 => print::PrinterId::Usb(id),
+            2 => print::PrinterId::Net(id),
+            3 => print::PrinterId::Test,
+            _ => print::PrinterId::TestScanner,
+        };
+        let papers = print::Paper::ALL.iter().enumerate().filter(|(k, _)| papers & 1 << k != 0).map(|(_, p)| *p).collect();
+        out.push(print::PrinterInfo { id, name, ipp: false, lang: print::Lang::Pcl, color: color != 0, papers, dpi });
+    }
+    out
+}
+
 impl solon_app::App for Window {
     fn draw(&mut self, c: &mut Canvas, r: Rect) {
         match &mut self.tool {
             Tool::Music(m) => m.draw(c, r),
             Tool::Sound(s) => s.draw(c, r),
             Tool::Movie(m) => m.draw(c, r),
+            Tool::Photos(p) => p.draw(c, r),
         }
     }
 
@@ -235,6 +483,7 @@ impl solon_app::App for Window {
                 let a = m.on_press(x, y, r, t, storage, usb);
                 self.movie(a)
             }
+            Tool::Photos(p) => p.on_press(x, y, r, t) | self.photos(),
         };
         self.after();
         redraw
@@ -245,6 +494,14 @@ impl solon_app::App for Window {
             Tool::Music(m) => m.on_drag(x, y, r),
             Tool::Sound(s) => s.on_drag(x, y, r),
             Tool::Movie(m) => m.on_drag(x, y, r),
+            Tool::Photos(p) => p.on_drag(x, y, r),
+        }
+    }
+
+    fn hover(&mut self, x: i32, y: i32, r: Rect) -> bool {
+        match &mut self.tool {
+            Tool::Photos(p) => p.on_hover(x, y, r),
+            _ => false,
         }
     }
 
@@ -253,6 +510,7 @@ impl solon_app::App for Window {
             Tool::Music(m) => m.on_release(&mut self.storage, &mut self.usb),
             Tool::Sound(s) => s.on_release(),
             Tool::Movie(m) => m.on_release(),
+            Tool::Photos(p) => p.on_release() | self.photos(),
         };
         self.after();
         redraw
@@ -267,6 +525,7 @@ impl solon_app::App for Window {
                 Some(self.sound(a))
             }
             Tool::Movie(m) => m.on_key(sc).map(|a| self.movie(a)),
+            Tool::Photos(p) => p.on_key(sc, _r).map(|r| r | self.photos()),
         };
         self.after();
         k
@@ -278,6 +537,7 @@ impl solon_app::App for Window {
             Tool::Music(m) => m.on_wheel(delta, r),
             Tool::Sound(s) => s.on_wheel(delta, x, r),
             Tool::Movie(m) => m.on_wheel(delta, x, y, r),
+            Tool::Photos(p) => p.on_wheel(delta, r),
         }
     }
 
@@ -296,6 +556,12 @@ impl solon_app::App for Window {
                 let a = m.tick(now, storage, usb, true);
                 self.movie(a)
             }
+            // Photos: the thumbnails decoded a few at a time, on every core.
+            Tool::Photos(p) => {
+                let redraw = if p.needs_loading() { p.load_next(&mut |src: &Source| fetch(storage, usb, src)) } else { false };
+                solon_app::frame_in(if p.needs_loading() { 1 } else { 20 });
+                return redraw | self.photos();
+            }
         };
         self.after();
         solon_app::frame_in(1);
@@ -307,6 +573,7 @@ impl solon_app::App for Window {
             Tool::Music(m) => m.scroll_info(r),
             Tool::Sound(s) => s.scroll_info(r),
             Tool::Movie(_) => None,
+            Tool::Photos(p) => p.scroll_info(r),
         }
     }
 
@@ -315,21 +582,53 @@ impl solon_app::App for Window {
             Tool::Music(m) => m.set_scroll(v),
             Tool::Sound(s) => s.set_scroll(v),
             Tool::Movie(_) => {}
+            Tool::Photos(p) => p.set_scroll(v),
         }
     }
 
     fn changed(&mut self) -> bool {
-        if let Tool::Music(m) = &mut self.tool {
-            m.drives_changed(&mut self.storage, &mut self.usb);
-            return true;
+        match &mut self.tool {
+            Tool::Music(m) => {
+                m.drives_changed(&mut self.storage, &mut self.usb);
+                true
+            }
+            // (The library changed: shown again if it's what Photos is showing.)
+            Tool::Photos(p) if matches!(p.origin(), "Solon library" | "" | "Boot drive") => {
+                self.storage.refresh();
+                show_library(p, &mut self.storage, &mut self.usb);
+                true
+            }
+            _ => false,
         }
-        false
+    }
+
+    fn undo(&mut self) -> bool {
+        let names = core::mem::take(&mut self.binned);
+        let back = names.iter().filter(|n| self.storage.unrecycle(&mut self.usb, n).is_ok()).count();
+        if let Tool::Photos(p) = &mut self.tool {
+            show_library(p, &mut self.storage, &mut self.usb);
+        }
+        solon_app::notice(&if back == names.len() { alloc::format!("{} back", if back == 1 { alloc::string::String::from("1 photo is") } else { alloc::format!("{} photos are", back) }) } else { alloc::format!("Only {} of {} could be put back", back, names.len()) }, 4);
+        true
     }
 
     fn open(&mut self, what: solon_app::Open) -> bool {
         use solon_app::Open;
         let (storage, usb) = (&mut self.storage, &mut self.usb);
         let redraw = match (&mut self.tool, what) {
+            (Tool::Photos(p), Open::Photos { origin, items, open_at }) => {
+                let items = items
+                    .into_iter()
+                    .map(|it| match it {
+                        solon_app::PhotoItem::Library { dir, entry } => (entry.name.clone(), Source::Library { dir, entry }),
+                        solon_app::PhotoItem::Usb { drive, vol, entry } => (entry.name.clone(), Source::Usb { drive, vol, entry }),
+                        solon_app::PhotoItem::Boot { entry } => (entry.name.clone(), Source::Boot { entry }),
+                    })
+                    .collect();
+                p.set(origin, items, open_at);
+                solon_app::frame_in(1);
+                true
+            }
             (Tool::Music(m), Open::Named(name, size)) => {
                 if !m.play_file(&name, size, storage, usb) {
                     solon_app::notice("Music couldn't find that song", 4);
@@ -381,6 +680,7 @@ impl solon_app::App for Window {
             }
             Tool::Sound(s) => s.closed(),
             Tool::Movie(m) => m.closed(&mut self.storage, &mut self.usb),
+            Tool::Photos(_) => {}
         }
     }
 }

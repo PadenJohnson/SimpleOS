@@ -59,6 +59,8 @@ mod holidays;
 #[path = "../../../src/notes.rs"]
 mod notes;
 #[allow(dead_code)]
+mod photoframe;
+#[allow(dead_code)]
 #[path = "../../../src/places.rs"]
 mod places;
 #[allow(dead_code)]
@@ -102,17 +104,35 @@ pub mod settings {
 
     pub use solon_app::text::{clock24, when_text};
 
+    #[derive(Clone, Copy, PartialEq)]
     pub struct Settings {
         pub clock24: bool,
         pub place: u16,
+        /// Photo Frame's four: the screensaver, after how long, how long each photo stays,
+        /// mixed up or in order (`frame.rs` and Settings' own numbers).
+        pub saver: usize,
+        pub saver_wait: usize,
+        pub slide_time: usize,
+        pub shuffle: bool,
     }
+
+    pub const SAVERS: [&str; 7] = ["Show photos", "Show the clock", "Do nothing", "Swirling ink", "A rainy pond", "Planets", "Mandelbrot set"];
+    pub const SAVER_WAIT: [(&str, u64); 6] = [("1 minute", 1), ("5 minutes", 5), ("10 minutes", 10), ("15 minutes", 15), ("30 minutes", 30), ("1 hour", 60)];
+    pub const SLIDE_TIME: [(&str, u64); 5] = [("5 seconds", 5), ("10 seconds", 10), ("20 seconds", 20), ("30 seconds", 30), ("1 minute", 60)];
 
     impl Settings {
         /// As chosen in Settings now.
         pub fn now() -> Settings {
             let t = solon_app::settings_text();
             let n = |k: &str| solon_app::setting(&t, k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
-            let s = Settings { clock24: n("clock24") != 0, place: n("place") as u16 };
+            let s = Settings {
+                clock24: n("clock24") != 0,
+                place: n("place") as u16,
+                saver: (n("saver") as usize).min(SAVERS.len() - 1),
+                saver_wait: (n("saver_wait") as usize).min(SAVER_WAIT.len() - 1),
+                slide_time: (n("slide_time") as usize).min(SLIDE_TIME.len() - 1),
+                shuffle: solon_app::setting(&t, "shuffle").as_deref() != Some("0"),
+            };
             solon_app::text::set_clock24(s.clock24);
             crate::holidays::set_country(crate::places::country(s.place));
             s
@@ -175,6 +195,7 @@ enum Tool {
     Calendar(calendar::CalendarApp),
     Notes(notes::NotesApp),
     Contacts(contacts::ContactsApp),
+    Frame(photoframe::FrameApp),
 }
 
 /// Something just deleted in the Clock, Calendar, Notes or Contacts, until Undo or the next.
@@ -259,10 +280,15 @@ impl Window {
                 n.load(own_text("Notes.txt").as_deref());
                 Tool::Notes(n)
             }
-            _ => {
+            8 => {
                 let mut p = contacts::ContactsApp::new();
                 p.load(own_text("Contacts.vcf").as_deref());
                 Tool::Contacts(p)
+            }
+            _ => {
+                let mut f = photoframe::FrameApp::new();
+                f.photos = storage.all_photos(&mut usb).len();
+                Tool::Frame(f)
             }
         };
         Window { tool, storage, usb, settings: settings::Settings::now(), deleted: None, typing_until: 0, busy: false }
@@ -443,6 +469,7 @@ impl solon_app::App for Window {
             }
             Tool::Notes(n) => n.draw(c, r, &self.settings),
             Tool::Contacts(p) => p.draw(c, r),
+            Tool::Frame(f) => f.draw(c, r, &self.settings),
         }
     }
 
@@ -489,6 +516,21 @@ impl solon_app::App for Window {
                 self.everyday_after();
                 redraw
             }
+            Tool::Frame(f) => match f.on_press(x, y, r, &self.settings) {
+                photoframe::FrameAction::None => false,
+                // (Settings' own: changed through Solon, only these four.)
+                photoframe::FrameAction::Change(n) => {
+                    let text = alloc::format!("saver={}\nsaver_wait={}\nslide_time={}\nshuffle={}", n.saver, n.saver_wait, n.slide_time, n.shuffle as u8);
+                    if solon_app::sys(solon_app::abi::call::CHANGE_SETTINGS, text.as_ptr() as u64, text.len() as u64, 0).0 == 0 {
+                        self.settings = n;
+                    }
+                    true
+                }
+                photoframe::FrameAction::Start => {
+                    solon_app::sys(solon_app::abi::call::SLIDESHOW, 0, 0, 0);
+                    false
+                }
+            },
         }
     }
 
@@ -533,6 +575,7 @@ impl solon_app::App for Window {
                 k
             }
             Tool::Contacts(p) => p.on_key(sc, _r).map(Self::people),
+            Tool::Frame(_) => None,
         };
         self.everyday_after();
         // (A key coming up isn't one the desktop wants passed on.)

@@ -1115,6 +1115,10 @@ pub trait App {
     fn undo(&mut self) -> bool {
         false
     }
+    /// The pointer moved over the window with no button held (Photos' editor's brush).
+    fn hover(&mut self, _x: i32, _y: i32, _r: gfx::Rect) -> bool {
+        false
+    }
     /// A media key (`abi::event::MEDIA`'s numbers), or 5: pause, the computer is going to
     /// sleep.
     fn media(&mut self, _what: i32) -> bool {
@@ -1135,6 +1139,17 @@ pub enum Open {
     /// The app's own item by its place in its list (a note, a person the search found).
     Item(usize),
     /// A file on the drive Solon started from.
+    Boot { entry: fs::DirEntry },
+    /// Photos to show: where they're from, the files (for each, its folder in Solon storage,
+    /// or the USB drive and volume it's on, or neither: on the drive Solon started from or
+    /// loaded with it), which to open.
+    Photos { origin: alloc::string::String, items: alloc::vec::Vec<PhotoItem>, open_at: Option<usize> },
+}
+
+/// One photo `Open::Photos` brings.
+pub enum PhotoItem {
+    Library { dir: fs::DirEntry, entry: fs::DirEntry },
+    Usb { drive: u32, vol: usize, entry: fs::DirEntry },
     Boot { entry: fs::DirEntry },
 }
 
@@ -1167,6 +1182,23 @@ fn take_open() -> Option<Open> {
         4 => Some(Open::LookUp(r.str()?)),
         5 => Some(Open::Item(r.u32()? as usize)),
         6 => Some(Open::Boot { entry: entry(&mut r)? }),
+        7 => {
+            let origin = r.str()?;
+            let open_at = r.u32().filter(|&i| i != u32::MAX).map(|i| i as usize);
+            let n = r.u32()?;
+            let mut items = alloc::vec::Vec::new();
+            for _ in 0..n {
+                items.push(match r.u8()? {
+                    0 => PhotoItem::Library { dir: entry(&mut r)?, entry: entry(&mut r)? },
+                    1 => {
+                        let (drive, vol) = (r.u32()?, r.u32()? as usize);
+                        PhotoItem::Usb { drive, vol, entry: entry(&mut r)? }
+                    }
+                    _ => PhotoItem::Boot { entry: entry(&mut r)? },
+                });
+            }
+            Some(Open::Photos { origin, items, open_at })
+        }
         _ => None,
     }
 }
@@ -1192,6 +1224,10 @@ pub fn recent(name: &str, size: u64, title: &str) {
     w.str(name).u64(size).str(title);
     sys(call::RECENT, w.0.as_ptr() as u64, w.0.len() as u64, 0);
 }
+
+/// A window's inside before the app draws in it, as the desktop paints it for its own apps
+/// (an app that leaves some of it alone shows this there).
+const WINDOW_BG: u32 = gfx::rgb(251, 251, 253);
 
 /// Wait for the next thing that happens in the window.
 pub fn next_event() -> Event {
@@ -1245,7 +1281,7 @@ pub fn run(mut app: impl App) -> ! {
                     grab = Some(g);
                     Some(v)
                 }
-                event::MOVE if grab.is_some() => Some(scrollbar::drag_to(area, max, e.b, grab.unwrap())),
+                event::MOVE if grab.is_some() && e.c != 0 => Some(scrollbar::drag_to(area, max, e.b, grab.unwrap())),
                 event::RELEASE if grab.is_some() => {
                     grab = None;
                     Some(scroll)
@@ -1255,6 +1291,7 @@ pub fn run(mut app: impl App) -> ! {
             if let Some(v) = bar {
                 app.set_scroll(v);
                 c.reset_clip();
+                c.fill_rect(0, 0, r.w, r.h, WINDOW_BG);
                 app.draw(&mut c, r);
                 scrollbar::draw(&mut c, area, max, v);
                 present(&c);
@@ -1268,6 +1305,7 @@ pub fn run(mut app: impl App) -> ! {
                 true
             }
             event::PRESS => app.press(e.a, e.b, r, e.c == 2),
+            event::MOVE if e.c == 0 => app.hover(e.a, e.b, r),
             event::MOVE => app.drag(e.a, e.b, r),
             event::RELEASE => app.release(e.a, e.b, r),
             event::KEY => match app.key(e.a as u8, r) {
@@ -1299,6 +1337,7 @@ pub fn run(mut app: impl App) -> ! {
         };
         if redraw && r.w > 0 {
             c.reset_clip();
+            c.fill_rect(0, 0, r.w, r.h, WINDOW_BG);
             app.draw(&mut c, r);
             if let Some((area, max, scroll)) = app.scroll_info(r).filter(|s| s.1 > 0) {
                 c.reset_clip();

@@ -286,6 +286,35 @@ pub mod library {
         pub fn abort_file(&mut self, _usb: &mut super::usb::Usb, p: Pending) -> Result<(), FsError> {
             ask(W::new().u8(op::ABORT).u32(p.id)).map(|_| ())
         }
+        /// Photos' editing (`wire::op::BACKUP_OF` ...): whether a copy of the original is
+        /// kept, the original put back, the file replaced by an edited one (the original
+        /// kept), an edited copy beside it, into the Recycle bin and back.
+        pub fn backup_of(&mut self, _usb: &mut super::usb::Usb, dir: &DirEntry, entry: &DirEntry) -> bool {
+            ask(W::new().u8(op::BACKUP_OF).u32(dir.first_cluster).u32(entry.first_cluster)).ok().and_then(|b| b.first().copied()) == Some(1)
+        }
+        pub fn revert(&mut self, _usb: &mut super::usb::Usb, dir: &DirEntry, entry: &DirEntry) -> Result<DirEntry, FsError> {
+            one(W::new().u8(op::REVERT).u32(dir.first_cluster).u32(entry.first_cluster))
+        }
+        pub fn replace(&mut self, _usb: &mut super::usb::Usb, dir: &DirEntry, entry: &DirEntry, data: &[u8], ext: &str) -> Result<DirEntry, FsError> {
+            one(W::new().u8(op::REPLACE).u32(dir.first_cluster).u32(entry.first_cluster).str(ext).bytes(data))
+        }
+        pub fn save_copy(&mut self, _usb: &mut super::usb::Usb, dir: Option<&DirEntry>, name: &str, data: &[u8], ext: &str) -> Result<(DirEntry, DirEntry), FsError> {
+            let b = ask(W::new().u8(op::SAVE_COPY).u32(dir.map_or(0, |d| d.first_cluster)).str(name).str(ext).bytes(data))?;
+            let mut r = R::new(&b);
+            Ok((entry_of(&mut r).ok_or(FsError::Io)?, entry_of(&mut r).ok_or(FsError::Io)?))
+        }
+        pub fn recycle_in(&mut self, _usb: &mut super::usb::Usb, dir: &DirEntry, entry: &DirEntry) -> Result<String, FsError> {
+            let b = ask(W::new().u8(op::RECYCLE).u32(dir.first_cluster).u32(entry.first_cluster))?;
+            R::new(&b).str().ok_or(FsError::Io)
+        }
+        pub fn unrecycle(&mut self, _usb: &mut super::usb::Usb, name: &str) -> Result<String, FsError> {
+            let b = ask(W::new().u8(op::UNRECYCLE).str(name))?;
+            R::new(&b).str().ok_or(FsError::Io)
+        }
+        /// The photos the boot loader loaded with Solon (when there's no Solon storage).
+        pub fn loaded_photos(&mut self) -> Vec<DirEntry> {
+            many(W::new().u8(op::LOADED_PHOTOS)).unwrap_or_default()
+        }
         /// One of the files in the storage's top folder its program may use.
         pub fn read_root_file(&mut self, _usb: &mut super::usb::Usb, name: &str) -> Option<Vec<u8>> {
             crate::read_file(name)
