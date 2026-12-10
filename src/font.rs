@@ -101,8 +101,7 @@ pub struct ToRaster<'a> {
 
 impl ToRaster<'_> {
     fn p(&self, x: f32, y: f32) -> (f32, f32) {
-        let m = &self.m;
-        (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+        crate::math::geom::affine::apply(&self.m, x, y)
     }
 }
 

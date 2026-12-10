@@ -1058,3 +1058,155 @@ impl Canvas {
         }
     }
 }
+
+// ---- shapes by their distance: any position, size or scale ----------------------------------------
+
+pub use crate::math::sdf::{Fill, Shape};
+
+// (Drawing by distance and at any size: what `tools/edittest layout` draws with now, and what
+// the desktop at the screen's own resolution will: docs/drawing.md.)
+#[allow(dead_code)]
+impl Canvas {
+    /// A shape laid out in fractions of a pixel (`math::sdf`): the whole pixels inside it
+    /// filled, only its edges worked out (each pixel by its share inside), `alpha` of 255.
+    pub fn shape(&mut self, s: &Shape, fill: Fill, c: u32, alpha: u32) {
+        let grow = match fill {
+            Fill::Inside => 1.0,
+            Fill::Outline(w) => w * 0.5 + 1.0,
+        };
+        let (bx0, by0, bx1, by1) = s.bounds(grow).pixels();
+        let (cx0, cy0, cx1, cy1) = self.clip_box;
+        let (x0, y0, x1, y1) = (bx0.max(cx0), by0.max(cy0), bx1.min(cx1), by1.min(cy1));
+        if x0 >= x1 || y0 >= y1 || alpha == 0 {
+            return;
+        }
+        let mut cov = vec![0.0f32; (x1 - x0) as usize];
+        // (A box's straight rows share their edges and their solid middle: worked out once.)
+        let same = if fill == Fill::Inside { s.same_rows() } else { None };
+        let mut kept: Option<(i32, i32)> = None;
+        let put = if alpha >= 128 { Canvas::edge } else { Canvas::blend };
+        for y in y0..y1 {
+            let is_same = same.is_some_and(|(a, b)| y >= a && y < b);
+            let (a, b) = match kept.filter(|_| is_same) {
+                Some(span) => span,
+                None => {
+                    let span = if fill == Fill::Inside { s.solid(y) } else { None }.map(|(a, b)| (a.clamp(x0, x1), b.clamp(x0, x1))).unwrap_or((x0, x0));
+                    let (a, b) = (span.0, span.1.max(span.0));
+                    for (lo, hi) in [(x0, a), (b, x1)] {
+                        if hi > lo {
+                            crate::math::sdf::row(s, fill, y, lo, &mut cov[(lo - x0) as usize..(hi - x0) as usize]);
+                        }
+                    }
+                    if is_same {
+                        kept = Some((a, b));
+                    }
+                    (a, b)
+                }
+            };
+            if b > a {
+                self.fill_rect_alpha(a, y, b - a, 1, c, alpha);
+            }
+            for x in (x0..a).chain(b..x1) {
+                let t = (cov[(x - x0) as usize] * alpha as f32 + 0.5) as u32;
+                if t > 0 {
+                    put(self, x, y, c, t.min(255));
+                }
+            }
+        }
+    }
+
+    /// A soft shadow under a box with rounded corners (`math::sdf`): the box blurred by a
+    /// Gaussian (`sigma` pixels), worked out rather than blurred, at fractions of a pixel;
+    /// `alpha` of 255 at its darkest.
+    pub fn soft_shadow(&mut self, b: crate::math::geom::Box2, r: f32, sigma: f32, alpha: u32) {
+        let (bx0, by0, bx1, by1) = b.grow(3.5 * sigma + 1.0).pixels();
+        let (cx0, cy0, cx1, cy1) = self.clip_box;
+        let (x0, y0, x1, y1) = (bx0.max(cx0), by0.max(cy0), bx1.min(cx1), by1.min(cy1));
+        if x0 >= x1 || y0 >= y1 || alpha == 0 {
+            return;
+        }
+        let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        let mut v = vec![0.0f32; w * h];
+        crate::math::sdf::shadow_block(b, r, sigma, x0, y0, w, h, &mut v);
+        for j in 0..h {
+            let y = y0 + j as i32;
+            let row = &mut self.px[y as usize * self.w..(y as usize + 1) * self.w];
+            for i in 0..w {
+                let x = x0 + i as i32;
+                let t = (v[j * w + i] * alpha as f32 + 0.5) as u32;
+                if t > 0 {
+                    let d = &mut row[x as usize];
+                    *d = lay(*d, 0, t.min(255));
+                }
+            }
+        }
+    }
+}
+
+/// Drawing in layout pixels onto a canvas of device pixels (`math::geom::Units`): a window
+/// laid out once, drawn at the screen's own pixels at any size. Rectangles meet edge to edge
+/// on whole device pixels; rounded shapes and shadows by their distance, so their edges are
+/// as sharp at 1.5 times as at 1; words at the size they'll show, from their outlines. What
+/// a vector layout is, on Solon's canvas.
+#[allow(dead_code)]
+pub struct Scaled<'a> {
+    pub c: &'a mut Canvas,
+    pub u: crate::math::geom::Units,
+}
+
+#[allow(dead_code)]
+impl Scaled<'_> {
+    fn f(&self) -> f32 {
+        self.u.factor()
+    }
+
+    pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, col: u32) {
+        let u = self.u;
+        let (x0, y0) = (u.px(x), u.px(y));
+        self.c.fill_rect(x0, y0, u.px(x + w) - x0, u.px(y + h) - y0, col);
+    }
+
+    pub fn round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, col: u32) {
+        let f = self.f();
+        let s = Shape::round_box(x as f32 * f, y as f32 * f, w as f32 * f, h as f32 * f, r as f32 * f);
+        self.c.shape(&s, Fill::Inside, col, 255);
+    }
+
+    /// Its outline only, `width` layout pixels wide, inside its edge.
+    pub fn outline_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, width: f32, col: u32) {
+        let f = self.f();
+        let inset = width * 0.5;
+        let s = Shape::round_box((x as f32 + inset) * f, (y as f32 + inset) * f, (w as f32 - width) * f, (h as f32 - width) * f, (r as f32 - inset).max(0.0) * f);
+        self.c.shape(&s, Fill::Outline(width * f), col, 255);
+    }
+
+    pub fn circle(&mut self, cx: i32, cy: i32, r: i32, col: u32) {
+        let f = self.f();
+        self.c.shape(&Shape::Circle { c: [cx as f32 * f, cy as f32 * f], r: r as f32 * f }, Fill::Inside, col, 255);
+    }
+
+    pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, width: f32, col: u32) {
+        let f = self.f();
+        self.c.shape(&Shape::Capsule { a: [x0 as f32 * f, y0 as f32 * f], b: [x1 as f32 * f, y1 as f32 * f], r: width * 0.5 * f }, Fill::Inside, col, 255);
+    }
+
+    /// As `Canvas::elevation`: a thing standing `level` above what's under it.
+    pub fn elevation(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, level: i32) {
+        let f = self.f();
+        let level = level.clamp(1, 5) as f32;
+        let b = |dy: f32| crate::math::geom::Box2::new(x as f32 * f, (y as f32 + dy) * f, w as f32 * f, h as f32 * f);
+        // (Canvas::elevation's two shadows: its blur spreads two sigmas.)
+        self.c.soft_shadow(b(2.0 * level + 2.0), r as f32 * f, (7.0 * level + 6.0) * 0.5 * f, (22.0 + 9.0 * level) as u32);
+        self.c.soft_shadow(b(1.0), r as f32 * f, (level + 2.0) * 0.5 * f, (26.0 + 4.0 * level) as u32);
+    }
+
+    /// Words, their top-left at (x, y) as `Canvas::text` places them; the advance in layout
+    /// pixels.
+    pub fn text(&mut self, x: i32, y: i32, s: &str, size: Size, bold: bool, col: u32) -> i32 {
+        let f = self.f();
+        let px = (size.px() as f32 * f + 0.5) as u16;
+        let base = (((y + size.baseline()) as f32) * f + 0.5) as i32;
+        let w = self.c.text_face((x as f32 * f * 64.0) as i32, base, s, ui_face(bold), px, col);
+        (w as f32 / 64.0 / f) as i32
+    }
+}

@@ -78,6 +78,19 @@ mod imp {
     pub fn madd(a: F4, b: F4, c: F4) -> F4 {
         unsafe { vfmaq_f32(a, b, c) }
     }
+    #[inline(always)]
+    pub fn div(a: F4, b: F4) -> F4 {
+        unsafe { vdivq_f32(a, b) }
+    }
+    #[inline(always)]
+    pub fn sqrt(a: F4) -> F4 {
+        unsafe { vsqrtq_f32(a) }
+    }
+    /// The four numbers, each to the nearest whole number below.
+    #[inline(always)]
+    pub fn floor(a: F4) -> F4 {
+        unsafe { vrndmq_f32(a) }
+    }
     /// Four numbers from `p` on (any alignment).
     ///
     /// # Safety
@@ -167,6 +180,23 @@ mod imp {
     pub fn madd(a: F4, b: F4, c: F4) -> F4 {
         unsafe { _mm_add_ps(a, _mm_mul_ps(b, c)) }
     }
+    #[inline(always)]
+    pub fn div(a: F4, b: F4) -> F4 {
+        unsafe { _mm_div_ps(a, b) }
+    }
+    #[inline(always)]
+    pub fn sqrt(a: F4) -> F4 {
+        unsafe { _mm_sqrt_ps(a) }
+    }
+    /// The four numbers, each to the nearest whole number below (SSE2 has no rounding
+    /// instruction: through whole numbers, for |a| < 2^31).
+    #[inline(always)]
+    pub fn floor(a: F4) -> F4 {
+        unsafe {
+            let t = _mm_cvtepi32_ps(_mm_cvttps_epi32(a));
+            _mm_sub_ps(t, _mm_and_ps(_mm_cmpgt_ps(t, a), _mm_set1_ps(1.0)))
+        }
+    }
     /// Four numbers from `p` on (any alignment).
     ///
     /// # Safety
@@ -234,6 +264,15 @@ mod imp {
     }
     pub fn madd(a: F4, b: F4, c: F4) -> F4 {
         core::array::from_fn(|i| a[i] + b[i] * c[i])
+    }
+    pub fn div(a: F4, b: F4) -> F4 {
+        map(a, b, |x, y| x / y)
+    }
+    pub fn sqrt(a: F4) -> F4 {
+        a.map(libm::sqrtf)
+    }
+    pub fn floor(a: F4) -> F4 {
+        a.map(libm::floorf)
     }
     /// # Safety
     /// `p` to `p + 3` must be readable.

@@ -17,15 +17,7 @@ use alloc::vec::Vec;
 
 pub type V3 = [f32; 3];
 
-#[inline]
-fn sub(a: V3, b: V3) -> V3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-#[inline]
-fn len(a: V3) -> f32 {
-    libm::sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
-}
+use super::geom::{cross, dot, length as len, sub};
 
 /// A link keeping two particles `rest` apart; `soft` is how much it gives (XPBD's
 /// compliance: 0 is rigid). Stretched past `tear` times its length (0: never), it breaks.
@@ -59,16 +51,6 @@ pub struct Volume {
     /// Six times its volume as made (what `six_volume` gives).
     pub rest: f32,
     pub soft: f32,
-}
-
-#[inline]
-fn cross(a: V3, b: V3) -> V3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-
-#[inline]
-fn dot(a: V3, b: V3) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 pub struct Body {

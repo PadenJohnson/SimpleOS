@@ -15,27 +15,9 @@ use crate::gfx::{mix, Canvas};
 use crate::raster::Raster;
 use ttf_parser::OutlineBuilder;
 
-pub type M = [f32; 6];
-pub const ID: M = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-
-/// m then n.
-pub fn mul(m: &M, n: &M) -> M {
-    [m[0] * n[0] + m[1] * n[2], m[0] * n[1] + m[1] * n[3], m[2] * n[0] + m[3] * n[2], m[2] * n[1] + m[3] * n[3], m[4] * n[0] + m[5] * n[2] + n[4], m[4] * n[1] + m[5] * n[3] + n[5]]
-}
-pub fn apply(m: &M, x: f32, y: f32) -> (f32, f32) {
-    (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
-}
-pub fn invert(m: &M) -> Option<M> {
-    let det = m[0] * m[3] - m[1] * m[2];
-    if det.abs() < 1e-12 {
-        return None;
-    }
-    let (a, b, c, d) = (m[3] / det, -m[1] / det, -m[2] / det, m[0] / det);
-    Some([a, b, c, d, -(m[4] * a + m[5] * c), -(m[4] * b + m[5] * d)])
-}
-fn scale_of(m: &M) -> f32 {
-    libm::sqrtf((m[0] * m[3] - m[1] * m[2]).abs())
-}
+// (A page's transforms are Solon's shared 2D ones, PDF's order: `math::geom::affine`.)
+pub use crate::math::geom::affine::{apply, invert, mul, scale_of, IDENTITY as ID};
+pub use crate::math::geom::Affine as M;
 
 /// The matrix from a page's user space to device pixels at `s` pixels per point.
 pub fn page_matrix(p: &Page, s: f32, extra_rot: i32) -> M {

@@ -89,8 +89,14 @@
 //! - `scale`: round numbers for a chart's axis (steps of 1, 2 or 5 times a power of ten),
 //!   from zero as spreadsheets do it, the decimals their labels need, how many labels fit.
 //!
-//! Not here: what belongs to one part (the codecs' transforms, the 3D core's matrices with
-//! Vulkan's conventions).
+//! - `geom`: Solon's coordinate systems in one place (the screen, layouts, pages, glyphs, the
+//!   3D world, clip space, textures: which way each axis points and what its unit is), the
+//!   vectors of either precision, 2D transforms, boxes, 4 x 4 matrices, layout and paper units.
+//! - `sdf`: shapes as distances (rounded boxes, circles, rings, lines with round ends): exact
+//!   edges at any position, size or scale, outlines and soft Gaussian shadows from the same
+//!   distance, four pixels at a time.
+//!
+//! Not here: what belongs to one part (the codecs' transforms).
 
 // (All of each piece is here and `tools/mathtest` checks all of it; the kernel uses part.)
 #![allow(dead_code)]
@@ -109,6 +115,7 @@ pub mod fft;
 pub mod fluid;
 pub mod fractal;
 pub mod fuzzy;
+pub mod geom;
 pub mod grid;
 pub mod hough;
 pub mod hyphen;
@@ -130,6 +137,7 @@ pub mod restore;
 pub mod rigid;
 pub mod rigid3;
 pub mod scale;
+pub mod sdf;
 pub mod seq;
 pub mod sh;
 pub mod similar;

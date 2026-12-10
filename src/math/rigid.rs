@@ -47,39 +47,8 @@ use super::contact::islands;
 
 pub type V2 = [f64; 2];
 
-#[inline]
-fn add(a: V2, b: V2) -> V2 {
-    [a[0] + b[0], a[1] + b[1]]
-}
-#[inline]
-fn sub(a: V2, b: V2) -> V2 {
-    [a[0] - b[0], a[1] - b[1]]
-}
-#[inline]
-fn mul(a: V2, s: f64) -> V2 {
-    [a[0] * s, a[1] * s]
-}
-#[inline]
-fn dot(a: V2, b: V2) -> f64 {
-    a[0] * b[0] + a[1] * b[1]
-}
-/// The z of a x b.
-#[inline]
-fn cross(a: V2, b: V2) -> f64 {
-    a[0] * b[1] - a[1] * b[0]
-}
-#[inline]
-fn len(a: V2) -> f64 {
-    libm::sqrt(dot(a, a))
-}
-#[inline]
-fn rot(a: V2, c: f64, s: f64) -> V2 {
-    [c * a[0] - s * a[1], s * a[0] + c * a[1]]
-}
-#[inline]
-fn perp(a: V2) -> V2 {
-    [-a[1], a[0]]
-}
+// (The plane's vectors: Solon's shared ones, `geom`.)
+use super::geom::{add, cross2 as cross, dot, length as len, perp, rotate2 as rot, scale as mul, sub};
 
 /// The nearest point of segment ab to p.
 fn nearest_on(p: V2, a: V2, b: V2) -> V2 {

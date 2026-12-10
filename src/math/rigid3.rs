@@ -79,31 +79,8 @@ const SAME: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 const LIMIT: usize = 96;
 const DIRECTIONS: usize = 128;
 
-#[inline]
-fn add(a: V3, b: V3) -> V3 {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-#[inline]
-fn sub(a: V3, b: V3) -> V3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-#[inline]
-fn mul(a: V3, s: f64) -> V3 {
-    [a[0] * s, a[1] * s, a[2] * s]
-}
-#[inline]
-fn dot(a: V3, b: V3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-#[inline]
-fn cross(a: V3, b: V3) -> V3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-#[inline]
-fn len(a: V3) -> f64 {
-    libm::sqrt(dot(a, a))
-}
-/// One long (nothing stays nothing).
+// (Space's vectors: Solon's shared ones, `geom`.)
+use super::geom::{add, cross, dot, length as len, scale as mul, sub};
 fn unit(a: V3) -> V3 {
     let l = len(a);
     if l > 1e-300 {

@@ -49,17 +49,7 @@ pub struct Tally {
     pub height: f64,
 }
 
-fn cross(a: V3, b: V3) -> V3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-
-fn dot(a: V3, b: V3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn size(a: V3) -> f64 {
-    libm::sqrt(dot(a, a))
-}
+use super::geom::{cross, dot, length as size};
 
 pub fn tally(parts: impl IntoIterator<Item = Part>, gravity: V3) -> Tally {
     let mut t = Tally::default();

@@ -112,14 +112,7 @@ pub fn tile(c: &mut Canvas, x: i32, y: i32, (top, bottom): (u32, u32)) {
     }
 }
 
-fn norm(v: [f32; 3]) -> [f32; 3] {
-    let k = 1.0 / libm::sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-    [v[0] * k, v[1] * k, v[2] * k]
-}
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
+use crate::math::geom::{dot, normalize as norm};
 
 const FOLDER: (u32, u32) = (rgb(236, 239, 246), rgb(206, 213, 226));
 const BACK: (u32, u32) = (rgb(165, 174, 188), rgb(110, 120, 136));
