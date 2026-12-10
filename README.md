@@ -90,8 +90,8 @@ extends the desktop), with the choices in Settings for anyone who wants them.
 SimpleOS doesn't sit on top of another system. There's no Linux underneath, no C library and
 no background services: the kernel, the desktop and all 37 apps are one file to start (one
 program, with an engine on top where an app can run as a program of its own; the
-Calculator, the games, the Recording Studio, Experiments, Show me how, Mail, the Camera and
-the Voice Recorder do). Nothing is installed, nothing runs in the background, and it stays out of
+Calculator, the games, the Recording Studio, the everyday tools, and the document and
+reading apps do). Nothing is installed, nothing runs in the background, and it stays out of
 the way. The figures below are
 measured, not estimated.
 
@@ -189,10 +189,11 @@ measured, not estimated.
   and Linux. Each runs alongside the desktop on a core of its own and can share its work
   out over all of them; whatever goes wrong in it, only it is closed, and all its memory
   is back at once. The Calculator, all six games, the Recording Studio, Experiments, Show
-  me how, Mail, the Camera and the Voice Recorder run on it, unchanged to look at and use;
-  each gets only what it needs (the studio alone sees the screen; Mail, the Camera and the
-  Recorder may use your files, the Camera the camera, the Recorder the microphone). Works
-  in the test emulator; not yet tried on a real computer.
+  me how, Mail, the Camera, the Voice Recorder, Writer, PDF, the Text Editor, Paint,
+  Spreadsheets, Books and the Encyclopedia run on it, unchanged to look at and use; each
+  gets only what it needs (the studio alone sees the screen; the apps that open files may
+  use your files, the document apps your printers, the Camera the camera, the Recorder the
+  microphone). Works in the test emulator; not yet tried on a real computer.
 - **Laptops looked after.** Battery, brightness keys, deep sleep when the lid closes, touchpads with
   tap and two-finger scrolling (new: the pointer holds still under a resting finger), Bluetooth keyboards, mice, headphones and speakers, and a safe shutdown before the
   battery runs out.
@@ -329,7 +330,7 @@ options, the host tools and the release hook.
 | Path | What it is |
 |---|---|
 | [`src/`](src) | The kernel: start-up, drivers, the desktop and the built-in apps, in Rust ([a map of it](src/README.md)) |
-| [`apps/`](apps) | Apps that run separately from the kernel, as programs of their own (the Calculator, the games, the Recording Studio, and the everyday tools: Experiments, Show me how, Mail, the Camera and the Voice Recorder), and the library they're built with |
+| [`apps/`](apps) | Apps that run separately from the kernel, as programs of their own (the Calculator, the games, the Recording Studio, the everyday tools, and the document and reading apps), and the library they're built with |
 | [`docs/`](docs) | The feature list, guides for real PCs and for development, driver notes, screenshots |
 | [`tools/`](tools) | The USB image builder, a disk image tool, and tests that check Solon's code against FFmpeg and others |
 | [`assets/`](assets) | Built-in desktop photos (CC0) and the spelling dictionary |
