@@ -83,13 +83,13 @@ mod textfield;
 #[path = "../../../src/doc/mod.rs"]
 #[allow(dead_code)]
 mod doc;
-#[path = "../../../src/writer/mod.rs"]
+#[path = "../../../apps/docs/src/writer/mod.rs"]
 #[allow(dead_code)]
 mod writer;
-#[path = "../../../src/sheetui.rs"]
+#[path = "../../../apps/docs/src/sheetui.rs"]
 #[allow(dead_code)]
 mod sheetui;
-#[path = "../../../src/chartdraw.rs"]
+#[path = "../../../apps/docs/src/chartdraw.rs"]
 #[allow(dead_code)]
 mod chartdraw;
 
@@ -140,6 +140,8 @@ mod key_checks;
 mod sheet_checks;
 mod zip_checks;
 
+mod layout_demo;
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("glyphcheck") {
         let mut f = font::FONTS.lock();
@@ -149,6 +151,10 @@ fn main() {
             let missing: String = "±√∑∫∏≤≥≠×÷∞→←↔⇒∂∇∈∉⊂∪∩∀∃αβγδεζηθικλμνξοπρστυφχψωΓΔΘΛΞΠΣΦΨΩ·…′″∘⋅−∓≈≡∝°ℝℕ∮∬⟨⟩⌊⌋⌈⌉".chars().filter(|&c| f.glyph_index(face, c) == 0 && f.face_for(face, c) == face).collect();
             println!("{:?} missing: {}", face, missing);
         }
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("layout") {
+        layout_demo::run(&std::env::args().nth(2).unwrap_or_else(|| String::from(".")));
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("showcase") {

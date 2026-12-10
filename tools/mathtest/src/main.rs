@@ -1757,6 +1757,274 @@ fn curve_checks() {
 }
 
 
+fn geom_checks() {
+    use math::geom::{self, affine, paper, Box2, Mat4, Units};
+    // The vectors, either precision, as written out by hand.
+    let (a, b) = ([1.5f32, -2.0, 0.25], [0.5f32, 4.0, -3.0]);
+    let (ad, bd) = ([1.5f64, -2.0, 0.25], [0.5f64, 4.0, -3.0]);
+    let hand = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cr = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let n = geom::normalize(a);
+    check("geom: vectors of either precision as written out by hand (dot, cross, one long, in between)", geom::dot(a, b) == hand && geom::cross(a, b) == cr && geom::dot(ad, bd) == ad[0] * bd[0] + ad[1] * bd[1] + ad[2] * bd[2] && (geom::length(n) - 1.0).abs() < 1e-6 && geom::lerp(a, b, 0.5) == [1.0, 1.0, -1.375] && geom::normalize([0.0f32; 3]) == [0.0; 3] && geom::cross2([1.0f64, 0.0], [0.0, 1.0]) == 1.0 && geom::perp([1.0f32, 0.0]) == [0.0, 1.0], (geom::dot(a, b), hand));
+    // 2D transforms: there and back, in order, a quarter turn takes x to y.
+    let mut worst = 0.0f32;
+    let mut r = math::rand::Rng::new(7);
+    for _ in 0..1000 {
+        let mut f = || r.unit() as f32 * 4.0 - 2.0;
+        let m = [f(), f(), f(), f(), f() * 100.0, f() * 100.0];
+        // (Ones that squash the plane nearly flat lose precision either way: left out.)
+        if (m[0] * m[3] - m[1] * m[2]).abs() < 0.25 {
+            continue;
+        }
+        let Some(inv) = affine::invert(&m) else { continue };
+        let p = [f() * 50.0, f() * 50.0];
+        let q = affine::point(&inv, affine::point(&m, p));
+        worst = worst.max((q[0] - p[0]).abs().max((q[1] - p[1]).abs()));
+        let n2 = [f(), f(), f(), f(), f(), f()];
+        let both = affine::point(&affine::mul(&m, &n2), p);
+        let one = affine::point(&n2, affine::point(&m, p));
+        worst = worst.max((both[0] - one[0]).abs().max((both[1] - one[1]).abs()) / 10.0);
+    }
+    let q = affine::point(&affine::rotate(0.25), [1.0, 0.0]);
+    check("geom: 2D transforms there and back to 1e-3 px over 1000 random ones, applied in order, a quarter turn takes x to y", worst < 1e-3 && q[0].abs() < 1e-6 && (q[1] - 1.0).abs() < 1e-6, worst);
+    // A page: its top-left corner is the picture's (0, 0); A4 at 300 dpi is 2480 x 3508.
+    let (w, h) = (paper::mm_to_points(210.0), paper::mm_to_points(297.0));
+    let m = paper::page_to_pixels(h, 300.0);
+    let tl = affine::point(&m, [0.0, h]);
+    let br = affine::point(&m, [w, 0.0]);
+    check("geom: a page's points (y up) to pixels (y down): A4 at 300 dpi is 2480 x 3508", tl[0].abs() < 1e-3 && tl[1].abs() < 1e-2 && (br[0] - 2480.3).abs() < 0.1 && (br[1] - 3507.9).abs() < 0.1, (tl, br));
+    // Layout units: the same at size 2; edges laid out to meet still meet at 1.5 and 2 times.
+    let u3 = Units { scale: 3 };
+    let meet = (0..200).all(|v| u3.px(v + 1) - u3.px(v) >= 1 && u3.px(v + 2) - u3.px(v) == 3 || v % 2 == 1);
+    check("geom: layout pixels as device pixels: unchanged at normal size, 1.5 and 2 times, every edge whole and meeting", (0..100).all(|v| Units::NORMAL.px(v) == v && Units { scale: 4 }.px(v) == 2 * v) && meet && u3.px(1) == 2 && u3.px(2) == 3, (u3.px(1), u3.px(2), u3.px(3)));
+    // Boxes: one turned is inside the box round it.
+    let bx = Box2::new(10.0, 20.0, 30.0, 40.0);
+    let t = affine::mul(&affine::rotate(0.1), &affine::translate(5.0, -3.0));
+    let tb = bx.transform(&t);
+    let inside = [[10.0, 20.0], [40.0, 60.0], [25.0, 40.0]].iter().all(|&p| tb.grow(1e-3).contains(affine::point(&t, p)));
+    check("geom: a box turned lies in the box round it; a box's whole pixels", inside && Box2::new(0.5, 0.5, 2.0, 2.0).pixels() == (0, 0, 3, 3), tb);
+    // 3D: the view looks down -z, perspective puts near at depth 0 and far at 1 (Vulkan's).
+    let p = Mat4::perspective(1.0, 1.5, 0.5, 20.0);
+    let d = |z: f32| {
+        let v = p.transform([0.0, 0.0, z, 1.0]);
+        v[2] / v[3]
+    };
+    let v = Mat4::look_at([0.0, 0.0, 5.0], [0.0; 3], [0.0, 1.0, 0.0]).point([0.0; 3]);
+    let up = Mat4::Z_UP_TO_Y_UP.point([0.0, 0.0, 1.0]);
+    check("geom: 3D: the camera looks down -z, depth 0 near and 1 far, y up on the screen is clip's y down; the Editor's Z up is the world's Y up", (d(-0.5)).abs() < 1e-5 && (d(-20.0) - 1.0).abs() < 1e-5 && v == [0.0, 0.0, -5.0] && p.transform([0.0, 1.0, -1.0, 1.0])[1] < 0.0 && up == [0.0, 1.0, 0.0], (d(-0.5), d(-20.0), v, up));
+}
+
+/// A shape's true share of each pixel, from 16 x 16 points in it.
+fn sdf_truth(s: &math::sdf::Shape, fill: math::sdf::Fill, x: i32, y: i32) -> f32 {
+    let mut n = 0;
+    for j in 0..16 {
+        for i in 0..16 {
+            let p = [x as f32 + (i as f32 + 0.5) / 16.0, y as f32 + (j as f32 + 0.5) / 16.0];
+            let d = s.distance(p);
+            let inside = match fill {
+                math::sdf::Fill::Inside => d <= 0.0,
+                math::sdf::Fill::Outline(w) => d.abs() <= w * 0.5,
+            };
+            n += inside as u32;
+        }
+    }
+    n as f32 / 256.0
+}
+
+fn shape_unused(_b: math::geom::Box2) {}
+
+fn sdf_checks() {
+    use math::sdf::{self, Fill, Shape};
+    let mut rng = math::rand::Rng::new(11);
+    let mut f = move |lo: f32, hi: f32| lo + (hi - lo) * rng.unit() as f32;
+    // Shapes at fractions of a pixel, of every kind, against 256 points a pixel.
+    let mut shapes = Vec::new();
+    for _ in 0..40 {
+        let (w, h) = (f(6.0, 60.0), f(6.0, 40.0));
+        shapes.push(Shape::round_box(f(2.0, 10.0), f(2.0, 10.0), w, h, f(0.0, 20.0)));
+        shapes.push(Shape::Circle { c: [f(20.0, 40.0), f(20.0, 40.0)], r: f(1.0, 18.0) });
+        shapes.push(Shape::Capsule { a: [f(5.0, 60.0), f(5.0, 60.0)], b: [f(5.0, 60.0), f(5.0, 60.0)], r: f(0.5, 6.0) });
+    }
+    shapes.push(Shape::RoundBox { c: [30.3, 20.7], half: [20.0, 12.0], r: [0.0, 4.0, 9.5, 12.0] });
+    let (mut worst, mut sum, mut n, mut worst_smooth, mut worst_simd, mut solid_bad) = (0.0f32, 0.0f64, 0usize, 0.0f32, 0.0f32, 0usize);
+    let mut row = vec![0.0f32; 80];
+    for s in &shapes {
+        let b = s.bounds(1.0).pixels();
+        for y in b.1..b.3 {
+            sdf::row(s, Fill::Inside, y, b.0, &mut row[..(b.2 - b.0) as usize]);
+            for x in b.0..b.2 {
+                let got = row[(x - b.0) as usize];
+                let p = [x as f32 + 0.5, y as f32 + 0.5];
+                // (Boxes also take their product formula: compared without it here.)
+                if !matches!(s, Shape::RoundBox { .. }) {
+                    worst_simd = worst_simd.max((got - sdf::coverage(s.distance(p))).abs());
+                }
+                let e = (got - sdf_truth(s, Fill::Inside, x, y)).abs();
+                worst = worst.max(e);
+                sum += e as f64;
+                n += 1;
+                // (Outlines with no sharp corner and nothing thinner than two pixels.)
+                let smooth = match *s {
+                    Shape::RoundBox { half, r, .. } => r.iter().all(|&r| r == 0.0 || r >= 2.0) && half[0] >= 1.0 && half[1] >= 1.0,
+                    Shape::Circle { r, .. } => r >= 2.0,
+                    Shape::Capsule { r, .. } => r >= 2.0,
+                };
+                if smooth {
+                    worst_smooth = worst_smooth.max(e);
+                }
+            }
+            if let Some((x0, x1)) = s.solid(y) {
+                solid_bad += (x0.max(b.0)..x1.min(b.2)).filter(|&x| row[(x - b.0) as usize] < 1.0).count();
+            }
+        }
+    }
+    let mean = sum / n as f64;
+    println!("      {} shapes, {} pixels: a pixel's share within {:.3} of 256 points in it ({:.4} on average; {:.3} with no corner sharper than two pixels across or line thinner); four at a time as one at a time to {:.1e}", shapes.len(), n, worst, mean, worst_smooth, worst_simd);
+    check("sdf: edges at fractions of a pixel (boxes, rounded and square corners, circles, lines at any angle) within 0.07 of a pixel's true share where no curve is tighter than 2 pixels, 0.15 for hairlines and tighter curves, 0.003 on average", worst_smooth < 0.07 && worst < 0.15 && mean < 0.003, (worst_smooth, worst, mean));
+    check("sdf: four pixels at once as one at a time, and every pixel said to be wholly inside is", worst_simd < 1e-5 && solid_bad == 0, (worst_simd, solid_bad));
+    // Area: a box with round corners moved by quarter pixels covers w·h − (4 − π)r² every time.
+    let mut worst_area = 0.0f32;
+    for k in 0..8 {
+        let off = k as f32 * 0.25;
+        let s = Shape::round_box(3.0 + off, 4.0 + off * 0.5, 41.5, 23.25, 7.5);
+        let want = 41.5 * 23.25 - (4.0 - std::f32::consts::PI) * 7.5 * 7.5;
+        let b = s.bounds(1.0).pixels();
+        let mut got = 0.0f32;
+        for y in b.1..b.3 {
+            sdf::row(&s, Fill::Inside, y, b.0, &mut row[..(b.2 - b.0) as usize]);
+            got += row[..(b.2 - b.0) as usize].iter().sum::<f32>();
+        }
+        worst_area = worst_area.max((got / want - 1.0).abs());
+    }
+    // An outline: a ring 2.5 wide round a circle of 15 covers 2π·15·2.5.
+    let ring = Shape::Circle { c: [24.3, 24.6], r: 15.0 };
+    let b = ring.bounds(3.0).pixels();
+    let (mut got, mut worst_ring) = (0.0f32, 0.0f32);
+    for y in b.1..b.3 {
+        sdf::row(&ring, Fill::Outline(2.5), y, b.0, &mut row[..(b.2 - b.0) as usize]);
+        got += row[..(b.2 - b.0) as usize].iter().sum::<f32>();
+        for x in b.0..b.2 {
+            worst_ring = worst_ring.max((row[(x - b.0) as usize] - sdf_truth(&ring, Fill::Outline(2.5), x, y)).abs());
+        }
+    }
+    let ring_area = 2.0 * std::f32::consts::PI * 15.0 * 2.5;
+    println!("      a rounded box moved by quarter pixels: its area to {:.4}%; a ring's to {:.3}%, each pixel within {:.3}", worst_area * 100.0, (got / ring_area - 1.0).abs() * 100.0, worst_ring);
+    check("sdf: a shape's area the same wherever it lies (to 0.1%), and an outline's (to 0.5%)", worst_area < 0.001 && (got / ring_area - 1.0).abs() < 0.005 && worst_ring < 0.1, (worst_area, got / ring_area));
+    // erf, and shadows against the shape blurred point by point.
+    let worst_erf = (0..2000).map(|i| (i as f64 / 200.0 - 5.0) as f32).map(|x| (sdf::erf(x) - libm::erf(x as f64) as f32).abs()).fold(0.0f32, f32::max);
+    let mut worst_sh = 0.0f32;
+    let mut mass_err = 0.0f32;
+    for &(w, h, r, sigma) in &[(40.0f32, 24.0f32, 8.0f32, 6.0f32), (60.0, 30.0, 0.0, 4.0), (8.0, 8.0, 4.0, 8.0), (30.0, 30.0, 15.0, 3.0), (100.0, 12.0, 6.0, 10.0)] {
+        let bx = math::geom::Box2::new(50.0, 50.0, w, h);
+        let ext = (4.5 * sigma) as i32 + 2;
+        let (px0, py0, px1, py1) = bx.grow(ext as f32).pixels();
+        // The truth: across each row of the shape exactly (its width there, erf in double
+        // precision), down in steps of a fiftieth of a pixel.
+        let (cx, cy, hx, hy, rr) = (50.0 + w as f64 / 2.0, 50.0 + h as f64 / 2.0, w as f64 / 2.0, h as f64 / 2.0, r as f64);
+        let s2 = sigma as f64 * std::f64::consts::SQRT_2;
+        let truth = |px: f64, py: f64| -> f64 {
+            let mut a = 0.0;
+            let dyy = 0.02;
+            let mut yy = -hy + dyy / 2.0;
+            while yy < hy {
+                let delta = (hy - rr - yy.abs()).min(0.0);
+                let half = hx - rr + (rr * rr - delta * delta).max(0.0).sqrt();
+                let gy = (-(py - cy - yy).powi(2) / (2.0 * (sigma as f64).powi(2))).exp() / (sigma as f64 * (2.0 * std::f64::consts::PI).sqrt());
+                a += gy * dyy * 0.5 * (libm::erf((px - cx + half) / s2) - libm::erf((px - cx - half) / s2));
+                yy += dyy;
+            }
+            a
+        };
+        let (bw, bh) = ((px1 - px0) as usize, (py1 - py0) as usize);
+        let mut out = vec![0.0f32; bw * bh];
+        sdf::shadow_block(bx, r, sigma, px0, py0, bw, bh, &mut out);
+        let (mut total, mut total_true) = (0.0f64, 0.0f64);
+        for py in (py0..py1).step_by(3) {
+            for px in (px0..px1).step_by(3) {
+                let t = truth(px as f64 + 0.5, py as f64 + 0.5);
+                let got = out[(py - py0) as usize * bw + (px - px0) as usize];
+                worst_sh = worst_sh.max((got as f64 - t).abs() as f32);
+                total += got as f64;
+                total_true += t;
+            }
+        }
+        let _ = shape_unused(bx);
+        mass_err = mass_err.max((total / total_true - 1.0).abs() as f32);
+    }
+    println!("      erf within {:.1e}; shadows within {:.4} of the shape blurred point by point (a shade is {:.4}), their darkness in all to {:.2}%", worst_erf, worst_sh, 1.0 / 255.0, mass_err * 100.0);
+    check("sdf: soft shadows within 1.5 shades of the shape blurred by a true Gaussian (a box smaller than its blur fainter, as it should be), and as dark in all to 1%", worst_sh < 1.5 / 255.0 && mass_err < 0.01 && worst_erf < 6e-4, (worst_sh * 255.0, mass_err));
+    sdf_speed();
+}
+
+fn sdf_speed() {
+    use math::sdf::{self, Fill, Shape};
+    // Speed: drawing as the screen will (whole pixels inside filled, only the edges worked
+    // out and mixed in): a window's rounded box, and its shadow.
+    let draw = |s: &Shape, pic: &mut [u32], w: usize, h: usize| {
+        let mut cov = vec![0.0f32; w];
+        let same = s.same_rows();
+        let mut done_same = false;
+        let mut same_span = (0usize, 0usize);
+        let bb = s.bounds(1.0).pixels();
+        for y in bb.1.max(0)..bb.3.min(h as i32) {
+            let row_px = &mut pic[y as usize * w..(y as usize + 1) * w];
+            // (Only the shape's own box is touched; inside it, the solid middle is filled.)
+            let (l, r) = (bb.0.max(0) as usize, (bb.2.max(0) as usize).min(w));
+            // (The straight rows share their edges and their solid middle: worked out once.)
+            let is_same = same.is_some_and(|(y0, y1)| y >= y0 && y < y1);
+            let (a, b) = if is_same && done_same {
+                same_span
+            } else {
+                s.solid(y).map(|(a, b)| ((a.max(0) as usize).clamp(l, r), (b.max(0) as usize).clamp(l, r))).unwrap_or((l, l))
+            };
+            same_span = (a, b);
+            row_px[a..b].fill(0x00F0_F0F0);
+            for (lo, hi) in [(l, a), (b.max(a), r)] {
+                if hi > lo {
+                    if !(is_same && done_same) {
+                        sdf::row(s, Fill::Inside, y, lo as i32, &mut cov[lo..hi]);
+                    }
+                    for x in lo..hi {
+                        let t = (cov[x] * 255.0) as u32;
+                        if t > 0 {
+                            row_px[x] = math::px::mix(row_px[x], 0x00F0_F0F0, t);
+                        }
+                    }
+                }
+            }
+            done_same |= is_same;
+        }
+    };
+    let (sw, sh) = (1024usize, 768usize);
+    let mut pic = vec![0u32; sw * sh];
+    let win = Shape::round_box(100.3, 80.6, 800.0, 600.0, 12.0);
+    // (Once first, so neither way pays for the picture's memory being handed over.)
+    draw(&win, &mut pic, sw, sh);
+    let t = Instant::now();
+    for _ in 0..20 {
+        draw(&win, &mut pic, sw, sh);
+    }
+    let ms_box = t.elapsed().as_secs_f64() * 1000.0 / 20.0;
+    // (The plain way, for comparison: the same pixels filled, no edges worked out. Where a
+    // row starts matters to the processor's stores as much as the edges do: the same start.)
+    let t = Instant::now();
+    for _ in 0..20 {
+        for y in 81..681 {
+            pic[y * sw + 101..y * sw + 900].fill(0x00F0_F0F0);
+        }
+    }
+    let ms_fill = t.elapsed().as_secs_f64() * 1000.0 / 20.0;
+    let t = Instant::now();
+    let mut buf = vec![0.0f32; 920 * 700];
+    for _ in 0..5 {
+        sdf::shadow_block(math::geom::Box2::new(100.3, 110.6, 800.0, 600.0), 12.0, 14.0, 40, 40, 920, 700, &mut buf);
+    }
+    let ms_sh = t.elapsed().as_secs_f64() * 1000.0 / 5.0;
+    std::hint::black_box((&pic, &buf));
+    println!("      an 800 x 600 window's rounded box drawn at a fraction of a pixel: {:.2} ms (its pixels simply filled: {:.2} ms); its soft shadow (sigma 14, 920 x 700) worked out: {:.2} ms; one core of this computer", ms_box, ms_fill, ms_sh);
+    check("sdf: quick enough to draw at the screen's own resolution (a window's box with exact edges within 2.5 times a plain fill, its shadow under 7 ms, on one core)", ms_box < 2.5 * ms_fill.max(0.4) && ms_sh < 7.0, (ms_box, ms_fill, ms_sh));
+}
+
 fn similar_checks() {
     use math::similar::{distance, groups, phash, ALIKE};
     let mut r = math::rand::Rng::new(2026);
@@ -3960,6 +4228,20 @@ fn host_us() -> u64 {
 fn main() {
     // `mathtest tilt in.ppm...`: how far each photo leans (math::hough), at the editor's size.
     let args: Vec<String> = std::env::args().collect();
+    // `mathtest shapes`: only the coordinate systems and the shapes drawn by their distance.
+    if args.get(1).map(|s| s.as_str()) == Some("shapespeed") {
+        for _ in 0..10 {
+            sdf_speed();
+        }
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("shapes") {
+        geom_checks();
+        sdf_checks();
+        let (bad, n) = unsafe { (BAD, CHECKS) };
+        println!("{} checks, {} failed", n, bad);
+        std::process::exit(if bad == 0 { 0 } else { 1 });
+    }
     // `mathtest solid`: only the solid bodies (the two engines and the laws they must keep).
     if args.get(1).map(|s| s.as_str()) == Some("solid") {
         rigid_checks();
@@ -4327,6 +4609,8 @@ fn main() {
     blur_checks();
     resize_checks();
     curve_checks();
+    geom_checks();
+    sdf_checks();
     motion_checks();
     px_checks();
     diff_checks();

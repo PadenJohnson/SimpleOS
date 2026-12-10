@@ -24,8 +24,13 @@ fn main() {
     s.push_str("}\n}\n");
     // (Cutting text to a width is `gfx`'s now, compiled here whole; Photos only passes it on.)
     s.push_str("pub mod photos {\n    pub use crate::gfx::{ellipsize, ellipsize_left};\n}\n");
+    // (Which files Writer opens: the kernel's list, as the docs program has it.)
+    s.push_str("pub mod docapps {\n");
+    s.push_str(&cut(&format!("{}/docapps.rs", root), "pub const WRITER", "pub const PDF"));
+    s.push_str("}\n");
     s.push_str("pub mod textedit {\n    use alloc::string::String;\n    use alloc::vec::Vec;\n");
-    s.push_str(&cut(&format!("{}/textedit.rs", root), "/// Windows-1252 bytes", "pub fn load("));
+    // (The Text Editor runs separately now: its source is in apps/docs.)
+    s.push_str(&cut("../../apps/docs/src/textedit.rs", "/// Windows-1252 bytes", "pub fn load("));
     s.push_str("}\n");
     fs::write(format!("{}/lifted.rs", out), s).unwrap();
 }
