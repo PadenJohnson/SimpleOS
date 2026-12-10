@@ -1203,6 +1203,29 @@ fn take_open() -> Option<Open> {
     }
 }
 
+/// Show this video picture at `place` in the window: Solon puts it there itself (on the
+/// display engine's overlay plane where it can, else converted on every core) and draws just
+/// that part of the screen again when only it changed. False if Solon couldn't take it.
+pub fn video_frame(f: &video::h264d::Frame, place: gfx::Rect) -> bool {
+    let mut w = abi::wire::W::new();
+    for p in [&f.y, &f.u, &f.v] {
+        w.u64(p.as_ptr() as u64).u32(p.len() as u32);
+    }
+    w.u32(f.stride as u32).u32(f.crop_x as u32).u32(f.crop_y as u32).u32(f.width as u32).u32(f.height as u32).u32(f.bt709 as u32 | (f.full_range as u32) << 1);
+    w.u32(place.x as u32).u32(place.y as u32).u32(place.w as u32).u32(place.h as u32);
+    sys(call::VIDEO_FRAME, w.0.as_ptr() as u64, w.0.len() as u64, 0).0 == 0
+}
+
+/// No video picture in the window any more.
+pub fn video_off() {
+    sys(call::VIDEO_OFF, 0, 0, 0);
+}
+
+/// The window fills the main screen (a video full screen), or not.
+pub fn fullscreen(on: bool) {
+    sys(call::FULLSCREEN, on as u64, 0, 0);
+}
+
 /// Ring, as an alarm does: the reminder notice with its chime until it's dismissed.
 pub fn ring(text: &str) {
     sys(call::RING, text.as_ptr() as u64, text.len() as u64, 0);

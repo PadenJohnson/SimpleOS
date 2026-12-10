@@ -51,6 +51,11 @@ mod printui;
 mod retouch;
 #[allow(dead_code)]
 mod soundedit;
+#[allow(dead_code, unused_imports)]
+#[path = "../../../src/videoplane.rs"]
+mod videoplane;
+#[allow(dead_code)]
+mod videos;
 #[allow(dead_code)]
 #[path = "../../../src/spell.rs"]
 mod spell;
@@ -126,6 +131,7 @@ enum Tool {
     Sound(alloc::boxed::Box<soundedit::SoundEditor>),
     Movie(alloc::boxed::Box<movieui::MovieApp>),
     Photos(alloc::boxed::Box<photosui::Photos>),
+    Videos(alloc::boxed::Box<videos::VideosApp>),
 }
 
 struct Window {
@@ -166,10 +172,19 @@ impl Window {
                 m.opened(&mut storage, &mut usb);
                 Tool::Movie(m)
             }
-            _ => {
+            3 => {
                 let mut p = alloc::boxed::Box::new(photosui::Photos::new(1920, 1200));
                 show_library(&mut p, &mut storage, &mut usb);
                 Tool::Photos(p)
+            }
+            _ => {
+                // H.264 with the graphics chip's video engine, where Solon has one.
+                media::dec::set_h264_elsewhere(kernel_h264);
+                let mut v = alloc::boxed::Box::new(videos::VideosApp::new());
+                let t = solon_app::read_own("Videos.txt");
+                v.load_resume(t.as_deref().and_then(|t| core::str::from_utf8(t).ok()));
+                v.opened(&mut storage, &mut usb);
+                Tool::Videos(v)
             }
         };
         solon_app::frame_in(1);
@@ -327,6 +342,7 @@ impl Window {
             Tool::Sound(_) => (false, hda::busy_for(hda::SOUND_EDITOR)),
             Tool::Movie(m) => (m.exporting(), m.playing() || m.exporting()),
             Tool::Photos(_) => (false, false),
+            Tool::Videos(v) => (false, v.playing()),
         };
         if (busy, awake) != self.said {
             self.said = (busy, awake);
@@ -455,6 +471,57 @@ fn printers() -> alloc::vec::Vec<print::PrinterInfo> {
     out
 }
 
+/// H.264 decoded by Solon with the graphics chip's video engine (`call::H264`), for a
+/// computer that has one: packets handed over, pictures copied back in display order.
+struct KernelH264;
+
+/// The player's H.264 decoder, if Solon offers one (else the player decodes it itself).
+fn kernel_h264(avcc: &[u8], annexb: bool) -> Option<alloc::boxed::Box<dyn media::dec::VideoDec>> {
+    use solon_app::abi::{call, h264};
+    let ok = solon_app::sys4(call::H264, h264::OPEN, avcc.as_ptr() as u64, avcc.len() as u64, annexb as u64).0 == 0;
+    if ok {
+        kprintln!("videos: H.264 decoded by Solon with the graphics chip's video engine");
+    }
+    ok.then(|| alloc::boxed::Box::new(KernelH264) as alloc::boxed::Box<dyn media::dec::VideoDec>)
+}
+
+impl media::dec::VideoDec for KernelH264 {
+    fn decode(&mut self, data: &[u8]) {
+        solon_app::sys4(solon_app::abi::call::H264, solon_app::abi::h264::DECODE, data.as_ptr() as u64, data.len() as u64, 0);
+    }
+    fn pop(&mut self) -> Option<media::dec::Pic> {
+        use solon_app::abi::{call, h264};
+        let mut buf = alloc::vec![0u8; 1 << 20];
+        let n = loop {
+            let (n, need) = solon_app::sys4(call::H264, h264::POP, buf.as_mut_ptr() as u64, buf.len() as u64, 0);
+            if n != call::NONE {
+                break n as usize;
+            }
+            if need as usize > buf.len() {
+                buf = alloc::vec![0; need as usize];
+                continue;
+            }
+            return None;
+        };
+        let mut r = solon_app::abi::wire::R::new(&buf[..n]);
+        let (width, height, stride, crop_x, crop_y, flags) = (r.u32()? as usize, r.u32()? as usize, r.u32()? as usize, r.u32()? as usize, r.u32()? as usize, r.u8()?);
+        let (y, u, v) = (r.bytes()?.to_vec(), r.bytes()?.to_vec(), r.bytes()?.to_vec());
+        Some(media::dec::Pic::Yuv(video::h264d::Frame { width, height, y, u, v, stride, crop_x, crop_y, bt709: flags & 1 != 0, full_range: flags & 2 != 0, poc: 0 }))
+    }
+    fn flush(&mut self) {
+        solon_app::sys4(solon_app::abi::call::H264, solon_app::abi::h264::FLUSH, 0, 0, 0);
+    }
+    fn reset(&mut self) {
+        solon_app::sys4(solon_app::abi::call::H264, solon_app::abi::h264::RESET, 0, 0, 0);
+    }
+}
+
+impl Drop for KernelH264 {
+    fn drop(&mut self) {
+        solon_app::sys4(solon_app::abi::call::H264, solon_app::abi::h264::CLOSE, 0, 0, 0);
+    }
+}
+
 impl solon_app::App for Window {
     fn draw(&mut self, c: &mut Canvas, r: Rect) {
         match &mut self.tool {
@@ -462,6 +529,7 @@ impl solon_app::App for Window {
             Tool::Sound(s) => s.draw(c, r),
             Tool::Movie(m) => m.draw(c, r),
             Tool::Photos(p) => p.draw(c, r),
+            Tool::Videos(v) => v.draw(c, r),
         }
     }
 
@@ -484,6 +552,7 @@ impl solon_app::App for Window {
                 self.movie(a)
             }
             Tool::Photos(p) => p.on_press(x, y, r, t) | self.photos(),
+            Tool::Videos(v) => matches!(v.on_press(x, y, r, t, storage, usb), videos::VideosAction::Redraw),
         };
         self.after();
         redraw
@@ -495,12 +564,15 @@ impl solon_app::App for Window {
             Tool::Sound(s) => s.on_drag(x, y, r),
             Tool::Movie(m) => m.on_drag(x, y, r),
             Tool::Photos(p) => p.on_drag(x, y, r),
+            Tool::Videos(v) => v.on_drag(x, y, r),
         }
     }
 
     fn hover(&mut self, x: i32, y: i32, r: Rect) -> bool {
         match &mut self.tool {
             Tool::Photos(p) => p.on_hover(x, y, r),
+            // (Its controls come back when the pointer moves.)
+            Tool::Videos(v) => v.on_move(),
             _ => false,
         }
     }
@@ -511,6 +583,7 @@ impl solon_app::App for Window {
             Tool::Sound(s) => s.on_release(),
             Tool::Movie(m) => m.on_release(),
             Tool::Photos(p) => p.on_release() | self.photos(),
+            Tool::Videos(v) => v.on_release(),
         };
         self.after();
         redraw
@@ -526,6 +599,7 @@ impl solon_app::App for Window {
             }
             Tool::Movie(m) => m.on_key(sc).map(|a| self.movie(a)),
             Tool::Photos(p) => p.on_key(sc, _r).map(|r| r | self.photos()),
+            Tool::Videos(v) => v.on_key(sc).map(|a| matches!(a, videos::VideosAction::Redraw)),
         };
         self.after();
         k
@@ -538,6 +612,7 @@ impl solon_app::App for Window {
             Tool::Sound(s) => s.on_wheel(delta, x, r),
             Tool::Movie(m) => m.on_wheel(delta, x, y, r),
             Tool::Photos(p) => p.on_wheel(delta, r),
+            Tool::Videos(v) => v.on_wheel(delta, r),
         }
     }
 
@@ -555,6 +630,16 @@ impl solon_app::App for Window {
             Tool::Movie(m) => {
                 let a = m.tick(now, storage, usb, true);
                 self.movie(a)
+            }
+            // Videos: the picture and the sound kept going; where each video was stopped kept.
+            Tool::Videos(v) => {
+                let a = v.tick(now, storage, usb, true);
+                if let Some(t) = v.take_resume() {
+                    solon_app::write_own("Videos.txt", t.as_bytes());
+                }
+                self.after();
+                solon_app::frame_in(1);
+                return matches!(a, videos::VideosAction::Redraw);
             }
             // Photos: the thumbnails decoded a few at a time, on every core.
             Tool::Photos(p) => {
@@ -574,6 +659,7 @@ impl solon_app::App for Window {
             Tool::Sound(s) => s.scroll_info(r),
             Tool::Movie(_) => None,
             Tool::Photos(p) => p.scroll_info(r),
+            Tool::Videos(v) => v.scroll_info(r),
         }
     }
 
@@ -583,6 +669,7 @@ impl solon_app::App for Window {
             Tool::Sound(s) => s.set_scroll(v),
             Tool::Movie(_) => {}
             Tool::Photos(p) => p.set_scroll(v),
+            Tool::Videos(x) => x.set_scroll(v),
         }
     }
 
@@ -590,6 +677,11 @@ impl solon_app::App for Window {
         match &mut self.tool {
             Tool::Music(m) => {
                 m.drives_changed(&mut self.storage, &mut self.usb);
+                true
+            }
+            // (A drive came or went: the list looked for again, unless a video is playing.)
+            Tool::Videos(v) if !v.playing() => {
+                v.opened(&mut self.storage, &mut self.usb);
                 true
             }
             // (The library changed: shown again if it's what Photos is showing.)
@@ -629,6 +721,12 @@ impl solon_app::App for Window {
                 solon_app::frame_in(1);
                 true
             }
+            (Tool::Videos(v), Open::Named(name, size)) => {
+                if !v.play_file(&name, size, storage, usb) {
+                    solon_app::notice("Videos couldn't find that video", 4);
+                }
+                true
+            }
             (Tool::Music(m), Open::Named(name, size)) => {
                 if !m.play_file(&name, size, storage, usb) {
                     solon_app::notice("Music couldn't find that song", 4);
@@ -657,6 +755,16 @@ impl solon_app::App for Window {
     }
 
     fn media(&mut self, what: i32) -> bool {
+        // Videos: the play key plays or pauses; before sleep it pauses.
+        if let Tool::Videos(v) = &mut self.tool {
+            let r = match what {
+                1 => v.play_pause(),
+                5 if v.playing() => v.play_pause(),
+                _ => false,
+            };
+            self.after();
+            return r;
+        }
         let Tool::Music(m) = &mut self.tool else { return false };
         let redraw = match what {
             1 => m.media_key(hid::Media::PlayPause, &mut self.storage, &mut self.usb),
@@ -681,6 +789,12 @@ impl solon_app::App for Window {
             Tool::Sound(s) => s.closed(),
             Tool::Movie(m) => m.closed(&mut self.storage, &mut self.usb),
             Tool::Photos(_) => {}
+            Tool::Videos(v) => {
+                v.closed();
+                if let Some(t) = v.take_resume() {
+                    solon_app::write_own("Videos.txt", t.as_bytes());
+                }
+            }
         }
     }
 }
