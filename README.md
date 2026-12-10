@@ -190,7 +190,8 @@ measured, not estimated.
   out over all of them; whatever goes wrong in it, only it is closed, and all its memory
   is back at once. The Calculator, all six games, the Recording Studio, Experiments, Show
   me how, Mail, the Camera, the Voice Recorder, the Clock, the Calendar, Notes, Contacts,
-  Writer, PDF, the Text Editor, Paint, Spreadsheets, Books and the Encyclopedia run on it, unchanged to look at and use; each
+  Writer, PDF, the Text Editor, Paint, Spreadsheets, Books, the Encyclopedia, Music, the
+  Sound Editor and the Video Editor run on it, unchanged to look at and use; each
   gets only what it needs (the studio alone sees the screen; the apps that open files may
   use your files, the document apps your printers, the Camera the camera, the Recorder the
   microphone). Works in the test emulator; not yet tried on a real computer.
@@ -330,7 +331,7 @@ options, the host tools and the release hook.
 | Path | What it is |
 |---|---|
 | [`src/`](src) | The kernel: start-up, drivers, the desktop and the built-in apps, in Rust ([a map of it](src/README.md)) |
-| [`apps/`](apps) | Apps that run separately from the kernel, as programs of their own (the Calculator, the games, the Recording Studio, the everyday tools, and the document and reading apps), and the library they're built with |
+| [`apps/`](apps) | Apps that run separately from the kernel, as programs of their own (the Calculator, the games, the Recording Studio, the everyday tools, the document and reading apps, and Music and the media editors), and the library they're built with |
 | [`docs/`](docs) | The feature list, guides for real PCs and for development, driver notes, screenshots |
 | [`tools/`](tools) | The USB image builder, a disk image tool, and tests that check Solon's code against FFmpeg and others |
 | [`assets/`](assets) | Built-in desktop photos (CC0) and the spelling dictionary |
