@@ -19,12 +19,10 @@ use crate::settings::{self, Settings};
 use crate::settingsui::{Page, SettingsAction, SettingsApp};
 use crate::files::{CopyJob, Files, FilesAction};
 use crate::diskmgr::{DiskAction, DiskMgr};
-use crate::documents::{DocSrc, DocsAction, DocsApp};
+use crate::docshell::DocSrc;
 use crate::movieui::{MovieAction, MovieApp};
 use crate::videos::{VideosAction, VideosApp};
 use crate::music::{MusicAction, MusicApp};
-use crate::books::{BooksAction, BooksApp};
-use crate::wiki::{WikiAction, WikiApp};
 use crate::soundedit::{EditAction, SoundEditor};
 use crate::usb::Usb;
 
@@ -47,6 +45,16 @@ pub fn app_named(name: &str) -> Option<App> {
 
 /// The apps that run separately (`user.rs`, `apps/`): each by its program and what that's
 /// started for.
+/// A printer's kind and number as the separate apps are told them (`call::PRINTERS`).
+fn printer_number(id: print::PrinterId) -> (u8, u32) {
+    match id {
+        print::PrinterId::Usb(n) => (1, n),
+        print::PrinterId::Net(n) => (2, n),
+        print::PrinterId::Test => (3, 0),
+        print::PrinterId::TestScanner => (4, 0),
+    }
+}
+
 fn hosted_apps() -> Vec<(App, crate::user::Hosted)> {
     use crate::user::{programs as p, Hosted};
     let mut v = alloc::vec![(App::Calculator, Hosted::new("Calculator", &p::CALCULATOR, 0)), (App::Studio, Hosted::new("Recording Studio", &p::STUDIO, 0))];
@@ -55,6 +63,10 @@ fn hosted_apps() -> Vec<(App, crate::user::Hosted)> {
     }
     // The everyday tools: one program, started for one of them (`apps/tools`).
     for (k, (app, prog)) in [(App::Lab, &p::LAB), (App::Guide, &p::GUIDE), (App::Mail, &p::MAIL), (App::Camera, &p::CAMERA), (App::Recorder, &p::RECORDER)].into_iter().enumerate() {
+        v.push((app, Hosted::new(app.name(), prog, k as u64)));
+    }
+    // The document and reading apps (`apps/docs` numbers them in this order).
+    for (k, (app, prog)) in [(App::Writer, &p::WRITER), (App::Pdf, &p::PDF), (App::TextEdit, &p::TEXT_EDITOR), (App::Paint, &p::PAINT), (App::Documents, &p::SPREADSHEETS), (App::Books, &p::BOOKS), (App::Encyclopedia, &p::ENCYCLOPEDIA)].into_iter().enumerate() {
         v.push((app, Hosted::new(app.name(), prog, k as u64)));
     }
     v
@@ -663,9 +675,6 @@ pub struct Desktop {
     files: Files,
     disks: DiskMgr,
     copy: Option<CopyJob>,
-    docs: DocsApp,
-    /// Writer, PDF and the Text Editor.
-    doc_apps: Vec<(App, alloc::boxed::Box<dyn crate::docshell::DocApp>)>,
     movie: MovieApp,
     /// The Calculator runs separately: a program of its own (`user.rs`, `apps/calculator`).
     viewer3d: crate::viewer3d::Viewer3d,
@@ -697,8 +706,6 @@ pub struct Desktop {
     last_ring: u64,
     videos: VideosApp,
     music: MusicApp,
-    books: BooksApp,
-    wiki: WikiApp,
     /// "Show me" in a guide: a ring around the real button, until then (ticks).
     hint: Option<(crate::guide::Target, u64)>,
     sound_edit: SoundEditor,
@@ -947,8 +954,6 @@ impl Desktop {
             files: Files::new(),
             disks: DiskMgr::new(),
             copy: None,
-            docs: DocsApp::new(),
-            doc_apps: crate::docapps::all(),
             movie: MovieApp::new(),
             viewer3d: crate::viewer3d::Viewer3d::new(),
             editor3d: crate::editor3d::Editor3d::new(),
@@ -971,8 +976,6 @@ impl Desktop {
             last_ring: 0,
             videos: VideosApp::new(),
             music: MusicApp::new(),
-            books: BooksApp::new(),
-            wiki: WikiApp::new(),
             hint: None,
             sound_edit: SoundEditor::new(),
             pending_sheet_print: None,
@@ -2102,7 +2105,32 @@ impl Desktop {
                         }
                         self.hosted[i].1.answer(if r.is_ok() { 0 } else { crate::appabi::call::NONE });
                     }
+                    crate::user::Request::Printers { buf, room } => {
+                        let list = self.printers();
+                        kprintln!("print: {} dialog opened, {} printer(s)", app.name(), list.len());
+                        let mut w = crate::appabi::wire::W::new();
+                        w.u32(list.len() as u32);
+                        for p in &list {
+                            let (kind, id) = printer_number(p.id);
+                            let papers = print::Paper::ALL.iter().enumerate().filter(|(_, x)| p.papers.contains(x)).fold(0u8, |m, (k, _)| m | 1 << k);
+                            w.u8(kind).u32(id).str(&p.name).u8(p.color as u8).u8(papers).u32(p.dpi);
+                        }
+                        self.hosted[i].1.answer_printers(buf, room, &w.0);
+                    }
+                    crate::user::Request::Print { pages, printer, layout } => match self.printers().into_iter().find(|p| printer_number(p.id) == printer) {
+                        Some(pr) => {
+                            self.toast = Some((format!("Preparing {} page(s) for {}...", pages.len(), pr.name), now + 60 * HZ));
+                            self.pending_sheet_print = Some((pages, layout, pr));
+                            self.hosted[i].1.answer(0);
+                            redraw = true;
+                        }
+                        None => self.hosted[i].1.answer(crate::appabi::call::NONE),
+                    },
                 }
+            }
+            // What it's reading or working on, for the "carry on" cards.
+            for (name, size, title) in &turn.recents {
+                redraw |= self.note_recent(app, name.clone(), *size, title.clone());
             }
             // Notices, apps to open, things to point at.
             for (t, secs) in &turn.notices {
@@ -2203,8 +2231,6 @@ impl Desktop {
             App::Contacts => swap(&mut self.contacts, crate::contacts::ContactsApp::new()),
             App::Videos => swap(&mut self.videos, VideosApp::new()),
             App::Music => swap(&mut self.music, MusicApp::new()),
-            App::Books => swap(&mut self.books, BooksApp::new()),
-            App::Encyclopedia => swap(&mut self.wiki, WikiApp::new()),
             App::SoundEditor => swap(&mut self.sound_edit, SoundEditor::new()),
             App::Settings => swap(&mut self.settings_app, SettingsApp::new()),
             App::Import => swap(&mut self.import, Import::new()),
@@ -2277,16 +2303,9 @@ impl Desktop {
             App::Settings => self.settings_app.draw(c, body, &self.settings, self.screen, self.storage.library.is_some()),
             App::Files => self.files.draw(c, body, &self.storage, &self.usb),
             App::Disks => self.disks.draw(c, body, &self.storage),
-            App::Documents => self.docs.draw(c, body),
-            app if self.doc_index(app).is_some() => {
-                let k = self.doc_index(app).unwrap();
-                self.doc_apps[k].1.draw(c, body)
-            }
             App::Movie => self.movie.draw(c, body),
             App::Videos => self.videos.draw(c, body),
             App::Music => self.music.draw(c, body),
-            App::Books => self.books.draw(c, body),
-            App::Encyclopedia => self.wiki.draw(c, body, &mut self.storage, &mut self.usb),
             App::SoundEditor => self.sound_edit.draw(c, body),
             App::Viewer3d => self.viewer3d.draw(c, body),
             App::Editor3d => self.editor3d.draw(c, body),
@@ -2328,10 +2347,9 @@ impl Desktop {
         if let Some(i) = self.focused() {
             let app = self.windows[i].app;
             let title = match app {
-                App::Documents => self.docs.title(),
                 App::Music => self.music.title(),
                 App::SoundEditor => self.sound_edit.title(),
-                app => self.doc_index(app).and_then(|k| self.doc_apps[k].1.title()),
+                app => self.host(app).and_then(|h| h.title()),
             };
             for b in title.unwrap_or_default().bytes() {
                 eat(b as u64);
@@ -2836,8 +2854,9 @@ impl Desktop {
                     }
                 }
             }
-            if self.is_open(App::Documents) && !self.docs.editing() {
-                self.docs.refresh(&mut self.storage, &mut self.usb);
+            // The apps that run separately look again (a document list, a shelf of books).
+            for (_, h) in self.hosted.iter_mut() {
+                h.changed();
             }
             let usb = &self.usb;
             self.photos.drive_removed(&|id| !usb.has_drive(id));
@@ -2875,10 +2894,6 @@ impl Desktop {
             let Some(a) = self.guarded(App::Music, |d| d.music.tick(now, &mut d.storage, &mut d.usb, visible)) else { return true };
             redraw |= self.music_action(a, now) && visible;
         }
-        // Books: read the shelf's titles and covers, one book at a time.
-        if self.is_open(App::Books) && self.books.busy() {
-            redraw |= self.guarded(App::Books, |d| d.books.tick(&mut d.storage, &mut d.usb)).unwrap_or(true);
-        }
         redraw |= self.tick_screen_time(now);
         // "Show me": the ring pulses until it times out.
         if let Some((_, until)) = self.hint {
@@ -2888,13 +2903,6 @@ impl Desktop {
             } else if now % 5 == 0 {
                 redraw = true;
             }
-        }
-        // Reading a book or an article aloud: the pages turn (or scroll) along.
-        if self.is_open(App::Books) {
-            redraw |= self.books.follow();
-        }
-        if self.is_open(App::Encyclopedia) {
-            redraw |= self.wiki.follow_reading();
         }
         if let Some(win) = self.windows.iter().find(|w| w.app == App::SoundEditor) {
             let visible = !win.minimized;
@@ -2941,9 +2949,6 @@ impl Desktop {
             if let Some((name, size)) = self.videos.now_playing() {
                 let title = String::from(name.rfind('.').map_or(name.as_str(), |k| &name[..k]));
                 redraw |= self.note_recent(App::Videos, name, size, title);
-            }
-            if let Some((name, size, title)) = self.books.now_reading() {
-                redraw |= self.note_recent(App::Books, name, size, title);
             }
             if let Some((name, size, title)) = self.music.now_playing() {
                 redraw |= self.note_recent(App::Music, name, size, title);
@@ -3545,7 +3550,6 @@ impl Desktop {
         self.calendar = crate::calendar::CalendarApp::new();
         self.recent.clear();
         self.recent_loaded = false;
-        self.books.forget_places();
         self.videos.forget_resume();
         self.find_index = None;
         self.custom_wallpaper = None;
@@ -4181,32 +4185,6 @@ impl Desktop {
         true
     }
 
-    fn docs_action(&mut self, a: DocsAction, now: u64) -> bool {
-        match a {
-            DocsAction::None => false,
-            DocsAction::Redraw => true,
-            DocsAction::Toast(msg) => {
-                self.toast = Some((msg, now + 5 * HZ));
-                if !self.docs.editing() {
-                    self.docs.refresh(&mut self.storage, &mut self.usb);
-                }
-                self.refresh_storage_view();
-                true
-            }
-            DocsAction::WantPrinters => {
-                let printers = self.printers();
-                kprintln!("print: sheet dialog opened, {} printer(s)", printers.len());
-                self.docs.start_print(printers);
-                true
-            }
-            DocsAction::Print { pages, layout, printer } => {
-                self.toast = Some((format!("Preparing {} page(s) for {}...", pages.len(), printer.name), now + 60 * HZ));
-                self.pending_sheet_print = Some((pages, layout, printer));
-                true
-            }
-        }
-    }
-
     /// The Calendar's events changed: keep them in Solon storage.
     fn cal_action(&mut self, a: crate::calendar::CalAction) -> bool {
         use crate::calendar::CalAction;
@@ -4300,11 +4278,10 @@ impl Desktop {
                 }
             }
             App::Books => {
+                // (Books says so itself if the book has gone.)
                 self.open(App::Books);
-                let a = self.books.open_file(&r.name, &mut self.storage, &mut self.usb);
-                self.books_action(a);
-                if self.books.now_reading().is_none() {
-                    gone(self);
+                if let Some(h) = self.hosted(App::Books) {
+                    h.open(crate::user::ToOpen::Named(r.name.clone(), r.size));
                 }
             }
             _ => {
@@ -4704,58 +4681,25 @@ impl Desktop {
         true
     }
 
-    fn doc_index(&self, app: App) -> Option<usize> {        self.doc_apps.iter().position(|(a, _)| *a == app)
-    }
-
-    /// What Writer, PDF or the Text Editor asked for.
-    fn doc_app_action(&mut self, k: usize, a: DocsAction, now: u64) -> bool {
-        match a {
-            DocsAction::None => false,
-            DocsAction::Redraw => true,
-            DocsAction::Toast(msg) => {
-                self.toast = Some((msg, now + 5 * HZ));
-                if !self.doc_apps[k].1.editing() {
-                    self.doc_apps[k].1.refresh(&mut self.storage, &mut self.usb);
-                }
-                self.refresh_storage_view();
-                true
-            }
-            DocsAction::WantPrinters => {
-                let printers = self.printers();
-                kprintln!("print: {} dialog opened, {} printer(s)", self.doc_apps[k].0.name(), printers.len());
-                self.doc_apps[k].1.start_print(printers);
-                true
-            }
-            DocsAction::Print { pages, layout, printer } => {
-                self.toast = Some((format!("Preparing {} page(s) for {}...", pages.len(), printer.name), now + 60 * HZ));
-                self.pending_sheet_print = Some((pages, layout, printer));
-                true
-            }
-        }
-    }
-
     /// Open a document from the Files app, in whichever app handles it.
     fn open_document(&mut self, src: DocSrc, now: u64) -> bool {
         let name = match &src {
             DocSrc::Library { entry, .. } | DocSrc::Usb { entry, .. } => entry.name.clone(),
         };
         // (A document in Solon storage is something to carry on with later.)
+        let app = crate::docapps::app_for(&name);
         if let DocSrc::Library { entry, .. } = &src {
-            let app = self.doc_apps.iter().find(|(_, d)| d.opens(&name)).map_or(App::Documents, |(a, _)| *a);
-            if app != App::Paint {
-                let title = String::from(name.rfind('.').map_or(name.as_str(), |k| &name[..k]));
-                self.note_recent(app, name.clone(), entry.size, title);
-            }
+            let title = String::from(name.rfind('.').map_or(name.as_str(), |k| &name[..k]));
+            self.note_recent(app, name.clone(), entry.size, title);
         }
-        if let Some(k) = self.doc_apps.iter().position(|(_, d)| d.opens(&name)) {
-            let app = self.doc_apps[k].0;
-            self.open(app);
-            let a = self.doc_apps[k].1.open_src(src, &mut self.storage, &mut self.usb);
-            return self.doc_app_action(k, a, now);
-        }
-        self.open(App::Documents);
-        let a = self.docs.open_src(src, &mut self.storage, &mut self.usb);
-        self.docs_action(a, now)
+        self.open(app);
+        let Some(h) = self.hosted(app) else { return true };
+        h.open(match src {
+            DocSrc::Library { dir, entry } => crate::user::ToOpen::Library { dir, entry },
+            DocSrc::Usb { drive, vol, entry } => crate::user::ToOpen::Usb { drive, vol, entry },
+        });
+        let _ = now;
+        true
     }
 
     fn disk_action(&mut self, a: DiskAction, now: u64) -> bool {
@@ -5299,14 +5243,6 @@ impl Desktop {
         if app == App::Backup && !self.backup.busy() {
             self.backup.refresh(&mut self.storage, &mut self.usb);
         }
-        if let Some(k) = self.doc_index(app) {
-            if !self.doc_apps[k].1.editing() {
-                self.doc_apps[k].1.refresh(&mut self.storage, &mut self.usb);
-            }
-        }
-        if app == App::Documents && !self.docs.editing() {
-            self.docs.refresh(&mut self.storage, &mut self.usb);
-        }
         if app == App::Movie {
             self.movie.opened(&mut self.storage, &mut self.usb);
         }
@@ -5319,16 +5255,6 @@ impl Desktop {
         }
         if app == App::Music {
             self.music.opened(&mut self.storage, &mut self.usb);
-        }
-        if app == App::Books {
-            if !self.books.places_loaded() {
-                let t = self.read_own("Books.txt");
-                self.books.load_places(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
-            }
-            self.books.opened(&mut self.storage, &mut self.usb);
-        }
-        if app == App::Encyclopedia {
-            self.wiki.opened(&mut self.storage, &mut self.usb);
         }
         if app == App::SoundEditor {
             let a = self.sound_edit.opened();
@@ -5376,14 +5302,10 @@ impl Desktop {
         if app == App::Music {
             self.music.closed();
         }
-        if app == App::Books {
-            if let Some(t) = self.books.closed() {
-                self.save_book_places(&t);
-            }
-        }
         // Closing what's being read aloud stops the reading.
         let reader = match app {
             App::Encyclopedia => Some(crate::speak::ENCYCLOPEDIA),
+            App::Books => Some(crate::speak::BOOKS),
             App::Writer | App::TextEdit | App::Pdf | App::Documents => Some(crate::speak::DOCUMENTS),
             _ => None,
         };
@@ -5816,8 +5738,9 @@ impl Desktop {
                 }
                 App::Books => {
                     self.open(App::Books);
-                    let a = self.books.open_file(&entry.name, &mut self.storage, &mut self.usb);
-                    self.books_action(a);
+                    if let Some(h) = self.hosted(App::Books) {
+                        h.open(crate::user::ToOpen::Named(entry.name.clone(), entry.size));
+                    }
                 }
                 _ => {
                     self.apps_menu = None;
@@ -5834,7 +5757,9 @@ impl Desktop {
             }
             Target::LookUp(q) => {
                 self.open(App::Encyclopedia);
-                self.wiki.look_up(&q, &mut self.storage, &mut self.usb);
+                if let Some(h) = self.hosted(App::Encyclopedia) {
+                    h.open(crate::user::ToOpen::LookUp(q));
+                }
             }
         }
         self.apps_menu = None;
@@ -6219,14 +6144,12 @@ impl Desktop {
                 continue;
             }
             let fading = self.fade(Fade::Window(win.app), now).map(|a| (a, Saved::take(c, Rect::new(win.x - 48, win.y - 40, win.w + 96, win.h + 100))));
-            let title = if win.app == App::Documents {
-                self.docs.title()
-            } else if win.app == App::Music {
+            let title = if win.app == App::Music {
                 self.music.title()
             } else if win.app == App::SoundEditor {
                 self.sound_edit.title()
             } else {
-                self.doc_index(win.app).and_then(|k| self.doc_apps[k].1.title())
+                self.host(win.app).and_then(|h| h.title())
             };
             let icon = Self::icon_img(&self.title_icons, icons::Icon::App(win.app));
             draw_frame(c, win, title.as_deref().unwrap_or(win.app.name()), focus == Some(i), icon);
@@ -6430,19 +6353,9 @@ impl Desktop {
             App::Import => self.import.on_wheel(wheel, body, &self.usb),
             App::Files => self.files.on_wheel(wheel, body),
             App::Disks => self.disks.on_wheel(wheel, body),
-            App::Documents => self.docs.on_wheel(wheel, body),
-            app if self.doc_index(app).is_some() => {
-                let k = self.doc_index(app).unwrap();
-                self.doc_apps[k].1.on_wheel(wheel, body)
-            }
             App::Movie => self.movie.on_wheel(wheel, x, y, body),
             App::Videos => self.videos.on_wheel(wheel, body),
             App::Music => self.music.on_wheel(wheel, body),
-            App::Books => {
-                let a = self.books.on_wheel(wheel, body);
-                self.books_action(a)
-            }
-            App::Encyclopedia => self.wiki.on_wheel(wheel, body),
             App::SoundEditor => self.sound_edit.on_wheel(wheel, x, body),
             App::Viewer3d => self.viewer3d.on_wheel(wheel, x, body),
             App::Editor3d => self.editor3d.on_wheel(wheel, x, y, body),
@@ -6462,54 +6375,25 @@ impl Desktop {
             App::Import => self.import.scroll_info(body, &self.usb),
             App::Files => self.files.scroll_info(body),
             App::Disks => self.disks.scroll_info(body),
-            App::Documents => self.docs.scroll_info(body),
             App::Videos => self.videos.scroll_info(body),
             App::Music => self.music.scroll_info(body),
-            App::Encyclopedia => self.wiki.scroll_info(body),
             App::SoundEditor => self.sound_edit.scroll_info(body),
             App::Settings => self.settings_app.scroll_info(body, &self.settings, self.screen),
-            app => self.doc_index(app).and_then(|k| self.doc_apps[k].1.scroll_info(body)),
+            _ => None,
         }
     }
 
-    fn set_scroll(&mut self, app: App, body: Rect, v: i32) {
+    fn set_scroll(&mut self, app: App, _body: Rect, v: i32) {
         match app {
             App::Photos => self.photos.set_scroll(v),
             App::Import => self.import.set_scroll(v),
             App::Files => self.files.set_scroll(v),
             App::Disks => self.disks.set_scroll(v),
-            App::Documents => self.docs.set_scroll(v),
             App::Videos => self.videos.set_scroll(v),
             App::Music => self.music.set_scroll(v),
-            App::Encyclopedia => self.wiki.set_scroll(v),
             App::SoundEditor => self.sound_edit.set_scroll(v),
             App::Settings => self.settings_app.set_scroll(v),
-            app => {
-                if let Some(k) = self.doc_index(app) {
-                    self.doc_apps[k].1.set_scroll(v, body);
-                }
-            }
-        }
-    }
-
-    /// What the Music app asked for. True = redraw.
-    fn books_action(&mut self, a: BooksAction) -> bool {
-        match a {
-            BooksAction::None => false,
-            BooksAction::Redraw => true,
-            BooksAction::SavePlaces(t) => {
-                self.save_book_places(&t);
-                true
-            }
-        }
-    }
-
-    fn save_book_places(&mut self, text: &str) {
-        if self.storage.library.is_none() {
-            return;
-        }
-        if let Err(e) = self.write_own("Books.txt", text.as_bytes()) {
-            kprintln!("books: couldn't save Books.txt: {:?}", e);
+            _ => {}
         }
     }
 
@@ -6575,17 +6459,6 @@ impl Desktop {
                 let a = self.disks.on_press(x, y, body, &self.storage, &self.usb);
                 redraw |= self.disk_action(a, now);
             }
-            App::Documents => {
-                let a = self.docs.on_press(x, y, body, now, &mut self.storage, &mut self.usb);
-                self.capture = true;
-                redraw |= self.docs_action(a, now);
-            }
-            app if self.doc_index(app).is_some() => {
-                let k = self.doc_index(app).unwrap();
-                let a = self.doc_apps[k].1.on_press(x, y, body, now, &mut self.storage, &mut self.usb);
-                self.capture = true;
-                redraw |= self.doc_app_action(k, a, now);
-            }
             App::Movie => {
                 let a = self.movie.on_press(x, y, body, now, &mut self.storage, &mut self.usb);
                 self.capture = true;
@@ -6600,14 +6473,6 @@ impl Desktop {
                 let a = self.music.on_press(x, y, body, now, &mut self.storage, &mut self.usb);
                 self.capture = true;
                 redraw |= self.music_action(a, now);
-            }
-            App::Books => {
-                let a = self.books.on_press(x, y, body, &mut self.storage, &mut self.usb);
-                redraw |= self.books_action(a);
-            }
-            App::Encyclopedia => {
-                let a = self.wiki.on_press(x, y, body, &mut self.storage, &mut self.usb);
-                redraw |= matches!(a, WikiAction::Redraw);
             }
             App::SoundEditor => {
                 let a = self.sound_edit.on_press(x, y, body, now, &mut self.storage, &mut self.usb);
@@ -6771,18 +6636,10 @@ impl Desktop {
             App::Import => self.import.on_key(sc, body, &mut self.usb, &self.storage_view).map(|a| self.apply(a)),
             App::Files => self.files.on_key(sc, body, &mut self.storage, &mut self.usb).map(|a| self.files_action(a, Self::now())),
             App::Disks => self.disks.on_key(sc).map(|a| self.disk_action(a, Self::now())),
-            App::Documents => self.docs.on_key(sc, body, &mut self.storage, &mut self.usb).map(|a| self.docs_action(a, Self::now())),
-            app if self.doc_index(app).is_some() => {
-                let k = self.doc_index(app).unwrap();
-                let a = self.doc_apps[k].1.on_key(sc, body, &mut self.storage, &mut self.usb)?;
-                Some(self.doc_app_action(k, a, Self::now()))
-            }
             App::Movie => self.movie.on_key(sc).map(|a| self.movie_action(a, Self::now())),
             App::Videos => self.videos.on_key(sc).map(|a| matches!(a, VideosAction::Redraw)),
             App::Music => Some(self.music.on_key(sc, &mut self.storage, &mut self.usb)),
             App::Editor3d => self.editor3d.on_key(sc),
-            App::Books => self.books.on_key(sc).map(|a| self.books_action(a)),
-            App::Encyclopedia => self.wiki.on_key(sc, &mut self.storage, &mut self.usb).map(|a| matches!(a, WikiAction::Redraw)),
             App::SoundEditor => {
                 let a = self.sound_edit.on_key(sc, &mut self.storage, &mut self.usb);
                 Some(self.edit_action(a))
@@ -7026,19 +6883,6 @@ impl Desktop {
                     self.raise(app);
                     return true | self.hosted(app).unwrap().on_press(x, y, body, true);
                 }
-                if let Some(k) = self.doc_index(app) {
-                    if body.contains(x, y) {
-                        self.raise(app);
-                        let a = self.doc_apps[k].1.on_right_press(x, y, body, &mut self.storage, &mut self.usb);
-                        return true | self.doc_app_action(k, a, now);
-                    }
-                }
-                // Spreadsheets: the cell menu (cut, copy, paste, rows and columns).
-                if app == App::Documents && body.contains(x, y) {
-                    self.raise(app);
-                    let a = self.docs.on_right_press(x, y, body, &mut self.storage, &mut self.usb);
-                    return true | self.docs_action(a, now);
-                }
                 // Music: a song's menu (Play next, Add to a playlist).
                 if app == App::Music && body.contains(x, y) {
                     self.raise(app);
@@ -7076,11 +6920,6 @@ impl Desktop {
                         return redraw | h.on_release(x, y, body);
                     }
                     return redraw | match app {
-                        App::Documents => self.docs.on_release(),
-                        app if self.doc_index(app).is_some() => {
-                            let k = self.doc_index(app).unwrap();
-                            self.doc_apps[k].1.on_release()
-                        }
                         App::Movie => self.movie.on_release(),
                         App::Videos => self.videos.on_release(),
                         App::Music => self.music.on_release(&mut self.storage, &mut self.usb),
@@ -7094,11 +6933,6 @@ impl Desktop {
                         return redraw | h.on_drag(x, y, body);
                     }
                     return redraw | match app {
-                        App::Documents => self.docs.on_drag(x, y, body),
-                        app if self.doc_index(app).is_some() => {
-                            let k = self.doc_index(app).unwrap();
-                            self.doc_apps[k].1.on_drag(x, y, body)
-                        }
                         App::Movie => self.movie.on_drag(x, y, body),
                         App::Videos => self.videos.on_drag(x, y, body),
                         App::Music => self.music.on_drag(x, y, body),

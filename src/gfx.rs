@@ -420,6 +420,7 @@ impl Canvas {
     }
 
     /// The rectangle drawing is kept to now (to put it back after drawing inside a part).
+    #[allow(dead_code)] // (the separate apps use it)
     pub fn clip_rect(&self) -> Rect {
         let (x0, y0, x1, y1) = self.clip_box;
         Rect::new(x0, y0, x1 - x0, y1 - y0)
@@ -991,6 +992,7 @@ impl Canvas {
 }
 
 /// Monospaced text (the built-in Noto Sans Mono bitmaps), for the text editor: 16, 20 or 32 px.
+#[allow(dead_code)] // (the separate apps use it)
 pub fn mono_raster(px: u8) -> noto_sans_mono_bitmap::RasterHeight {
     use noto_sans_mono_bitmap::RasterHeight;
     match px {
@@ -1001,12 +1003,14 @@ pub fn mono_raster(px: u8) -> noto_sans_mono_bitmap::RasterHeight {
 }
 
 /// Width of one monospaced character cell.
+#[allow(dead_code)] // (the separate apps use it)
 pub fn mono_width(px: u8) -> i32 {
     noto_sans_mono_bitmap::get_raster_width(noto_sans_mono_bitmap::FontWeight::Regular, mono_raster(px)) as i32
 }
 
 impl Canvas {
     /// One monospaced character with its cell's top-left at (x, y).
+    #[allow(dead_code)] // (the separate apps use it)
     pub fn mono_char(&mut self, x: i32, y: i32, ch: char, px: u8, c: u32) {
         use noto_sans_mono_bitmap::{get_raster, FontWeight};
         let g = get_raster(ch, FontWeight::Regular, mono_raster(px)).or_else(|| get_raster('?', FontWeight::Regular, mono_raster(px)));

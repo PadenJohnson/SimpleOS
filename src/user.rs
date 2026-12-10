@@ -97,6 +97,8 @@ pub mod right {
     /// Read and write the person's files: Solon storage, USB drives, phones and discs, and
     /// keep photos in Photos (through the first core, by handles: `wire`).
     pub const FILES: u32 = 32;
+    /// Print: the printers there are, and pages sent to one of them.
+    pub const PRINT: u32 = 64;
 }
 
 /// The separate apps' programs, built from `apps/` along with the kernel (`build.rs`).
@@ -137,6 +139,21 @@ pub mod programs {
     pub static MAIL: Program = tool("Mail", super::right::FILES, rgb(246, 247, 250));
     pub static CAMERA: Program = tool("Camera", super::right::CAMERA | super::right::FILES, rgb(20, 22, 26));
     pub static RECORDER: Program = tool("Voice Recorder", super::right::SOUND_IN | super::right::FILES, rgb(246, 247, 250));
+
+    /// The document and reading apps: one program, started for one of them in each window.
+    static DOCS: &[u8] = include_bytes!(concat!(env!("SOLON_APPS"), "/docs"));
+
+    const fn doc(name: &'static str, own_files: &'static [&'static str], background: u32) -> Program {
+        Program { name, image: DOCS, memory_mib: 2048, files: &["Dictionary.txt"], own_files, rights: super::right::FILES | super::right::PRINT, background }
+    }
+
+    pub static WRITER: Program = doc("Writer", &[], rgb(250, 250, 252));
+    pub static PDF: Program = doc("PDF", &[], rgb(250, 250, 252));
+    pub static TEXT_EDITOR: Program = doc("Text Editor", &[], rgb(250, 250, 252));
+    pub static PAINT: Program = doc("Paint", &[], rgb(250, 250, 252));
+    pub static SPREADSHEETS: Program = doc("Spreadsheets", &[], rgb(250, 250, 252));
+    pub static BOOKS: Program = doc("Books", &["Books.txt"], rgb(250, 248, 244));
+    pub static ENCYCLOPEDIA: Program = doc("Encyclopedia", &[], rgb(250, 250, 252));
 
     /// The Recording Studio: the only program that may see the screen, hear the computer
     /// and the microphones, see the camera, and save recordings.
@@ -415,12 +432,19 @@ enum DeskCall {
     OwnWrite { name: String, data: Vec<u8> },
     Settings { buf: u64, room: u64 },
     SavePhoto { folder: String, name: String, data: Vec<u8> },
+    Printers { buf: u64, room: u64 },
+    Print { printer: (u8, u32), layout: crate::print::Layout },
 }
 
 /// What the desktop is asked to do for an app that only it can (`Hosted::take_request`).
 pub enum Request {
     /// Keep a photo in Photos > folder, where Photos sees it: answer `Hosted::answer`.
     SavePhoto { folder: String, name: String, data: Vec<u8> },
+    /// The printers there are: answer `Hosted::answer_printers`.
+    Printers { buf: u64, room: u64 },
+    /// Print these pages (100 pixels per inch) on the printer of this kind and number
+    /// (`call::PRINTERS`): answer `Hosted::answer`.
+    Print { pages: Vec<Canvas>, printer: (u8, u32), layout: crate::print::Layout },
 }
 
 /// The desktop's picture as an app with the screen right sees it: its main screen, kept up
@@ -448,6 +472,11 @@ struct Process {
     regs: Box<arch::Regs>,
     /// It waits in `call::EVENT`: where it wants the event put.
     waiting: Option<u64>,
+    /// Reading aloud that came to its end for these (`speak` numbers, a bit each), not yet
+    /// asked about.
+    speak_done: u32,
+    /// Pages handed over to print (`call::PRINT_PAGE`).
+    pages: Vec<Canvas>,
     /// A call waiting for the desktop.
     desk: Option<DeskCall>,
     /// Keys it had no use for.
@@ -524,6 +553,11 @@ struct Link {
     notices: Mutex<Vec<(String, u64)>>,
     opens: Mutex<Vec<String>>,
     hints: Mutex<Vec<(u64, u64)>>,
+    /// What its window's title says (a document's name), what it's reading or working on
+    /// (for the desktop's "carry on" cards), and what the desktop asked it to open.
+    title: Mutex<Option<String>>,
+    recents: Mutex<Vec<(String, u64, String)>>,
+    to_open: Mutex<VecDeque<Vec<u8>>>,
     /// Keys it had no use for, for the desktop.
     passed: Mutex<Vec<u8>>,
 }
@@ -542,7 +576,8 @@ impl Link {
         self.stopping.load(SeqCst) || !self.idle.load(SeqCst) || !self.inbox.lock().is_empty()
     }
 
-    fn post(&self, e: Event) {
+    fn post(&self, mut e: Event) {
+        e.t = ticks() as u32;
         let mut q = self.inbox.lock();
         if q.len() < 512 {
             q.push_back(e);
@@ -587,6 +622,8 @@ impl Process {
             mem: Mutex::new(mem),
             regs: arch::Regs::new(entry, layout::STACK_TOP, [arg, crate::cpu::tsc_per_us(), crate::smp::threads() as u64]),
             waiting: None,
+            speak_done: 0,
+            pages: Vec::new(),
             desk: None,
             passed: Vec::new(),
             stopped: None,
@@ -609,8 +646,8 @@ impl Process {
 
     /// Hand the app an event it asked for at `at`.
     fn give(&mut self, link: &Link, at: u64, e: Event) -> After {
-        let mut raw = [0u8; 16];
-        for (k, v) in [e.kind as i32, e.a, e.b, e.c].iter().enumerate() {
+        let mut raw = [0u8; 20];
+        for (k, v) in [e.kind as i32, e.a, e.b, e.c, e.t as i32].iter().enumerate() {
             raw[k * 4..k * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
         if !self.mem.lock().write(at, &raw) {
@@ -831,13 +868,75 @@ impl Process {
                     }
                     self.regs.answer(0);
                 }
+                crate::appabi::speak::NOW => match crate::speak::state().filter(|_| crate::speak::reading_for(b as u32)) {
+                    Some(st) => {
+                        let mut w = crate::appabi::wire::W::new();
+                        w.u64(st.start as u64).u32(st.index as u32).u32(st.count as u32).u8(st.paused as u8).str(&st.sentence);
+                        let n = w.0.len();
+                        if n <= d as usize && self.mem.lock().write(c, &w.0) {
+                            self.regs.answer(n as u64);
+                        } else {
+                            self.regs.answer2(call::NONE, n as u64);
+                        }
+                    }
+                    None => self.regs.answer2(call::NONE, 0),
+                },
+                crate::appabi::speak::FINISHED => {
+                    let bit = 1u32.checked_shl(b as u32).unwrap_or(0);
+                    if crate::speak::finished(b as u32) {
+                        self.speak_done |= bit;
+                    }
+                    let done = self.speak_done & bit != 0;
+                    self.speak_done &= !bit;
+                    self.regs.answer(done as u64);
+                }
                 _ => {
+                    // (Whether it finished is kept for `FINISHED`, not lost to this question.)
+                    if crate::speak::finished(b as u32) {
+                        self.speak_done |= 1u32.checked_shl(b as u32).unwrap_or(0);
+                    }
                     let st = crate::speak::state();
-                    let flags = crate::speak::active() as u64 | (crate::speak::reading_for(b as u32) as u64) << 1 | (crate::speak::finished(b as u32) as u64) << 2 | (st.as_ref().is_some_and(|s| s.paused) as u64) << 3;
+                    let done = self.speak_done & 1u32.checked_shl(b as u32).unwrap_or(0) != 0;
+                    let flags = crate::speak::active() as u64 | (crate::speak::reading_for(b as u32) as u64) << 1 | (done as u64) << 2 | (st.as_ref().is_some_and(|s| s.paused) as u64) << 3;
                     let at = st.map_or(0, |s| (s.start as u64) << 32 | s.index as u64);
                     self.regs.answer2(flags, at);
                 }
             },
+            call::TITLE => {
+                let t = self.text(a, b).map(|t| t.chars().take(200).collect::<String>());
+                *link.title.lock() = t.filter(|t| !t.is_empty());
+                self.regs.answer(0);
+            }
+            call::RECENT => {
+                let req = (b as usize <= 4096).then(|| self.mem.lock().read(a, b as usize)).flatten().unwrap_or_default();
+                let mut r = crate::appabi::wire::R::new(&req);
+                if let (Some(name), Some(size), Some(title)) = (r.str(), r.u64(), r.str()) {
+                    let mut v = link.recents.lock();
+                    if v.len() < 8 {
+                        v.push((name, size, title));
+                    }
+                }
+                self.regs.answer(0);
+            }
+            call::TAKE_OPEN => {
+                let mut q = link.to_open.lock();
+                match q.pop_front() {
+                    Some(bytes) if bytes.len() <= b as usize => {
+                        if self.mem.lock().write(a, &bytes) {
+                            self.regs.answer(bytes.len() as u64);
+                        } else {
+                            drop(q);
+                            return self.stop(String::from("it asked for what to open to be put where it has no memory"));
+                        }
+                    }
+                    Some(bytes) => {
+                        self.regs.answer2(call::NONE, bytes.len() as u64);
+                        q.push_front(bytes);
+                    }
+                    None => self.regs.answer2(call::NONE, 0),
+                }
+            }
+            call::PRINTERS | call::PRINT_PAGE | call::PRINT => return self.printing(n, a, b, c),
             call::SETTINGS => {
                 self.desk = Some(DeskCall::Settings { buf: a, room: b });
                 return After::Desk;
@@ -846,6 +945,57 @@ impl Process {
             other => return self.stop(format!("it asked Solon for something there isn't (call {})", other)),
         }
         After::Run
+    }
+
+    /// Printing, for a program with the print right: the printers (the desktop knows them),
+    /// pages kept here as they're handed over, and the job given to the desktop.
+    fn printing(&mut self, n: u64, a: u64, b: u64, c: u64) -> After {
+        if self.program.rights & right::PRINT == 0 {
+            self.regs.answer2(call::NONE, 0);
+            return After::Run;
+        }
+        match n {
+            call::PRINTERS => {
+                self.desk = Some(DeskCall::Printers { buf: a, room: b });
+                After::Desk
+            }
+            call::PRINT_PAGE => {
+                // (A page at 100 pixels per inch is about 850 x 1100; posters aside, nothing
+                // printed is bigger than 40 inches a side.)
+                let (w, h) = (b as usize, c as usize);
+                if w == 0 || h == 0 || w > 4000 || h > 4000 || self.pages.len() >= 500 {
+                    self.regs.answer(call::NONE);
+                    return After::Run;
+                }
+                let Some(bytes) = self.mem.lock().read(a, w * h * 4) else { return self.stop(String::from("it handed over a page to print that isn't in its memory")) };
+                let mut page = Canvas::new(w, h);
+                for (d, s) in page.px.iter_mut().zip(bytes.chunks_exact(4)) {
+                    *d = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+                }
+                self.pages.push(page);
+                self.regs.answer(0);
+                After::Run
+            }
+            _ => {
+                let req = (b as usize <= 256).then(|| self.mem.lock().read(a, b as usize)).flatten().unwrap_or_default();
+                let mut r = crate::appabi::wire::R::new(&req);
+                let (Some(kind), Some(id), Some(paper), Some(per_page), Some(fill), Some(color), Some(copies)) = (r.u8(), r.u32(), r.u8(), r.u8(), r.u8(), r.u8(), r.u8()) else {
+                    self.regs.answer(call::NONE);
+                    return After::Run;
+                };
+                let Some(&paper) = crate::print::Paper::ALL.get(paper as usize) else {
+                    self.regs.answer(call::NONE);
+                    return After::Run;
+                };
+                if self.pages.is_empty() {
+                    self.regs.answer(call::NONE);
+                    return After::Run;
+                }
+                let layout = crate::print::Layout { paper, per_page: (per_page as u32).clamp(1, 9), fill: fill != 0, color: color != 0, copies: (copies as u32).clamp(1, 99) };
+                self.desk = Some(DeskCall::Print { printer: (kind, id), layout });
+                After::Desk
+            }
+        }
     }
 
     /// Files: done on the first core (`Hosted::serve`); refused to a program without the
@@ -1286,6 +1436,8 @@ impl Drop for Process {
 enum Origin {
     Storage,
     Usb(u32, usize),
+    /// The drive Solon started from (the books and songs that come on the stick).
+    Boot,
 }
 
 /// What an app has been shown of the files: each entry by the handle it was given
@@ -1390,6 +1542,7 @@ impl Files {
                 match o {
                     Origin::Storage => list_or!(storage.list(usb, &d), o),
                     Origin::Usb(drive, vol) => list_or!(usb.list(drive, vol, &d), o),
+                    Origin::Boot => return bad(),
                 }
             }
             op::READ => {
@@ -1397,6 +1550,8 @@ impl Files {
                 match o {
                     Origin::Storage => bytes_or!(storage.read_file(usb, &f)),
                     Origin::Usb(drive, vol) => bytes_or!(usb.read_file(drive, vol, &f)),
+                    Origin::Boot if f.size as usize <= FILE_BYTES => bytes_or!(crate::display::boot_read_part(storage, usb, &f, 0, f.size as usize).ok_or(FsError::Io)),
+                    Origin::Boot => return alloc::vec![code(FsError::Io)],
                 }
             }
             op::READ_PART => {
@@ -1406,6 +1561,7 @@ impl Files {
                     Origin::Storage => bytes_or!(storage.read_part(usb, &f, off, len)),
                     Origin::Usb(drive, _) if usb.is_phone(drive) => bytes_or!(usb.read_part(drive, &f, off, len)),
                     Origin::Usb(drive, vol) => bytes_or!(usb.drive_read_part(drive, vol, &f, off, len)),
+                    Origin::Boot => bytes_or!(crate::display::boot_read_part(storage, usb, &f, off, len).ok_or(FsError::Io)),
                 }
             }
             op::SAVE => {
@@ -1503,6 +1659,18 @@ impl Files {
             op::USB_KIND => {
                 let (Some(drive), Some(vol)) = (r.u32(), r.u32()) else { return bad() };
                 w.u8(OK).u8(usb.volume_kind(drive, vol as usize).map_or(255, |k| k as u8));
+            }
+            op::BOOT_LIST => {
+                let Some(folder) = r.str() else { return bad() };
+                match crate::display::boot_folder(storage, usb, &folder) {
+                    Ok(list) => {
+                        w.u8(OK).u32(list.len() as u32);
+                        for e in list {
+                            self.put(&mut w, Origin::Boot, e);
+                        }
+                    }
+                    Err(_) => return alloc::vec![code(FsError::Io)],
+                }
             }
             op::IS_PHONE => {
                 let Some(drive) = r.u32() else { return bad() };
@@ -1635,6 +1803,8 @@ pub struct Turn {
     pub notices: Vec<(String, u64)>,
     pub opens: Vec<String>,
     pub hints: Vec<(u64, u64)>,
+    /// What it's reading or working on: (file name, size, title).
+    pub recents: Vec<(String, u64, String)>,
 }
 
 /// An app that runs separately, as the desktop sees it: started when its window is first
@@ -1656,11 +1826,90 @@ pub struct Hosted {
     leftover: Vec<crate::fs::Pending>,
     /// What it has been shown of the files (`wire`'s handles), on the first core's side.
     files: Files,
+    /// What it's been asked to open before it started (`call::TAKE_OPEN`'s bytes).
+    to_open: Vec<Vec<u8>>,
+}
+
+/// Something the desktop asks an app to open (`Hosted::open`).
+pub enum ToOpen {
+    /// A file in Solon storage, and the folder it's in.
+    Library { dir: crate::fs::DirEntry, entry: crate::fs::DirEntry },
+    /// A file on a USB drive, a phone or a disc.
+    Usb { drive: u32, vol: usize, entry: crate::fs::DirEntry },
+    /// A file by its name (and size, 0 if it isn't known), wherever the app keeps such files.
+    Named(String, u64),
+    /// Words to look up.
+    LookUp(String),
 }
 
 impl Hosted {
     pub const fn new(name: &'static str, program: &'static Program, arg: u64) -> Hosted {
-        Hosted { name, program, arg, link: None, failed: None, test: None, size: (0, 0), leftover: Vec::new(), files: Files::new() }
+        Hosted { name, program, arg, link: None, failed: None, test: None, size: (0, 0), leftover: Vec::new(), files: Files::new(), to_open: Vec::new() }
+    }
+
+    /// Open this in it (from Files, the search, a "carry on" card): the files it's given
+    /// are handles of its own (`wire`), and it's told with `event::OPEN`.
+    pub fn open(&mut self, what: ToOpen) {
+        let mut w = crate::appabi::wire::W::new();
+        match what {
+            ToOpen::Library { dir, entry } => {
+                w.u8(1);
+                self.files.put(&mut w, Origin::Storage, dir);
+                self.files.put(&mut w, Origin::Storage, entry);
+            }
+            ToOpen::Usb { drive, vol, entry } => {
+                w.u8(2).u32(drive).u32(vol as u32);
+                self.files.put(&mut w, Origin::Usb(drive, vol), entry);
+            }
+            ToOpen::Named(name, size) => {
+                w.u8(3).str(&name).u64(size);
+            }
+            ToOpen::LookUp(t) => {
+                w.u8(4).str(&t);
+            }
+        }
+        self.to_open.push(w.0);
+        self.pass_opens();
+    }
+
+    fn pass_opens(&mut self) {
+        let Some(l) = self.link.clone() else { return };
+        if self.to_open.is_empty() {
+            return;
+        }
+        l.to_open.lock().extend(self.to_open.drain(..));
+        l.post(Event { kind: event::OPEN, a: 0, b: 0, c: 0, t: 0 });
+        kick(&l);
+    }
+
+    /// Solon storage or a drive came or went, or files changed (`event::CHANGED`).
+    pub fn changed(&mut self) {
+        if let Some(l) = &self.link {
+            if !l.inbox.lock().iter().any(|e| e.kind == event::CHANGED) {
+                l.post(Event { kind: event::CHANGED, a: 0, b: 0, c: 0, t: 0 });
+            }
+            kick(l);
+        }
+    }
+
+    /// What its window's title says now, if it said (`call::TITLE`).
+    pub fn title(&self) -> Option<String> {
+        self.link.as_ref().and_then(|l| l.title.lock().clone())
+    }
+
+    /// The desktop's answer to `Request::Printers`: the printers as `call::PRINTERS` puts
+    /// them.
+    pub fn answer_printers(&mut self, buf: u64, room: u64, bytes: &[u8]) {
+        let Some(l) = self.link.clone() else { return };
+        if let Some(p) = l.proc.lock().as_mut() {
+            if bytes.len() <= room as usize && p.mem.lock().write(buf, bytes) {
+                p.regs.answer(bytes.len() as u64);
+            } else {
+                p.regs.answer2(call::NONE, bytes.len() as u64);
+            }
+        }
+        l.desk.store(false, SeqCst);
+        kick(&l);
     }
 
     /// Start it without its window being drawn (a hotkey with the window hidden).
@@ -1728,7 +1977,7 @@ impl Hosted {
         drop(sc);
         if news {
             let mut q = l.inbox.lock();
-            let e = Event { kind: event::SCREEN, a: p.0, b: p.1, c: visible as i32 };
+            let e = Event { kind: event::SCREEN, a: p.0, b: p.1, c: visible as i32, t: 0 };
             match q.iter().position(|e| e.kind == event::SCREEN) {
                 Some(i) => q[i] = e,
                 None if q.len() < 512 => q.push_back(e),
@@ -1744,7 +1993,7 @@ impl Hosted {
     pub fn clicked(&mut self, x: i32, y: i32) {
         if self.wants_screen() {
             let o = self.link.as_ref().map(|l| l.screen.lock().origin).unwrap_or((0, 0));
-            self.tell(Event { kind: event::CLICK, a: x - o.0, b: y - o.1, c: 0 });
+            self.tell(Event { kind: event::CLICK, a: x - o.0, b: y - o.1, c: 0, t: 0 });
         }
     }
 
@@ -1755,7 +2004,7 @@ impl Hosted {
             return;
         }
         self.start_hidden();
-        self.tell(Event { kind: event::HOTKEY, a: k, b: 0, c: 0 });
+        self.tell(Event { kind: event::HOTKEY, a: k, b: 0, c: 0, t: 0 });
     }
 
     /// The app goes wrong on purpose the next time it has a turn (boot option "failtest").
@@ -1803,10 +2052,14 @@ impl Hosted {
                     notices: Mutex::new(Vec::new()),
                     opens: Mutex::new(Vec::new()),
                     hints: Mutex::new(Vec::new()),
+                    title: Mutex::new(None),
+                    recents: Mutex::new(Vec::new()),
+                    to_open: Mutex::new(VecDeque::new()),
                     passed: Mutex::new(Vec::new()),
                 });
                 self.link = Some(link);
                 self.size = (0, 0);
+                self.pass_opens();
             }
             Err(why) => {
                 kprintln!("user: {} couldn't be started: {}", self.name, why);
@@ -1826,11 +2079,11 @@ impl Hosted {
         let (w, h) = (body.w.clamp(1, 8192), body.h.clamp(1, 8192));
         if self.size != (w, h) {
             self.size = (w, h);
-            l.post(Event { kind: event::SIZE, a: w, b: h, c: 0 });
+            l.post(Event { kind: event::SIZE, a: w, b: h, c: 0, t: 0 });
         }
         if let Some(how) = self.test.take() {
             kprintln!("user: fail test: {} is asked to go wrong (kind {})", self.name, how);
-            l.post(Event { kind: event::TEST, a: how, b: 0, c: 0 });
+            l.post(Event { kind: event::TEST, a: how, b: 0, c: 0, t: 0 });
         }
         kick(&l);
         let mut pic = l.picture.lock();
@@ -1849,7 +2102,7 @@ impl Hosted {
 
     /// A button went down in its window (`right`: the right one).
     pub fn on_press(&mut self, x: i32, y: i32, body: Rect, right: bool) -> bool {
-        self.tell(Event { kind: event::PRESS, a: x - body.x, b: y - body.y, c: if right { 2 } else { 1 } })
+        self.tell(Event { kind: event::PRESS, a: x - body.x, b: y - body.y, c: if right { 2 } else { 1 }, t: 0 })
     }
 
     /// The pointer moved with the button held.
@@ -1862,21 +2115,21 @@ impl Hosted {
                 return false;
             }
         }
-        self.tell(Event { kind: event::MOVE, a: x - body.x, b: y - body.y, c: 1 })
+        self.tell(Event { kind: event::MOVE, a: x - body.x, b: y - body.y, c: 1, t: 0 })
     }
 
     pub fn on_release(&mut self, x: i32, y: i32, body: Rect) -> bool {
-        self.tell(Event { kind: event::RELEASE, a: x - body.x, b: y - body.y, c: 1 })
+        self.tell(Event { kind: event::RELEASE, a: x - body.x, b: y - body.y, c: 1, t: 0 })
     }
 
     pub fn on_wheel(&mut self, steps: i32) -> bool {
-        self.tell(Event { kind: event::WHEEL, a: steps, b: 0, c: 0 })
+        self.tell(Event { kind: event::WHEEL, a: steps, b: 0, c: 0, t: 0 })
     }
 
     /// A key (down or up). The app says later if it had no use for it (`Turn::passed`).
     pub fn on_key(&mut self, sc: u8) -> Option<bool> {
         self.link.as_ref()?;
-        self.tell(Event { kind: event::KEY, a: sc as i32, b: 0, c: 0 });
+        self.tell(Event { kind: event::KEY, a: sc as i32, b: 0, c: 0, t: 0 });
         Some(false)
     }
 
@@ -1887,7 +2140,7 @@ impl Hosted {
             if !front && crate::hda::owner() == crate::hda::GAMES {
                 crate::hda::stop(crate::hda::GAMES);
             }
-            self.tell(Event { kind: event::FOCUS, a: front as i32, b: 0, c: 0 });
+            self.tell(Event { kind: event::FOCUS, a: front as i32, b: 0, c: 0, t: 0 });
         }
     }
 
@@ -1902,7 +2155,7 @@ impl Hosted {
         if visible && at != 0 && now >= at {
             l.frame_at.store(0, SeqCst);
             if !l.inbox.lock().iter().any(|e| e.kind == event::FRAME) {
-                l.post(Event { kind: event::FRAME, a: now as i32, b: 0, c: 0 });
+                l.post(Event { kind: event::FRAME, a: now as i32, b: 0, c: 0, t: 0 });
             }
         }
         if l.running.load(SeqCst) && !l.desk.load(SeqCst) && !l.idle.load(SeqCst) && now > l.seen.load(SeqCst) + PATIENCE * HZ && !l.stopping.load(SeqCst) {
@@ -1923,6 +2176,7 @@ impl Hosted {
         t.notices = core::mem::take(&mut *l.notices.lock());
         t.opens = core::mem::take(&mut *l.opens.lock());
         t.hints = core::mem::take(&mut *l.hints.lock());
+        t.recents = core::mem::take(&mut *l.recents.lock());
         if let Some(why) = l.ended.lock().take() {
             t.ended = Some(why);
         }
@@ -2042,9 +2296,9 @@ impl Hosted {
                     let _ = p.mem.lock().write(buf, &t.as_bytes()[..n]);
                     p.regs.answer(n as u64);
                 }
-                Some(DeskCall::SavePhoto { folder, name, data }) => {
-                    // (The desktop does it, where its Photos sees it: `take_request`.)
-                    p.desk = Some(DeskCall::SavePhoto { folder, name, data });
+                Some(d @ (DeskCall::SavePhoto { .. } | DeskCall::Printers { .. } | DeskCall::Print { .. })) => {
+                    // (The desktop does these: `take_request`.)
+                    p.desk = Some(d);
                     return;
                 }
                 Some(DeskCall::SaveEnd { handle, keep }) => {
@@ -2074,6 +2328,8 @@ impl Hosted {
         let p = g.as_mut()?;
         match p.desk.take() {
             Some(DeskCall::SavePhoto { folder, name, data }) => Some(Request::SavePhoto { folder, name, data }),
+            Some(DeskCall::Printers { buf, room }) => Some(Request::Printers { buf, room }),
+            Some(DeskCall::Print { printer, layout }) => Some(Request::Print { pages: core::mem::take(&mut p.pages), printer, layout }),
             other => {
                 p.desk = other;
                 None

@@ -55,7 +55,7 @@ pub enum FilesAction {
     Redraw,
     ShowPhotos { origin: String, items: Vec<(String, Source)>, open_at: Option<usize> },
     /// Open a spreadsheet in Documents.
-    OpenDocument(crate::documents::DocSrc),
+    OpenDocument(crate::docshell::DocSrc),
     Copy(CopySpec),
     /// Solon storage changed (Photos should refresh).
     Changed(String),
@@ -727,8 +727,8 @@ impl Files {
         } else if crate::library::is_document(&e.name) || crate::docapps::opens_any(&e.name) {
             let dir = self.path.last().cloned().unwrap();
             FilesAction::OpenDocument(match self.place {
-                Place::Usb { drive, vol } => crate::documents::DocSrc::Usb { drive, vol, entry: e },
-                _ => crate::documents::DocSrc::Library { dir, entry: e },
+                Place::Usb { drive, vol } => crate::docshell::DocSrc::Usb { drive, vol, entry: e },
+                _ => crate::docshell::DocSrc::Library { dir, entry: e },
             })
         } else if is_photo(&e.name) {
             self.photos_here(&e)

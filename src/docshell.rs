@@ -9,7 +9,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::disk::human;
-use crate::documents::{DocSrc, DocsAction};
 use crate::fs::DirEntry;
 use crate::gfx::{rgb, text_width, Canvas, Rect, Size};
 use crate::library::{stem, Storage};
@@ -21,6 +20,24 @@ pub const INK: u32 = rgb(32, 36, 44);
 pub const DIM: u32 = rgb(106, 112, 124);
 pub const BTN: u32 = rgb(234, 237, 242);
 const ROW_H: i32 = 46;
+
+/// Where a document is: in Solon storage (and the folder it's in), or on a USB drive.
+#[derive(Clone)]
+pub enum DocSrc {
+    Library { dir: DirEntry, entry: DirEntry },
+    Usb { drive: u32, vol: usize, entry: DirEntry },
+}
+
+/// What a document app wants from whoever runs it.
+pub enum DocsAction {
+    None,
+    Redraw,
+    Toast(String),
+    /// Ask for the printer list (`start_print` is given it).
+    WantPrinters,
+    /// Print these pages (drawn at 100 pixels per inch).
+    Print { pages: Vec<Canvas>, layout: Layout, printer: PrinterInfo },
+}
 
 /// What an editor wants from the shell.
 pub enum EdAction {

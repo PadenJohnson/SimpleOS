@@ -162,6 +162,28 @@ pub mod call {
     /// (buffer, room) -> how many cameras there are, and why the camera didn't start (its
     /// length; the words in the buffer; 0: it did, or hasn't been asked to).
     pub const CAMERA_STATE: u64 = 47;
+    /// (buffer, room) -> bytes (`wire`), or `NONE` and the room needed: the printers there
+    /// are, each its kind (1 USB, 2 the network, 3 the test printer) and number, name,
+    /// colour or not, the papers it takes (a bit for each of `print::Paper::ALL`) and its
+    /// dots per inch. The print right.
+    pub const PRINTERS: u64 = 48;
+    /// (pixels, width, height): one page to print, drawn at 100 pixels per inch, kept by
+    /// Solon until `PRINT`. The print right.
+    pub const PRINT_PAGE: u64 = 49;
+    /// (request, bytes): print the pages handed over with `PRINT_PAGE` (`wire`: the
+    /// printer's kind and number, then paper, pages per sheet, fill, colour and copies) ->
+    /// 0, or `NONE` (no such printer, or nothing to print). The print right.
+    pub const PRINT: u64 = 50;
+    /// (text, bytes): what the window's title says now (a document's name).
+    pub const TITLE: u64 = 51;
+    /// (request, bytes): something being read or worked on, for the desktop's "carry on"
+    /// cards (`wire`: file name, size, title).
+    pub const RECENT: u64 = 52;
+    /// (buffer, room) -> bytes, or `NONE`: what the desktop asked the app to open
+    /// (`event::OPEN`), as `wire`: 1 a file in Solon storage (its folder's entry, then its
+    /// own), 2 a file on a USB drive (drive, volume, entry), 3 a file by its name (name,
+    /// size), 4 words to look up.
+    pub const TAKE_OPEN: u64 = 53;
 
     /// What `READ` and `WRITE` answer when they can't.
     pub const NONE: u64 = u64::MAX;
@@ -175,6 +197,9 @@ pub struct Event {
     pub a: i32,
     pub b: i32,
     pub c: i32,
+    /// Solon's ticks when it happened (the low 32 bits), not when the app got to it: for a
+    /// double-click, say.
+    pub t: u32,
 }
 
 pub mod event {
@@ -205,6 +230,12 @@ pub mod event {
     /// A key pressed for the app from anywhere (the hotkeys right): `a` 1 Ctrl+Alt+R, 2
     /// Ctrl+Alt+P.
     pub const HOTKEY: u32 = 11;
+    /// Solon storage or a USB drive came or went, or files changed: lists made before may
+    /// be out of date.
+    pub const CHANGED: u32 = 12;
+    /// Something to open, from elsewhere on the desktop (Files, the search, a "carry on"
+    /// card): `call::TAKE_OPEN` brings it.
+    pub const OPEN: u32 = 13;
     /// For trying the layer itself (boot option "failtest"): go wrong on purpose, the way
     /// `a` says. 0: a panic; 1: read where nothing is; 2: a loop that never ends; 3: write
     /// into Solon's own memory; 4: ask for memory without end; 5: an instruction only
@@ -222,6 +253,12 @@ pub mod speak {
     /// where in the sentence it is (`start << 32 | index`).
     pub const STATE: u64 = 3;
     pub const PAUSE: u64 = 4;
+    /// (from, buffer, room) -> its length: the sentence being read (`wire`: where it starts
+    /// in the text, which sentence of how many, paused or not, the sentence); `NONE` if
+    /// nothing is being read.
+    pub const NOW: u64 = 5;
+    /// (from) -> 1 if reading for `from` has come to its end since this was last asked.
+    pub const FINISHED: u64 = 6;
 }
 
 /// How file requests and replies are put (`call::FS`): little-endian numbers, text as a
@@ -257,7 +294,9 @@ pub mod wire {
         pub const DRIVE_READ_PART: u8 = 35;
         pub const USB_KIND: u8 = 36;
         pub const IS_PHONE: u8 = 37;
-        pub const BOOT_READ_PART: u8 = 40;
+        /// The files in a folder of the drive Solon started from (the books and songs that
+        /// come on the stick): its name -> entries.
+        pub const BOOT_LIST: u8 = 40;
     }
 
     /// A reply's first byte: 0 all went well; 1-8 the file system's error (`FsError`, in its

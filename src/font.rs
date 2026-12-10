@@ -169,6 +169,7 @@ impl Fonts {
         self.glyph(face, ch, px).adv
     }
 
+    #[allow(dead_code)] // (the separate apps use it)
     pub fn glyph_index(&mut self, face: Face, ch: char) -> u16 {
         self.face(face).glyph_index(ch).map(|g| g.0).unwrap_or(0)
     }

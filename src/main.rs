@@ -82,11 +82,12 @@ mod raid;
 mod recover;
 mod drivecheck;
 mod display;
+// Shared with the document apps (apps/docs builds these files too), so parts are theirs alone.
+#[allow(dead_code)]
 mod doc;
-mod chartdraw;
 mod diskmgr;
-mod documents;
 mod docapps;
+#[allow(dead_code)]
 mod docshell;
 mod editor;
 mod edit;
@@ -138,9 +139,8 @@ mod nvme;
 mod nvidia;
 mod pci;
 mod vmd;
-mod paint;
+#[allow(dead_code)]
 mod pdf;
-mod pdfui;
 mod raster;
 mod phone;
 mod photos;
@@ -167,31 +167,24 @@ mod guide;
 mod speech;
 mod smbios;
 mod smp;
+#[allow(dead_code)]
 mod spell;
-mod sheetui;
 mod scan;
-mod textedit;
+#[allow(dead_code)]
 mod textfield;
 mod usb;
 mod user;
-mod html;
-mod reader;
-mod epub;
-mod books;
 mod optical;
 mod search;
 mod stamp;
 mod cdcopy;
 mod xz;
-mod zim;
-mod wiki;
 mod update;
 mod usbaudio;
 mod usbprint;
 mod uvc;
 mod videos;
 mod wallpaper;
-mod writer;
 mod video;
 mod xhci;
 
