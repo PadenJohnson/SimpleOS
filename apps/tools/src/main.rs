@@ -12,7 +12,7 @@ extern crate alloc;
 #[macro_use]
 extern crate solon_app;
 
-pub use solon_app::{cpu, font, fs, gfx, hda, image, interrupts, keys, library, math, raster, rtc, smp, usb};
+pub use solon_app::{cpu, font, fs, gfx, hda, image, interrupts, keys, library, math, raster, rtc, smp, usb, video};
 
 #[allow(dead_code)]
 mod camera;
@@ -45,9 +45,6 @@ mod retouch;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../src/sim/mod.rs"]
 pub mod sim;
-#[allow(dead_code, unused_imports)]
-#[path = "../../../src/video/mod.rs"]
-mod video;
 
 /// Names the kernel's code looks for.
 pub mod desktop {
@@ -55,13 +52,13 @@ pub mod desktop {
 }
 pub mod photos {
     pub use solon_app::gfx::{ellipsize, ellipsize_left};
-    pub use solon_app::media::Source;
+    pub use solon_app::mediaio::Source;
 }
 pub mod movie {
-    pub use solon_app::media::Io;
+    pub use solon_app::mediaio::Io;
 }
 pub mod movieui {
-    pub use solon_app::media::LibIo;
+    pub use solon_app::mediaio::LibIo;
 }
 pub mod docshell {
     pub use solon_app::text::wrap_lines;

@@ -61,7 +61,7 @@ impl solon_app::App for Window {
     }
 
     fn press(&mut self, x: i32, y: i32, r: Rect, right: bool) -> bool {
-        let redraw = self.play.press(x, y, r, now(), right);
+        let redraw = self.play.press(x, y, r, solon_app::event_ticks(), right);
         self.save();
         redraw
     }

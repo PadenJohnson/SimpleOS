@@ -52,11 +52,28 @@ pub mod raster;
 #[allow(dead_code, unused_imports, unused_variables)]
 #[path = "../../../src/math/mod.rs"]
 pub mod math;
+// Pictures, sound and video read and written as the kernel does: every image format
+// Solon opens (the decoders WebP and HEIC need come from `media`), and the codecs.
+#[allow(dead_code, unused_imports)]
+#[path = "../../../src/image.rs"]
 pub mod image;
+#[allow(dead_code, unused_imports)]
+#[path = "../../../src/imgfmt/mod.rs"]
+pub mod imgfmt;
+#[allow(dead_code, unused_imports, unused_variables, unused_mut)]
+#[path = "../../../src/media/mod.rs"]
+pub mod media;
+#[allow(dead_code, unused_imports, unused_variables, unused_mut)]
+#[path = "../../../src/video/mod.rs"]
+pub mod video;
 /// The apps there are (the kernel's list: names, what each is for).
 #[allow(dead_code)]
 #[path = "../../../src/apps.rs"]
 pub mod apps;
+/// How clicks are read (Settings > Mouse): `clicks_from_settings` sets it as chosen.
+#[allow(dead_code)]
+#[path = "../../../src/clicks.rs"]
+pub mod clicks;
 /// The scroll bar the desktop draws over a scrolling list (here the run loop draws it).
 #[allow(dead_code)]
 #[path = "../../../src/scrollbar.rs"]
@@ -304,6 +321,21 @@ pub mod smp {
     pub fn spawn(task: Task) -> Result<(), Task> {
         Err(task)
     }
+
+    /// Whether `spawn` would take a job: never, in an app.
+    pub fn can_spawn() -> bool {
+        false
+    }
+
+    /// Wake a core waiting in `sleep_on` (nothing waits, in an app).
+    pub fn ring() {}
+
+    /// Wait until `bell` moves on from `seen`.
+    pub fn sleep_on(bell: &core::sync::atomic::AtomicU64, seen: u64) {
+        while bell.load(core::sync::atomic::Ordering::SeqCst) == seen {
+            core::hint::spin_loop();
+        }
+    }
 }
 
 pub mod hda {
@@ -524,6 +556,13 @@ pub mod rtc {
         let t = crate::sys(crate::abi::call::TIME, 0, 0, 0).1;
         ((t >> 16) as u8, (t >> 8) as u8, t as u8)
     }
+
+    /// Now, as a FAT file system stamps a file.
+    pub fn fat_timestamp() -> u32 {
+        let (y, mo, d) = date();
+        let (h, mi, s) = time();
+        ((y.saturating_sub(1980) as u32) << 25) | (mo as u32) << 21 | (d as u32) << 16 | (h as u32) << 11 | (mi as u32) << 5 | (s as u32 / 2)
+    }
 }
 
 pub mod screen {
@@ -621,7 +660,7 @@ pub mod save {
     }
 }
 
-pub mod media {
+pub mod mediaio {
     //! Where a file's bytes come from, and reading them, as the kernel's `photos::Source`,
     //! `movie::Io` and `movieui::LibIo` are used.
 
@@ -681,10 +720,70 @@ pub mod media {
 }
 
 pub mod text {
-    //! Text laid out in lines (the kernel's `docshell::wrap_lines`).
+    //! Text laid out in lines (the kernel's `docshell::wrap_lines`), sizes and dates as the
+    //! kernel words them (`disk::human`, `settings::when_text`).
+
+    use alloc::format;
+    use alloc::string::String;
+    use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+    static CLOCK24: AtomicBool = AtomicBool::new(false);
+
+    /// The 24-hour clock or not, as chosen in Settings (for `when_text`).
+    pub fn set_clock24(on: bool) {
+        CLOCK24.store(on, Relaxed);
+    }
+
+    /// "1.2 MB".
+    pub fn human(n: u64) -> String {
+        const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
+        if n < 1000 {
+            return format!("{} bytes", n);
+        }
+        let mut v = n;
+        let mut u = 0;
+        let mut tenths = 0;
+        while v >= 1000 && u < UNITS.len() - 1 {
+            tenths = (v % 1000) / 100;
+            v /= 1000;
+            u += 1;
+        }
+        format!("{}.{} {}", v, tenths, UNITS[u])
+    }
+
+    /// When a file was changed (a FAT time stamp), as the desktop says it: "Today, 3:04 PM",
+    /// "Yesterday, ...", the day this week, "Nov 20", "Nov 20, 2025".
+    pub fn when_text(fat: u32) -> String {
+        if fat == 0 {
+            return String::new();
+        }
+        let (y, mo, d) = (1980 + (fat >> 25) as u16, ((fat >> 21) & 15) as u8, ((fat >> 16) & 31) as u8);
+        let (h, mi) = (((fat >> 11) & 31) as u8, ((fat >> 5) & 63) as u8);
+        if !(1..=12).contains(&mo) || d == 0 {
+            return String::new();
+        }
+        let clock = if CLOCK24.load(Relaxed) { format!("{:02}:{:02}", h, mi) } else { format!("{}:{:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, mi, if h < 12 { "AM" } else { "PM" }) };
+        let (ty, tm, td) = crate::rtc::date();
+        let days = |y: u16, m: u8, d: u8| -> i64 {
+            let (y, m) = if m <= 2 { (y as i64 - 1, m as i64 + 9) } else { (y as i64, m as i64 - 3) };
+            let era = y.div_euclid(400);
+            let yoe = y - era * 400;
+            let doy = (153 * m + 2) / 5 + d as i64 - 1;
+            era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+        };
+        let ago = days(ty, tm, td) - days(y, mo, d);
+        const SHORT_DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        match ago {
+            0 => format!("Today, {}", clock),
+            1 => format!("Yesterday, {}", clock),
+            2..=6 => format!("{}, {}", SHORT_DAYS[(days(y, mo, d) + 4).rem_euclid(7) as usize], clock),
+            _ if y == ty => format!("{} {}", MONTHS[mo as usize - 1], d),
+            _ => format!("{} {}, {}", MONTHS[mo as usize - 1], d, y),
+        }
+    }
 
     use crate::gfx::{text_width, Size};
-    use alloc::string::String;
     use alloc::vec::Vec;
 
     /// Words in lines at most `w` pixels wide (Small text), at most `max` lines (the last
@@ -715,6 +814,14 @@ pub mod text {
         }
         lines
     }
+}
+
+/// The double-click speed and "one click opens" as chosen in Settings > Mouse, for `clicks`.
+pub fn clicks_from_settings(settings: &str) {
+    // (Settings' double-click speeds, in ticks: Normal, Slow, Very slow.)
+    const WINDOWS: [u64; 3] = [50, 80, 120];
+    let n = |k: &str| setting(settings, k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    clicks::set(WINDOWS[n("dbl_speed").min(2)], n("one_click") != 0, n("steady") != 0);
 }
 
 /// A notice along the bottom of the desktop for `seconds`.
@@ -775,7 +882,34 @@ pub mod speak {
     }
 
     pub fn finished(from: u32) -> bool {
-        flags(from) & 4 != 0
+        crate::sys(call::SPEAK, op::FINISHED, from as u64, 0).0 == 1
+    }
+
+    /// What's being read for this app: the sentence (as written) and where it starts in
+    /// the text, which sentence of how many, and whether it's paused.
+    pub struct State {
+        pub sentence: alloc::string::String,
+        pub start: usize,
+        pub index: usize,
+        pub count: usize,
+        pub paused: bool,
+    }
+
+    pub fn state() -> Option<State> {
+        let mut buf = alloc::vec![0u8; 1024];
+        loop {
+            let (n, need) = crate::sys4(call::SPEAK, op::NOW, FROM.load(Relaxed) as u64, buf.as_mut_ptr() as u64, buf.len() as u64);
+            if n == call::NONE {
+                if need as usize > buf.len() {
+                    buf = alloc::vec![0; need as usize];
+                    continue;
+                }
+                return None;
+            }
+            let mut r = crate::abi::wire::R::new(&buf[..n as usize]);
+            let (start, index, count, paused, sentence) = (r.u64()?, r.u32()?, r.u32()?, r.u8()?, r.str()?);
+            return Some(State { sentence, start: start as usize, index: index as usize, count: count as usize, paused: paused != 0 });
+        }
     }
 
     /// Paused, and where it is (the word's start and its number in the sentence).
@@ -942,13 +1076,87 @@ pub trait App {
     }
     /// The list scrolled to `v` (by its scroll bar).
     fn set_scroll(&mut self, _v: i32) {}
+    /// Solon storage or a USB drive came or went, or files changed: lists made before may
+    /// be out of date.
+    fn changed(&mut self) -> bool {
+        false
+    }
+    /// Something to open, sent from elsewhere on the desktop (Files, the search, a "carry
+    /// on" card).
+    fn open(&mut self, _what: Open) -> bool {
+        false
+    }
+}
+
+/// What the desktop asks an app to open (`App::open`).
+pub enum Open {
+    /// A file in Solon storage, and the folder it's in.
+    Library { dir: fs::DirEntry, entry: fs::DirEntry },
+    /// A file on a USB drive, a phone or a disc.
+    Usb { drive: u32, vol: usize, entry: fs::DirEntry },
+    /// A file by its name (and size, 0 if it isn't known), wherever the app keeps such files.
+    Named(alloc::string::String, u64),
+    /// Words to look up.
+    LookUp(alloc::string::String),
+}
+
+/// What the desktop asked to be opened, if anything waits (`event::OPEN`).
+fn take_open() -> Option<Open> {
+    let mut buf = alloc::vec![0u8; 4096];
+    let n = loop {
+        let (n, need) = sys(call::TAKE_OPEN, buf.as_mut_ptr() as u64, buf.len() as u64, 0);
+        if n != call::NONE {
+            break n as usize;
+        }
+        if need as usize > buf.len() {
+            buf = alloc::vec![0; need as usize];
+            continue;
+        }
+        return None;
+    };
+    let mut r = abi::wire::R::new(&buf[..n]);
+    let entry = |r: &mut abi::wire::R| -> Option<fs::DirEntry> {
+        let (h, is_dir, size, mtime, name) = r.entry()?;
+        Some(fs::DirEntry { name, is_dir, size, first_cluster: h, contiguous: false, loc: alloc::vec::Vec::new(), mtime })
+    };
+    match r.u8()? {
+        1 => Some(Open::Library { dir: entry(&mut r)?, entry: entry(&mut r)? }),
+        2 => {
+            let (drive, vol) = (r.u32()?, r.u32()? as usize);
+            Some(Open::Usb { drive, vol, entry: entry(&mut r)? })
+        }
+        3 => Some(Open::Named(r.str()?, r.u64()?)),
+        4 => Some(Open::LookUp(r.str()?)),
+        _ => None,
+    }
+}
+
+/// What the window's title says (a document's name; "" for the app's own name).
+pub fn title(text: &str) {
+    sys(call::TITLE, text.as_ptr() as u64, text.len() as u64, 0);
+}
+
+/// Something being read or worked on, for the desktop's "carry on" cards.
+pub fn recent(name: &str, size: u64, title: &str) {
+    let mut w = abi::wire::W::new();
+    w.str(name).u64(size).str(title);
+    sys(call::RECENT, w.0.as_ptr() as u64, w.0.len() as u64, 0);
 }
 
 /// Wait for the next thing that happens in the window.
 pub fn next_event() -> Event {
     let mut e = Event::default();
     sys(call::EVENT, &mut e as *mut Event as u64, 0, 0);
+    EVENT_TICKS.store(e.t as u64, Relaxed);
     e
+}
+
+static EVENT_TICKS: AtomicU64 = AtomicU64::new(0);
+
+/// Solon's ticks when the last thing that happened in the window happened (not when the
+/// app got to it): for telling a double-click, whatever the app was busy with in between.
+pub fn event_ticks() -> u64 {
+    EVENT_TICKS.load(Relaxed)
 }
 
 /// The picture into the window.
@@ -1025,6 +1233,11 @@ pub fn run(mut app: impl App) -> ! {
             event::SCREEN => app.screen((e.a >= 0).then_some((e.a, e.b)), e.c != 0),
             event::CLICK => app.click(e.a, e.b),
             event::HOTKEY => app.hotkey(e.a),
+            event::CHANGED => app.changed(),
+            event::OPEN => match take_open() {
+                Some(o) => app.open(o),
+                None => false,
+            },
             event::TEST => go_wrong(e.a),
             _ => false,
         };

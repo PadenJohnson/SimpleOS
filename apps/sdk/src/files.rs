@@ -295,6 +295,23 @@ pub mod library {
         }
     }
 
+    /// A spreadsheet (what Spreadsheets lists).
+    pub fn is_document(name: &str) -> bool {
+        let n = name.to_ascii_lowercase();
+        (n.ends_with(".xlsx") || n.ends_with(".csv")) && !n.starts_with("~$")
+    }
+
+    /// The files in a folder of the drive Solon started from (the books that come on the
+    /// stick), as the kernel's `display::boot_folder` gives them.
+    pub fn boot_folder(folder: &str) -> Result<Vec<DirEntry>, alloc::string::String> {
+        super::many(super::W::new().u8(super::op::BOOT_LIST).str(folder)).map_err(|e| alloc::string::String::from(e.message()))
+    }
+
+    /// Part of one of them.
+    pub fn boot_read_part(file: &DirEntry, offset: u64, len: usize) -> Option<Vec<u8>> {
+        super::bytes(super::W::new().u8(super::op::READ_PART).u32(file.first_cluster).u64(offset).u32(len as u32)).ok()
+    }
+
     /// The name a file gets in a folder that has these (name, size): itself, or "name (2).ext"
     /// and so on; None if a file of that name and size is there already.
     pub fn unique_name(existing: &[(String, u64)], name: &str, size: u64) -> Option<String> {
