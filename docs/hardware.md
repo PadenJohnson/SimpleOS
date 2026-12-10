@@ -1604,7 +1604,8 @@ calling each other directly), and above it an engine runs apps that are programs
 own. `guard` gives a built-in app somewhere to fail back to but can't promise it gets there;
 an app on the engine can't reach anything to break, because the processor keeps it apart.
 The Calculator, all six games, the Recording Studio, Experiments, Show me how, Mail, the
-Camera and the Voice Recorder run this way.
+Camera, the Voice Recorder, Writer, PDF, the Text Editor, Paint, Spreadsheets, Books and the
+Encyclopedia run this way.
 
 **What an app has.**
 
@@ -1624,14 +1625,17 @@ Camera and the Voice Recorder run this way.
   so an app can't mask interrupts, and CNTKCTL_EL1 lets it read the counter (its clock,
   with no call).
 - *Calls.* `appabi.rs` is the whole agreement, one file that is part of both sides:
-  forty-eight calls (the next event, frames, hand over a picture, the look chosen in
+  fifty-four calls (the next event, frames, hand over a picture, the look chosen in
   Settings, what a key types, clipboard, ticks, the date and time, pass a key back, sound
   room, sound, sound off, how the sound is doing and its clock, read a file, write a file,
   work on every core, a part done, more memory, the log, what it's doing, exit, a notice,
   open another app, point at something on the desktop, read aloud, Settings' text, the
-  person's own files, and those that need a right, below) and twelve
-  events (the window's size, press with which button, drag, release, key down or up,
-  wheel, frame, focus, the screen changed, a click, a hotkey, and one for trying it). The kernel never follows an address an app
+  person's own files, the window's title, what's being read, what to open, and those that
+  need a right, below) and fourteen events (the window's size, press with which button,
+  drag, release, key down or up, wheel, frame, focus, the screen changed, a click, a
+  hotkey, storage or a drive came or went, something to open, and one for trying it), each
+  stamped with the tick it happened at, so a double-click is a double-click however busy
+  the app was in between. The kernel never follows an address an app
   gives it: `Memory::pieces` looks it up in the app's own stretches of memory and uses the
   kernel's view of them, so a pointer into the kernel, or into nothing, is a refused call.
 - *What its program may do*, written down with it (`Program`): its memory, the files in
@@ -1793,6 +1797,51 @@ of the pretend camera (boot option `testcamera`) kept in Photos > Camera and sho
 and three seconds recorded from QEMU's microphone, played back and kept as a FLAC file in
 Music > Recordings (FFmpeg reads it: 4.0 s, 48 kHz).
 
+**The document and reading apps** (`apps/docs`): Writer, PDF, the Text Editor, Paint,
+Spreadsheets, Books and the Encyclopedia, one program started for one of them in each
+window. Their source moved here as it was (the editors, the spreadsheet engine's screens,
+the book reader, the ZIM reader); what the kernel still uses as well (the document formats
+in `doc/`, PDF in `pdf/`, the shared document shell, spelling, text boxes, printing's paper
+and layouts) stays in `src/` and is built into both. The engine learned what they need:
+
+- *Printing* (`right::PRINT`): `PRINTERS` asks the desktop which printers there are (USB,
+  the local network, the test printer), each by its kind and number; `PRINT_PAGE` hands
+  over a page drawn at 100 pixels per inch, kept by the kernel (at most 500, none bigger
+  than 4000 pixels a side); `PRINT` gives the desktop the job for that printer, which
+  prints it exactly as before. The print dialogs are the apps' own, unchanged.
+- *Opening from elsewhere*: Files, the search, the "carry on" cards and a phone's newest
+  document send a file to the app that opens it (`docapps::app_for`, a list both sides
+  build); the kernel gives the app a handle for the file and its folder, as for any file
+  it lists, and tells it with `event::OPEN` (`TAKE_OPEN` brings the request). Books are
+  sent by name, and the Encyclopedia words to look up.
+- *The window's title* (`TITLE`: the document's name), *what's being read* (`RECENT`, for
+  the "carry on" cards), *storage or a drive coming or going* (`event::CHANGED`: the lists
+  are made again), *the sentence being read aloud* (`speak::NOW`, so the pages turn along)
+  and whether reading came to its end (`speak::FINISHED`, kept for the app rather than lost
+  to the next question), the books on the stick Solon started from (`wire::op::BOOT_LIST`,
+  read through the same handles), where each book was left (`Books.txt`, the person's own,
+  kept as the pages turn), and the words added to the spelling dictionary (`Dictionary.txt`,
+  merged with another window's).
+- *Pictures*: the apps' library now has Solon's own image decoders and codecs (`image.rs`,
+  `imgfmt/`, `media/`, `video/`, built in as the drawing code is), so a picture in a
+  document, a book or an article is decoded in the app, never in the kernel.
+
+Tried on ARM (QEMU under KVM, 4 cores, 1024 x 768), each app opened as a program of its
+own, with a library of a Word newsletter, an Excel budget, a CSV file, a text file, a PDF
+made by ReportLab, a PNG, two EPUB books and a 77 MB Vikidia ZIM: the newsletter laid out
+in Writer with its title in the window's bar; printed on the test printer (boot option
+`testprinter=pcl`: the dialog listed it, both pages were handed over and a 393 KB PCL job
+went out); the PDF drawn with its photo; text typed into the text file and saved through
+the first core (40 bytes became 45); Paint and Spreadsheets opening theirs; the budget
+double-clicked in Files and opened in Spreadsheets, charts and all; the shelf of books with
+their covers, a book opened and its place kept in `Books.txt` as the pages turned; "cat"
+looked up in the encyclopedia, its WebP photos decoded in the app. A double-click on a
+document opened it ten times out of ten (before events carried their time it sometimes
+didn't: the second click waited while the app drew the first). Boot option `failtest`'s
+ten ways closed only Writer each time, Solon's heap the same after each (18,575 KiB). On the PC build
+in the emulator: the newsletter, the text file typed into and saved, the shelf and "cat"
+looked up, likewise.
+
 **What it costs.** Neon Grill on ARM: 24 ms a picture at 692x655 on 4 cores, against 18 ms
 built in, and 1,363 µs of physics a 10 ms tick (290 bodies). The difference is the cores'
 switching into and out of the app's memory for each spread-out job (a fresh TLB each time)
@@ -1800,9 +1849,10 @@ and the picture copied once more on its way to the screen. An app that's idle co
 nothing: it's waiting in a call and has no turns; a game that's still asks for ten frames a
 second.
 
-**Not done.** The rest of the apps (the document apps, Books and the Encyclopedia; Clock,
-Calendar, Notes and Contacts; the media apps; the 3D Viewer and Editor) are still built in,
-and are moving. Settings, Files, Disks, Import, Printers and Backup stay in the kernel by
+**Not done.** The rest of the apps (Clock, Calendar, Notes and Contacts; the media apps; the
+3D Viewer and Editor) are still built in, and are moving. A document app that's closed with
+changes not saved loses them, as it did built in (closing ends the program; nothing asks it
+first). Settings, Files, Disks, Import, Printers and Backup stay in the kernel by
 design: they are the system's own tools, working on the drives, the network and the other
 apps' files. Nothing lets an app be more than one window, or load a program from a drive. On real hardware it's untried
 on both kinds of computer: the lines to look for are `user: <app> started` and `user: <app>

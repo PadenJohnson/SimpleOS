@@ -1516,9 +1516,18 @@ In sections with a sidebar, saved in Solon storage:
   for the Recorder; Experiments and Show me how get none of them). *Tried in the emulator
   on the Raspberry Pi 4 build: ink stirred in Experiments, a mailbox read from a USB stick,
   a photo taken and shown in Photos, a recording made, played back and kept (FFmpeg plays
-  the file). Not yet tried on a real computer.* The document apps, the reading apps, the
-  Clock, Calendar, Notes and Contacts, and the media apps are moving next; Settings, Files,
-  Disks, Import, Printers and Backup stay part of Solon itself.
+  the file). Not yet tried on a real computer.*
+- **The document and reading apps on it too** (new): Writer, PDF, the Text Editor, Paint,
+  Spreadsheets, Books and the Encyclopedia are programs on the engine now, working as
+  before: they open what you double-click in Files or find in the search, print on your
+  printers, keep where you were in each book, and show their pictures (decoded in the app,
+  never in Solon itself, so a broken file can only upset that app). *Tried in the emulator
+  on the Raspberry Pi 4 build: a Word newsletter opened and printed on the test printer, a
+  PDF, a text file changed and saved, a spreadsheet opened from Files, a book read and its
+  place kept, an article looked up; Writer made to go wrong ten ways, only it closed each
+  time. Not yet tried on a real computer.* The Clock, Calendar, Notes and Contacts, and the
+  media apps are moving next; Settings, Files, Disks, Import, Printers and Backup stay part
+  of Solon itself.
 
 ## Planned
 

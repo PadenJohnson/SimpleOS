@@ -913,11 +913,14 @@ which the kernel's app engine runs in its own address space at the processor's l
 privilege, alongside the desktop on a free core (`src/user.rs`; how it works is in
 [hardware.md](hardware.md), "The app engine"). Such an app can't take anything else down
 with it, and everything it had is handed back when it ends. The Calculator, the six games,
-the Recording Studio, Experiments, Show me how, Mail, the Camera and the Voice Recorder are.
+the Recording Studio, Experiments, Show me how, Mail, the Camera, the Voice Recorder, the
+document apps (Writer, PDF, the Text Editor, Paint, Spreadsheets) and the reading apps
+(Books, the Encyclopedia) are.
 
 - **Where things are.** `apps/sdk` is the library an app is built with; `apps/calculator`,
-  `apps/games`, `apps/studio` and `apps/tools` (Experiments, Show me how, Mail, the Camera,
-  the Voice Recorder: one program, started for one in each window) are apps; `src/appabi.rs` is the agreement between an app and the
+  `apps/games`, `apps/studio`, `apps/tools` (Experiments, Show me how, Mail, the Camera,
+  the Voice Recorder: one program, started for one in each window) and `apps/docs` (the
+  document and reading apps, likewise) are apps; `src/appabi.rs` is the agreement between an app and the
   kernel (the calls, the events, where an app's memory is), one file that both sides
   compile. `apps/app.ld` puts a program at the address every app starts at. The games'
   source moved from `src/games` to `apps/games/src/games`; they're built with the kernel's
@@ -951,7 +954,15 @@ the Recording Studio, Experiments, Show me how, Mail, the Camera and the Voice R
   `DirEntry` an app holds is a handle (its `first_cluster` is the number the kernel gave it,
   nothing on the disk); requests and answers are `appabi::wire` bytes, served by
   `user::Files` on the first core. Also for any app: `notice`, `open_app`, `hint`, `speak`,
-  `settings_text`, `read_own` / `write_own` (a person's own files its program lists).
+  `settings_text`, `read_own` / `write_own` (a person's own files its program lists),
+  `title` (the window's title), `recent` (for the "carry on" cards). Printing (the print
+  right): `call::PRINTERS`, `PRINT_PAGE`, `PRINT`, as `apps/docs` uses them. An app that
+  opens files implements `App::open` (`Open::Library`/`Usb` with handles, `Named`,
+  `LookUp`: the desktop sends them with `Hosted::open`) and `App::changed` (storage or a
+  drive came or went). For a double-click, compare `solon_app::event_ticks()` (when the
+  click happened), not the ticks now. The library has the kernel's image decoders and
+  codecs (`image`, `imgfmt`, `media`, `video`), so pictures in a file are decoded in the
+  app.
 - **A new call.** Add its number to `appabi.rs`, serve it in `Process::call` (`user.rs`),
   and wrap it in `apps/sdk`. Serve it as if the app were hostile: look every address up
   with `Memory::read` / `write` (never use it as a pointer), bound every number before
