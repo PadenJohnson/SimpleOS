@@ -915,15 +915,15 @@ privilege, alongside the desktop on a free core (`src/user.rs`; how it works is 
 with it, and everything it had is handed back when it ends. The Calculator, the six games,
 the Recording Studio, Experiments, Show me how, Mail, the Camera, the Voice Recorder, the
 Clock, the Calendar, Notes, Contacts, Photo Frame, Music, the Sound Editor, the Video
-Editor, Photos, Videos, the document apps (Writer, PDF, the Text Editor, Paint, Spreadsheets) and the reading apps
+Editor, Photos, Videos, the 3D Viewer, the 3D Editor, the document apps (Writer, PDF, the Text Editor, Paint, Spreadsheets) and the reading apps
 (Books, the Encyclopedia) are.
 
 - **Where things are.** `apps/sdk` is the library an app is built with; `apps/calculator`,
   `apps/games`, `apps/studio`, `apps/tools` (Experiments, Show me how, Mail, the Camera,
   the Voice Recorder, the Clock, the Calendar, Notes, Contacts: one program, started for one
   in each window), `apps/docs` (the
-  document and reading apps, likewise) and `apps/media` (Music, the Sound Editor, the Video
-  Editor, Photos, Videos) are apps; `src/appabi.rs` is the agreement between an app and the
+  document and reading apps, likewise), `apps/media` (Music, the Sound Editor, the Video
+  Editor, Photos, Videos) and `apps/models` (the 3D Viewer and the 3D Editor) are apps; `src/appabi.rs` is the agreement between an app and the
   kernel (the calls, the events, where an app's memory is), one file that both sides
   compile. `apps/app.ld` puts a program at the address every app starts at. The games'
   source moved from `src/games` to `apps/games/src/games`; they're built with the kernel's
@@ -977,7 +977,12 @@ Editor, Photos, Videos, the document apps (Writer, PDF, the Text Editor, Paint, 
   every core, only where the key colour is left), `video_off()` when it stops, and
   `fullscreen(on)` for the main screen to itself; H.264 through the graphics chip is
   `call::H264` (`apps/media` registers it as the player's decoder with
-  `media::dec::set_h264_elsewhere`). The desktop reads again a file an app saved when it keeps a copy
+  `media::dec::set_h264_elsewhere`). Triangles through the graphics chip's render engine:
+  `solon_app::render3d::{can, draw, free}`. An app that wants every move and button as
+  they are (Blender's middle button, a move with none held) asks with
+  `status_bits(status::MOUSE)` and gets `App::mouse` instead of `press`, `drag`, `release`
+  and `hover`; with `status::CAPTURED` every move comes to it wherever the pointer is.
+  `solon_app::heap_use()` says how big its heap may get. The desktop reads again a file an app saved when it keeps a copy
   (`Desktop::everyday_written`). The library has the kernel's image decoders and
   codecs (`image`, `imgfmt`, `media`, `video`), so pictures in a file are decoded in the
   app.

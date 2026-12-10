@@ -1606,7 +1606,9 @@ an app on the engine can't reach anything to break, because the processor keeps 
 The Calculator, all six games, the Recording Studio, Experiments, Show me how, Mail, the
 Camera, the Voice Recorder, the Clock, the Calendar, Notes, Contacts, Writer, PDF, the Text
 Editor, Paint, Spreadsheets, Books, the Encyclopedia, Music, the Sound Editor, the Video
-Editor, Photos, Photo Frame and Videos run this way.
+Editor, Photos, Photo Frame, Videos, the 3D Viewer and the 3D Editor run this way: every
+app. Settings, Files, Disks, Import, Printers and Backup are the system's own tools and stay
+in the kernel.
 
 **What an app has.**
 
@@ -1972,6 +1974,38 @@ the computer was started again, and opened the clip double-clicked in Files. In 
 the clip was drawn 260 times in 10 seconds, 172 of them just the video, 8 ms drawing and
 2 ms sending each.
 
+**The 3D Viewer and the 3D Editor** (`apps/models`), one program started for one of them
+in each window, their source moved out as it was (the kernel's `g3d` built in). Each draws
+its 3D on every core in its own memory, ray traces there, reads and saves its models
+through the file service. What they needed:
+
+- *The render engine* (`RENDER3D`): where Solon uses the Intel chip's render engine, the
+  Viewer works out each corner as before, on all its cores, and hands Solon the corners,
+  the triangles, the model's colour or checks and its picture; Solon checks every number
+  (sizes, nine floats a corner, every triangle's corners among them, so the engine can't be
+  pointed outside what it was given), keeps the engine's memory for that app while the size
+  stays the same, has the engine draw the model and its highlights over the picture and
+  copies the result back. If it can't, the Viewer draws the model itself, as before.
+- *Every move and button as they are* (`event::MOUSE`, asked for with `status::MOUSE`):
+  the Editor works as Blender does, with the middle button, with the pointer moving while
+  no button is held, and with G, R and S carrying things along until a click
+  (`status::CAPTURED`: every move goes to it, wherever the pointer is, as while a button is
+  held). The desktop sends them only to an app that asks.
+- *Edit*: the Viewer hands its model to the Editor as Music hands a song to the Sound
+  Editor (`OPEN_IN`), and its solids by number (no file: `ToOpen::Item`).
+- When the Editor saves a model or a picture, the apps showing the library look again, as
+  before (the file service notes a save in Solon storage); the Viewer keeps the model it
+  was showing chosen.
+- How much memory it may still have (`GROW` with 0): the ray traced pictures are as big as
+  that allows, as they were as big as Solon's heap allowed.
+
+Tried on ARM with a library holding an STL vase and an OBJ house: the Viewer turned its
+ring (9,216 triangles at 589 x 510 in 25 ms a picture on four cores) and the vase (11,616
+triangles, 36 ms), turned it by dragging and ray traced it (4 samples, 2.1 million rays a
+second); its Edit opened the Editor with the vase; G moved it with the pointer and a click
+put it down; a drag turned the view; Rendered traced 2.7 million rays a second; Save wrote `Models/Vase.obj` and the Viewer's list showed it at
+once.
+
 **What it costs.** Neon Grill on ARM: 24 ms a picture at 692x655 on 4 cores, against 18 ms
 built in, and 1,363 µs of physics a 10 ms tick (290 bodies). The difference is the cores'
 switching into and out of the app's memory for each spread-out job (a fresh TLB each time)
@@ -1979,9 +2013,9 @@ and the picture copied once more on its way to the screen. An app that's idle co
 nothing: it's waiting in a call and has no turns; a game that's still asks for ten frames a
 second.
 
-**Not done.** The 3D Viewer and Editor are still built in, and are moving next, with the
-graphics chip's render engine kept as Solon's service. Videos' picture on the overlay plane
-and its H.264 through the video engine, since the move, can only be tried on an Intel chip. A document app closed with changes not saved still loses them, as
+**Not done.** Videos' picture on the overlay plane, its H.264 through the video engine and
+the 3D Viewer's models through the render engine, since the move, can only be tried on an
+Intel chip. A document app closed with changes not saved still loses them, as
 it did built in: it's told its window closed, but there's no window left to ask "Save
 changes?" in. Settings, Files, Disks, Import, Printers and Backup stay in the kernel by
 design: they are the system's own tools, working on the drives, the network and the other

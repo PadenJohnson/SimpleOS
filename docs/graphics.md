@@ -389,7 +389,9 @@ opacity multiplies it, the result written.
   given once and named by number; a second pass over the same depth can add highlights.
   **The 3D Viewer draws models with it**: the light at each corner on the processor (all
   cores), the filling in by the chip; a model that pokes behind the eye or far off the
-  picture is drawn by the processor that time. Solon's other 3D (the games' stage, the
+  picture is drawn by the processor that time. (The Viewer runs separately: it hands Solon
+  the corners, the triangles and its picture with `call::RENDER3D`; Solon checks every
+  number, keeps the engine's memory for it and hands the picture back.) Solon's other 3D (the games' stage, the
   Experiments, the 3D Editor) uses shaders written in Rust, run for every pixel: the chip
   can't run those, and stays unused there until Solon can turn its shaders into the chip's
   own code.

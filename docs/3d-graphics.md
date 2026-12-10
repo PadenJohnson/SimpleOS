@@ -1,7 +1,8 @@
 # 3D graphics: Solon's own core, shaped like Vulkan
 
 *Started 2026-12-03. Source: [`src/g3d`](../src/g3d); tests: [`tools/g3dtest`](../tools/g3dtest);
-used by the 3D Viewer and the 3D Editor.*
+used by the 3D Viewer and the 3D Editor, which run separately on the app engine
+([`apps/models`](../apps/models)).*
 
 ## The question, and the answer
 

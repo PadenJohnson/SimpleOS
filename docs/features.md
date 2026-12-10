@@ -1555,8 +1555,15 @@ In sections with a sidebar, saved in Solon storage:
   Double-clicking a video in Files now plays it in Videos, and a song in Music. *Tried in
   the emulator on the Raspberry Pi 4 build: three videos played, full screen and back, a
   place kept after a restart, a video opened from Files. Not yet tried on a real
-  computer.* The 3D apps are moving next; Settings, Files, Disks, Import, Printers and
-  Backup stay part of Solon itself.
+  computer.*
+- **The 3D Viewer and the 3D Editor on it too** (new), working as before, which makes it
+  every app: the Viewer still has the graphics chip draw its models where Solon can use the
+  chip's render engine, the Editor still takes all three mouse buttons and lets G, R and S
+  follow the pointer, Edit still hands the Viewer's model to the Editor, and a model the
+  Editor saves shows up in the Viewer straight away. *Tried in the emulator on the
+  Raspberry Pi 4 build: a model shown, turned and ray traced, edited, moved with G, the view
+  turned, rendered and saved. Not yet tried on a real computer.* Settings, Files, Disks,
+  Import, Printers and Backup stay part of Solon itself: they are the system's own tools.
 
 ## Planned
 
