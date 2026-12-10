@@ -1525,9 +1525,17 @@ In sections with a sidebar, saved in Solon storage:
   on the Raspberry Pi 4 build: a Word newsletter opened and printed on the test printer, a
   PDF, a text file changed and saved, a spreadsheet opened from Files, a book read and its
   place kept, an article looked up; Writer made to go wrong ten ways, only it closed each
-  time. Not yet tried on a real computer.* The Clock, Calendar, Notes and Contacts, and the
-  media apps are moving next; Settings, Files, Disks, Import, Printers and Backup stay part
-  of Solon itself.
+  time. Not yet tried on a real computer.*
+- **The Clock, Calendar, Notes and Contacts on it too** (new), working as before: alarms
+  still ring with the Clock closed and reminders still chime, today's events and birthdays
+  still show under the desktop's clock, the search still finds notes and people, and
+  Undo still brings back what you just deleted. A timer keeps going when you close the
+  Clock and rings when it's done. Every app on the engine now gets a moment to keep its
+  work when you close it (a note typed just before closing is kept). *Tried in the emulator
+  on the Raspberry Pi 4 build: a note typed and closed at once, kept; a contact deleted and
+  brought back with Undo; a one-minute timer ringing with the Clock closed. Not yet tried on
+  a real computer.* The media apps are moving next; Settings, Files, Disks, Import, Printers
+  and Backup stay part of Solon itself.
 
 ## Planned
 

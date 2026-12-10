@@ -1604,8 +1604,8 @@ calling each other directly), and above it an engine runs apps that are programs
 own. `guard` gives a built-in app somewhere to fail back to but can't promise it gets there;
 an app on the engine can't reach anything to break, because the processor keeps it apart.
 The Calculator, all six games, the Recording Studio, Experiments, Show me how, Mail, the
-Camera, the Voice Recorder, Writer, PDF, the Text Editor, Paint, Spreadsheets, Books and the
-Encyclopedia run this way.
+Camera, the Voice Recorder, the Clock, the Calendar, Notes, Contacts, Writer, PDF, the Text
+Editor, Paint, Spreadsheets, Books and the Encyclopedia run this way.
 
 **What an app has.**
 
@@ -1625,15 +1625,16 @@ Encyclopedia run this way.
   so an app can't mask interrupts, and CNTKCTL_EL1 lets it read the counter (its clock,
   with no call).
 - *Calls.* `appabi.rs` is the whole agreement, one file that is part of both sides:
-  fifty-four calls (the next event, frames, hand over a picture, the look chosen in
+  fifty-six calls (the next event, frames, hand over a picture, the look chosen in
   Settings, what a key types, clipboard, ticks, the date and time, pass a key back, sound
   room, sound, sound off, how the sound is doing and its clock, read a file, write a file,
   work on every core, a part done, more memory, the log, what it's doing, exit, a notice,
   open another app, point at something on the desktop, read aloud, Settings' text, the
-  person's own files, the window's title, what's being read, what to open, and those that
-  need a right, below) and fourteen events (the window's size, press with which button,
-  drag, release, key down or up, wheel, frame, focus, the screen changed, a click, a
-  hotkey, storage or a drive came or went, something to open, and one for trying it), each
+  person's own files, the window's title, what's being read, what to open, ring, offer
+  Undo, and those that need a right, below) and sixteen events (the window's size, press
+  with which button, drag, release, key down or up, the wheel with where the pointer is,
+  frame, focus, the screen changed, a click, a hotkey, storage or a drive came or went,
+  something to open, the window closed, Undo pressed, and one for trying it), each
   stamped with the tick it happened at, so a double-click is a double-click however busy
   the app was in between. The kernel never follows an address an app
   gives it: `Memory::pieces` looks it up in the app's own stretches of memory and uses the
@@ -1842,6 +1843,37 @@ ten ways closed only Writer each time, Solon's heap the same after each (18,575 
 in the emulator: the newsletter, the text file typed into and saved, the shelf and "cat"
 looked up, likewise.
 
+**The Clock, the Calendar, Notes and Contacts** joined the everyday tools' program. The
+desktop still reads their files itself, for what it does with the apps closed: the alarms
+ring (`Clock.txt`), the calendar's reminders chime, today's events and birthdays show under
+the clock, the search finds notes and people. When one of the apps saves a file, the kernel
+notes it (`Hosted::take_written`) and the desktop reads its copy again; when the desktop
+changes one itself (a one-time alarm that rang is off now) the app is told (`event::CHANGED`)
+and reads it again. What else they needed:
+
+- *Ringing* (`RING`): the Clock's timer, done, rings exactly as an alarm does, the desktop's
+  reminder with its chime. While the timer runs the Clock says it's busy, so closing its
+  window only puts it out of the way (as the Recording Studio's does while it records).
+- *Undo* (`OFFER_UNDO`, `event::UNDO`): the notice along the bottom says what was deleted,
+  with Undo beside it for ten seconds, as before; pressing it tells the app, which puts it
+  back, saves, and says so.
+- *A moment to keep things* (`event::CLOSE`): every separate app is now told when its window
+  closes and has two seconds to keep what needs keeping and end; Notes saves what was typed
+  a moment ago. An app's own files stay those of the person it started for, even if someone
+  else has come to the computer meanwhile.
+- *The wheel where the pointer is*, so Notes and Contacts scroll the list or the page under
+  it; *the app's own item opened* (`ToOpen::Item`) for a note or a person the search found.
+
+Tried on ARM: each opened as a program of its own with a library holding notes and
+contacts (the Calendar showed a contact's birthday and the holidays, with the moon's
+phases); a note typed and its window closed three tenths of a second later, the note in
+`Notes.txt` afterwards; a contact deleted, the notice offering Undo, Undo pressed and the
+contact back in `Contacts.vcf`; a one-minute timer started and the Clock closed ("The timer
+is still going"), the desktop's reminder ringing "Timer done (1 minute)" a minute later.
+The same on the PC build in the emulator. Twice in about a dozen runs on ARM a click in the
+emulator didn't reach the app until the pointer moved again; three more runs of the same
+steps didn't show it, and it isn't explained yet.
+
 **What it costs.** Neon Grill on ARM: 24 ms a picture at 692x655 on 4 cores, against 18 ms
 built in, and 1,363 µs of physics a 10 ms tick (290 bodies). The difference is the cores'
 switching into and out of the app's memory for each spread-out job (a fresh TLB each time)
@@ -1849,10 +1881,10 @@ and the picture copied once more on its way to the screen. An app that's idle co
 nothing: it's waiting in a call and has no turns; a game that's still asks for ten frames a
 second.
 
-**Not done.** The rest of the apps (Clock, Calendar, Notes and Contacts; the media apps; the
-3D Viewer and Editor) are still built in, and are moving. A document app that's closed with
-changes not saved loses them, as it did built in (closing ends the program; nothing asks it
-first). Settings, Files, Disks, Import, Printers and Backup stay in the kernel by
+**Not done.** The rest of the apps (the media apps; the 3D Viewer and Editor) are still
+built in, and are moving. A document app closed with changes not saved still loses them, as
+it did built in: it's told its window closed, but there's no window left to ask "Save
+changes?" in. Settings, Files, Disks, Import, Printers and Backup stay in the kernel by
 design: they are the system's own tools, working on the drives, the network and the other
 apps' files. Nothing lets an app be more than one window, or load a program from a drive. On real hardware it's untried
 on both kinds of computer: the lines to look for are `user: <app> started` and `user: <app>

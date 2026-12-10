@@ -914,12 +914,13 @@ privilege, alongside the desktop on a free core (`src/user.rs`; how it works is 
 [hardware.md](hardware.md), "The app engine"). Such an app can't take anything else down
 with it, and everything it had is handed back when it ends. The Calculator, the six games,
 the Recording Studio, Experiments, Show me how, Mail, the Camera, the Voice Recorder, the
-document apps (Writer, PDF, the Text Editor, Paint, Spreadsheets) and the reading apps
+Clock, the Calendar, Notes, Contacts, the document apps (Writer, PDF, the Text Editor, Paint, Spreadsheets) and the reading apps
 (Books, the Encyclopedia) are.
 
 - **Where things are.** `apps/sdk` is the library an app is built with; `apps/calculator`,
   `apps/games`, `apps/studio`, `apps/tools` (Experiments, Show me how, Mail, the Camera,
-  the Voice Recorder: one program, started for one in each window) and `apps/docs` (the
+  the Voice Recorder, the Clock, the Calendar, Notes, Contacts: one program, started for one
+  in each window) and `apps/docs` (the
   document and reading apps, likewise) are apps; `src/appabi.rs` is the agreement between an app and the
   kernel (the calls, the events, where an app's memory is), one file that both sides
   compile. `apps/app.ld` puts a program at the address every app starts at. The games'
@@ -960,7 +961,12 @@ document apps (Writer, PDF, the Text Editor, Paint, Spreadsheets) and the readin
   opens files implements `App::open` (`Open::Library`/`Usb` with handles, `Named`,
   `LookUp`: the desktop sends them with `Hosted::open`) and `App::changed` (storage or a
   drive came or went). For a double-click, compare `solon_app::event_ticks()` (when the
-  click happened), not the ticks now. The library has the kernel's image decoders and
+  click happened), not the ticks now. `App::closing` runs when the window closes (keep what
+  needs keeping: the program ends straight after, and Solon ends it two seconds later
+  whatever it's doing); `ring(text)` rings as an alarm does; `offer_undo(text)` shows the
+  notice with Undo, and `App::undo` puts back what was deleted; `App::wheel_at` has where
+  the pointer is. The desktop reads again a file an app saved when it keeps a copy
+  (`Desktop::everyday_written`). The library has the kernel's image decoders and
   codecs (`image`, `imgfmt`, `media`, `video`), so pictures in a file are decoded in the
   app.
 - **A new call.** Add its number to `appabi.rs`, serve it in `Process::call` (`user.rs`),
