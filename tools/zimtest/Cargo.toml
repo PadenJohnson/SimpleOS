@@ -2,7 +2,7 @@
 name = "zimtest"
 version = "0.1.0"
 edition = "2021"
-description = "Checks Solon's ZIM (offline Wikipedia) reader and xz decoder on the host PC: src/zim.rs, src/xz.rs"
+description = "Checks Theos's ZIM (offline Wikipedia) reader and xz decoder on the host PC: src/zim.rs, src/xz.rs"
 
 [dependencies]
 ruzstd = { version = "0.9", default-features = false }

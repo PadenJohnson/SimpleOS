@@ -1,4 +1,4 @@
-//! zimtest: Solon's ZIM reader (src/zim.rs) and xz decoder (src/xz.rs) on the host PC.
+//! zimtest: Theos's ZIM reader (src/zim.rs) and xz decoder (src/xz.rs) on the host PC.
 //!
 //!   cargo run --release --target <this computer> -- file.zim [search words]
 //!       the file's metadata, main page, a title search, and every article and picture read

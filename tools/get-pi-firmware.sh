@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Download the Raspberry Pi 4's UEFI firmware (github.com/pftf/RPi4: the EDK2 firmware built for
 # the Pi 4, Pi 400 and Compute Module 4, with the Raspberry Pi's own start files) into
-# ~/.cache/solon-pi/, once. tools/make-usb.sh --pi puts it at the top of the Pi stick: the Pi's
-# boot ROM starts it, it starts Limine (EFI/BOOT/BOOTAA64.EFI), Limine starts Solon.
+# ~/.cache/theos-pi/, once. tools/make-usb.sh --pi puts it at the top of the Pi stick: the Pi's
+# boot ROM starts it, it starts Limine (EFI/BOOT/BOOTAA64.EFI), Limine starts Theos.
 #
 # Usage: tools/get-pi-firmware.sh      prints the folder with the firmware's files
 set -euo pipefail
 
 version=v1.53
 sha256=ca9973e2a7a546b3df871cfb7382e656829114b6dfa424f40dc67cc90a217d88
-cache=$HOME/.cache/solon-pi
+cache=$HOME/.cache/theos-pi
 dir=$cache/RPi4_UEFI_Firmware_$version
 
 if [ ! -f "$dir/RPI_EFI.fd" ]; then

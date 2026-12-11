@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Build Solon for a real PC (bash version of make-usb.ps1; keep the two in step), or for a
+# Build Theos for a real PC (bash version of make-usb.ps1; keep the two in step), or for a
 # Raspberry Pi 4.
 #
 #   tools/make-usb.sh
-#       -> dist/solon-usb/   files to copy onto a FAT32 USB stick (UEFI PCs)
-#       -> dist/solon.img    disk image for Rufus / balenaEtcher (UEFI and old BIOS PCs)
+#       -> dist/theos-usb/   files to copy onto a FAT32 USB stick (UEFI PCs)
+#       -> dist/theos.img    disk image for Rufus / balenaEtcher (UEFI and old BIOS PCs)
 #   tools/make-usb.sh --pi
-#       -> dist/solon-pi-usb/  the same for a Raspberry Pi 4 (or Pi 400): the 64-bit ARM build,
+#       -> dist/theos-pi-usb/  the same for a Raspberry Pi 4 (or Pi 400): the 64-bit ARM build,
 #                              with the Pi's UEFI firmware (tools/get-pi-firmware.sh)
-#       -> dist/solon-pi.img   disk image for a USB stick (or an SD card)
+#       -> dist/theos-pi.img   disk image for a USB stick (or an SD card)
 #
 # Needs a C compiler (for Limine's installer) besides Rust.
 set -euo pipefail
@@ -37,21 +37,21 @@ demo_files() {
   # The demo books for the Books app (Standard Ebooks' public-domain editions, CC0).
   if command -v curl >/dev/null && quiet tools/get-demo-books.sh; then
     mkdir -p "$1/books"
-    cp "$HOME/.cache/solon-books/"*.epub "$HOME/.cache/solon-books/CREDITS.txt" "$1/books/"
+    cp "$HOME/.cache/theos-books/"*.epub "$HOME/.cache/theos-books/CREDITS.txt" "$1/books/"
   else
     echo "   (demo books left out: tools/get-demo-books.sh needs curl, once)"
   fi
   # The natural voice for reading aloud (Piper's Kathleen, CC0 data; needs curl and python3).
   if command -v curl >/dev/null && command -v python3 >/dev/null && quiet tools/get-voice.sh; then
     mkdir -p "$1/voices"
-    v=${SOLON_VOICES:-$HOME/.cache/solon-voices}
+    v=${THEOS_VOICES:-$HOME/.cache/theos-voices}
     cp "$v/"*.onnx "$v/"*.onnx.json "$v/CREDITS.txt" "$1/voices/"
   else
     echo "   (natural voice left out: tools/get-voice.sh needs curl and python3, once)"
   fi
   # Bluetooth adapters' firmware (Intel's and Realtek's need it first; from linux-firmware).
   if command -v curl >/dev/null && quiet tools/get-bt-firmware.sh; then
-    cp -r "${SOLON_FIRMWARE:-$HOME/.cache/solon-firmware}" "$1/firmware"
+    cp -r "${THEOS_FIRMWARE:-$HOME/.cache/theos-firmware}" "$1/firmware"
   else
     echo "   (Bluetooth firmware left out: tools/get-bt-firmware.sh needs curl, once)"
   fi
@@ -72,18 +72,18 @@ if [ $pi = 1 ]; then
   echo "2/4 Building the image tool, getting the Raspberry Pi 4's UEFI firmware..."
   (cd tools/mkimg && quiet cargo build --release --target "$host")
   fw=$(tools/get-pi-firmware.sh)
-  echo "3/4 Assembling dist/solon-pi-usb ..."
-  stage=dist/solon-pi-usb
+  echo "3/4 Assembling dist/theos-pi-usb ..."
+  stage=dist/theos-pi-usb
   rm -rf "$stage"
   mkdir -p "$stage/EFI/BOOT" "$stage/boot"
   # At the top: the Pi's start files and its UEFI firmware (config.txt says to start it).
   cp -r "$fw"/. "$stage"/
   cp limine/BOOTAA64.EFI "$stage/EFI/BOOT/BOOTAA64.EFI"
-  put_kernel "${PI_TARGET_DIR:-target}/aarch64-unknown-none/release/solon" "$stage/boot/kernel"
+  put_kernel "${PI_TARGET_DIR:-target}/aarch64-unknown-none/release/theos" "$stage/boot/kernel"
   cp limine.conf "$stage/boot/limine.conf"
   demo_files "$stage"
-  sed 's/$/\r/' > "$stage/SOLON-README.txt" <<'README'
-Solon for the Raspberry Pi 4 - bootable USB files
+  sed 's/$/\r/' > "$stage/THEOS-README.txt" <<'README'
+Theos for the Raspberry Pi 4 - bootable USB files
 =================================================
 Copy everything in this folder onto a USB stick formatted as FAT32 (an MBR partition of
 type 0xEF works best), keeping the folder structure. Plug the stick into the Raspberry Pi 4
@@ -91,20 +91,20 @@ type 0xEF works best), keeping the folder structure. Plug the stick into the Ras
 next to the power socket, then turn it on.
 
 The Raspberry Pi logo appears first (its UEFI firmware, from github.com/pftf/RPi4), then
-Solon. The Pi has no clock that keeps time while it's off: set the time in Settings.
+Theos. The Pi has no clock that keeps time while it's off: set the time in Settings.
 
-See docs/raspberry-pi.md in the Solon project for the full guide.
+See docs/raspberry-pi.md in the Theos project for the full guide.
 README
-  echo "4/4 Building dist/solon-pi.img ..."
-  "$mkimg" piimg dist/solon-pi.img "$stage"
-  "$mkimg" check dist/solon-pi.img
+  echo "4/4 Building dist/theos-pi.img ..."
+  "$mkimg" piimg dist/theos-pi.img "$stage"
+  "$mkimg" check dist/theos-pi.img
   dirty=""; git diff --quiet HEAD -- || dirty="+"
   echo "$(git rev-parse HEAD)$dirty" > dist/BUILD-pi
-  size=$(du -m dist/solon-pi.img | cut -f1)
+  size=$(du -m dist/theos-pi.img | cut -f1)
   echo
   echo "Ready:"
-  echo "  dist/solon-pi-usb/  copy onto a FAT32 stick"
-  echo "  dist/solon-pi.img   $size MB, write with Raspberry Pi Imager or balenaEtcher"
+  echo "  dist/theos-pi-usb/  copy onto a FAT32 stick"
+  echo "  dist/theos-pi.img   $size MB, write with Raspberry Pi Imager or balenaEtcher"
   exit 0
 fi
 
@@ -117,52 +117,52 @@ if [ ! -x limine/limine ] || [ limine/limine.c -nt limine/limine ]; then
   quiet make -C limine limine
 fi
 
-echo "3/4 Assembling dist/solon-usb ..."
-stage=dist/solon-usb
+echo "3/4 Assembling dist/theos-usb ..."
+stage=dist/theos-usb
 rm -rf "$stage"
 mkdir -p "$stage/EFI/BOOT" "$stage/boot"
 # Secure Boot (see secureboot/README.md and tools/secureboot.ps1): the firmware starts shim,
 # shim starts Limine (with an .sbat section), and the first time shim's key manager adds
-# Limine's fingerprint. SOLON-SECURE-BOOT.efi is the same file at the top of the stick.
+# Limine's fingerprint. THEOS-SECURE-BOOT.efi is the same file at the top of the stick.
 cp secureboot/shimx64.efi "$stage/EFI/BOOT/BOOTX64.EFI"
 cp secureboot/mmx64.efi "$stage/EFI/BOOT/mmx64.efi"
 "$mkimg" add-sbat limine/BOOTX64.EFI "$stage/EFI/BOOT/grubx64.efi" secureboot/sbat.csv
-cp "$stage/EFI/BOOT/grubx64.efi" "$stage/SOLON-SECURE-BOOT.efi"
+cp "$stage/EFI/BOOT/grubx64.efi" "$stage/THEOS-SECURE-BOOT.efi"
 # PCs whose 64-bit processor comes with 32-bit UEFI firmware (Bay Trail and Cherry Trail
 # tablets and mini PCs, the first Intel Macs) look for this name instead. There's no signed
 # shim for them: Secure Boot must be off there.
 cp limine/BOOTIA32.EFI "$stage/EFI/BOOT/BOOTIA32.EFI"
 cp limine/limine-bios.sys "$stage/boot/limine-bios.sys"
-put_kernel target/x86_64-solon/release/solon "$stage/boot/kernel"
+put_kernel target/x86_64-theos/release/theos "$stage/boot/kernel"
 # Same boot entry as development, without the test photos.
 cp limine.conf "$stage/boot/limine.conf"
 demo_files "$stage"
 # CRLF line ends, like the Windows build, so Notepad shows it properly.
-sed 's/$/\r/' > "$stage/SOLON-README.txt" <<'EOF'
-Solon - bootable USB files
+sed 's/$/\r/' > "$stage/THEOS-README.txt" <<'EOF'
+Theos - bootable USB files
 ==========================
 Copy everything in this folder (EFI, boot, music, books, voices and firmware) onto a USB stick formatted as FAT32,
 keeping the folder structure. Then boot the PC from the stick.
 
 Secure Boot can stay on. The first time, a blue screen says "Verification failed":
 press Enter, then any key. In "Shim UEFI key management" choose "Enroll hash from disk",
-the stick (SOLONBOOT), then SOLON-SECURE-BOOT.efi, then "Yes", then "Reboot".
-After that Solon starts normally.
+the stick (THEOSBOOT), then THEOS-SECURE-BOOT.efi, then "Yes", then "Reboot".
+After that Theos starts normally.
 
-See docs\real-pc-guide.md in the Solon project for the full guide.
+See docs\real-pc-guide.md in the Theos project for the full guide.
 EOF
 
-echo "4/4 Building dist/solon.img ..."
-"$mkimg" usbimg dist/solon.img "$stage"
+echo "4/4 Building dist/theos.img ..."
+"$mkimg" usbimg dist/theos.img "$stage"
 # Make the image bootable on legacy BIOS PCs too.
-limine/limine bios-install dist/solon.img
-"$mkimg" check dist/solon.img
+limine/limine bios-install dist/theos.img
+"$mkimg" check dist/theos.img
 # Which commit this is (publish-usb.sh checks it); "+" when built with uncommitted changes.
 dirty=""; git diff --quiet HEAD -- || dirty="+"
 echo "$(git rev-parse HEAD)$dirty" > dist/BUILD
 
-size=$(du -m dist/solon.img | cut -f1)
+size=$(du -m dist/theos.img | cut -f1)
 echo
 echo "Ready:"
-echo "  dist/solon-usb/   copy onto a FAT32 stick (UEFI PCs)"
-echo "  dist/solon.img    $size MB, write with Rufus or balenaEtcher (UEFI + BIOS)"
+echo "  dist/theos-usb/   copy onto a FAT32 stick (UEFI PCs)"
+echo "  dist/theos.img    $size MB, write with Rufus or balenaEtcher (UEFI + BIOS)"

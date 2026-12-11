@@ -8,7 +8,7 @@ Linux (and through it, Intel's Rapid Storage format) makes them.
 
 Needs Python's pexpect, qemu-system-aarch64 (or QEMU_AARCH64) and its UEFI firmware (AAVMF;
 or AAVMF_CODE). Fast with KVM on a 64-bit ARM computer (a Raspberry Pi 4 or 5), slow elsewhere.
-Files go in RAIDTEST_DIR (default ~/.cache/solon-raid).
+Files go in RAIDTEST_DIR (default ~/.cache/theos-raid).
 """
 import glob
 import os
@@ -20,7 +20,7 @@ import sys
 
 import pexpect
 
-BASE = os.environ.get("RAIDTEST_DIR", os.path.expanduser("~/.cache/solon-raid"))
+BASE = os.environ.get("RAIDTEST_DIR", os.path.expanduser("~/.cache/theos-raid"))
 VM = BASE + "/vm"
 IMAGE_URL = "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-nocloud-arm64.qcow2"
 Q = os.environ.get("QEMU_AARCH64") or shutil.which("qemu-system-aarch64") or "qemu-system-aarch64"

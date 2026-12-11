@@ -1,5 +1,5 @@
-"""A pretend house for trying Solon's local network: a small Debian virtual machine that is
-the router (it hands out addresses) and a network printer in one, on a "cable" Solon's own
+"""A pretend house for trying Theos's local network: a small Debian virtual machine that is
+the router (it hands out addresses) and a network printer in one, on a "cable" Theos's own
 QEMU plugs into.
 
     python3 tools/nettest/house.py setup    once: a copy of raidtest's Debian image with
@@ -14,7 +14,7 @@ QEMU plugs into.
     python3 tools/nettest/house.py run [seconds] [--no-dhcp] [--port 9100]
                                             the house, listening for the cable on
                                             127.0.0.1:9100; jobs it's sent end up in
-                                            ~/.cache/solon-net/jobs/ when it stops
+                                            ~/.cache/theos-net/jobs/ when it stops
     ./test.sh --net socket,connect=127.0.0.1:9100 --cmdline "network open=Printers" ...
 
 The printer is ippeveprinter, the IPP Everywhere reference printer: it announces itself with
@@ -37,7 +37,7 @@ import pexpect
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "raidtest"))
 import vm  # noqa: E402
 
-DIR = os.environ.get("NETTEST_DIR", os.path.expanduser("~/.cache/solon-net"))
+DIR = os.environ.get("NETTEST_DIR", os.path.expanduser("~/.cache/theos-net"))
 IMAGE = DIR + "/house.qcow2"
 BASE = vm.VM + "/debian-12-nocloud-arm64.qcow2"
 
@@ -133,7 +133,7 @@ def put(m, path, data):
 
 
 def scanner(m):
-    """The printer's scanner side: what Solon's own test scanner says it can do, one page."""
+    """The printer's scanner side: what Theos's own test scanner says it can do, one page."""
     here = os.path.dirname(os.path.abspath(__file__))
     src = open(os.path.join(here, "..", "..", "src", "scan.rs"), encoding="utf-8").read()
     caps = src.split('pub const TEST_CAPS: &str = "', 1)[1].split('";', 1)[0].replace('\\\n', '').replace('\\"', '"')

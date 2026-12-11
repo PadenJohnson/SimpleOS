@@ -1,4 +1,4 @@
-//! Host test for Solon's video export code (src/video): encodes a short clip with moving,
+//! Host test for Theos's video export code (src/video): encodes a short clip with moving,
 //! still and zooming parts plus a chord, and writes it as MP4 next to reference frames
 //! (BMP) and the raw sound (PCM) so Windows' own decoders can check it.
 //! Usage: videotest <out-folder> [width height]
@@ -47,7 +47,7 @@ mod flac;
 #[path = "../../../src/video/avi.rs"]
 #[allow(dead_code)]
 mod avi;
-/// JPEG and PNG pictures for the checks (Solon's own `image.rs` brings every photo format,
+/// JPEG and PNG pictures for the checks (Theos's own `image.rs` brings every photo format,
 /// and the video decoders behind HEIC and WebP, with it).
 mod image {
     pub struct Image {
@@ -158,7 +158,7 @@ fn bmp(path: &Path, px: &[u32], w: usize, h: usize) {
 }
 
 /// A stand-in for a decoding engine (`h264d::Accel`, what the graphics chip's video engine is
-/// in Solon): a second decoder that is given each picture's slices as the engine would be and
+/// in Theos): a second decoder that is given each picture's slices as the engine would be and
 /// keeps each surface's pixels. It checks what it's told on the way (every listed picture one
 /// of the references it was given, every reference a surface it has decoded, no more than 16,
 /// the slice data's start inside the slice).
@@ -582,7 +582,7 @@ fn avi_test(out: &Path) {
     let pcm: Vec<i16> = (0..total * 2).map(|i| (((i / 2) as f64 * 523.25 * std::f64::consts::TAU / 48000.0).sin() * 9000.0) as i16).collect();
     let file = write_avi(&jpegs, w, h, fps as u32, &pcm);
     fs::write(out.join("camera.avi"), &file).unwrap();
-    // Read it back with Solon's reader.
+    // Read it back with Theos's reader.
     let mut read = |off: u64, len: usize| -> Option<Vec<u8>> { file.get(off as usize..(off as usize + len).min(file.len())).map(|s| s.to_vec()) };
     let a = avi::Avi::parse(&mut read, file.len() as u64).expect("parse");
     println!(
@@ -679,7 +679,7 @@ fn decode_own(w: usize, h: usize) -> bool {
 }
 
 /// The Recording Studio's live encoder (bands of rows as slices, unchanged blocks skipped,
-/// pictures sent again): Solon's own decoder must take every picture, a repeated one
+/// pictures sent again): Theos's own decoder must take every picture, a repeated one
 /// exactly as the one before, the rest close to the source.
 fn decode_live(w: usize, h: usize) -> bool {
     let seq = |n: usize, f: &(dyn Fn(usize) + Sync)| (0..n).for_each(f);

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Fetch the firmware that Intel and Realtek Bluetooth adapters need before they work, and that
 # Intel's Wi-Fi chips of the 6000 family need (from linux-firmware, whose licences allow
-# passing them on), for tools/make-usb.sh to put on the Solon stick in a "firmware" folder.
-# Solon loads the one its adapter (src/btfw.rs) or Wi-Fi chip (src/iwl.rs) asks for.
+# passing them on), for tools/make-usb.sh to put on the Theos stick in a "firmware" folder.
+# Theos loads the one its adapter (src/btfw.rs) or Wi-Fi chip (src/iwl.rs) asks for.
 #
-# Usage: tools/get-bt-firmware.sh   (files go to $SOLON_FIRMWARE, default ~/.cache/solon-firmware;
+# Usage: tools/get-bt-firmware.sh   (files go to $THEOS_FIRMWARE, default ~/.cache/theos-firmware;
 #        files already there are kept)
 set -uo pipefail
-dest=${SOLON_FIRMWARE:-$HOME/.cache/solon-firmware}
+dest=${THEOS_FIRMWARE:-$HOME/.cache/theos-firmware}
 base=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain
 mkdir -p "$dest/intel/iwlwifi" "$dest/rtl_bt" "$dest/LICENSES"
 
@@ -41,7 +41,7 @@ for f in "${files[@]}"; do
 done
 # Many names are links to one file in linux-firmware (an AX201's steppings share one, the
 # RTL8822CU takes the RTL8761BU's configuration): links.txt lists those whose file is here,
-# "name target" a line, and Solon follows them (a FAT stick has no links).
+# "name target" a line, and Theos follows them (a FAT stick has no links).
 if curl -fsSL --retry 2 -o "$dest/WHENCE.part" "$base/WHENCE"; then
   grep -E '^Link: (intel/ibt-|rtl_bt/)' "$dest/WHENCE.part" | while read -r _ name _ target; do
     dir=${name%/*}

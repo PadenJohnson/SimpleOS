@@ -1,4 +1,4 @@
-//! speechtest: Solon's reading aloud (src/speech) on the host PC.
+//! speechtest: Theos's reading aloud (src/speech) on the host PC.
 //!
 //!   cargo run --release --target <this computer> -- out.wav "Text to say." [--higher] [--slow]
 //!       the text as a WAV file (16 kHz mono), and its sentences' sounds on standard output

@@ -23,7 +23,7 @@ New-Item -ItemType Directory -Force esp\EFI\BOOT, esp\boot, esp\photos | Out-Nul
 Copy-Item limine\BOOTX64.EFI esp\EFI\BOOT\BOOTX64.EFI
 # For PCs whose 64-bit processor comes with 32-bit UEFI firmware.
 Copy-Item limine\BOOTIA32.EFI esp\EFI\BOOT\BOOTIA32.EFI
-Copy-Item "target\x86_64-solon\$Profile\solon" esp\boot\kernel
+Copy-Item "target\x86_64-theos\$Profile\theos" esp\boot\kernel
 
 $conf = Get-Content limine.conf -Raw
 if ($Cmdline) { $conf = $conf.TrimEnd() + "`n    cmdline: $Cmdline`n" }

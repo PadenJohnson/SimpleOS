@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make src/fs/hfs_tables.rs: the two tables Solon needs to write HFS+ names the way a Mac
+"""Make src/fs/hfs_tables.rs: the two tables Theos needs to write HFS+ names the way a Mac
 does.
 
   python3 tools/hfs-tables/make.py <case-fold-table.c> > src/fs/hfs_tables.rs

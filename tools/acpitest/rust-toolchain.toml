@@ -1,3 +1,3 @@
-# The acpi crate needs nightly (allocator_api), like Solon itself.
+# The acpi crate needs nightly (allocator_api), like Theos itself.
 [toolchain]
 channel = "nightly"

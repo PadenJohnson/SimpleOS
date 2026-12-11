@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# The demo songs the Music app shows on a new Solon stick: seven well-known public-domain
-# recordings from Wikimedia Commons, one in each kind of file Solon plays (MP3, AAC in M4A,
+# The demo songs the Music app shows on a new Theos stick: seven well-known public-domain
+# recordings from Wikimedia Commons, one in each kind of file Theos plays (MP3, AAC in M4A,
 # Ogg Vorbis, Opus, FLAC), with titles, artists, track numbers and a cover. The USB image puts
 # them in the boot partition's "music" folder (make-usb.sh), and the installer copies that
 # partition to the PC's disk, so they're there on first use either way.
 #
-#   tools/make-demo-music.sh <folder>    make the songs (once; kept in ~/.cache/solon-music)
+#   tools/make-demo-music.sh <folder>    make the songs (once; kept in ~/.cache/theos-music)
 #                                        and copy them into <folder>
 #
 # Needs curl and FFmpeg (with libmp3lame, libopus and libvorbis). The recordings are checked
@@ -15,9 +15,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 out=${1:?usage: tools/make-demo-music.sh <folder>}
-cache=${XDG_CACHE_HOME:-$HOME/.cache}/solon-music
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/theos-music
 src=$cache/src
-set_dir=$cache/demo-3
+# (demo-4: the album is called Theos Demo Songs since Theos was renamed; demo-3's was Solon's.)
+set_dir=$cache/demo-4
 mkdir -p "$src"
 
 c='https://upload.wikimedia.org/wikipedia/commons'
@@ -38,7 +39,7 @@ for s in "${sources[@]}"; do
   f=$src/$name
   if [ ! -s "$f" ]; then
     echo "Downloading $name from Wikimedia Commons..."
-    curl -fsL --retry 3 -A "SolonSampleFetch/1.0" -o "$f.part" "$url"
+    curl -fsL --retry 3 -A "TheosSampleFetch/1.0" -o "$f.part" "$url"
     mv "$f.part" "$f"
   fi
   if [ "$(sha256sum "$f" | cut -d' ' -f1)" != "$sum" ]; then
@@ -54,9 +55,9 @@ if [ ! -s "$set_dir/done" ]; then
   tmp=$set_dir/tmp
   mkdir -p "$tmp"
   ff() { ffmpeg -nostdin -hide_banner -loglevel error -y "$@"; }
-  album='Solon Demo Songs'
+  album='Theos Demo Songs'
 
-  # The cover (drawn for Solon: assets/demo-songs-cover.jpg).
+  # The cover (drawn for Theos: assets/demo-songs-cover.jpg).
   cp assets/demo-songs-cover.jpg "$set_dir/folder.jpg"
 
   # meta <title> <artist> <year> <track> <comment>
@@ -91,7 +92,7 @@ if [ ! -s "$set_dir/done" ]; then
      -c:a libopus -b:a 48k -map_metadata -1 "${M[@]}" "$set_dir/07 Rhapsody in Blue.opus"
 
   cat > "$set_dir/CREDITS.txt" <<'EOF'
-Solon Demo Songs - where they come from
+Theos Demo Songs - where they come from
 =======================================
 All seven recordings are in the public domain (or given to it, CC0). They come from
 Wikimedia Commons (commons.wikimedia.org), and were made into these files with FFmpeg.
@@ -117,7 +118,7 @@ Wikimedia Commons (commons.wikimedia.org), and were made into these files with F
    Public domain (US recording published before 1925).
    File:Paul Whiteman Concert Orchestra - Rhapsody in Blue Part 01.mp3, Part 02.mp3
 
-The cover was made for Solon (public domain).
+The cover was made for Theos (public domain).
 EOF
   sed -i 's/$/\r/' "$set_dir/CREDITS.txt"
   rm -rf "$tmp"

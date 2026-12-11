@@ -1,4 +1,4 @@
-//! acpitest: runs Solon's battery code (src/battery.rs) on the host against a laptop's ACPI
+//! acpitest: runs Theos's battery code (src/battery.rs) on the host against a laptop's ACPI
 //! tables, so it can be checked on machines nobody here owns.
 //!
 //! Usage: acpitest <folder>...
@@ -7,7 +7,7 @@
 //! there is one, facp.dat (the FADT). If it also has expected.txt, the reading must be exactly
 //! that (tests/basics is such a machine, written for this). `fetch.sh` makes such folders from the dumps people have
 //! shared at github.com/linuxhw/ACPI. The tables are laid out in pretend physical memory with
-//! an RSDP and XSDT in front, and loaded by the acpi crate exactly as Solon loads them. The
+//! an RSDP and XSDT in front, and loaded by the acpi crate exactly as Theos loads them. The
 //! embedded controller is pretend too: 256 registers holding made-up but plausible numbers,
 //! so the firmware's battery code runs its real path (its answers are nonsense, but any
 //! error, panic or endless loop shows up). With ACPITEST_EC=done, the registers start at 0
@@ -325,12 +325,12 @@ fn run(dir: &Path) -> Result<String, String> {
         .filter(|e| e.path().extension().is_some_and(|x| x == "aml") || e.file_name().to_str().is_some_and(|n| (n.starts_with("dsdt") || n.starts_with("ssdt")) && n.ends_with(".dat")))
         .any(|e| battery::mentions_battery(&std::fs::read(e.path()).unwrap_or_default()));
     if !mentions {
-        return Ok(String::from("no battery in the tables (Solon leaves it alone)"));
+        return Ok(String::from("no battery in the tables (Theos leaves it alone)"));
     }
     let host = Host { tables: Arc::new(mem), mem: Arc::default(), io_reads: Arc::default() };
     let t0 = Instant::now();
     let tables = unsafe { AcpiTables::from_rsdp(host.clone(), rsdp) }.map_err(|e| format!("tables: {e:?}"))?;
-    let interp = solon_interpreter(&tables, host.clone())?;
+    let interp = theos_interpreter(&tables, host.clone())?;
     let ec = Arc::new(Ec::new());
     interp.install_region_handler(RegionSpace::EmbeddedControl, Box::new(EcHandler(ec.clone())));
     let load = t0.elapsed();
@@ -400,8 +400,8 @@ fn run(dir: &Path) -> Result<String, String> {
     ))
 }
 
-/// The same steps as Solon's `aml.rs`: an interpreter over the DSDT and every SSDT.
-fn solon_interpreter(tables: &AcpiTables<Host>, host: Host) -> Result<Interpreter<Host>, String> {
+/// The same steps as Theos's `aml.rs`: an interpreter over the DSDT and every SSDT.
+fn theos_interpreter(tables: &AcpiTables<Host>, host: Host) -> Result<Interpreter<Host>, String> {
     use acpi::sdt::fadt::Fadt;
     let fadt = tables.find_table::<Fadt>().ok_or("no FADT")?;
     let regs = acpi::registers::FixedRegisters::new(&fadt, host.clone()).map_err(|e| format!("registers: {e:?}"))?;

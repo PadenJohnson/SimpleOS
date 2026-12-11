@@ -1,5 +1,5 @@
 //! Writer, as someone uses it: every tool used by clicking it, the result looked for in the
-//! document, the document saved as a Word file and read back, and as a PDF read by Solon's
+//! document, the document saved as a Word file and read back, and as a PDF read by Theos's
 //! own PDF reader.
 
 use crate::docshell::DocEditor;
@@ -317,7 +317,7 @@ pub fn run(t: &mut Tally) {
             let c = d.render(0, 2.0, 0);
             t.picture("writer-pdf-page", &c);
             let ink = c.px.iter().filter(|&&p| p & 0xFF_FFFF != 0xFF_FFFF).count();
-            t.yes(&format!("Solon's PDF reader shows the page ({} inked pixels)", ink), ink > 300);
+            t.yes(&format!("Theos's PDF reader shows the page ({} inked pixels)", ink), ink > 300);
         }
         Err(e) => t.check("the PDF opens", &e, ""),
     }

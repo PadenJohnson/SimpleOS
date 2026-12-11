@@ -2,7 +2,7 @@
 name = "videotest"
 version = "0.1.0"
 edition = "2021"
-description = "Host tests for Solon's video code in src/video (H.264 encoder, FLAC, MP4)"
+description = "Host tests for Theos's video code in src/video (H.264 encoder, FLAC, MP4)"
 
 [dependencies]
 libm = "0.2"

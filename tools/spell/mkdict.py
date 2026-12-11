@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build Solon's English spelling dictionary (assets/spell/en.dict) from SCOWL.
+"""Build Theos's English spelling dictionary (assets/spell/en.dict) from SCOWL.
 
     curl -L -o scowl.tar.gz https://downloads.sourceforge.net/wordlist/scowl-2020.12.07.tar.gz
     tar xzf scowl.tar.gz
@@ -7,7 +7,7 @@
 
 Takes SCOWL's lists up to size 60 (what the usual en_US / en_GB spelling dictionaries use):
 words, capitalised words, names, abbreviations and contractions, in the common ("english"),
-American and British (-ise) spellings. Possessives ("abbey's") are left out: Solon accepts
+American and British (-ise) spellings. Possessives ("abbey's") are left out: Theos accepts
 "X's" whenever X is a word.
 
 Output: zlib-compressed UTF-8, sorted, one word per line, each followed by one tag character

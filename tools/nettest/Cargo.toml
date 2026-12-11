@@ -2,6 +2,6 @@
 name = "nettest"
 version = "0.1.0"
 edition = "2021"
-description = "Checks Solon's local network (src/net) against a pretend house network, on the host PC"
+description = "Checks Theos's local network (src/net) against a pretend house network, on the host PC"
 
 [dependencies]

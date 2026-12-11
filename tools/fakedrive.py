@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A pretend fake USB stick for QEMU, to try Solon's "Check real size" (src/drivecheck.rs) on.
+"""A pretend fake USB stick for QEMU, to try Theos's "Check real size" (src/drivecheck.rs) on.
 
 Fake sticks and cards say they hold more than they do. This serves a disk image to QEMU (as a
 network block device, on this computer only) the way such a drive would: it says it's as big

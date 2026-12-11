@@ -1,4 +1,4 @@
-//! mailtest: runs Solon's offline email reader (src/mail.rs) over .eml and .mbox files and
+//! mailtest: runs Theos's offline email reader (src/mail.rs) over .eml and .mbox files and
 //! prints what it made of each message, for checking against the originals.
 //!
 //! Usage: mailtest <file.eml|file.mbox> [...]   (also writes each attachment to /tmp for CRC)

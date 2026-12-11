@@ -1,4 +1,4 @@
-//! nettest: Solon's local network (src/net) on a pretend house network: a DHCP server, a
+//! nettest: Theos's local network (src/net) on a pretend house network: a DHCP server, a
 //! printer that answers the printer-finding questions and takes a job over TCP, a cable
 //! that loses frames, and strangers from the internet. Checks that addresses are got, the
 //! printer is found, a job arrives whole whatever the cable loses, and above all that
@@ -33,14 +33,14 @@ const ROUTER: Ip = [192, 168, 1, 1];
 const PRINTER: Ip = [192, 168, 1, 50];
 const ROUTER_MAC: Mac = [2, 0, 0, 0, 0, 1];
 const PRINTER_MAC: Mac = [2, 0, 0, 0, 0, 50];
-const SOLON_MAC: Mac = [2, 0x53, 0x4F, 0x4C, 0x4F, 0x4E];
+const THEOS_MAC: Mac = [2, 0x53, 0x4F, 0x4C, 0x4F, 0x4E];
 
-/// The cable: what Solon sent (all of it kept, for looking through afterwards) and what's
-/// on its way to Solon. Every `lose`th frame each way is lost, if not 0.
+/// The cable: what Theos sent (all of it kept, for looking through afterwards) and what's
+/// on its way to Theos. Every `lose`th frame each way is lost, if not 0.
 #[derive(Default)]
 struct Cable {
     to_house: VecDeque<Vec<u8>>,
-    to_solon: VecDeque<Vec<u8>>,
+    to_theos: VecDeque<Vec<u8>>,
     sent: Vec<Vec<u8>>,
     lose: u32,
     count: (u32, u32),
@@ -49,7 +49,7 @@ struct Cable {
 
 impl Nic for Cable {
     fn mac(&self) -> Mac {
-        SOLON_MAC
+        THEOS_MAC
     }
     fn link(&mut self) -> bool {
         self.plugged
@@ -63,7 +63,7 @@ impl Nic for Cable {
         true
     }
     fn receive(&mut self, buf: &mut [u8]) -> Option<usize> {
-        let f = self.to_solon.pop_front()?;
+        let f = self.to_theos.pop_front()?;
         buf[..f.len()].copy_from_slice(&f);
         Some(f.len())
     }
@@ -211,7 +211,7 @@ impl House {
                     r.extend_from_slice(&mac);
                     r.extend_from_slice(&want);
                     r.extend_from_slice(&p[8..18]);
-                    self.send(c, frame(SOLON_MAC, mac, 0x0806, &r));
+                    self.send(c, frame(THEOS_MAC, mac, 0x0806, &r));
                 }
                 continue;
             }
@@ -272,12 +272,12 @@ impl House {
                 s.nxt += len as u32;
                 s.last = now;
                 n += 1;
-                Self::send_to(c, frame(SOLON_MAC, PRINTER_MAC, 0x0800, &seg));
+                Self::send_to(c, frame(THEOS_MAC, PRINTER_MAC, 0x0800, &seg));
             }
             if s.answered && s.out.is_empty() && !s.fin_out {
                 s.fin_out = true;
                 let seg = tcp_seg(PRINTER, [192, 168, 1, 37], 631, s.port, s.nxt, s.rcv, 0x11, self.window, &[]);
-                Self::send_to(c, frame(SOLON_MAC, PRINTER_MAC, 0x0800, &seg));
+                Self::send_to(c, frame(THEOS_MAC, PRINTER_MAC, 0x0800, &seg));
             }
         }
     }
@@ -289,7 +289,7 @@ impl House {
     fn send_to(c: &mut Cable, f: Vec<u8>) {
         c.count.1 += 1;
         if c.lose == 0 || c.count.1 % c.lose != 0 {
-            c.to_solon.push_back(f);
+            c.to_theos.push_back(f);
         }
     }
 
@@ -302,13 +302,13 @@ impl House {
         if dport != 631 {
             // Nothing listens there.
             let r = tcp_seg(PRINTER, from, dport, sport, 0, seq.wrapping_add(1), 0x14, 0, &[]);
-            return self.send(c, frame(SOLON_MAC, PRINTER_MAC, 0x0800, &r));
+            return self.send(c, frame(THEOS_MAC, PRINTER_MAC, 0x0800, &r));
         }
         if flags & 2 != 0 {
             self.s = Session { port: sport, rcv: seq.wrapping_add(1), una: 5000, nxt: 5001, open: true, last: now, ..Session::default() };
             let r = tcp_seg(PRINTER, from, 631, sport, 5000, self.s.rcv, 0x12, self.window, &[]);
             self.s.una = 5001;
-            return self.send(c, frame(SOLON_MAC, PRINTER_MAC, 0x0800, &r));
+            return self.send(c, frame(THEOS_MAC, PRINTER_MAC, 0x0800, &r));
         }
         let s = &mut self.s;
         if !s.open || sport != s.port {
@@ -350,7 +350,7 @@ impl House {
         }
         if say {
             let r = tcp_seg(PRINTER, from, 631, s.port, s.nxt, s.rcv, 0x10, self.window, &[]);
-            Self::send_to(c, frame(SOLON_MAC, PRINTER_MAC, 0x0800, &r));
+            Self::send_to(c, frame(THEOS_MAC, PRINTER_MAC, 0x0800, &r));
         }
     }
 }
@@ -364,7 +364,7 @@ struct World {
 
 impl World {
     fn new() -> World {
-        let mut w = World { lan: Lan::new(SOLON_MAC, 12345), cable: Cable { plugged: true, ..Cable::default() }, house: House::new(), now: 1000 };
+        let mut w = World { lan: Lan::new(THEOS_MAC, 12345), cable: Cable { plugged: true, ..Cable::default() }, house: House::new(), now: 1000 };
         w.lan.up(w.now);
         w
     }
@@ -386,9 +386,9 @@ impl World {
         }
         done(self)
     }
-    /// A frame arrives for Solon from somewhere.
+    /// A frame arrives for Theos from somewhere.
     fn inject(&mut self, f: Vec<u8>) {
-        self.cable.to_solon.push_back(f);
+        self.cable.to_theos.push_back(f);
     }
     /// One HTTP exchange with the printer, as printing does it: the reply's bytes.
     fn job(&mut self, body: &[u8]) -> Result<Vec<u8>, &'static str> {
@@ -418,7 +418,7 @@ impl World {
     }
 }
 
-/// The IPv4 packets among the frames Solon sent: (to, protocol, hop limit).
+/// The IPv4 packets among the frames Theos sent: (to, protocol, hop limit).
 fn sent_ip(c: &Cable) -> Vec<(Ip, u8, u8)> {
     c.sent.iter().filter(|f| f[12..14] == [8, 0]).map(|f| ([f[30], f[31], f[32], f[33]], f[23], f[22])).collect()
 }
@@ -512,7 +512,7 @@ fn finding() {
     // The question: three kinds of service, to the group address, hop limit 255.
     let q = w.house.questions.first().cloned().unwrap_or_default();
     let text = String::from_utf8_lossy(&q).to_string();
-    check("the question asks for printers, scanners and raw printing, and nothing about Solon", q.len() > 12 && q[2] & 0x80 == 0 && q[4..6] == [0, 3] && q[6..12] == [0; 6] && text.contains("_ipp") && text.contains("_uscan") && text.contains("_pdl-datastream"), text);
+    check("the question asks for printers, scanners and raw printing, and nothing about Theos", q.len() > 12 && q[2] & 0x80 == 0 && q[4..6] == [0, 3] && q[6..12] == [0; 6] && text.contains("_ipp") && text.contains("_uscan") && text.contains("_pdl-datastream"), text);
     let groups: Vec<(Ip, u8, u8)> = sent_ip(&w.cable).into_iter().filter(|p| p.0 == [224, 0, 0, 251]).collect();
     check("questions go to the link's group address only", !groups.is_empty() && groups.iter().all(|p| p.1 == 17 && p.2 == 255), groups.len());
     // Asked after 1, 2, 4 and 8 seconds, then seldom.
@@ -616,19 +616,19 @@ fn never_the_internet() {
     let before = w.cable.sent.len();
     let me = w.lan.ip;
     let from_far = [8, 8, 8, 8];
-    w.inject(frame(SOLON_MAC, ROUTER_MAC, 0x0800, &tcp_seg(from_far, me, 443, 50000, 1, 0, 0x02, 65535, &[])));
-    w.inject(frame(SOLON_MAC, ROUTER_MAC, 0x0800, &udp(from_far, me, 53, 5353, &printer_answer("Evil", 100))));
-    w.inject(frame(SOLON_MAC, ROUTER_MAC, 0x0800, &ip_packet(from_far, me, 1, 64, &[8, 0, 0xF7, 0xFF, 0, 0, 0, 0])));
+    w.inject(frame(THEOS_MAC, ROUTER_MAC, 0x0800, &tcp_seg(from_far, me, 443, 50000, 1, 0, 0x02, 65535, &[])));
+    w.inject(frame(THEOS_MAC, ROUTER_MAC, 0x0800, &udp(from_far, me, 53, 5353, &printer_answer("Evil", 100))));
+    w.inject(frame(THEOS_MAC, ROUTER_MAC, 0x0800, &ip_packet(from_far, me, 1, 64, &[8, 0, 0xF7, 0xFF, 0, 0, 0, 0])));
     // A neighbour tries every door, and pings.
     for port in [22u16, 80, 139, 445, 631, 5353, 8080] {
-        w.inject(frame(SOLON_MAC, PRINTER_MAC, 0x0800, &tcp_seg(PRINTER, me, 40000, port, 77, 0, 0x02, 65535, &[])));
+        w.inject(frame(THEOS_MAC, PRINTER_MAC, 0x0800, &tcp_seg(PRINTER, me, 40000, port, 77, 0, 0x02, 65535, &[])));
     }
-    w.inject(frame(SOLON_MAC, PRINTER_MAC, 0x0800, &ip_packet(PRINTER, me, 1, 64, &[8, 0, 0xF7, 0xFF, 0, 0, 0, 0])));
-    w.inject(frame(SOLON_MAC, PRINTER_MAC, 0x0800, &udp(PRINTER, me, 9999, 137, b"anyone?")));
+    w.inject(frame(THEOS_MAC, PRINTER_MAC, 0x0800, &ip_packet(PRINTER, me, 1, 64, &[8, 0, 0xF7, 0xFF, 0, 0, 0, 0])));
+    w.inject(frame(THEOS_MAC, PRINTER_MAC, 0x0800, &udp(PRINTER, me, 9999, 137, b"anyone?")));
     w.run(500);
     let answers = w.cable.sent[before..].iter().filter(|f| f[12..14] == [8, 0] && f[30..34] != [224, 0, 0, 251]).count();
     check("strangers get no answer: not from the internet, not a neighbour knocking or pinging", answers == 0 && w.lan.counts.dropped_far == 3 && w.lan.counts.ignored >= 9 && !w.lan.browser.services.iter().any(|s| s.name == "Evil"), (answers, w.lan.counts));
-    // Print something, then look at every packet Solon ever sent.
+    // Print something, then look at every packet Theos ever sent.
     let job = vec![7u8; 50_000];
     let _ = w.job(&job);
     let all = sent_ip(&w.cable);
@@ -636,7 +636,7 @@ fn never_the_internet() {
     let hops = all.iter().all(|p| if p.0 == [224, 0, 0, 251] { p.2 == 255 } else { p.2 == 1 });
     let kinds = all.iter().all(|p| p.1 == 6 || p.1 == 17);
     let v6 = w.cable.sent.iter().any(|f| f[12..14] == [0x86, 0xDD]);
-    check("every packet Solon sent stayed on the link, with a hop limit of 1 (255 to the group address)", all.len() > 30 && on_link && hops && kinds && !v6, (all.len(), on_link, hops, kinds, v6));
+    check("every packet Theos sent stayed on the link, with a hop limit of 1 (255 to the group address)", all.len() > 30 && on_link && hops && kinds && !v6, (all.len(), on_link, hops, kinds, v6));
     // Told to stop: silence.
     w.lan.down();
     let before = w.cable.sent.len();

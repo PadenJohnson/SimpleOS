@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build acpitest and run it on each folder given, each in its own process with a time limit
 # (firmware code can wait forever on the pretend hardware). Cargo is started from outside
-# Solon's folder so Solon's own build settings (.cargo/config.toml: its target and build-std)
+# Theos's folder so Theos's own build settings (.cargo/config.toml: its target and build-std)
 # don't apply to this host tool.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)

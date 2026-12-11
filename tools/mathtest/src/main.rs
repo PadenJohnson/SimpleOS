@@ -1,4 +1,4 @@
-//! mathtest: Solon's mathematics core (src/math) checked on the host PC: the quick sines
+//! mathtest: Theos's mathematics core (src/math) checked on the host PC: the quick sines
 //! and cosines against double precision (and timed against libm's), the scrambled Sobol
 //! numbers' evenness, spherical harmonics against adding light up direction by direction,
 //! the four-at-once numbers against one at a time, and spreading work over threads.
@@ -708,7 +708,7 @@ fn retouch_checks() {
     println!("      a faded print: {:.1} levels off on average, {:.1} brought back", was, now);
     check("retouch: a faded print's colours brought back (a quarter as far off, or less)", now < was * 0.25, (was, now));
     let s = retouch::self_test();
-    check("retouch: Solon's own self-test (selftest=retouch) passes here too", s.is_ok(), &s);
+    check("retouch: Theos's own self-test (selftest=retouch) passes here too", s.is_ok(), &s);
 }
 
 /// Gaussian noise of spread 1 (Box and Muller).

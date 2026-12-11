@@ -1,4 +1,4 @@
-//! Encodes a test page with each of Solon's printer languages (PCL XL, PostScript, URF) and
+//! Encodes a test page with each of Theos's printer languages (PCL XL, PostScript, URF) and
 //! decodes the result with separate, simple decoders, checking every pixel survives.
 
 extern crate alloc;

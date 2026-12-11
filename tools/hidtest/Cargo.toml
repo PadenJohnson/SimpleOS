@@ -2,7 +2,7 @@
 name = "hidtest"
 version = "0.1.0"
 edition = "2021"
-description = "Checks Solon's HID report parser (src/hid.rs) against known devices' descriptors (runs on the host PC)"
+description = "Checks Theos's HID report parser (src/hid.rs) against known devices' descriptors (runs on the host PC)"
 
 [dependencies]
 spin = "0.9"

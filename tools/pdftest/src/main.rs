@@ -1,4 +1,4 @@
-//! Host test for Solon's PDF reader: renders every page of the given PDFs to PNG files.
+//! Host test for Theos's PDF reader: renders every page of the given PDFs to PNG files.
 //! Usage: pdftest <out-folder> <scale (pixels per point)> <file.pdf>...
 
 extern crate alloc;
@@ -109,14 +109,14 @@ fn edit_test(out: &Path, input: &str, photo: &str) {
     let ph = Photo::Jpeg { data: jpg.clone(), w: im.w, h: im.h, gray: false };
     let ov = vec![
         Overlay::Highlight { x0: 50.0, y0: 680.0, x1: 400.0, y1: 720.0, color: 0xFFDC00 },
-        Overlay::Text { x: 60.0, y: 400.0, size: 18.0, color: 0xC81E1E, text: String::from("Added by Solon - café\nsecond line") },
+        Overlay::Text { x: 60.0, y: 400.0, size: 18.0, color: 0xC81E1E, text: String::from("Added by Theos - café\nsecond line") },
         Overlay::Ink { strokes: vec![vec![(60.0, 300.0), (120.0, 340.0), (180.0, 290.0), (240.0, 350.0)]], width: 3.0, color: 0x1E3CAA },
     ];
     let none: Vec<Overlay> = Vec::new();
     let mut pages = vec![OutPage { src: PageSrc::Pdf { file: &file, index: 0 }, rotate: 0, overlays: &ov }];
     pages.push(OutPage { src: PageSrc::Photo(&ph), rotate: 0, overlays: &none });
     pages.push(OutPage { src: PageSrc::Pdf { file: &file, index: 0 }, rotate: 90, overlays: &none });
-    let bytes = pdf::edit::save(&pages, Some("Edited by Solon"));
+    let bytes = pdf::edit::save(&pages, Some("Edited by Theos"));
     let p = out.join("edited.pdf");
     fs::write(&p, &bytes).unwrap();
     println!("edited.pdf: {} bytes", bytes.len());

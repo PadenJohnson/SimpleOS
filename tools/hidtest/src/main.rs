@@ -1,4 +1,4 @@
-//! hidtest: Solon's HID report parser (src/hid.rs) against report descriptors of the kinds of
+//! hidtest: Theos's HID report parser (src/hid.rs) against report descriptors of the kinds of
 //! device it should understand, with the input each report must turn into.
 //!
 //! Usage: cargo run --release --target <this computer>   (e.g. aarch64-unknown-linux-gnu)

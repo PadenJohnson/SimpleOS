@@ -2,7 +2,7 @@
 name = "bttest"
 version = "0.1.0"
 edition = "2021"
-description = "Checks Solon's Bluetooth stack (src/bt.rs) against a pretend adapter, on the host PC"
+description = "Checks Theos's Bluetooth stack (src/bt.rs) against a pretend adapter, on the host PC"
 
 [dependencies]
 spin = "0.9"

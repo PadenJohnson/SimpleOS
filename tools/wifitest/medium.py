@@ -1,9 +1,9 @@
-"""The air between a real access point and Solon's Wi-Fi station, for tools/wifitest.
+"""The air between a real access point and Theos's Wi-Fi station, for tools/wifitest.
 
 Runs inside the house's virtual machine (tools/nettest/house.py wifi). Linux's simulated
 radio (mac80211_hwsim) runs hostapd's access point; this takes the radio's frames over from
 the kernel (it registers as the "medium", as wmediumd does), and passes them over a TCP
-connection to Solon's station running on the host, and the station's frames back to the
+connection to Theos's station running on the host, and the station's frames back to the
 radio. A frame only crosses when the station is tuned to the access point's frequency, and
 the access point's frames to the station count as acknowledged only then: as on the air.
 

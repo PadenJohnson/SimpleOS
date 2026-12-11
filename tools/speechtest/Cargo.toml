@@ -2,7 +2,7 @@
 name = "speechtest"
 version = "0.1.0"
 edition = "2021"
-description = "Solon's text to speech (src/speech) on the host PC: sentences to WAV files, and their sounds"
+description = "Theos's text to speech (src/speech) on the host PC: sentences to WAV files, and their sounds"
 
 [dependencies]
 libm = "0.2"

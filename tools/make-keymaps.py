@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make src/keymaps.rs: Solon's keyboard layouts, from the layouts every Linux desktop uses.
+"""Make src/keymaps.rs: Theos's keyboard layouts, from the layouts every Linux desktop uses.
 
 The layouts come from xkeyboard-config (the files under /usr/share/X11/xkb/symbols, MIT-style
 licences), resolved by xkbcomp; the names of their symbols are turned into characters with

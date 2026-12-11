@@ -1,4 +1,4 @@
-"""Look at RAID disks Solon wrote to, with Linux's mdadm in the VM.
+"""Look at RAID disks Theos wrote to, with Linux's mdadm in the VM.
 
     python3 tools/raidtest/verify.py imsm-r1 [work]   (work: the copies run.py --copy wrote to)
 

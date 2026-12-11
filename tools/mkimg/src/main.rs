@@ -1,4 +1,4 @@
-//! mkimg: builds test disk images for Solon's USB drive support.
+//! mkimg: builds test disk images for Theos's USB drive support.
 //!
 //! Usage: mkimg <samples folder> <output folder>
 //!
@@ -9,7 +9,7 @@
 //!                    Unicode names, 300-file folder, empty folder)
 //!   fat16-super.img  32 MiB, no partition table, FAT16 "CARD16"
 //!   fat12-floppy.img 1.44 MB, no partition table, FAT12 "OLDCAM"
-//!   manifest.txt     the log line Solon prints for each file it reads (size + FNV-1a hash)
+//!   manifest.txt     the log line Theos prints for each file it reads (size + FNV-1a hash)
 
 use std::collections::HashSet;
 use std::fs;
@@ -238,7 +238,7 @@ impl Fat {
     fn boot_sector(&mut self, total: usize, hidden: u32, label: &str) {
         let b = &mut self.img[..SECTOR];
         b[0..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
-        b[3..11].copy_from_slice(b"SOLONMK ");
+        b[3..11].copy_from_slice(b"THEOSMK ");
         b[11..13].copy_from_slice(&(SECTOR as u16).to_le_bytes());
         b[13] = self.spc as u8;
         b[14..16].copy_from_slice(&(self.rsvd as u16).to_le_bytes());
@@ -1012,7 +1012,7 @@ fn tree_from(dirpath: &Path) -> Vec<Node> {
     out
 }
 
-/// Bootable Solon USB image: GPT with one FAT32 EFI system partition holding `espdir`
+/// Bootable Theos USB image: GPT with one FAT32 EFI system partition holding `espdir`
 /// (128 MiB unless asked for more: the kernel, room for a new one while updating, and the
 /// demo songs).
 fn usb_image(out: &Path, espdir: &Path, esp_sectors: usize) {
@@ -1023,15 +1023,15 @@ const ESP_SECTORS: usize = 128 * 1024 * 1024 / SECTOR;
 
 fn usb_image_bytes(espdir: &Path, esp_sectors: usize) -> Vec<u8> {
     let tree = tree_from(espdir);
-    let vol = Fat::new(FatKind::F32, esp_sectors, 1, 0, 2048, "SOLONBOOT").build(&tree, "SOLONBOOT");
+    let vol = Fat::new(FatKind::F32, esp_sectors, 1, 0, 2048, "THEOSBOOT").build(&tree, "THEOSBOOT");
     let total = 2048 + esp_sectors + 2048; // 1 MiB slack at the end for the backup GPT
-    gpt_image_multi(total, &[("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", 2048, vol, "Solon boot")])
+    gpt_image_multi(total, &[("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", 2048, vol, "Theos boot")])
 }
 
 /// The Raspberry Pi 4 image: the same, with a "hybrid" MBR. The Pi's boot ROM reads the MBR
 /// and wants the boot partition there as an EFI one (type 0xEF, first entry); the second entry
-/// still marks the disk as GPT (from block 1), which the Pi's UEFI firmware and Solon use
-/// (Solon adds its storage partition to the GPT and leaves the MBR alone).
+/// still marks the disk as GPT (from block 1), which the Pi's UEFI firmware and Theos use
+/// (Theos adds its storage partition to the GPT and leaves the MBR alone).
 fn pi_image(out: &Path, espdir: &Path) {
     let mut img = usb_image_bytes(espdir, ESP_SECTORS);
     let mut entry = |slot: usize, ty: u8, start: u32, len: u32| {
@@ -1203,11 +1203,11 @@ fn main() {
             return;
         }
         Some("library") if args.len() == 5 => {
-            // A Solon storage disk (GPT "Solon Library" partition, exFAT) with a folder's files.
+            // A Theos storage disk (GPT "Theos Library" partition, exFAT) with a folder's files.
             let mib: usize = args[4].parse().unwrap();
             let total = mib * 1024 * 1024 / SECTOR;
-            let vol = ExFat::new(total - 2048 - 2048).build(&tree_from(Path::new(&args[3])), "Solon", 2048);
-            fs::write(&args[2], gpt_image_multi(total, &[("5010A1B5-2026-4A4C-9C4E-534F4C4F4E4C", 2048, vol, "Solon Library")])).unwrap();
+            let vol = ExFat::new(total - 2048 - 2048).build(&tree_from(Path::new(&args[3])), "Theos", 2048);
+            fs::write(&args[2], gpt_image_multi(total, &[("5010A1B5-2026-4A4C-9C4E-534F4C4F4E4C", 2048, vol, "Theos Library")])).unwrap();
             return;
         }
         Some("iso") if args.len() == 5 => {
@@ -1351,7 +1351,7 @@ fn main() {
     println!("wrote 4 images + manifest.txt to {}", out.display());
 }
 
-// ---- FAT consistency check (for drives Solon wrote to) ----------------------------
+// ---- FAT consistency check (for drives Theos wrote to) ----------------------------
 
 fn le16f(b: &[u8], o: usize) -> u32 {
     u16::from_le_bytes([b[o], b[o + 1]]) as u32
@@ -1798,7 +1798,7 @@ fn add_section(pe: &[u8], name: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 
-// ---- ISO 9660 + Joliet (CD/DVD images, for testing Solon's disc support) ----------------
+// ---- ISO 9660 + Joliet (CD/DVD images, for testing Theos's disc support) ----------------
 
 const ISO_SECTOR: usize = 2048;
 
@@ -1955,7 +1955,7 @@ fn iso_image(tree: &[Node], label: &str) -> Vec<u8> {
                 b
             }
         };
-        v[8..40].copy_from_slice(&pad("SOLON", 32));
+        v[8..40].copy_from_slice(&pad("THEOS", 32));
         v[40..72].copy_from_slice(&pad(label, 32));
         v[80..88].copy_from_slice(&both32(total));
         if joliet {

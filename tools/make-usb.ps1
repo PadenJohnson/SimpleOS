@@ -1,14 +1,14 @@
-# Build Solon for a real PC. (tools/make-usb.sh is the Linux version: keep the two in step.)
+# Build Theos for a real PC. (tools/make-usb.sh is the Linux version: keep the two in step.)
 #
 #   powershell -ExecutionPolicy Bypass -File .\tools\make-usb.ps1
-#       -> dist\solon-usb\   files to copy onto a FAT32 USB stick (UEFI PCs)
-#       -> dist\solon.img    disk image for Rufus / balenaEtcher (UEFI and old BIOS PCs)
+#       -> dist\theos-usb\   files to copy onto a FAT32 USB stick (UEFI PCs)
+#       -> dist\theos.img    disk image for Rufus / balenaEtcher (UEFI and old BIOS PCs)
 #
 #   powershell -ExecutionPolicy Bypass -File .\tools\make-usb.ps1 -CopyTo E:
 #       also copies the files onto the FAT32 USB stick at E: (nothing is formatted or deleted)
 #
 #   powershell -ExecutionPolicy Bypass -File .\tools\make-usb.ps1 -Pi
-#       -> dist\solon-pi-usb\ and dist\solon-pi.img: the same for a Raspberry Pi 4 (the 64-bit
+#       -> dist\theos-pi-usb\ and dist\theos-pi.img: the same for a Raspberry Pi 4 (the 64-bit
 #          ARM build with the Pi's UEFI firmware; needs bash, curl and unzip, as in Git for Windows)
 param(
     [string]$CopyTo = "",
@@ -48,13 +48,13 @@ if ($Pi) {
     # The Raspberry Pi 4's UEFI firmware (downloaded once by tools/get-pi-firmware.sh).
     $fw = bash -c 'cygpath -w "$(tools/get-pi-firmware.sh)"'
     if ($LASTEXITCODE -ne 0) { throw "getting the Raspberry Pi firmware failed" }
-    Write-Host "3/4 Assembling dist\solon-pi-usb ..."
-    $stage = "dist\solon-pi-usb"
+    Write-Host "3/4 Assembling dist\theos-pi-usb ..."
+    $stage = "dist\theos-pi-usb"
     if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
     New-Item -ItemType Directory -Force "$stage\EFI\BOOT", "$stage\boot" | Out-Null
     Copy-Item -Recurse -Force "$fw\*" "$stage\"
     Copy-Item limine\BOOTAA64.EFI "$stage\EFI\BOOT\BOOTAA64.EFI"
-    Copy-Kernel target\aarch64-unknown-none\release\solon "$stage\boot\kernel"
+    Copy-Kernel target\aarch64-unknown-none\release\theos "$stage\boot\kernel"
     Copy-Item limine.conf "$stage\boot\limine.conf"
     if ((Get-Command bash -ErrorAction SilentlyContinue) -and (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
         bash tools/make-demo-music.sh "$stage/music"
@@ -63,7 +63,7 @@ if ($Pi) {
     bash tools/get-demo-books.sh "$stage/books"
     if ($LASTEXITCODE -ne 0) { throw "getting the demo books failed" }
 @"
-Solon for the Raspberry Pi 4 - bootable USB files
+Theos for the Raspberry Pi 4 - bootable USB files
 =================================================
 Copy everything in this folder onto a USB stick formatted as FAT32 (an MBR partition of
 type 0xEF works best), keeping the folder structure. Plug the stick into the Raspberry Pi 4
@@ -71,41 +71,41 @@ type 0xEF works best), keeping the folder structure. Plug the stick into the Ras
 next to the power socket, then turn it on.
 
 The Raspberry Pi logo appears first (its UEFI firmware, from github.com/pftf/RPi4), then
-Solon. The Pi has no clock that keeps time while it's off: set the time in Settings.
+Theos. The Pi has no clock that keeps time while it's off: set the time in Settings.
 
-See docs\raspberry-pi.md in the Solon project for the full guide.
-"@ | Out-File -Encoding ascii "$stage\SOLON-README.txt"
-    Write-Host "4/4 Building dist\solon-pi.img ..."
-    & $mkimg piimg dist\solon-pi.img $stage
+See docs\raspberry-pi.md in the Theos project for the full guide.
+"@ | Out-File -Encoding ascii "$stage\THEOS-README.txt"
+    Write-Host "4/4 Building dist\theos-pi.img ..."
+    & $mkimg piimg dist\theos-pi.img $stage
     if ($LASTEXITCODE -ne 0) { throw "image build failed" }
-    & $mkimg check dist\solon-pi.img
+    & $mkimg check dist\theos-pi.img
     if ($LASTEXITCODE -ne 0) { throw "image check failed" }
-    $img = Get-Item dist\solon-pi.img
+    $img = Get-Item dist\theos-pi.img
     Write-Host ""
     Write-Host "Ready:"
-    Write-Host "  dist\solon-pi-usb\  copy onto a FAT32 stick"
-    Write-Host ("  dist\solon-pi.img   {0:N1} MB, write with Raspberry Pi Imager or balenaEtcher" -f ($img.Length / 1MB))
+    Write-Host "  dist\theos-pi-usb\  copy onto a FAT32 stick"
+    Write-Host ("  dist\theos-pi.img   {0:N1} MB, write with Raspberry Pi Imager or balenaEtcher" -f ($img.Length / 1MB))
     exit 0
 }
 
-Write-Host "3/4 Assembling dist\solon-usb ..."
-$stage = "dist\solon-usb"
+Write-Host "3/4 Assembling dist\theos-usb ..."
+$stage = "dist\theos-usb"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force "$stage\EFI\BOOT", "$stage\boot" | Out-Null
 # Secure Boot (see secureboot\README.md): the firmware starts shim, shim starts Limine
 # (with an .sbat section), and the first time shim's key manager adds Limine's fingerprint.
-# SOLON-SECURE-BOOT.efi is the same file at the top of the stick, easy to pick.
+# THEOS-SECURE-BOOT.efi is the same file at the top of the stick, easy to pick.
 . "$PSScriptRoot\secureboot.ps1"
 Copy-Item secureboot\shimx64.efi "$stage\EFI\BOOT\BOOTX64.EFI"
 Copy-Item secureboot\mmx64.efi "$stage\EFI\BOOT\mmx64.efi"
-Invoke-SolonSecureLoader "limine\BOOTX64.EFI" "$stage\EFI\BOOT\grubx64.efi" $mkimg
-Copy-Item "$stage\EFI\BOOT\grubx64.efi" "$stage\SOLON-SECURE-BOOT.efi"
+Invoke-TheosSecureLoader "limine\BOOTX64.EFI" "$stage\EFI\BOOT\grubx64.efi" $mkimg
+Copy-Item "$stage\EFI\BOOT\grubx64.efi" "$stage\THEOS-SECURE-BOOT.efi"
 # PCs whose 64-bit processor comes with 32-bit UEFI firmware (Bay Trail and Cherry Trail
 # tablets and mini PCs, the first Intel Macs) look for this name instead. There's no signed
 # shim for them: Secure Boot must be off there.
 Copy-Item limine\BOOTIA32.EFI "$stage\EFI\BOOT\BOOTIA32.EFI"
 Copy-Item limine\limine-bios.sys "$stage\boot\limine-bios.sys"
-Copy-Kernel target\x86_64-solon\release\solon "$stage\boot\kernel"
+Copy-Kernel target\x86_64-theos\release\theos "$stage\boot\kernel"
 # Same boot entry as development, without the test photos.
 Copy-Item limine.conf "$stage\boot\limine.conf"
 # The demo songs for the Music app (public-domain recordings): made by make-demo-music.sh,
@@ -133,30 +133,30 @@ if ((Get-Command bash -ErrorAction SilentlyContinue) -and (Get-Command python3 -
     Write-Host "   (natural voice left out: tools/get-voice.sh needs bash, curl and python3)"
 }
 @"
-Solon - bootable USB files
+Theos - bootable USB files
 ==========================
 Copy everything in this folder (EFI, boot, music and books) onto a USB stick formatted as FAT32,
 keeping the folder structure. Then boot the PC from the stick.
 
 Secure Boot can stay on. The first time, a blue screen says "Verification failed":
 press Enter, then any key. In "Shim UEFI key management" choose "Enroll hash from disk",
-the stick (SOLONBOOT), then SOLON-SECURE-BOOT.efi, then "Yes", then "Reboot".
-After that Solon starts normally.
+the stick (THEOSBOOT), then THEOS-SECURE-BOOT.efi, then "Yes", then "Reboot".
+After that Theos starts normally.
 
-See docs\real-pc-guide.md in the Solon project for the full guide.
-"@ | Out-File -Encoding ascii "$stage\SOLON-README.txt"
+See docs\real-pc-guide.md in the Theos project for the full guide.
+"@ | Out-File -Encoding ascii "$stage\THEOS-README.txt"
 
-Write-Host "4/4 Building dist\solon.img ..."
-& $mkimg usbimg dist\solon.img $stage
+Write-Host "4/4 Building dist\theos.img ..."
+& $mkimg usbimg dist\theos.img $stage
 if ($LASTEXITCODE -ne 0) { throw "image build failed" }
 # Make the image bootable on legacy BIOS PCs too.
 $ErrorActionPreference = "Continue"
-$bios = & limine\limine.exe bios-install dist\solon.img 2>&1
+$bios = & limine\limine.exe bios-install dist\theos.img 2>&1
 $code = $LASTEXITCODE
 $ErrorActionPreference = "Stop"
 $bios | Write-Host
 if ($code -ne 0) { throw "limine bios-install failed" }
-& $mkimg check dist\solon.img
+& $mkimg check dist\theos.img
 if ($LASTEXITCODE -ne 0) { throw "image check failed" }
 
 if ($CopyTo) {
@@ -165,13 +165,13 @@ if ($CopyTo) {
     if (-not $disk) { throw "No drive $letter found." }
     if ($disk.DriveType -ne 2) { throw "$letter is not a removable drive; refusing to copy." }
     if ($disk.FileSystem -ne "FAT32") { throw "$letter is formatted as $($disk.FileSystem). Format it as FAT32 first (this script never formats)." }
-    Write-Host "Copying Solon onto $letter ..."
+    Write-Host "Copying Theos onto $letter ..."
     Copy-Item -Recurse -Force "$stage\*" "$letter\"
     Write-Host "Done. Safely eject $letter, then boot the PC from it."
 }
 
-$img = Get-Item dist\solon.img
+$img = Get-Item dist\theos.img
 Write-Host ""
 Write-Host "Ready:"
-Write-Host "  dist\solon-usb\   copy onto a FAT32 stick (UEFI PCs)"
-Write-Host ("  dist\solon.img    {0:N1} MB, write with Rufus or balenaEtcher (UEFI + BIOS)" -f ($img.Length / 1MB))
+Write-Host "  dist\theos-usb\   copy onto a FAT32 stick (UEFI PCs)"
+Write-Host ("  dist\theos.img    {0:N1} MB, write with Rufus or balenaEtcher (UEFI + BIOS)" -f ($img.Length / 1MB))

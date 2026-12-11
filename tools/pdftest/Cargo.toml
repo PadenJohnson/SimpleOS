@@ -2,7 +2,7 @@
 name = "pdftest"
 version = "0.1.0"
 edition = "2021"
-description = "Host test for Solon's PDF reader (src/pdf): renders pages to PNG"
+description = "Host test for Theos's PDF reader (src/pdf): renders pages to PNG"
 
 [dependencies]
 libm = "0.2"

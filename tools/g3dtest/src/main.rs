@@ -1,4 +1,4 @@
-//! g3dtest: Solon's 3D graphics core (src/g3d) checked against the rules Vulkan sets for
+//! g3dtest: Theos's 3D graphics core (src/g3d) checked against the rules Vulkan sets for
 //! which pixels a triangle covers and what they get: the top-left rule, facing and culling,
 //! depth, clipping, perspective-correct interpolation, blending, the same picture however
 //! many cores draw it; and the model readers (STL, OBJ).

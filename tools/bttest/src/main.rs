@@ -1,4 +1,4 @@
-//! bttest: Solon's Bluetooth stack (src/bt.rs) against a pretend adapter and keyboard: start,
+//! bttest: Theos's Bluetooth stack (src/bt.rs) against a pretend adapter and keyboard: start,
 //! search, pair (with a number typed on the keyboard), open the HID channels, a key press;
 //! then the keyboard reconnecting by itself after being switched off and on.
 //!
@@ -283,7 +283,7 @@ fn sound_tests() {
     check("sound: a speaker that waits is asked after a second", quiet && d.len() == 1 && d[0][1] == 0x01 && d[0][0] & 3 == 0, &d);
     // It has no audio sink: said plainly.
     let a = s.on_acl(&from_spk(ours_sig, &[d[0][0] | 2, 0x01, 3 << 2, 0x00]));
-    check("sound: a device with nothing to play through is refused kindly", a.is_empty() && s.status.message.as_deref() == Some("Test Speaker can't play Solon's sound: it has nothing to play sound through"), &s.status.message);
+    check("sound: a device with nothing to play through is refused kindly", a.is_empty() && s.status.message.as_deref() == Some("Test Speaker can't play Theos's sound: it has nothing to play sound through"), &s.status.message);
 
     // 48 kHz made 44.1 kHz: a steady tone stays a steady tone, with the right count of frames.
     let mut conv = bta2dp::To44::default();

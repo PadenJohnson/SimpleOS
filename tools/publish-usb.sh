@@ -19,10 +19,10 @@ repo=$(git remote get-url origin | sed -E 's#^(https://github.com/|git@github.co
 
 # The images are mostly empty space and already-compressed files: xz makes 136 MB about 37.
 pack() {
-  (cd dist && rm -f solon-usb.zip solon.img.xz solon-pi-usb.zip solon-pi.img.xz SHA256SUMS.txt &&
-    zip -qr solon-usb.zip solon-usb && xz -T0 -6 -k solon.img &&
-    zip -qr solon-pi-usb.zip solon-pi-usb && xz -T0 -6 -k solon-pi.img &&
-    sha256sum solon.img.xz solon-usb.zip solon-pi.img.xz solon-pi-usb.zip > SHA256SUMS.txt)
+  (cd dist && rm -f theos-usb.zip theos.img.xz theos-pi-usb.zip theos-pi.img.xz SHA256SUMS.txt &&
+    zip -qr theos-usb.zip theos-usb && xz -T0 -6 -k theos.img &&
+    zip -qr theos-pi-usb.zip theos-pi-usb && xz -T0 -6 -k theos-pi.img &&
+    sha256sum theos.img.xz theos-usb.zip theos-pi.img.xz theos-pi-usb.zip > SHA256SUMS.txt)
 }
 
 case "$action" in
@@ -31,41 +31,44 @@ pack)
   ;;
 upload)
   [ "$(cat dist/BUILD 2>/dev/null)" = "$sha" ] || {
-    echo "dist/solon.img wasn't built from $sha with a clean tree (dist/BUILD: $(cat dist/BUILD 2>/dev/null || echo none)). Run tools/make-usb.sh." >&2
+    echo "dist/theos.img wasn't built from $sha with a clean tree (dist/BUILD: $(cat dist/BUILD 2>/dev/null || echo none)). Run tools/make-usb.sh." >&2
     exit 1
   }
   [ "$(cat dist/BUILD-pi 2>/dev/null)" = "$sha" ] || {
-    echo "dist/solon-pi.img wasn't built from $sha with a clean tree (dist/BUILD-pi: $(cat dist/BUILD-pi 2>/dev/null || echo none)). Run tools/make-usb.sh --pi." >&2
+    echo "dist/theos-pi.img wasn't built from $sha with a clean tree (dist/BUILD-pi: $(cat dist/BUILD-pi 2>/dev/null || echo none)). Run tools/make-usb.sh --pi." >&2
     exit 1
   }
   # Packed already (by `pack`, after both images were made)? Else now.
-  if ! [ dist/SHA256SUMS.txt -nt dist/solon.img ] || ! [ dist/SHA256SUMS.txt -nt dist/solon-pi.img ]; then
+  if ! [ dist/SHA256SUMS.txt -nt dist/theos.img ] || ! [ dist/SHA256SUMS.txt -nt dist/theos-pi.img ]; then
     pack
   fi
   short=${sha:0:7}
   notes=$(cat <<EOF
-The newest Solon for a real PC, built from commit $short ($(git log -1 --format=%cs "$sha")): $(git log -1 --format=%s "$sha")
+The newest Theos for a real PC, built from commit $short ($(git log -1 --format=%cs "$sha")): $(git log -1 --format=%s "$sha")
 
-- **solon.img.xz**: write it to a USB stick with balenaEtcher or Rufus (DD Image mode), which take the compressed file as it is, then boot the PC from the stick. Works on UEFI and old BIOS PCs, and keeps your photo library on the stick.
-- **solon-usb.zip**: or unzip it onto a stick formatted as FAT32 (UEFI PCs only).
-- **solon-pi.img.xz**: the same for a **Raspberry Pi 4** (or Pi 400): write it to a USB stick with Raspberry Pi Imager or balenaEtcher and start the Pi from it (see docs/raspberry-pi.md). New, not yet tried on a real Pi.
-- **solon-pi-usb.zip**: or unzip it onto a FAT32 stick for the Pi.
+- **theos.img.xz**: write it to a USB stick with balenaEtcher or Rufus (DD Image mode), which take the compressed file as it is, then boot the PC from the stick. Works on UEFI and old BIOS PCs, and keeps your photo library on the stick.
+- **theos-usb.zip**: or unzip it onto a stick formatted as FAT32 (UEFI PCs only).
+- **theos-pi.img.xz**: the same for a **Raspberry Pi 4** (or Pi 400): write it to a USB stick with Raspberry Pi Imager or balenaEtcher and start the Pi from it (see docs/raspberry-pi.md). New, not yet tried on a real Pi.
+- **theos-pi-usb.zip**: or unzip it onto a FAT32 stick for the Pi.
 - **SHA256SUMS.txt**: checksums of the files.
 
-Secure Boot can stay on: the first time, approve Solon once in the blue shim screen (see docs/real-pc-guide.md).
+Secure Boot can stay on: the first time, approve Theos once in the blue shim screen (see docs/real-pc-guide.md).
 
 This release is replaced automatically every time new work is pushed.
 EOF
 )
   if ! gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
     # The new commit isn't on GitHub yet; start the tag at main and move it with "retag".
-    gh release create "$tag" -R "$repo" --target main --title "Solon USB image (latest)" --notes "$notes" --latest
+    gh release create "$tag" -R "$repo" --target main --title "Theos USB image (latest)" --notes "$notes" --latest
   else
-    gh release edit "$tag" -R "$repo" --notes "$notes"
+    gh release edit "$tag" -R "$repo" --title "Theos USB image (latest)" --notes "$notes"
   fi
-  gh release upload "$tag" -R "$repo" --clobber dist/solon.img.xz dist/solon-usb.zip dist/solon-pi.img.xz dist/solon-pi-usb.zip dist/SHA256SUMS.txt
-  # The uncompressed image from before is no longer offered.
-  gh release delete-asset "$tag" solon.img -R "$repo" -y >/dev/null 2>&1 || true
+  gh release upload "$tag" -R "$repo" --clobber dist/theos.img.xz dist/theos-usb.zip dist/theos-pi.img.xz dist/theos-pi-usb.zip dist/SHA256SUMS.txt
+  # The uncompressed image from before is no longer offered, nor the files named Solon before
+  # Theos was renamed.
+  for old in theos.img solon.img solon.img.xz solon-usb.zip solon-pi.img.xz solon-pi-usb.zip; do
+    gh release delete-asset "$tag" "$old" -R "$repo" -y >/dev/null 2>&1 || true
+  done
   echo "Published: https://github.com/$repo/releases/tag/$tag"
   ;;
 retag)

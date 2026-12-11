@@ -1,4 +1,4 @@
-//! heaptest: Solon's allocator for big blocks (`src/tlsf.rs`) tried hard on the computer you
+//! heaptest: Theos's allocator for big blocks (`src/tlsf.rs`) tried hard on the computer you
 //! work on. Millions of random allocations, frees and resizes of every size from 16 bytes to
 //! 8 MB, lined up from 16 bytes to 64 KiB; every block filled with its own pattern and checked
 //! when freed or moved; the whole heap walked and checked every few thousand steps (each

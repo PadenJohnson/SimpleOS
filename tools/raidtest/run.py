@@ -1,10 +1,10 @@
-"""Boot Solon in QEMU with RAID test disks (made by vm/mkarrays.py) and check that every file
+"""Boot Theos in QEMU with RAID test disks (made by vm/mkarrays.py) and check that every file
 it reads (boot option selftest=raid) matches the files Linux wrote.
 
     python3 tools/raidtest/run.py [--drop ARRAY:K ...] [--write] [--copy] [--out NAME] ARRAY... [--events ...]
 
 --drop leaves disk K of an array out (a missing disk); --copy uses copies of the images
-(for tests that write); --write also sets up Solon storage on a RAID volume and writes to it.
+(for tests that write); --write also sets up Theos storage on a RAID volume and writes to it.
 """
 import json
 import os
@@ -12,10 +12,10 @@ import re
 import subprocess
 import sys
 
-BASE = os.environ.get("RAIDTEST_DIR", os.path.expanduser("~/.cache/solon-raid"))
+BASE = os.environ.get("RAIDTEST_DIR", os.path.expanduser("~/.cache/theos-raid"))
 IMG = BASE + "/img"
 WORK = BASE + "/work"
-SOLON = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+THEOS = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def main():
@@ -56,11 +56,11 @@ def main():
     test = "selftest=raidwrite" if write else "selftest=raid"
     done = "selftest: raidwrite" if write else "selftest: raid read"
     cmd = ["./test.sh", "--no-build", "--out", "test-out/" + out, "--seconds", "600", "--wait-for", done,
-           "--cmdline", test, "--internal"] + internal + ["--expect", "solon: desktop ready", done] + extra
+           "--cmdline", test, "--internal"] + internal + ["--expect", "theos: desktop ready", done] + extra
     cmd += ["--events"] + (events or ["wait:500"])
     print(" ".join(cmd), flush=True)
-    r = subprocess.run(cmd, cwd=SOLON, capture_output=True, text=True)
-    log = open("%s/test-out/%s/serial.log" % (SOLON, out), errors="replace").read()
+    r = subprocess.run(cmd, cwd=THEOS, capture_output=True, text=True)
+    log = open("%s/test-out/%s/serial.log" % (THEOS, out), errors="replace").read()
     for line in log.split("\n"):
         if line.startswith(("raid:", "disk:", "selftest:", "library:")) and "selftest: raid file" not in line:
             print("  " + line)

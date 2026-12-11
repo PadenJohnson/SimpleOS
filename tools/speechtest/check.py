@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""How understandable Solon's voice is: each sentence is spoken by speechtest and written down
+"""How understandable Theos's voice is: each sentence is spoken by speechtest and written down
 by an offline speech recogniser (Vosk, small English model); prints what was heard and the
 word error rate. Usage: check.py <vosk venv python> <model dir> [--higher] [--slow]
-(run with the venv's python: ~/.cache/solon-asr/venv/bin/python check.py ~/.cache/solon-asr/vosk-model-small-en-us-0.15)
-The natural voice: add --neural ~/.cache/solon-voices/en_US-kathleen-low.onnx (tools/get-voice.sh).
+(run with the venv's python: ~/.cache/theos-asr/venv/bin/python check.py ~/.cache/theos-asr/vosk-model-small-en-us-0.15)
+The natural voice: add --neural ~/.cache/theos-voices/en_US-kathleen-low.onnx (tools/get-voice.sh).
 Measured 2026-12-04: built-in voice 48.2% of words misheard; natural voice (Kathleen) 8.3%;
 Piper's own engine with espeak-ng's phonemes 9.3%."""
 import json, subprocess, sys, wave, os, re, tempfile

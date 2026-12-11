@@ -2,7 +2,7 @@
 name = "mediatest"
 version = "0.1.0"
 edition = "2021"
-description = "Host tests for Solon's media engine (src/media): containers and decoders against FFmpeg"
+description = "Host tests for Theos's media engine (src/media): containers and decoders against FFmpeg"
 
 [dependencies]
 libm = "0.2"

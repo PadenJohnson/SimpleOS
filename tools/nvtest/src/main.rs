@@ -1,6 +1,6 @@
-//! nvtest: Solon's driver for a laptop's second NVIDIA chip (src/nvidia/bios.rs and evo.rs)
+//! nvtest: Theos's driver for a laptop's second NVIDIA chip (src/nvidia/bios.rs and evo.rs)
 //! on the host PC, against a pretend chip. It needs the chip's VBIOS, which isn't kept in
-//! this repository (it's NVIDIA's): Solon saves the one it reads as NVVBIOS.ROM on its stick
+//! this repository (it's NVIDIA's): Theos saves the one it reads as NVVBIOS.ROM on its stick
 //! (F12, then S).
 //!
 //!   nvtest <vbios.rom>          every start-up script of the ROM walked (nothing executed)
@@ -337,7 +337,7 @@ fn hdmi(rom: &[u8]) {
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    // nvtest edid <file>: every timing a monitor's EDID offers (Solon saves them as
+    // nvtest edid <file>: every timing a monitor's EDID offers (Theos saves them as
     // NVEDID<n>.BIN and FWEDID.BIN on its stick: F12, then S).
     if a.get(1).map(|s| s.as_str()) == Some("edid") {
         let e = std::fs::read(a.get(2).expect("nvtest edid <file>")).unwrap();
@@ -347,7 +347,7 @@ fn main() {
         return;
     }
     let Some(path) = a.get(1) else {
-        eprintln!("usage: nvtest <vbios.rom> [run | hdmi | light], or nvtest edid <file>   (Solon saves a laptop's VBIOS as NVVBIOS.ROM on its stick: F12, then S)");
+        eprintln!("usage: nvtest <vbios.rom> [run | hdmi | light], or nvtest edid <file>   (Theos saves a laptop's VBIOS as NVVBIOS.ROM on its stick: F12, then S)");
         std::process::exit(2);
     };
     let rom = std::fs::read(path).unwrap();

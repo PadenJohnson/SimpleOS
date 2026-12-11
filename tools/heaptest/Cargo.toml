@@ -2,7 +2,7 @@
 name = "heaptest"
 version = "0.1.0"
 edition = "2021"
-description = "Tries Solon's heap allocator for big blocks (src/tlsf.rs) hard on the host: random work checked block by block, and timed against the list allocator it replaced"
+description = "Tries Theos's heap allocator for big blocks (src/tlsf.rs) hard on the host: random work checked block by block, and timed against the list allocator it replaced"
 
 [dependencies]
 linked_list_allocator = "0.10.6"

@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # Download the demo books the USB image carries for the Books app: ten classics from Standard
 # Ebooks (standardebooks.org), carefully made public-domain editions that Standard Ebooks
-# releases under CC0 (no rights reserved). Kept in ~/.cache/solon-books (or the folder given)
+# releases under CC0 (no rights reserved). Kept in ~/.cache/theos-books (or the folder given)
 # and checked: each must be an EPUB (a zip starting with "mimetype"). tools/make-usb.sh puts
 # them in the image's books/ folder.
 # With --kids: fifteen children's classics instead (Alice, Peter Pan, Winnie-the-Pooh, The
-# Jungle Book, Beatrix Potter's tales...), kept in ~/.cache/solon-books-kids, for a
-# "Children's books" folder in Solon storage (Books finds books in folders inside Books).
+# Jungle Book, Beatrix Potter's tales...), kept in ~/.cache/theos-books-kids, for a
+# "Children's books" folder in Theos storage (Books finds books in folders inside Books).
 #   tools/get-demo-books.sh [--kids] [folder]
 set -euo pipefail
 kids=0
 if [ "${1:-}" = "--kids" ]; then kids=1; shift; fi
 suffix=""
 if [ $kids = 1 ]; then suffix=-kids; fi
-out=${1:-$HOME/.cache/solon-books$suffix}
+out=${1:-$HOME/.cache/theos-books$suffix}
 mkdir -p "$out"
 books=(
   jane-austen/pride-and-prejudice

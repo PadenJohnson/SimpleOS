@@ -1,4 +1,4 @@
-//! Host tests for Solon's spreadsheet engine (src/doc): formulas, number formats, dates,
+//! Host tests for Theos's spreadsheet engine (src/doc): formulas, number formats, dates,
 //! xlsx and csv round trips. Usage: doctest [out-folder]  (writes sample files there)
 
 extern crate alloc;
@@ -512,9 +512,9 @@ fn main() {
 
     if let Some(dir) = &out {
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(format!("{}/solon-written.xlsx", dir), &bytes).unwrap();
+        std::fs::write(format!("{}/theos-written.xlsx", dir), &bytes).unwrap();
         std::fs::write(format!("{}/excel-style.xlsx", dir), &excel).unwrap();
-        std::fs::write(format!("{}/solon-written.csv", dir), &csv).unwrap();
+        std::fs::write(format!("{}/theos-written.csv", dir), &csv).unwrap();
         println!("wrote samples to {}", dir);
     }
     more_functions();

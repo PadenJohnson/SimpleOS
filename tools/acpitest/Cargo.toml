@@ -1,4 +1,4 @@
-# acpitest: runs Solon's battery code (src/battery.rs) on the host against a laptop's ACPI
+# acpitest: runs Theos's battery code (src/battery.rs) on the host against a laptop's ACPI
 # tables, with a pretend embedded controller. See src/main.rs.
 [package]
 name = "acpitest"

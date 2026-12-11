@@ -1,14 +1,14 @@
-//! cdtest: Solon's audio CD reader (src/fs/audiocd.rs) with a pretend disc, since QEMU can't
-//! emulate one. Writes each track as Solon presents it (test-out/cdtest/*.wav at the top of the repository) for checking
+//! cdtest: Theos's audio CD reader (src/fs/audiocd.rs) with a pretend disc, since QEMU can't
+//! emulate one. Writes each track as Theos presents it (test-out/cdtest/*.wav at the top of the repository) for checking
 //! with ffprobe, compares the sound sample by sample, and reads CD-Text.
-//! `cdtest udf <image> [folder]`: Solon's UDF reader (src/fs/udf.rs) on a disc image: its
+//! `cdtest udf <image> [folder]`: Theos's UDF reader (src/fs/udf.rs) on a disc image: its
 //! label and every file, each compared with the folder it was made from, if given.
 //!
 //! Usage: cargo run --release --target <this computer> [-- udf <image> [folder]]
 
 extern crate alloc;
 
-// What audiocd.rs uses from Solon's fs module (`super::`).
+// What audiocd.rs uses from Theos's fs module (`super::`).
 #[derive(Debug, Clone)]
 pub struct DirEntry {
     pub name: String,
@@ -33,7 +33,7 @@ pub enum FsError {
     Full,
     Exists,
 }
-/// Largest file read whole (as in Solon).
+/// Largest file read whole (as in Theos).
 pub const MAX_FILE: u64 = 128 * 1024 * 1024;
 pub trait BlockDev {
     fn read_audio(&mut self, _lba: u64, _count: usize, _buf: &mut [u8]) -> Result<(), FsError> {
@@ -52,7 +52,7 @@ pub trait BlockDev {
         Ok(())
     }
 }
-/// What udf.rs, ntfs.rs, ext4.rs and hfsplus.rs use of Solon's sector access (no cache here).
+/// What udf.rs, ntfs.rs, ext4.rs and hfsplus.rs use of Theos's sector access (no cache here).
 pub struct VolumeIo {
     pub start: u64,
     pub sector: usize,
@@ -133,7 +133,7 @@ mod math {
     pub use super::math_aes as aes;
     pub use super::math_check as check;
 }
-/// What recover.rs uses of Solon's fs module.
+/// What recover.rs uses of Theos's fs module.
 mod fs {
     pub(crate) use crate::ntfs;
     pub use crate::{BlockDev, FsError};
@@ -166,8 +166,8 @@ impl BlockDev for Disk {
     }
 }
 
-/// `cdtest ext4write|hfswrite <image> <folder> <out image>`: Solon's writer adds a folder
-/// "Copied by Solon" with everything in <folder> (sub-folders too) to the volume; then the
+/// `cdtest ext4write|hfswrite <image> <folder> <out image>`: Theos's writer adds a folder
+/// "Copied by Theos" with everything in <folder> (sub-folders too) to the volume; then the
 /// volume is mounted afresh and every copied file read back and compared; the result is
 /// written to <out image> (for e2fsck / fsck.hfsplus to check).
 /// What the write test needs of a writer (ext2/3/4, HFS+).
@@ -231,7 +231,7 @@ fn write_test(kind: &str, image: &str, folder: &str, out: &str) {
         // (TARGET=<folder>: into a folder that's there already, e.g. a big indexed one.)
         let (top, top_name) = match std::env::var("TARGET") {
             Ok(t) => (fs.list(&mut io, &mut dev, &root).unwrap().into_iter().find(|e| e.name == t).expect("target folder"), t),
-            Err(_) => (fs.create(&mut io, &mut dev, &root, "Copied by Solon", None, now).expect("top folder"), String::from("Copied by Solon")),
+            Err(_) => (fs.create(&mut io, &mut dev, &root, "Copied by Theos", None, now).expect("top folder"), String::from("Copied by Theos")),
         };
         let mut todo = vec![(std::path::PathBuf::from(folder), top, top_name)];
         while let Some((src, dir, path)) = todo.pop() {
@@ -323,7 +323,7 @@ tree!(ntfs::Ntfs);
 tree!(ext4::Ext);
 tree!(hfsplus::Hfs);
 
-/// `cdtest ntfs|ext4|hfs <image> [folder]`: Solon's NTFS, ext2/3/4 or HFS+ reader on a
+/// `cdtest ntfs|ext4|hfs <image> [folder]`: Theos's NTFS, ext2/3/4 or HFS+ reader on a
 /// volume image: every folder listed and every file read, whole and in pieces, and compared
 /// with the folder the image was filled from (which must then hold nothing the image
 /// doesn't, and the other way; names starting with a dot are hidden on ext and HFS+).
@@ -526,7 +526,7 @@ fn bitlocker_test(folder: &str) {
     std::process::exit((bad != 0) as i32);
 }
 
-/// `cdtest recover <card image> <file of "name size crc" lines>`: Solon's search for deleted
+/// `cdtest recover <card image> <file of "name size crc" lines>`: Theos's search for deleted
 /// photos (src/recover.rs) on a card image: everything it finds, and whether each matches one
 /// of the originals.
 fn recover_test(image: &str, crcs: &str) {
@@ -788,7 +788,7 @@ impl BlockDev for Pretend {
     }
 }
 
-/// `cdtest drivecheck`: Solon's check of a drive's real size (src/drivecheck.rs) on pretend
+/// `cdtest drivecheck`: Theos's check of a drive's real size (src/drivecheck.rs) on pretend
 /// drives: genuine ones, fakes of each kind, worn ones. Each must get the right verdict, and
 /// be left exactly as it was. `cdtest drivecheck <image>`: the same on a real FAT or exFAT
 /// image, which must come out genuine and unchanged.

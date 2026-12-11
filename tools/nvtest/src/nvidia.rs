@@ -176,7 +176,7 @@ pub enum Need {
     Bounds,
     /// ...and the base channel running.
     Base,
-    /// Something Solon never does.
+    /// Something Theos never does.
     Never,
 }
 

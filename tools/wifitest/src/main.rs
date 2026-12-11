@@ -1,4 +1,4 @@
-//! wifitest: Solon's Wi-Fi station (src/wifi), on another computer.
+//! wifitest: Theos's Wi-Fi station (src/wifi), on another computer.
 //!
 //! First the cryptography against the standards' own test vectors (SHA-1, HMAC, WPA's
 //! password-to-key, 802.11's PRF, AES, key wrap, CCMP); then, with `house`, the whole thing
@@ -6,7 +6,7 @@
 //! machine (tools/nettest/house.py wifi), reached through tools/wifitest/medium.py. There
 //! the station looks for networks, is turned away with a wrong password, joins with the
 //! right one, gets an address by DHCP and finds the printer over the encrypted network
-//! (Solon's own local network, src/net, on top), prints to it, and lives through the access
+//! (Theos's own local network, src/net, on top), prints to it, and lives through the access
 //! point changing its group key.
 //!
 //! Usage: cargo run --release --target <this computer> [-- house [port]]
@@ -268,7 +268,7 @@ fn ipp(op: u16, uri: &str, doc: Option<&[u8]>) -> Vec<u8> {
     attr(0x48, "attributes-natural-language", b"en");
     attr(0x45, "printer-uri", uri.as_bytes());
     if doc.is_some() {
-        attr(0x42, "requesting-user-name", b"solon");
+        attr(0x42, "requesting-user-name", b"theos");
         attr(0x42, "job-name", b"Wi-Fi test page");
         attr(0x49, "document-format", b"image/pwg-raster");
     }
@@ -279,7 +279,7 @@ fn ipp(op: u16, uri: &str, doc: Option<&[u8]>) -> Vec<u8> {
     v
 }
 
-/// One HTTP exchange over Solon's TCP: the status and body.
+/// One HTTP exchange over Theos's TCP: the status and body.
 fn http(w: &mut Wifi, lan: &mut net::Lan, to: net::Ip, port: u16, path: &str, body: &[u8]) -> Result<(u32, Vec<u8>), String> {
     let k = lan.connect(to, port, ms()).ok_or("refused")?;
     let mut req = format!("POST {} HTTP/1.1\r\nHost: {}.{}.{}.{}:{}\r\nContent-Type: application/ipp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", path, to[0], to[1], to[2], to[3], port, body.len()).into_bytes();
@@ -341,7 +341,7 @@ fn house(port: u16) {
     if !joined {
         return;
     }
-    // Solon's local network on top: an address, and the printer.
+    // Theos's local network on top: an address, and the printer.
     let mut lan = net::Lan::new(mac, 99);
     lan.up(ms());
     let got = run_until(&mut w, Some(&mut lan), 20_000, |_, l| l.unwrap().ready());

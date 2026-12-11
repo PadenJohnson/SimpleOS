@@ -1,4 +1,4 @@
-// PSD and ICO builders for tests (included into main.rs). Input: a PNG/JPEG decoded by Solon.
+// PSD and ICO builders for tests (included into main.rs). Input: a PNG/JPEG decoded by Theos.
 
 /// mkpsd <in> <out.psd>: an RGBA Photoshop file with RLE (PackBits) image data.
 fn mkpsd(input: &str, out: &str) {

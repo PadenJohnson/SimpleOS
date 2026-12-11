@@ -1,4 +1,4 @@
-//! Host tests for Solon's media engine (src/media), compared with FFmpeg's results.
+//! Host tests for Theos's media engine (src/media), compared with FFmpeg's results.
 //!
 //!   mediatest info <file>                      container, codecs, packet counts and times
 //!   mediatest video <file> <ref.yuv> [frames]  decode every picture, compare with FFmpeg's
@@ -421,7 +421,7 @@ fn audio(path: &str, reference: &str) {
         pos += n as u64;
     }
     println!("decoded {:.2} s of sound in {:.2} s", total as f64 / 48000.0, t0.elapsed().as_secs_f64());
-    // MEDIATEST_DUMP=<file>: also write what Solon decoded (48 kHz stereo s16le).
+    // MEDIATEST_DUMP=<file>: also write what Theos decoded (48 kHz stereo s16le).
     if let Ok(out) = std::env::var("MEDIATEST_DUMP") {
         let bytes: Vec<u8> = ours.iter().flat_map(|s| s.to_le_bytes()).collect();
         std::fs::write(out, bytes).unwrap();
@@ -455,7 +455,7 @@ fn audio(path: &str, reference: &str) {
         }
     }
     println!("sound SNR {:.1} dB (best at an offset of {} samples)", best.0, best.1);
-    let _ = std::fs::write(format!("{}.solon.raw", reference), ours.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<u8>>());
+    let _ = std::fs::write(format!("{}.theos.raw", reference), ours.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<u8>>());
 }
 
 fn speed(path: &str) {
@@ -501,7 +501,7 @@ fn seek(path: &str) {
     }
 }
 
-/// Decode a photo with Solon's decoders; compare with an RGBA reference (FFmpeg) if given.
+/// Decode a photo with Theos's decoders; compare with an RGBA reference (FFmpeg) if given.
 fn image_test(path: &str, reference: Option<&str>) {
     let bytes = std::fs::read(path).expect("read");
     let t0 = Instant::now();

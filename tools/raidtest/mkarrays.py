@@ -5,7 +5,7 @@ known CRC-32s, written to img/<array>.manifest ("FILE|path|size|crc" lines).
     python3 tools/raidtest/mkarrays.py imsm|md [array ...]
 
 The disks go in RAIDTEST_DIR/img (img/arrays.json says which serial number and kind of
-connection each has); tools/raidtest/run.py boots Solon with them.
+connection each has); tools/raidtest/run.py boots Theos with them.
 """
 import json
 import os

@@ -33,12 +33,12 @@ rm -rf "$esp"
 mkdir -p "$esp/EFI/BOOT" "$esp/boot" "$esp/photos"
 if [ $arm = 1 ]; then
   cp limine/BOOTAA64.EFI "$esp"/EFI/BOOT/BOOTAA64.EFI
-  cp "target/aarch64-unknown-none/$profile/solon" "$esp"/boot/kernel
+  cp "target/aarch64-unknown-none/$profile/theos" "$esp"/boot/kernel
 else
   cp limine/BOOTX64.EFI "$esp"/EFI/BOOT/BOOTX64.EFI
   # For PCs whose 64-bit processor comes with 32-bit UEFI firmware.
   cp limine/BOOTIA32.EFI "$esp"/EFI/BOOT/BOOTIA32.EFI
-  cp "target/x86_64-solon/$profile/solon" "$esp"/boot/kernel
+  cp "target/x86_64-theos/$profile/theos" "$esp"/boot/kernel
 fi
 
 conf=$(cat limine.conf)$'\n'   # $(...) trims trailing newlines, like TrimEnd()
