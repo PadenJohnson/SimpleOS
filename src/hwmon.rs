@@ -196,7 +196,7 @@ pub fn init() -> String {
         };
         // Smaller relatives with layouts of their own (NCT6106D, NCT6116D, W83627UHG).
         if found.is_none() && matches!(id & 0xfff0, 0xc450 | 0xd280 | 0xa230) {
-            seen = format!("a Nuvoton chip Solon doesn't read (ID {:#06x}) at {:#x}", id, sio);
+            seen = format!("a Nuvoton chip Theos doesn't read (ID {:#06x}) at {:#x}", id, sio);
         }
         let base = found.map_or(0, |(_, _, ldn)| monitor_base(sio, ldn));
         outb(sio, 0xaa);
@@ -216,7 +216,7 @@ pub fn init() -> String {
             return found_chip(name, kind, id, sio, base);
         }
     }
-    if seen.is_empty() { String::from("no sensor chip Solon can read") } else { seen }
+    if seen.is_empty() { String::from("no sensor chip Theos can read") } else { seen }
 }
 
 /// The monitor's I/O base in logical device `ldn` (0 if it's switched off); the chip must be

@@ -111,7 +111,7 @@ pub fn test_printer(kind: &str) -> Option<PrinterInfo> {
     Some(PrinterInfo { id: PrinterId::Test, name: String::from(name), ipp: lang.ipp(), lang, color, papers, dpi: 100 })
 }
 
-/// The language Solon talks to a printer in.
+/// The language Theos talks to a printer in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lang {
     /// IPP over USB with PWG raster ("driverless": IPP Everywhere, Mopria).
@@ -299,7 +299,7 @@ impl PclJob {
     pub fn start(layout: &Layout) -> PclJob {
         let mut d = Vec::new();
         // PJL wrapper so printers that understand several languages pick PCL.
-        d.extend_from_slice(b"\x1b%-12345X@PJL JOB NAME=\"Solon\"\r\n@PJL ENTER LANGUAGE=PCL\r\n");
+        d.extend_from_slice(b"\x1b%-12345X@PJL JOB NAME=\"Theos\"\r\n@PJL ENTER LANGUAGE=PCL\r\n");
         d.extend_from_slice(b"\x1bE"); // reset
         d.extend_from_slice(format!("\x1b&l{}A", layout.paper.pcl_code().unwrap_or(2)).as_bytes()); // paper size
         d.extend_from_slice(b"\x1b&l0O"); // portrait
@@ -555,8 +555,8 @@ pub fn ipp_get_attributes() -> Vec<u8> {
 /// Print-Job request carrying a PWG Raster document.
 pub fn ipp_print_job(layout: &Layout, document: &[u8], format: &str) -> Vec<u8> {
     let mut v = ipp_header(0x0002, 2);
-    attr(&mut v, TAG_NAME, "requesting-user-name", b"solon");
-    attr(&mut v, TAG_NAME, "job-name", b"Solon photos");
+    attr(&mut v, TAG_NAME, "requesting-user-name", b"theos");
+    attr(&mut v, TAG_NAME, "job-name", b"Theos photos");
     attr(&mut v, TAG_MIME, "document-format", format.as_bytes());
     v.push(TAG_JOB);
     attr(&mut v, TAG_INTEGER, "copies", &layout.copies.clamp(1, 99).to_be_bytes());

@@ -1,9 +1,9 @@
 //! A natural voice: a VITS model, as Piper (the open text-to-speech project) trains and
-//! publishes them, run by Solon itself.
+//! publishes them, run by Theos itself.
 //!
-//! A voice is two files in Solon storage's Voices folder: `name.onnx` (the model: about 15
+//! A voice is two files in Theos storage's Voices folder: `name.onnx` (the model: about 15
 //! million numbers) and `name.onnx.json` (its sound rate and the numbers of its phonemes).
-//! Solon reads the ONNX file's weights by their names (it doesn't run ONNX's graph: it knows
+//! Theos reads the ONNX file's weights by their names (it doesn't run ONNX's graph: it knows
 //! the network) and runs, as Piper's `infer` does:
 //!
 //! 1. the text encoder: each phoneme's embedding, six transformer layers with relative
@@ -556,10 +556,10 @@ impl Voice {
         let w = read_onnx(onnx)?;
         let need = |n: &str| w.contains_key(n);
         if !need("enc_p.emb.weight") || !need("enc_p.proj.weight") || !need("dec.conv_pre.weight") || !need("flow.flows.0.pre.weight") {
-            return Err("it isn't a Piper voice Solon knows");
+            return Err("it isn't a Piper voice Theos knows");
         }
         if need("dp.proj.weight") && !need("dp.flows.0.m") {
-            return Err("its duration predictor isn't one Solon knows");
+            return Err("its duration predictor isn't one Theos knows");
         }
         let hidden = w["enc_p.emb.weight"].dims[1];
         let layers = (0..32).take_while(|i| need(&alloc::format!("enc_p.encoder.attn_layers.{}.conv_q.weight", i))).count();
@@ -571,7 +571,7 @@ impl Voice {
         let nres = (0..64).take_while(|i| need(&alloc::format!("dec.resblocks.{}.{}.0.weight", i, if resblock1 { "convs1" } else { "convs" }))).count();
         let kernels = nres / ups.max(1);
         if layers == 0 || ups == 0 || kernels == 0 {
-            return Err("its layers aren't as Solon expects");
+            return Err("its layers aren't as Theos expects");
         }
         let ids = json_ids(json);
         if ids.is_empty() {

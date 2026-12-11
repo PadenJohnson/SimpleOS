@@ -207,7 +207,7 @@ pub fn open_demux(read: &mut Read, size: u64) -> Result<Box<dyn Demux>, String> 
     if let Some(r) = audiofile::open(read, size, false) {
         return r;
     }
-    Err(format!("Solon can't read this kind of file yet"))
+    Err(format!("Theos can't read this kind of file yet"))
 }
 
 pub(crate) fn be16(b: &[u8], o: usize) -> u16 {

@@ -111,7 +111,7 @@ pub const KEEP: u32 = 0x0100_0000;
 
 // ---- the highlight colour ------------------------------------------------------------------
 
-/// Solon's blue, and the pressed and pale shades of it the desktop has always used.
+/// Theos's blue, and the pressed and pale shades of it the desktop has always used.
 pub const BLUE: u32 = rgb(46, 134, 222);
 const BLUE_DEEP: u32 = rgb(30, 100, 210);
 const BLUE_PALE: u32 = rgb(222, 232, 250);
@@ -132,7 +132,7 @@ pub fn accent_pale() -> u32 {
     ACCENT[2].load(core::sync::atomic::Ordering::Relaxed)
 }
 
-/// Use this highlight colour (None: Solon's blue). True if it changed.
+/// Use this highlight colour (None: Theos's blue). True if it changed.
 pub fn set_accent(c: Option<u32>) -> bool {
     use crate::math::colour::{fit, oklch, pack, unpack};
     use core::sync::atomic::Ordering::Relaxed;
@@ -153,7 +153,7 @@ pub fn set_accent(c: Option<u32>) -> bool {
 /// A highlight colour picked out of a picture (the background): its most colourful main
 /// colour (by OKLab chroma, weighed by how much of the picture it is), made as vivid and
 /// as light as a highlight should be, and dark enough for white text on it to read as well
-/// as on Solon's blue. None for a picture without a colour to speak of (grey, black, white).
+/// as on Theos's blue. None for a picture without a colour to speak of (grey, black, white).
 pub fn accent_from(px: &[u32]) -> Option<u32> {
     use crate::math::colour::{contrast, fit, palette, pack, unpack};
     let pal = palette(px, 6);

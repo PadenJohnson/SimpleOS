@@ -1,8 +1,8 @@
 //! RAID: several disks acting as one. The firmware's RAID (Intel Rapid Storage, "RAID On" in
 //! the firmware's settings, and VMD on newer PCs) and Linux's software RAID (md) keep a
-//! description of the volume on each of its disks; Solon reads those, puts the volume back
+//! description of the volume on each of its disks; Theos reads those, puts the volume back
 //! together and shows it as one disk. A Windows installed on a RAID volume can then be read,
-//! and Solon storage can be set up on one.
+//! and Theos storage can be set up on one.
 //!
 //! - Intel Rapid Storage (its metadata says "Intel Raid ISM Cfg Sig.", in the last blocks of
 //!   each disk; laid out as Linux's mdadm reads it, super-intel.c): RAID 0, 1, 5 and 10, two
@@ -14,7 +14,7 @@
 //! 10 from the other copy, RAID 4, 5 and 6 from the parity), and a disk that fails a read is
 //! read around the same way.
 //!
-//! Writing: only healthy Intel RAID 0, 1 and 10 volumes are written to (Solon storage on
+//! Writing: only healthy Intel RAID 0, 1 and 10 volumes are written to (Theos storage on
 //! one). While a RAID 1 or 10 is being written, the volume is marked "dirty" in its metadata,
 //! and marked clean again a few seconds after the last write (and before the computer goes
 //! off or to sleep): after a power cut in between, Rapid Storage checks the copies against
@@ -134,7 +134,7 @@ pub struct Volume {
     sizes: Vec<u64>,
     pub blocks: u64,
     pub block_size: usize,
-    /// Why Solon only reads it (None: Solon may write to it).
+    /// Why Theos only reads it (None: Theos may write to it).
     pub read_only: Option<&'static str>,
     /// Why it can't be read at all.
     pub broken: Option<&'static str>,
@@ -477,7 +477,7 @@ fn parity_layout(level: u8, alg: u32, n: usize, c: u64) -> (usize, usize, Option
     }
 }
 
-/// Parity layouts Solon knows (md's numbering).
+/// Parity layouts Theos knows (md's numbering).
 fn known_layout(level: u8, alg: u32) -> bool {
     match level {
         4 => true,
@@ -637,22 +637,22 @@ fn intel_protos(disks: &[InternalDisk], found: &[(usize, Vec<u8>)], protos: &mut
             vol.slots = (0..n).map(|_| None).collect();
             let missing = slots.iter().filter(|s| s.is_none()).count();
             vol.read_only = if missing > 0 {
-                Some("A disk is missing, so Solon only reads from it")
+                Some("A disk is missing, so Theos only reads from it")
             } else if vol.level == Level::Parity(5, 0) {
-                Some("Solon reads RAID 5 volumes but doesn't write to them")
+                Some("Theos reads RAID 5 volumes but doesn't write to them")
             } else if migrating {
-                Some("Rapid Storage is rebuilding or changing it, so Solon only reads from it")
+                Some("Rapid Storage is rebuilding or changing it, so Theos only reads from it")
             } else if dirty && vol.level.redundant() {
-                Some("It wasn't put away properly last time: Solon only reads from it until Windows has checked it")
+                Some("It wasn't put away properly last time: Theos only reads from it until Windows has checked it")
             } else if rwh == 6 && vol.level.redundant() {
-                Some("It keeps a record of changes Solon doesn't, so Solon only reads from it")
+                Some("It keeps a record of changes Theos doesn't, so Theos only reads from it")
             } else {
                 None
             };
             vol.broken = if level.is_none() {
-                Some("It's a kind of RAID Solon doesn't know")
+                Some("It's a kind of RAID Theos doesn't know")
             } else if nv_cache != 0 {
-                Some("It's sped up with Intel Optane memory, which Solon can't read")
+                Some("It's sped up with Intel Optane memory, which Theos can't read")
             } else if migrating && migr_type == 3 {
                 Some("Rapid Storage is in the middle of changing it")
             } else if state == 3 {
@@ -662,7 +662,7 @@ fn intel_protos(disks: &[InternalDisk], found: &[(usize, Vec<u8>)], protos: &mut
             } else {
                 None
             };
-            let rw = if vol.broken.is_none() && vol.read_only.is_none() { "Solon may write to it" } else { vol.read_only.or(vol.broken).unwrap_or("") };
+            let rw = if vol.broken.is_none() && vol.read_only.is_none() { "Theos may write to it" } else { vol.read_only.or(vol.broken).unwrap_or("") };
             kprintln!(
                 "raid:   volume \"{}\": {} of {} disk{}, {} blocks, strip {} ({}{}); {}",
                 vol.name, vol.level.kind(), n, if n == 1 { "" } else { "s" }, blocks, strip,
@@ -775,7 +775,7 @@ fn md1(d: &mut InternalDisk, i: usize, start: u64, len: u64) -> Option<MdSb> {
             unusual: if features & 4 != 0 {
                 Some("Linux is in the middle of changing it")
             } else if features & 512 != 0 {
-                Some("It keeps a journal Solon can't read")
+                Some("It keeps a journal Theos can't read")
             } else {
                 None
             },
@@ -913,7 +913,7 @@ fn md_protos(disks: &[InternalDisk], found: Vec<MdSb>, protos: &mut Vec<Proto>, 
                 if each.iter().all(|&e| e == each[0]) || slots.iter().any(|s| s.is_none()) {
                     each.iter().copied().max().unwrap_or(0) * n as u64
                 } else {
-                    vol.broken = Some("Its disks are of different sizes, which Solon can't read as RAID 0");
+                    vol.broken = Some("Its disks are of different sizes, which Theos can't read as RAID 0");
                     0
                 }
             }
@@ -924,10 +924,10 @@ fn md_protos(disks: &[InternalDisk], found: Vec<MdSb>, protos: &mut Vec<Proto>, 
         vol.sizes = sizes;
         vol.views = views;
         vol.slots = (0..n).map(|_| None).collect();
-        vol.read_only = Some("Solon only reads Linux's RAID");
+        vol.read_only = Some("Theos only reads Linux's RAID");
         if vol.broken.is_none() {
             vol.broken = if level.is_none() {
-                Some("It's a kind of RAID Solon doesn't know")
+                Some("It's a kind of RAID Theos doesn't know")
             } else if let Some(why) = top.unusual {
                 Some(why)
             } else if n == 0 || members.iter().any(|s| disks[s.disk].block_size != bs) {

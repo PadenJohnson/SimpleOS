@@ -28,7 +28,7 @@ pub struct UsbPrinter {
     /// Maker and model from the device ID.
     pub make: String,
     pub model: String,
-    /// The language Solon will use, or why it can't print.
+    /// The language Theos will use, or why it can't print.
     pub lang: Option<print::Lang>,
     pub problem: Option<&'static str>,
     /// What its scanner can do (printer-scanners that speak eSCL).
@@ -281,11 +281,11 @@ fn why_not(make: &str, langs: &[String]) -> &'static str {
     let m = make.to_ascii_lowercase();
     let has = |k: &str| langs.iter().any(|l| l.contains(k));
     if has("ZJS") || has("ZJSTREAM") || has("ZJ") {
-        "This HP printer is a \"host-based\" model: it only works with HP's own software, which isn't available for Solon."
+        "This HP printer is a \"host-based\" model: it only works with HP's own software, which isn't available for Theos."
     } else if has("CAPT") || has("UFR") || has("LIPS") {
-        "This Canon printer only speaks Canon's own language (CAPT/UFR), which Solon can't use."
+        "This Canon printer only speaks Canon's own language (CAPT/UFR), which Theos can't use."
     } else if has("SPL") || has("QPDL") || has("GDI") || has("SPLC") {
-        "This printer uses Samsung/Xerox's own \"GDI\" language, which Solon can't use."
+        "This printer uses Samsung/Xerox's own \"GDI\" language, which Theos can't use."
     } else if m.contains("epson") || has("ESCPR") || has("ESCPL2") {
         "This Epson printer only speaks Epson's own language over USB. Epson models with AirPrint or Mopria (most from 2016 on) work."
     } else if m.contains("canon") || has("BJRASTER") || has("BJL") || has("IVEC") {
@@ -297,6 +297,6 @@ fn why_not(make: &str, langs: &[String]) -> &'static str {
     } else if m.contains("dymo") || m.contains("zebra") {
         "Label printers aren't supported yet."
     } else {
-        "This printer didn't say it speaks any language Solon knows (driverless/AirPrint, PCL, PCL 6 or PostScript)."
+        "This printer didn't say it speaks any language Theos knows (driverless/AirPrint, PCL, PCL 6 or PostScript)."
     }
 }

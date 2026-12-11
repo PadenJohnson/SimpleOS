@@ -73,7 +73,7 @@ impl Mp4Source {
                 }
                 Codec::Other(name) => {
                     s.problem = Some(if name == "hvc1" || name == "hev1" {
-                        "This video uses HEVC (\"High Efficiency\"), which Solon can't play yet"
+                        "This video uses HEVC (\"High Efficiency\"), which Theos can't play yet"
                     } else {
                         "This video's picture format isn't supported"
                     });

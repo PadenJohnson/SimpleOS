@@ -1,5 +1,5 @@
-//! The Printers app: which printers are plugged in, how Solon talks to each one, whether it
-//! prints in colour and on what paper, its status, and a test page. Printers Solon can't use
+//! The Printers app: which printers are plugged in, how Theos talks to each one, whether it
+//! prints in colour and on what paper, its status, and a test page. Printers Theos can't use
 //! say why, in plain words.
 //!
 //! Printer-scanners have a Scan tab beside Print, with every choice in view as a row of
@@ -51,9 +51,9 @@ pub struct NetView {
     /// Where it stands, in words, and whether that's "working".
     pub status: String,
     pub working: bool,
-    /// Wi-Fi hardware in the computer that Solon has no driver for yet.
+    /// Wi-Fi hardware in the computer that Theos has no driver for yet.
     pub wifi: Vec<String>,
-    /// The computer's Wi-Fi, when Solon has a driver for it.
+    /// The computer's Wi-Fi, when Theos has a driver for it.
     pub wifi_view: Option<WifiView>,
 }
 
@@ -386,7 +386,7 @@ impl PrintersApp {
         (switch, on.then(|| Rect::new(switch.x - 118, r.y + 16, 110, 36)))
     }
 
-    /// The Wi-Fi button, left of the network's other buttons (when Solon can use the Wi-Fi).
+    /// The Wi-Fi button, left of the network's other buttons (when Theos can use the Wi-Fi).
     fn wifi_button(r: Rect, on: bool) -> Rect {
         let (switch, again) = Self::net_buttons(r, on);
         Rect::new(again.unwrap_or(switch).x - 100, r.y + 16, 92, 36)
@@ -515,7 +515,7 @@ impl PrintersApp {
         }
         match p.lang {
             Some(l) => {
-                row(c, &mut y, "Solon prints with", l.describe());
+                row(c, &mut y, "Theos prints with", l.describe());
                 row(c, &mut y, "Colour", if p.color { "Yes" } else { "Black and white" });
                 let papers: Vec<&str> = p.papers.iter().map(|q| q.name()).collect();
                 row(c, &mut y, "Paper", &papers.join(", "));
@@ -531,7 +531,7 @@ impl PrintersApp {
                 }
             }
             None => {
-                let msg = p.problem.unwrap_or("Solon can't use this printer.");
+                let msg = p.problem.unwrap_or("Theos can't use this printer.");
                 let lines = crate::docshell::wrap_lines(msg, w - 40, 5);
                 let bh = lines.len() as i32 * 22 + 32;
                 c.round_rect(x, y, w, bh, 10, rgb(252, 236, 234));
@@ -539,7 +539,7 @@ impl PrintersApp {
                     c.text(x + 18, y + 16 + k as i32 * 22, l, Size::Small, false, rgb(130, 40, 30));
                 }
                 y += bh + 18;
-                for (k, l) in crate::docshell::wrap_lines("Tip: printers that say \"AirPrint\", \"Mopria\" or \"IPP Everywhere\" on the box, and laser printers with PCL or PostScript, work with Solon.", w, 3).iter().enumerate() {
+                for (k, l) in crate::docshell::wrap_lines("Tip: printers that say \"AirPrint\", \"Mopria\" or \"IPP Everywhere\" on the box, and laser printers with PCL or PostScript, work with Theos.", w, 3).iter().enumerate() {
                     c.text(x, y + k as i32 * 22, l, Size::Small, false, DIM);
                 }
             }
@@ -685,10 +685,10 @@ impl PrintersApp {
             lines.push(String::from("Or a printer on your home network: one on the same network as this computer (by Wi-Fi or by cable) shows up here by itself once it's switched on and awake."));
         } else if net.wifi_view.is_some() {
             lines.push(String::from("Or, for a printer on your home network (a Wi-Fi printer too): choose \"Wi-Fi\" above and join the house's Wi-Fi network, or plug a network cable from this computer into the router and choose \"Find network printers\"."));
-            lines.push(String::from("Solon then talks to the printers and scanners in the house and to nothing else: it has no way to reach the internet."));
+            lines.push(String::from("Theos then talks to the printers and scanners in the house and to nothing else: it has no way to reach the internet."));
         } else {
             lines.push(String::from("Or, for a printer on your home network (a Wi-Fi printer too): plug a network cable from this computer into the router and choose \"Find network printers\" above."));
-            lines.push(String::from("Solon then talks to the printers and scanners in the house and to nothing else: it has no way to reach the internet."));
+            lines.push(String::from("Theos then talks to the printers and scanners in the house and to nothing else: it has no way to reach the internet."));
         }
         for w in &net.wifi {
             lines.push(format!("This computer's own Wi-Fi ({}) isn't supported yet, so it needs the cable.", w));
@@ -701,7 +701,7 @@ impl PrintersApp {
             y += 6;
         }
         y += 18;
-        c.text(x, y, "Printers and scanners that work with Solon", Size::Small, true, INK);
+        c.text(x, y, "Printers and scanners that work with Theos", Size::Small, true, INK);
         y += 30;
         let kinds = [
             "Driverless printers: \"AirPrint\", \"Mopria\" or \"IPP Everywhere\" (most printers made since 2016, from HP, Canon, Epson, Brother and others).",
@@ -914,7 +914,7 @@ impl PrintersApp {
                     }
                     crate::docshell::button(c, show, if self.show_password { "Hide" } else { "Show" }, false, ACCENT);
                 } else if let Some(why) = n.unusable {
-                    for (k, l) in crate::docshell::wrap_lines(&format!("Solon can't join \"{}\": it uses {}.", n.name, why), p.w - 40, 2).iter().enumerate() {
+                    for (k, l) in crate::docshell::wrap_lines(&format!("Theos can't join \"{}\": it uses {}.", n.name, why), p.w - 40, 2).iter().enumerate() {
                         c.text(p.x + 20, bottom + 14 + 22 * k as i32, l, Size::Small, false, INK);
                     }
                 } else {
@@ -1047,7 +1047,7 @@ pub fn test_page(w: usize, h: usize, printer: &str, lang: Lang, date: &str) -> C
     let mut c = Canvas::new(w, h);
     c.px.fill(0xFF_FFFF);
     let (wi, hi) = (w as i32, h as i32);
-    c.text_face(40 * 64, 80, "Solon test page", Face::SansBold, 36, rgb(40, 44, 52));
+    c.text_face(40 * 64, 80, "Theos test page", Face::SansBold, 36, rgb(40, 44, 52));
     c.text_face(40 * 64, 120, printer, Face::Sans, 18, rgb(40, 44, 52));
     c.text_face(40 * 64, 146, &format!("{}  -  {}", lang.describe(), date), Face::Sans, 14, rgb(100, 106, 116));
     // Colour bars.

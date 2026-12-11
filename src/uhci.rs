@@ -4,7 +4,7 @@
 //! devices (`ehci.rs`). Control, bulk and interrupt transfers; hubs work through `usb.rs`.
 //!
 //! Every frame (1 ms) the controller walks the frame list: one queue head per interrupt
-//! endpoint, then one for control and bulk transfers, which run one at a time (Solon's USB
+//! endpoint, then one for control and bulk transfers, which run one at a time (Theos's USB
 //! code waits for each). The controller only reaches the first 4 GiB, so its structures live
 //! there and data goes through a buffer there.
 

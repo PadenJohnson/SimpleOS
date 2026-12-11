@@ -1,6 +1,6 @@
 //! What Writer, PDF and the Text Editor have in common: the list of files they can open (in
-//! Solon storage and on USB drives), a "New" button, opening, saving (in place, or under a
-//! new name in Solon's Documents folder), "Save changes?", printing, and a file picker.
+//! Theos storage and on USB drives), a "New" button, opening, saving (in place, or under a
+//! new name in Theos's Documents folder), "Save changes?", printing, and a file picker.
 //! Each app supplies an editor (the `DocEditor` trait) and a `Kind` describing itself.
 
 use alloc::boxed::Box;
@@ -21,7 +21,7 @@ pub const DIM: u32 = rgb(106, 112, 124);
 pub const BTN: u32 = rgb(234, 237, 242);
 const ROW_H: i32 = 46;
 
-/// Where a document is: in Solon storage (and the folder it's in), or on a USB drive.
+/// Where a document is: in Theos storage (and the folder it's in), or on a USB drive.
 #[derive(Clone)]
 pub enum DocSrc {
     Library { dir: DirEntry, entry: DirEntry },
@@ -204,11 +204,11 @@ fn usb_files(usb: &mut Usb, drive: u32, vol: usize, root: DirEntry, label: &str,
     }
 }
 
-/// Every file of these kinds in Solon storage, then on USB drives. Returns (items, how many on USB).
+/// Every file of these kinds in Theos storage, then on USB drives. Returns (items, how many on USB).
 fn find_files(storage: &mut Storage, usb: &mut Usb, exts: &[&str]) -> (Vec<Item>, usize) {
     let mut items = Vec::new();
     for (dir, e) in storage.all_files(usb, &|n| has_ext(n, exts)) {
-        let place = if dir.name.is_empty() { String::from("Solon storage") } else { format!("Solon storage / {}", dir.name) };
+        let place = if dir.name.is_empty() { String::from("Theos storage") } else { format!("Theos storage / {}", dir.name) };
         items.push(Item { name: e.name.clone(), place, size: e.size, mtime: e.mtime, src: DocSrc::Library { dir, entry: e } });
     }
     // The most recently changed first (what you were working on), then by name.
@@ -284,7 +284,7 @@ impl<E: DocEditor> DocShell<E> {
     fn save(&mut self, storage: &mut Storage, usb: &mut Usb, as_new: bool) -> DocsAction {
         let Some(open) = &mut self.doc else { return DocsAction::None };
         if storage.library.is_none() {
-            return self.message(String::from("Set up Solon storage first (in the Disks app) to save documents."));
+            return self.message(String::from("Set up Theos storage first (in the Disks app) to save documents."));
         }
         let in_place = matches!(&open.origin, Origin::Src(DocSrc::Library { entry, .. }) if has_ext(&entry.name, self.kind.keeps));
         if in_place && !as_new {
@@ -327,7 +327,7 @@ impl<E: DocEditor> DocShell<E> {
         }
     }
 
-    /// Save as a new file in Solon's Documents folder: the document itself, or an export.
+    /// Save as a new file in Theos's Documents folder: the document itself, or an export.
     fn write_new(&mut self, storage: &mut Storage, usb: &mut Usb, name: &str, export: Option<(&'static str, Vec<u8>)>) -> DocsAction {
         let dir = match storage.documents_dir(usb) {
             Ok(d) => d,
@@ -397,7 +397,7 @@ impl<E: DocEditor> DocShell<E> {
             EdAction::Pick { purpose, exts, title, many } => {
                 let (items, _) = find_files(storage, usb, exts);
                 if items.is_empty() {
-                    return self.message(String::from("There are no files of that kind in Solon storage or on a USB drive."));
+                    return self.message(String::from("There are no files of that kind in Theos storage or on a USB drive."));
                 }
                 let chosen = alloc::vec![false; items.len()];
                 self.dialog = Dialog::Pick(Picker { purpose, title, many, items, chosen, scroll: 0 });
@@ -405,7 +405,7 @@ impl<E: DocEditor> DocShell<E> {
             }
             EdAction::Export { ext, bytes } => {
                 if storage.library.is_none() {
-                    return self.message(String::from("Set up Solon storage first (in the Disks app) to save documents."));
+                    return self.message(String::from("Set up Theos storage first (in the Disks app) to save documents."));
                 }
                 let name = self.doc.as_ref().map(|o| String::from(stem(&o.name))).unwrap_or_default();
                 self.dialog = Dialog::SaveName(TextField::new(&name, 80), Some((ext, bytes)));
@@ -514,10 +514,10 @@ impl<E: DocEditor> DocShell<E> {
         c.set_clip(list);
         let lib = self.items.len() - self.usb_count;
         let head = |c: &mut Canvas, y: i32, t: &str| c.text(r.x + 22, y, t, Size::Small, true, DIM);
-        head(c, top + 10 - self.scroll, if lib > 0 { "In Solon storage" } else { "Nothing in Solon storage yet" });
+        head(c, top + 10 - self.scroll, if lib > 0 { "In Theos storage" } else { "Nothing in Theos storage yet" });
         if self.usb_count > 0 {
             let y = self.row(r, lib).y - 26;
-            head(c, y, "On USB drives and phones (saving keeps a copy in Solon storage)");
+            head(c, y, "On USB drives and phones (saving keeps a copy in Theos storage)");
         }
         for (i, it) in self.items.iter().enumerate() {
             let b = self.row(r, i);
@@ -550,7 +550,7 @@ impl<E: DocEditor> DocShell<E> {
                     None => format!("Save {}", self.kind.app),
                 };
                 c.text(d.x + 24, d.y + 20, &what, Size::Medium, true, INK);
-                line(c, 0, "Name (saved in Solon storage / Documents):");
+                line(c, 0, "Name (saved in Theos storage / Documents):");
                 f.draw(c, Rect::new(d.x + 24, d.y + 92, d.w - 48, 38));
             }
             Dialog::SaveChanges => {

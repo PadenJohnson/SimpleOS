@@ -114,11 +114,11 @@ pub fn show(info: &core::panic::PanicInfo) {
     let white = 0xFFFFFF;
     let dim = 0xE0B0B0;
     let mut y = 40;
-    fb.text(40, y, b"Solon stopped because of a problem.", RasterHeight::Size32, true, white);
+    fb.text(40, y, b"Theos stopped because of a problem.", RasterHeight::Size32, true, white);
     y += 50;
     fb.text(40, y, b"Your photos and files are safe. Please take a picture of this screen, then restart the computer.", RasterHeight::Size16, false, dim);
     let mut build = StackStr { buf: [0; 600], len: 0 };
-    let _ = write!(build, "Solon build {}", crate::stamp::build());
+    let _ = write!(build, "Theos build {}", crate::stamp::build());
     let bw = (build.len * get_raster_width(FontWeight::Regular, RasterHeight::Size16)) as usize;
     fb.text(fb.w.saturating_sub(40 + bw), 52, &build.buf[..build.len], RasterHeight::Size16, false, dim);
     y += 36;

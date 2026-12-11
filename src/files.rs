@@ -1,8 +1,8 @@
-//! Files app: browse Solon storage, the Recycle bin and USB drives; organize Solon storage
+//! Files app: browse Theos storage, the Recycle bin and USB drives; organize Theos storage
 //! (new folder, rename, move, delete to the Recycle bin); copy between USB drives and
-//! Solon storage. USB drives are only ever added to, never changed. ZIP archives are unpacked
-//! into a new folder of Solon storage (from there or from a USB drive), and a file or folder
-//! of Solon storage is packed into one.
+//! Theos storage. USB drives are only ever added to, never changed. ZIP archives are unpacked
+//! into a new folder of Theos storage (from there or from a USB drive), and a file or folder
+//! of Theos storage is packed into one.
 
 use alloc::format;
 use alloc::string::String;
@@ -32,7 +32,7 @@ const DIM: u32 = rgb(110, 116, 126);
 const BTN: u32 = rgb(230, 233, 238);
 const SIDE_BG: u32 = rgb(240, 242, 246);
 
-/// Items at the top of Solon storage that Files doesn't show.
+/// Items at the top of Theos storage that Files doesn't show.
 const HIDDEN: [&str; 2] = [BIN, "Originals"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,7 +59,7 @@ pub enum FilesAction {
     /// A video or a song: played in Videos or Music (which find it by its name and size).
     OpenNamed(App, String, u64),
     Copy(CopySpec),
-    /// Solon storage changed (Photos should refresh).
+    /// Theos storage changed (Photos should refresh).
     Changed(String),
     /// Something went to the Recycle bin (the notice offers Undo): the message, and its name
     /// in the bin.
@@ -80,7 +80,7 @@ enum NameFor {
 enum PickFor {
     Move,
     Copy,
-    /// Where in Solon storage a USB drive's ZIP is unpacked.
+    /// Where in Theos storage a USB drive's ZIP is unpacked.
     Unpack,
 }
 
@@ -134,7 +134,7 @@ fn button(c: &mut Canvas, b: Rect, label: &str, primary: bool, enabled: bool) {
     c.text_centered(b.x + b.w / 2, b.y + b.h / 2 - 9, label, Size::Small, true, fg);
 }
 
-/// USB drives and phones Files can show (every drive except Solon's own stick).
+/// USB drives and phones Files can show (every drive except Theos's own stick).
 fn usb_places(usb: &Usb) -> Vec<(Place, String)> {
     usb.sources().into_iter().map(|s| (Place::Usb { drive: s.drive, vol: s.vol }, s.label)).collect()
 }
@@ -142,7 +142,7 @@ fn usb_places(usb: &Usb) -> Vec<(Place, String)> {
 /// Where copies can go: USB drives (phones are only read).
 fn copy_targets(usb: &Usb) -> Vec<(Place, String)> {
     // (Not phones, discs, Windows drives, BitLocker ones, or Linux and Mac drives that weren't
-    // put away properly: Solon only reads those.)
+    // put away properly: Theos only reads those.)
     usb.sources().into_iter().filter(|s| !s.phone && usb.can_write(s.drive, s.vol)).map(|s| (Place::Usb { drive: s.drive, vol: s.vol }, s.label)).collect()
 }
 
@@ -164,7 +164,7 @@ fn list_place(storage: &mut Storage, usb: &mut Usb, place: Place, dir: &DirEntry
         Place::Library => {
             let mut v = storage.list(usb, dir).map_err(|e| e.message())?;
             if top {
-                v.retain(|e| !HIDDEN.iter().any(|h| h.eq_ignore_ascii_case(&e.name)) && !(!e.is_dir && crate::library::is_solon_file(&e.name)));
+                v.retain(|e| !HIDDEN.iter().any(|h| h.eq_ignore_ascii_case(&e.name)) && !(!e.is_dir && crate::library::is_theos_file(&e.name)));
             }
             Ok(v)
         }
@@ -197,7 +197,7 @@ impl Files {
 
     fn place_name(&self, usb: &Usb) -> String {
         match self.place {
-            Place::Library => String::from("Solon storage"),
+            Place::Library => String::from("Theos storage"),
             Place::Bin => String::from("Recycle bin"),
             Place::Usb { .. } => usb_places(usb).into_iter().find(|(p, _)| *p == self.place).map(|(_, n)| n).unwrap_or_else(|| String::from("USB drive")),
         }
@@ -343,8 +343,8 @@ impl Files {
                 ("Delete", sel),
             ]),
             Place::Bin => Vec::from([("Restore", sel), ("Delete forever", sel), ("Empty bin", !self.entries.is_empty())]),
-            Place::Usb { drive, .. } if usb.is_disc(drive) => Vec::from([("Copy to Solon", sel), ("Unpack", zip), ("Eject", true)]),
-            Place::Usb { .. } => Vec::from([("Copy to Solon", sel), ("Unpack", zip)]),
+            Place::Usb { drive, .. } if usb.is_disc(drive) => Vec::from([("Copy to Theos", sel), ("Unpack", zip), ("Eject", true)]),
+            Place::Usb { .. } => Vec::from([("Copy to Theos", sel), ("Unpack", zip)]),
         }
     }
 
@@ -355,7 +355,7 @@ impl Files {
         c.fill_rect(r.x, r.y, SIDE_W, r.h, SIDE_BG);
         let mut items: Vec<(Place, String, bool)> = Vec::new();
         let has_lib = storage.library.is_some();
-        items.push((Place::Library, String::from("Solon storage"), has_lib));
+        items.push((Place::Library, String::from("Theos storage"), has_lib));
         items.push((Place::Bin, String::from("Recycle bin"), has_lib));
         for (p, n) in usb_places(usb) {
             items.push((p, n, true));
@@ -429,7 +429,7 @@ impl Files {
         // List
         let a = self.list_area(r);
         if storage.library.is_none() && matches!(self.place, Place::Library | Place::Bin) {
-            c.text_centered(a.x + a.w / 2, a.y + 60, "Solon storage isn't set up yet.", Size::Medium, true, INK);
+            c.text_centered(a.x + a.w / 2, a.y + 60, "Theos storage isn't set up yet.", Size::Medium, true, INK);
             c.text_centered(a.x + a.w / 2, a.y + 92, "Open the Disks app (or Import) to set it up.", Size::Small, false, DIM);
             self.draw_dialog(c, r, usb);
             return;
@@ -492,7 +492,7 @@ impl Files {
             }
             let right = if self.place == Place::Bin {
                 let from = self.origins.get(i).map(|s| s.as_str()).unwrap_or("");
-                format!("from {}", if from.is_empty() { "Solon storage" } else { from })
+                format!("from {}", if from.is_empty() { "Theos storage" } else { from })
             } else if e.is_dir {
                 String::from("Folder")
             } else {
@@ -598,8 +598,8 @@ impl Files {
             ];
             if tpm {
                 // (The chip checks the PC started Windows' own way; that's what keeps a stolen
-                // PC's files safe, and why it won't open the drive for Solon.)
-                lines.push(String::from("The chip opens it only for Windows on that PC, so Solon needs the key."));
+                // PC's files safe, and why it won't open the drive for Theos.)
+                lines.push(String::from("The chip opens it only for Windows on that PC, so Theos needs the key."));
             }
             for (k, l) in lines.iter().enumerate() {
                 let l = crate::photos::ellipsize(l, d.w - 48, Size::Small, k == 0);
@@ -642,7 +642,7 @@ impl Files {
         let names: Vec<&str> = p.path.iter().skip(1).map(|e| e.name.as_str()).collect();
         let place_name = match p.place {
             Place::Usb { .. } => usb_places(usb).into_iter().find(|(q, _)| *q == p.place).map(|(_, n)| n).unwrap_or_else(|| String::from("USB drive")),
-            _ => String::from("Solon storage"),
+            _ => String::from("Theos storage"),
         };
         let place = place_name.as_str();
         let switch = Self::can_switch(p, usb);
@@ -709,7 +709,7 @@ impl Files {
 
     fn place_name_static(&self) -> String {
         String::from(match self.place {
-            Place::Library => "Solon storage",
+            Place::Library => "Theos storage",
             Place::Bin => "Recycle bin",
             Place::Usb { .. } => "USB drive",
         })
@@ -743,7 +743,7 @@ impl Files {
             self.selected = Some(i);
             self.tool_action("Unpack", storage, usb)
         } else {
-            self.dialog = Dialog::Message(String::from("Solon can't open this kind of file yet."));
+            self.dialog = Dialog::Message(String::from("Theos can't open this kind of file yet."));
             FilesAction::Redraw
         }
     }
@@ -759,9 +759,9 @@ impl Files {
                     self.open_picker(PickFor::Copy, p, storage, usb);
                 }
             }
-            ("Copy to Solon", Some(_)) => {
+            ("Copy to Theos", Some(_)) => {
                 if storage.library.is_none() {
-                    self.dialog = Dialog::Message(String::from("Set up Solon storage first (in the Disks app)."));
+                    self.dialog = Dialog::Message(String::from("Set up Theos storage first (in the Disks app)."));
                 } else {
                     self.open_picker(PickFor::Copy, Place::Library, storage, usb);
                 }
@@ -773,7 +773,7 @@ impl Files {
             }
             ("Unpack", Some(e)) if is_zip(&e) => match self.place {
                 Place::Library => self.dialog = Dialog::Confirm(Confirm::Unpack),
-                Place::Usb { .. } if storage.library.is_none() => self.dialog = Dialog::Message(String::from("Set up Solon storage first (in the Disks app).")),
+                Place::Usb { .. } if storage.library.is_none() => self.dialog = Dialog::Message(String::from("Set up Theos storage first (in the Disks app).")),
                 Place::Usb { .. } => self.open_picker(PickFor::Unpack, Place::Library, storage, usb),
                 Place::Bin => {}
             },
@@ -814,7 +814,7 @@ impl Files {
     }
 
     /// Start unpacking the ZIP `archive` (in the place shown) into a new folder of `dest` in
-    /// Solon storage; or say why it can't be.
+    /// Theos storage; or say why it can't be.
     fn unpack(&mut self, archive: DirEntry, dest: DirEntry, storage: &mut Storage, usb: &mut Usb) -> FilesAction {
         match CopyJob::unpack(self.place, archive, dest, storage, usb) {
             Ok(job) => {
@@ -858,7 +858,7 @@ impl Files {
                             }
                             Err(e) => {
                                 self.dialog = Dialog::Message(String::from(match e {
-                                    crate::fs::FsError::Corrupt => "Solon can't read this BitLocker drive (it may be in the middle of being encrypted).",
+                                    crate::fs::FsError::Corrupt => "Theos can't read this BitLocker drive (it may be in the middle of being encrypted).",
                                     _ => e.message(),
                                 }));
                                 FilesAction::Redraw
@@ -1124,7 +1124,7 @@ impl Files {
     }
 }
 
-// ---- copying between USB drives and Solon storage ------------------------------------
+// ---- copying between USB drives and Theos storage ------------------------------------
 
 fn is_zip(e: &DirEntry) -> bool {
     !e.is_dir && e.name.len() > 4 && e.name.is_char_boundary(e.name.len() - 4) && e.name[e.name.len() - 4..].eq_ignore_ascii_case(".zip")
@@ -1232,14 +1232,14 @@ impl CopyJob {
     }
 
     /// Unpack the ZIP `archive` (in `from`) into a new folder, named after it, of `dest` in
-    /// Solon storage. Its directory is read here; Err says why it can't be unpacked.
+    /// Theos storage. Its directory is read here; Err says why it can't be unpacked.
     pub fn unpack(from: Place, archive: DirEntry, dest: DirEntry, storage: &mut Storage, usb: &mut Usb) -> Result<CopyJob, String> {
         let io = |e: FsError| String::from(e.message());
         let tail_len = archive.size.min(zip::TAIL);
         let tail = read_span(storage, usb, from, &archive, archive.size - tail_len, tail_len as usize).map_err(io)?;
         let not_zip = |why: &'static str| match why {
-            "Not a zip file" => String::from("This isn't a ZIP file Solon can read (it may be damaged, or another kind of archive under that name)."),
-            "The file is too big" => String::from("This ZIP is too big for Solon to unpack."),
+            "Not a zip file" => String::from("This isn't a ZIP file Theos can read (it may be damaged, or another kind of archive under that name)."),
+            "The file is too big" => String::from("This ZIP is too big for Theos to unpack."),
             _ => String::from("This ZIP is damaged: its list of contents can't be read."),
         };
         let d = zip::find_directory(&tail, archive.size).map_err(not_zip)?;
@@ -1254,11 +1254,11 @@ impl CopyJob {
         let locked = all.iter().filter(|m| m.encrypted && !m.is_dir).count();
         let members: alloc::collections::VecDeque<zip::Member> = all.into_iter().filter(|m| !m.encrypted || m.is_dir).collect();
         if members.iter().all(|m| m.is_dir) {
-            return Err(String::from(if locked > 0 { "This ZIP is locked with a password. Solon can't unpack those." } else { "This ZIP is empty." }));
+            return Err(String::from(if locked > 0 { "This ZIP is locked with a password. Theos can't unpack those." } else { "This ZIP is empty." }));
         }
         let need: u64 = members.iter().map(|m| m.size).sum();
         if need > storage.free_bytes() {
-            return Err(format!("Not enough room in Solon storage: unpacked, this ZIP is {}, and {} is free.", human(need), human(storage.free_bytes())));
+            return Err(format!("Not enough room in Theos storage: unpacked, this ZIP is {}, and {} is free.", human(need), human(storage.free_bytes())));
         }
         // The new folder: the archive's name without ".zip".
         let existing = storage.list(usb, &dest).map_err(io)?;
@@ -1268,7 +1268,7 @@ impl CopyJob {
         Ok(CopyJob::zip_job(from, archive.name.clone(), ZipWork::Unpack { archive, members, top, folders: alloc::collections::BTreeMap::new(), files: alloc::collections::BTreeSet::new(), locked }))
     }
 
-    /// Pack `item` (a file or folder of Solon storage, in `dir`) into a ZIP beside it.
+    /// Pack `item` (a file or folder of Theos storage, in `dir`) into a ZIP beside it.
     pub fn pack(item: DirEntry, dir: DirEntry, storage: &mut Storage, usb: &mut Usb) -> Result<CopyJob, String> {
         let existing = storage.list(usb, &dir).map_err(|e| String::from(e.message()))?;
         // "Trip.zip" for the folder "Trip" or the file "Trip.jpg"; "Trip (2).zip" if taken.
@@ -1363,13 +1363,13 @@ impl CopyJob {
             ZipWork::Pack { queue, writer, dest, name, gave_up } => {
                 let Some(w) = writer.as_mut() else { return };
                 let Some((src, path)) = queue.pop_front() else {
-                    // Everything is in: the archive goes into Solon storage in one piece.
+                    // Everything is in: the archive goes into Theos storage in one piece.
                     let bytes = writer.take().unwrap().finish();
                     match storage.create_in(usb, dest, name, &bytes) {
                         Ok(_) => kprintln!("files: \"{}\" made ({})", name, human(bytes.len() as u64)),
                         Err(e) => {
                             kprintln!("files: writing \"{}\" failed: {:?}", name, e);
-                            *gave_up = Some(if matches!(e, FsError::Full) { "Solon storage is full" } else { "it couldn't be written" });
+                            *gave_up = Some(if matches!(e, FsError::Full) { "Theos storage is full" } else { "it couldn't be written" });
                         }
                     }
                     return;
@@ -1499,7 +1499,7 @@ impl CopyJob {
         }
         let dest = match self.to {
             Place::Usb { .. } => "the USB drive",
-            _ => "Solon storage",
+            _ => "Theos storage",
         };
         let mut msg = format!("Copied {} file{} to {}", self.copied, if self.copied == 1 { "" } else { "s" }, dest);
         if self.skipped > 0 {

@@ -610,7 +610,7 @@ fn obj(data: &[u8], name: &str) -> Result<Vec<Loaded>, String> {
     }
     out.push(cur);
     if pos.is_empty() {
-        return Err(String::from("it isn't a model Solon can read (STL or OBJ)"));
+        return Err(String::from("it isn't a model Theos can read (STL or OBJ)"));
     }
     Ok(out)
 }
@@ -628,9 +628,9 @@ pub struct ToSave<'a> {
 
 /// An OBJ file of these things, each its own "o", with y up again and its colour as the
 /// name of its material ("colour_rrggbb", or "colour_rrggbb_metal" with what it's made of;
-/// Blender shows the name and Solon reads it back).
+/// Blender shows the name and Theos reads it back).
 pub fn obj_text(things: &[ToSave]) -> String {
-    let mut s = String::from("# Made with SimpleOS's 3D Editor\n");
+    let mut s = String::from("# Made with Theos's 3D Editor\n");
     let mut base = 1usize;
     for t in things {
         let name: String = t.name.chars().map(|c| if c.is_whitespace() { '_' } else { c }).collect();
@@ -666,7 +666,7 @@ pub fn stl_binary(things: &[ToSave]) -> Vec<u8> {
     }
     let mut out = Vec::with_capacity(84 + tris.len() * 50);
     let mut head = [b' '; 80];
-    let label = b"Made with SimpleOS's 3D Editor";
+    let label = b"Made with Theos's 3D Editor";
     head[..label.len()].copy_from_slice(label);
     out.extend_from_slice(&head);
     out.extend_from_slice(&(tris.len() as u32).to_le_bytes());

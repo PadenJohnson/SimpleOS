@@ -20,7 +20,7 @@ use crate::hc::Hc;
 use crate::memory::Dma;
 use crate::xhci::dma_buf;
 
-/// The sample rate Solon plays at.
+/// The sample rate Theos plays at.
 const RATE: u32 = 48_000;
 /// Sound kept queued: about this many milliseconds (so a busy moment in the main loop doesn't
 /// leave the device without sound), in groups of about 4 ms; at most this many packets (the

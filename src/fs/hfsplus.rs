@@ -88,7 +88,7 @@ pub struct Hfs {
     pub(super) last: Option<(u32, Fork)>,
     /// A few B-tree nodes kept (catalog or extents, node number).
     pub(super) nodes: Vec<((bool, u32), Vec<u8>)>,
-    /// Why Solon won't add files to it (None: it will), worked out when mounted.
+    /// Why Theos won't add files to it (None: it will), worked out when mounted.
     pub(super) refusal: Option<&'static str>,
     /// Files being added a piece at a time (the volume stays marked "not put away").
     pub(super) staging: u32,
@@ -140,7 +140,7 @@ fn compose(first: char, second: char) -> Option<char> {
     char::from_u32(t[i].2 as u32)
 }
 
-/// A name from the catalog (UTF-16, big-endian, decomposed) as Solon shows it.
+/// A name from the catalog (UTF-16, big-endian, decomposed) as Theos shows it.
 fn name_of(raw: &[u8]) -> String {
     let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
     let mut out = String::new();
@@ -153,7 +153,7 @@ fn name_of(raw: &[u8]) -> String {
                 continue;
             }
         }
-        // ('/' is allowed in a Mac name, where Solon would read it as a folder.)
+        // ('/' is allowed in a Mac name, where Theos would read it as a folder.)
         out.push(if c == '/' { ':' } else { c });
     }
     out

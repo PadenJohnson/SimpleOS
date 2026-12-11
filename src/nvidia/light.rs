@@ -1,11 +1,11 @@
 //! Stage 3c: light another monitor with the card's own display engine (RTX 30 series, GA10x),
-//! when Solon starts (unless Settings say to use the main screen only), or from the
+//! when Theos starts (unless Settings say to use the main screen only), or from the
 //! diagnostics screen (F12, then L).
 //!
 //! Ported from nouveau (MIT licence), in nouveau's order:
 //! 1. Pick a DisplayPort monitor the firmware left dark (one that answers on AUX), a free head,
 //!    its first window and a free output resource (SOR) (nvkm/engine/disp/outp.c).
-//! 2. Set up the display engine as tu102_disp_init does, with Solon's own instance memory in
+//! 2. Set up the display engine as tu102_disp_init does, with Theos's own instance memory in
 //!    video memory: an object table (core/ramht.c) and a memory handle for the picture
 //!    (dma/usergv100.c). The video memory is tested first and written through BAR1: on the
 //!    RTX 3080, the table written through the PRAMIN window at 256 MiB read back as
@@ -32,7 +32,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{fence, Ordering::SeqCst};
 use spin::Mutex;
 
-/// Solon's block of video memory (chosen and tested at run time): the display engine's
+/// Theos's block of video memory (chosen and tested at run time): the display engine's
 /// instance memory (64 KiB), the window's input LUT and the head's output LUT after it, and
 /// the picture 1 MiB in.
 const ILUT_AT: u64 = 0x1_0000;
@@ -47,7 +47,7 @@ const H_FIRMWARE: u32 = 0x4556_4144;
 /// at 0x610b2c).
 const CLIENT: u32 = 0x40;
 
-/// A monitor Solon lit, kept for drawing to it later.
+/// A monitor Theos lit, kept for drawing to it later.
 #[allow(dead_code)]
 pub struct Lit {
     /// The monitor's name, from its EDID.
@@ -94,7 +94,7 @@ pub fn waiting() -> Option<(String, (u32, u32))> {
     if plugged.len() <= crate::display::screens() {
         return None;
     }
-    // The firmware's monitor is the one it told Solon about; the waiting one is another.
+    // The firmware's monitor is the one it told Theos about; the waiting one is another.
     let first = crate::display::INFO.lock().as_ref().and_then(|i| i.monitor.clone());
     let c = plugged.iter().rev().find(|c| c.monitor.is_some() && c.monitor != first).or(plugged.last())?;
     let name = c.monitor.clone().unwrap_or_else(|| format!("The monitor on {}", c.label));
@@ -355,7 +355,7 @@ struct Light<'a, 'b> {
     sor: u32,
     /// BAR1 (physical): video memory as the CPU sees it (mapped one to one).
     bar1: u64,
-    /// Solon's block of video memory: instance memory and input LUT, picture at PIC_AT.
+    /// Theos's block of video memory: instance memory and input LUT, picture at PIC_AT.
     inst: u64,
     /// The trained link: rate (0.27 Gbit/s units), lanes, enhanced framing.
     bw: u8,
@@ -374,7 +374,7 @@ struct Light<'a, 'b> {
 /// happened.
 pub fn light_second() -> String {
     if LIT.lock().is_some() {
-        return String::from("Solon already lit a second monitor");
+        return String::from("Theos already lit a second monitor");
     }
     if MODE_SET.load(core::sync::atomic::Ordering::Relaxed) {
         return String::from("The first try already set up the second monitor; restart the PC to try again (press S to save the first try's log)");
@@ -588,7 +588,7 @@ impl<'a, 'b> Light<'a, 'b> {
         self.bar1 = bar1;
         self.choose_memory(bar1_size, size)?;
         // PCI: bus mastering on (the channels read their commands from system memory), and
-        // the card's legacy interrupt off (Solon polls).
+        // the card's legacy interrupt off (Theos polls).
         let (bus, dev, func) = self.at;
         let cmd = crate::pci::read32(bus, dev, func, 0x04);
         self.undo.pci_cmd = Some(cmd & 0xffff);
@@ -676,7 +676,7 @@ impl<'a, 'b> Light<'a, 'b> {
     }
 
     /// Step 2a: nouveau tu102_disp_init (the firmware did most of this already; differences
-    /// are logged), with Solon's instance memory.
+    /// are logged), with Theos's instance memory.
     fn disp_init(&mut self) {
         let r = self.r;
         let (m0, cnt) = (r.rd(0x610060), r.rd(0x610074));
@@ -722,7 +722,7 @@ impl<'a, 'b> Light<'a, 'b> {
         // Instance memory in video memory (target 1).
         self.set(0x610010, 0x8 | 1);
         self.set(0x610014, (self.inst >> 16) as u32);
-        // Interrupt status Solon polls (CTRL_DISP: awaken, error, supervisor 1-3), exceptions
+        // Interrupt status Theos polls (CTRL_DISP: awaken, error, supervisor 1-3), exceptions
         // reported but not enabled, as nouveau.
         self.set(0x611cf0, 0x187);
         self.set(0x611db0, 0x187);
@@ -740,7 +740,7 @@ impl<'a, 'b> Light<'a, 'b> {
         self.set(0x611db4, 0);
     }
 
-    /// Step 1b: Solon's block of video memory. What the firmware's screen uses (its picture,
+    /// Step 1b: Theos's block of video memory. What the firmware's screen uses (its picture,
     /// input and output LUTs, cursor: head 0 and window 0's armed state) is kept clear, and
     /// each candidate is tested through BAR1 (a value written and read back, the old one put
     /// back) before it's used.
@@ -1905,11 +1905,11 @@ fn draw_test_picture(virt: u64, w: u32, h: u32, pitch: u32, info: &str) {
     c.fill_rect(0, hi - b, wi, b, rgb(255, 255, 255));
     c.fill_rect(0, 0, b, hi, rgb(255, 255, 255));
     c.fill_rect(wi - b, 0, b, hi, rgb(255, 255, 255));
-    let title = "Solon";
+    let title = "Theos";
     let tpx = (hi / 6).clamp(48, 220) as u16;
     let tw = crate::font::width(title, Face::SansBold, tpx);
     c.text_face((wi / 2 - tw / 2) * 64, hi / 3, title, Face::SansBold, tpx, rgb(255, 255, 255));
-    let sub = "Your second monitor, lit by Solon's own NVIDIA driver";
+    let sub = "Your second monitor, lit by Theos's own NVIDIA driver";
     let spx = (hi / 24).clamp(18, 64) as u16;
     let sw = crate::font::width(sub, Face::Sans, spx);
     c.text_face((wi / 2 - sw / 2) * 64, hi / 3 + spx as i32 * 2, sub, Face::Sans, spx, rgb(220, 235, 245));

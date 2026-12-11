@@ -1,9 +1,9 @@
 //! Bluetooth keyboards and mice (classic Bluetooth, "BR/EDR"), through the laptop's USB
 //! Bluetooth adapter (or a USB dongle).
 //!
-//! The adapter speaks HCI: commands go to it, events come back. Solon resets it, makes it
+//! The adapter speaks HCI: commands go to it, events come back. Theos resets it, makes it
 //! findable to devices it already knows, and on request looks for new ones (an inquiry), pairs
-//! with one (Secure Simple Pairing: the adapter does the cryptography; Solon answers its
+//! with one (Secure Simple Pairing: the adapter does the cryptography; Theos answers its
 //! questions, and shows the number to type on a keyboard), keeps the key the pairing makes, and
 //! opens the device's two HID channels over L2CAP (control on PSM 17, reports on PSM 19). The
 //! device is put in "boot protocol", the simple fixed reports every Bluetooth keyboard and
@@ -282,7 +282,7 @@ impl Stack {
     /// Start: reset the adapter and set it up. Returns the first command.
     pub fn start(&mut self) -> Vec<Action> {
         let mut name = [0u8; 248];
-        name[..5].copy_from_slice(b"Solon");
+        name[..5].copy_from_slice(b"Theos");
         self.init = vec![
             cmd(3, 0x03, &[]),                                     // Reset
             cmd(4, 0x01, &[]),                                     // Read Local Version
@@ -453,7 +453,7 @@ impl Stack {
                 }
                 if Some(op) == self.waiting {
                     if status != 0 && op == 0x0C03 {
-                        self.status.problem = Some(format!("The Bluetooth adapter didn't start ({:#x}); it may need firmware Solon doesn't have", status));
+                        self.status.problem = Some(format!("The Bluetooth adapter didn't start ({:#x}); it may need firmware Theos doesn't have", status));
                         self.init.clear();
                         self.waiting = None;
                         return out;
@@ -562,7 +562,7 @@ impl Stack {
                     _ => out.push(Action::Command(cmd(1, 0x0C, &addr))),
                 }
             }
-            // IO Capability Request: Solon shows a number and can say yes or no.
+            // IO Capability Request: Theos shows a number and can say yes or no.
             0x31 if p.len() >= 6 => {
                 let mut q = p[0..6].to_vec();
                 q.extend_from_slice(&[0x01, 0x00, 0x04]); // DisplayYesNo, no OOB, general bonding
@@ -1126,7 +1126,7 @@ impl Stack {
                     self.refresh_known();
                 }
                 GattOut::Failed => {
-                    self.status.message = Some(String::from("That device has no keyboard or mouse service Solon can use"));
+                    self.status.message = Some(String::from("That device has no keyboard or mouse service Theos can use"));
                     let h = handle.to_le_bytes();
                     out.push(Action::Command(cmd(1, 0x06, &[h[0], h[1], 0x13])));
                 }
@@ -1171,7 +1171,7 @@ impl Stack {
                             self.pairing_with = None;
                             self.status.pairing = None;
                         }
-                        self.status.message = Some(format!("{} can't play Solon's sound: {}", self.name_of(&a), why));
+                        self.status.message = Some(format!("{} can't play Theos's sound: {}", self.name_of(&a), why));
                     }
                     self.sinks.retain(|s| s.0 != handle);
                 }

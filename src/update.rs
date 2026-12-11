@@ -1,8 +1,8 @@
-//! Updating an installed Solon from a USB drive: a newly written Solon stick, or any USB
-//! drive with the Solon files (the `boot` folder from `dist\solon-usb`) copied onto it.
+//! Updating an installed Theos from a USB drive: a newly written Theos stick, or any USB
+//! drive with the Theos files (the `boot` folder from `dist\theos-usb`) copied onto it.
 //!
 //! Only the kernel (`boot/kernel` in the boot partition) is replaced. Photos, documents and
-//! settings live in Solon storage and aren't touched. The new kernel is written next to the
+//! settings live in Theos storage and aren't touched. The new kernel is written next to the
 //! old one, read back and compared, and then the directory entry is switched over in one
 //! sector write, so a power cut leaves either the old or the new kernel, never neither.
 //! (The bootloader itself stays: a new bootloader would need reinstalling.)
@@ -37,18 +37,19 @@ impl Build {
     }
 }
 
-/// A Solon kernel found on a USB drive.
+/// A Theos kernel found on a USB drive.
 #[derive(Clone)]
 pub struct Candidate {
     pub label: String,
     pub build: Build,
 }
 
-/// The build marker inside a kernel file, if it is a Solon kernel.
+/// The build marker inside a kernel file, if it is a Theos kernel.
 pub fn kernel_build(data: &[u8]) -> Option<Build> {
     if data.len() < 64 || &data[..4] != b"\x7FELF" {
         return None;
     }
+    // (Theos's old name: see `stamp::KERNEL_MARK`.)
     let tag = b"SOLON-KERNEL:";
     let at = data.windows(tag.len()).position(|w| w == tag)? + tag.len();
     let end = data[at..].iter().take(80).position(|&b| b == b';')? + at;
@@ -64,7 +65,7 @@ fn for_this_processor(data: &[u8]) -> bool {
     data.len() > 20 && data[..4] == *b"\x7fELF" && u16::from_le_bytes([data[18], data[19]]) == MACHINE
 }
 
-/// Look for Solon kernels on the plugged-in USB drives (not phones).
+/// Look for Theos kernels on the plugged-in USB drives (not phones).
 pub fn find(usb: &mut Usb) -> Vec<(Candidate, Vec<u8>)> {
     let mut out = Vec::new();
     for s in usb.sources().into_iter().filter(|s| !s.phone) {
@@ -75,11 +76,11 @@ pub fn find(usb: &mut Usb) -> Vec<(Candidate, Vec<u8>)> {
         let Some(k) = files.into_iter().find(|e| !e.is_dir && e.name.eq_ignore_ascii_case("kernel") && e.size < 64 * 1024 * 1024) else { continue };
         let Ok(data) = usb.read_file(s.drive, s.vol, &k) else { continue };
         if !for_this_processor(&data) {
-            kprintln!("update: the Solon on \"{}\" is for another kind of computer (PC or Raspberry Pi); left alone", s.label);
+            kprintln!("update: the Theos on \"{}\" is for another kind of computer (PC or Raspberry Pi); left alone", s.label);
             continue;
         }
         if let Some(build) = kernel_build(&data) {
-            kprintln!("update: Solon {} on \"{}\"", build.label(), s.label);
+            kprintln!("update: Theos {} on \"{}\"", build.label(), s.label);
             out.push((Candidate { label: s.label, build }, data));
         }
     }
@@ -90,7 +91,7 @@ pub fn find(usb: &mut Usb) -> Vec<(Candidate, Vec<u8>)> {
 pub fn apply(storage: &mut Storage, disk: usize, data: &[u8]) -> Result<(), String> {
     crate::display::forget_boot_volume();
     if kernel_build(data).is_none() {
-        return Err(String::from("That file isn't a Solon kernel"));
+        return Err(String::from("That file isn't a Theos kernel"));
     }
     let total = storage.disk_info(disk).ok_or("disk not found")?.1;
     let r = storage.with_disk(disk, |dev| -> Result<(), String> {

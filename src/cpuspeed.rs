@@ -1,18 +1,18 @@
-//! The processor's speed, chosen by Solon instead of left where the firmware set it.
+//! The processor's speed, chosen by Theos instead of left where the firmware set it.
 //!
 //! A processor can run at several clock speeds, each at its own voltage: slower costs less
 //! energy for the same work (the energy goes with the voltage squared), faster finishes
 //! sooner, and above its rated speed there's a boost for as long as heat allows. The firmware
 //! starts every core at one speed (usually the rated one: never slower, and never boosted),
-//! and until now Solon left it there. Four ways of doing better, by processor:
+//! and until now Theos left it there. Four ways of doing better, by processor:
 //!
 //! - **Intel, Skylake (2015) and newer: "hardware P-states" (HWP).** The processor picks the
-//!   speed itself, many times a second, from what it sees its cores doing; Solon switches that
+//!   speed itself, many times a second, from what it sees its cores doing; Theos switches that
 //!   on (IA32_PM_ENABLE), gives it the whole range each core has (IA32_HWP_CAPABILITIES into
 //!   IA32_HWP_REQUEST) and says how to lean between speed and saving (the energy-performance
 //!   preference: balanced on mains power, towards saving on the battery).
 //! - **Intel, Nehalem to Broadwell (2008-2015; the Latitude E6530's Ivy Bridge): ratios.**
-//!   Solon asks for a clock ratio itself (IA32_PERF_CTL), between the lowest the processor
+//!   Theos asks for a clock ratio itself (IA32_PERF_CTL), between the lowest the processor
 //!   offers and its boost (MSR_PLATFORM_INFO, MSR_TURBO_RATIO_LIMIT). The first core's is
 //!   worked out every hundredth of a second from how busy it was, the way Linux's
 //!   intel_pstate does it: one and a quarter times the top ratio times the share of the time
@@ -23,13 +23,13 @@
 //!   run all their cores at the fastest speed any awake one asks for). On the battery the top
 //!   is the rated speed, without the boost.
 //! - **AMD, Zen 3 (2020) and newer with CPPC:** as Intel's HWP (the processor picks, between
-//!   the limits and by the preference Solon gives: MSR_AMD_CPPC_ENABLE, _CAP1, _REQ).
+//!   the limits and by the preference Theos gives: MSR_AMD_CPPC_ENABLE, _CAP1, _REQ).
 //! - **Older AMD (Phenom II to Zen 2): P-states.** The few speeds the processor lists
 //!   (MSR C0010064 on), chosen by index (MSR C0010062): the first core's by how busy it was,
 //!   the others the fastest while they work and the slowest before they sleep (each AMD core
 //!   has its own speed, and the voltage follows the fastest).
 //!
-//! Only on processors whose time-stamp counter runs at one rate whatever the speed (Solon
+//! Only on processors whose time-stamp counter runs at one rate whatever the speed (Theos
 //! keeps time by it). Every register is written through `wrmsr_safe`, so a processor (or an
 //! emulator) that refuses one is simply left as it was; what was found, asked for and measured
 //! goes to the log (`speed: ...`). Boot option "nospeedcontrol": the firmware's speed, as
@@ -229,7 +229,7 @@ mod pc {
         }
         let steady = __cpuid(0x8000_0000).eax >= 0x8000_0007 && __cpuid(0x8000_0007).edx & (1 << 8) != 0;
         if !steady {
-            kprintln!("speed: left to the firmware (this processor's time-stamp counter changes rate with its speed, and Solon keeps time by it)");
+            kprintln!("speed: left to the firmware (this processor's time-stamp counter changes rate with its speed, and Theos keeps time by it)");
             return None;
         }
         let c6 = if __cpuid(0).eax >= 6 { __cpuid(6) } else { __cpuid(0x8000_0000) };
@@ -243,7 +243,7 @@ mod pc {
             let s = Speed { kind: Kind::Hwp { epp: c6.eax & (1 << 10) != 0 }, min: 0, plain: 0, top: 0, step_khz: 0 };
             let caps = rd(0x771);
             if !apply_here(&s) {
-                kprintln!("speed: the processor didn't take Solon's hardware P-state request (capabilities {:#x}); left as it was", caps);
+                kprintln!("speed: the processor didn't take Theos's hardware P-state request (capabilities {:#x}); left as it was", caps);
                 return None;
             }
             kprintln!(
@@ -281,7 +281,7 @@ mod pc {
                     );
                     return Some(s);
                 }
-                kprintln!("speed: the processor has CPPC but didn't take Solon's request (capabilities {:#x}); trying its P-states", rd(0xC001_02B0));
+                kprintln!("speed: the processor has CPPC but didn't take Theos's request (capabilities {:#x}); trying its P-states", rd(0xC001_02B0));
             }
             // P-states by index: hardware P-state control, and more than one state.
             let hw = __cpuid(0x8000_0007).edx & (1 << 7) != 0;
@@ -290,12 +290,12 @@ mod pc {
             if hw && counters && slowest >= 1 && info.family >= 0x10 {
                 let now = rd(0xC001_0063) & 7;
                 if wrmsr_safe(0xC001_0062, now) {
-                    kprintln!("speed: chosen by Solon among the processor's {} P-states ({:?} MHz; it was in state {})", slowest + 1, info.pstates, now);
+                    kprintln!("speed: chosen by Theos among the processor's {} P-states ({:?} MHz; it was in state {})", slowest + 1, info.pstates, now);
                     return Some(Speed { kind: Kind::States, min: 0, plain: 0, top: slowest, step_khz: 0 });
                 }
             }
         }
-        kprintln!("speed: left to the firmware (no way of setting it that Solon knows on this processor)");
+        kprintln!("speed: left to the firmware (no way of setting it that Theos knows on this processor)");
         None
     }
 
@@ -306,7 +306,7 @@ mod pc {
         // the firmware's tables).
         let atom = matches!(info.model, 0x1C | 0x26 | 0x27 | 0x35 | 0x36 | 0x37 | 0x4A | 0x4D | 0x5A | 0x5D | 0x4C);
         if info.family != 6 || info.model < 0x1A || atom || c1_ecx & (1 << 7) == 0 {
-            kprintln!("speed: left to the firmware (family {} model {:#x}: its ratios aren't set the way Solon knows)", info.family, info.model);
+            kprintln!("speed: left to the firmware (family {} model {:#x}: its ratios aren't set the way Theos knows)", info.family, info.model);
             return None;
         }
         let pi = rdmsr_safe(0xCE)?;
@@ -340,7 +340,7 @@ mod pc {
         ask_ratio(top);
         let (top_mhz, top_now) = (measured_mhz(), (rd(0x198) >> 8) & 0xFF);
         kprintln!(
-            "speed: chosen by Solon (Intel ratios {} to {}, boost to {}{}; {} kHz a step; the firmware had asked for {}): asked for {}, ran at {} MHz (ratio {}); asked for {}, ran at {} MHz (ratio {})",
+            "speed: chosen by Theos (Intel ratios {} to {}, boost to {}{}; {} kHz a step; the firmware had asked for {}): asked for {}, ran at {} MHz (ratio {}); asked for {}, ran at {} MHz (ratio {})",
             min,
             plain,
             top,
@@ -355,7 +355,7 @@ mod pc {
             top_now
         );
         if top_mhz > 0 && low_mhz > 0 && top_mhz < low_mhz + low_mhz / 10 {
-            kprintln!("speed: the speed didn't follow what was asked (the firmware may hold it, or other cores were busy); Solon goes on asking");
+            kprintln!("speed: the speed didn't follow what was asked (the firmware may hold it, or other cores were busy); Theos goes on asking");
         }
         Some(s)
     }
@@ -393,7 +393,7 @@ mod pc {
         POLICY.fetch_add(1, Relaxed);
     }
 
-    /// The first core, each turn of the main loop: a change of policy applied; and where Solon
+    /// The first core, each turn of the main loop: a change of policy applied; and where Theos
     /// chooses the speed, the next choice from how busy the core was since the last (at most
     /// every hundredth of a second).
     pub fn turn() {
@@ -497,12 +497,12 @@ mod pc {
         let leaning = if BATTERY.load(Relaxed) { "leaning towards saving on the battery" } else { "balanced" };
         Some(match s.kind {
             Kind::Hwp { .. } | Kind::Cppc => format!("The processor picks its own speed from moment to moment ({})", leaning),
-            Kind::Ratio => format!("Solon sets the speed between {} and {} MHz by how busy the processor is", mhz(s.min), mhz(limit(s))),
-            Kind::States => format!("Solon sets the speed among the processor's {} steps by how busy it is", s.top + 1),
+            Kind::Ratio => format!("Theos sets the speed between {} and {} MHz by how busy the processor is", mhz(s.min), mhz(limit(s))),
+            Kind::States => format!("Theos sets the speed among the processor's {} steps by how busy it is", s.top + 1),
         })
     }
 
-    /// For the log, where Solon chooses the speed: how the first core's choices went since
+    /// For the log, where Theos chooses the speed: how the first core's choices went since
     /// the last call.
     pub fn choices() -> Option<String> {
         let s = speed()?;

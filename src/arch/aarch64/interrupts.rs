@@ -1,4 +1,4 @@
-//! Interrupts and the timer on 64-bit ARM: the exception vectors (a fault shows Solon's crash
+//! Interrupts and the timer on 64-bit ARM: the exception vectors (a fault shows Theos's crash
 //! screen), the generic interrupt controller (GIC version 2: the GIC-400 of the Raspberry Pi
 //! 4 and 5, and QEMU's "virt" machine) and the processor's own timer (the virtual timer,
 //! which every ARM core has and a kernel may always use) ticking `HZ` times a second, which
@@ -83,21 +83,21 @@ pub struct Frame {
 // The vectors: 16 entries of 0x80 bytes (current level with SP_EL0, with SP_ELx, lower level
 // AArch64, lower level AArch32; each synchronous, IRQ, FIQ, SError). Each saves x29/x30, puts
 // its number in x30 and jumps to the common code, which saves the rest (the floating-point
-// registers too: the Rust handler may use them) and calls `solon_exception`.
+// registers too: the Rust handler may use them) and calls `theos_exception`.
 global_asm!(
-    ".section .text.solon_vectors, \"ax\"",
+    ".section .text.theos_vectors, \"ax\"",
     ".balign 2048",
-    ".global solon_vectors",
-    "solon_vectors:",
+    ".global theos_vectors",
+    "theos_vectors:",
     ".set k, 0",
     ".rept 16",
     ".balign 128",
     "stp x29, x30, [sp, #-16]!",
     "mov x30, #k",
-    "b solon_exc_common",
+    "b theos_exc_common",
     ".set k, k + 1",
     ".endr",
-    "solon_exc_common:",
+    "theos_exc_common:",
     "sub sp, sp, #768",
     "stp x0, x1, [sp, #0]",
     "stp x2, x3, [sp, #16]",
@@ -135,7 +135,7 @@ global_asm!(
     "stp q30, q31, [sp, #736]",
     "mov x0, x30",
     "mov x1, sp",
-    "bl solon_exception",
+    "bl theos_exception",
     "ldp q0, q1, [sp, #256]",
     "ldp q2, q3, [sp, #288]",
     "ldp q4, q5, [sp, #320]",
@@ -177,11 +177,11 @@ global_asm!(
 );
 
 extern "C" {
-    static solon_vectors: u8;
+    static theos_vectors: u8;
 }
 
 #[no_mangle]
-extern "C" fn solon_exception(kind: u64, frame: &mut Frame) {
+extern "C" fn theos_exception(kind: u64, frame: &mut Frame) {
     // Out of an app (the vectors for "a lower level": `user.rs`): an interrupt is seen to
     // as ever; then it's for the application layer to say whether the app goes on. (A
     // fault there is the app's alone, and never gets to the crash screen below.)
@@ -262,7 +262,7 @@ fn irq(in_app: bool) {
     let iar = gicc_r(0x0C);
     let id = iar & 0x3FF;
     // (Another core's timer, met while it runs an app, keeps that app's turns but doesn't
-    // count Solon's ticks: the first core does.)
+    // count Theos's ticks: the first core does.)
     if id == TIMER_IRQ && in_app && !first_core() {
         unsafe { asm!("msr cntv_tval_el0, {}", in(reg) PER_TICK.load(Relaxed), options(nomem, nostack, preserves_flags)) };
     } else if id == TIMER_IRQ {
@@ -281,7 +281,7 @@ fn irq(in_app: bool) {
     if id < 1020 {
         gicc_w(0x10, iar);
     }
-    // Watched work of Solon's own that has gone on too long is abandoned from here (the
+    // Watched work of Theos's own that has gone on too long is abandoned from here (the
     // interrupt is already answered; this doesn't return then).
     if id == TIMER_IRQ && !in_app {
         crate::guard::check_overdue();
@@ -310,7 +310,7 @@ pub fn tickless_start(allowed: bool) {
         TICK_BASE.store(crate::cpu::timestamp().saturating_sub(TICKS.load(Relaxed) * PER_TICK.load(Relaxed)), Relaxed);
         TICKLESS.store(true, Relaxed);
     });
-    kprintln!("timer: tickless (set for when Solon next needs to look; the clock from the processor's counter)");
+    kprintln!("timer: tickless (set for when Theos next needs to look; the clock from the processor's counter)");
 }
 
 /// (Times the timer woke a core, long sleeps it was set for) since the last call.
@@ -336,7 +336,7 @@ pub fn idle_for(ticks: u64) {
 /// This core's part: the vectors, its CPU interface, and its timer.
 fn start_core() {
     unsafe {
-        asm!("msr vbar_el1, {}", "isb", in(reg) &raw const solon_vectors as u64, options(nostack, preserves_flags));
+        asm!("msr vbar_el1, {}", "isb", in(reg) &raw const theos_vectors as u64, options(nostack, preserves_flags));
     }
     if GICC.load(Relaxed) == 0 {
         return;
@@ -374,7 +374,7 @@ pub fn init(_prefer_apic: bool) {
     unsafe { asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack, preserves_flags)) };
     FIRST.store(mpidr & 0xFF_FFFF, Relaxed);
     unsafe {
-        asm!("msr vbar_el1, {}", "isb", in(reg) &raw const solon_vectors as u64, options(nostack, preserves_flags));
+        asm!("msr vbar_el1, {}", "isb", in(reg) &raw const theos_vectors as u64, options(nostack, preserves_flags));
     }
     match crate::firmware::gic() {
         Some((gicd, gicc, ver)) => {

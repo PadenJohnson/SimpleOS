@@ -1,4 +1,4 @@
-//! TCP, the part Solon needs: connections it opens itself to something on the link (a
+//! TCP, the part Theos needs: connections it opens itself to something on the link (a
 //! printer's IPP or scanner port), bytes there and back in order, nothing lost.
 //!
 //! A connection is opened with the three-way handshake, carries data with each side

@@ -1,5 +1,5 @@
 //! File systems on block devices: partition tables, FAT12/16/32 and exFAT (read-only),
-//! plus exFAT writing for Solon's own library partition; NTFS (Windows drives), ext2/3/4
+//! plus exFAT writing for Theos's own library partition; NTFS (Windows drives), ext2/3/4
 //! (Linux) and HFS+ (Macs), all read-only; ISO 9660 and UDF for discs.
 
 pub mod exfat;
@@ -62,7 +62,7 @@ impl FsError {
             FsError::Corrupt => "The drive's file system looks damaged",
             FsError::TooBig => "File is too large",
             FsError::ReadOnly => "This drive is read-only",
-            FsError::Full => "Solon storage is full",
+            FsError::Full => "Theos storage is full",
             FsError::Exists => "A file with that name already exists",
             FsError::Locked => "Kids mode keeps the family's files as they are",
             FsError::NeedsKey => "This drive is locked with BitLocker",
@@ -125,7 +125,7 @@ pub struct DirEntry {
     pub contiguous: bool,
     /// Volume byte offsets of this entry's directory records (exFAT; used to update/delete it).
     pub loc: Vec<u64>,
-    /// Last-modified time, packed like FAT timestamps (0 if unknown). Solon never rewrites a
+    /// Last-modified time, packed like FAT timestamps (0 if unknown). Theos never rewrites a
     /// file in place, so a changed file always has a new time.
     pub mtime: u32,
 }
@@ -264,7 +264,7 @@ pub enum FsImpl {
     Locked(alloc::boxed::Box<bitlocker::Locked>, u64),
 }
 
-/// A mounted volume. Read-only unless `enable_writes` succeeded (Solon's exFAT library only).
+/// A mounted volume. Read-only unless `enable_writes` succeeded (Theos's exFAT library only).
 pub struct Volume {
     pub kind: FsKind,
     pub label: String,
@@ -295,12 +295,12 @@ impl Volume {
     /// caller's matter.
     pub fn read_only_reason(&self) -> Option<&'static str> {
         if self.io.crypt.is_some() {
-            return Some("Solon only reads BitLocker drives");
+            return Some("Theos only reads BitLocker drives");
         }
         match &self.fs {
             FsImpl::Fat(_) | FsImpl::ExFat(_) => None,
             FsImpl::Ext(x) => x.refusal,
-            FsImpl::Ntfs(_) => Some("Solon only reads Windows (NTFS) drives"),
+            FsImpl::Ntfs(_) => Some("Theos only reads Windows (NTFS) drives"),
             FsImpl::Hfs(h) => h.refusal,
             FsImpl::Iso(_) | FsImpl::Udf(_) | FsImpl::Audio(_) => Some("discs can't be written"),
             FsImpl::Locked(..) => Some("it's locked"),
@@ -350,7 +350,7 @@ impl Volume {
         self.io.start
     }
 
-    /// Rename and/or move an entry (exFAT: Solon storage).
+    /// Rename and/or move an entry (exFAT: Theos storage).
     pub fn relink(&mut self, dev: &mut dyn BlockDev, entry: &DirEntry, dest: &DirEntry, name: &str) -> Result<DirEntry, FsError> {
         match &mut self.fs {
             FsImpl::ExFat(e) => e.relink(&mut self.io, dev, entry, dest, name),
@@ -358,7 +358,7 @@ impl Volume {
         }
     }
 
-    /// Delete a file or a whole folder (exFAT: Solon storage).
+    /// Delete a file or a whole folder (exFAT: Theos storage).
     pub fn delete_tree(&mut self, dev: &mut dyn BlockDev, entry: &DirEntry) -> Result<(), FsError> {
         match &mut self.fs {
             FsImpl::ExFat(e) => e.delete_tree(&mut self.io, dev, entry),
@@ -628,7 +628,7 @@ pub fn utf16_name(units: &[u16]) -> String {
 }
 
 impl Volume {
-    /// Start a big file written in pieces (exFAT only: Solon storage).
+    /// Start a big file written in pieces (exFAT only: Theos storage).
     /// Start adding a file of `len` bytes a piece at a time (exFAT, Linux and Mac drives):
     /// its space is taken now, its name added by `finish_file`.
     pub fn begin_file(&mut self, dev: &mut dyn BlockDev, dir: &DirEntry, name: &str, len: u64) -> Result<Pending, FsError> {
@@ -660,7 +660,7 @@ impl Volume {
         }
     }
     /// Write over part of a file where it already is on the disk (whole clusters; see
-    /// `ExFat::overwrite_part`). Only on exFAT, which Solon storage is.
+    /// `ExFat::overwrite_part`). Only on exFAT, which Theos storage is.
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
     pub fn overwrite_part(&mut self, dev: &mut dyn BlockDev, file: &DirEntry, offset: u64, data: &[u8]) -> Result<(), FsError> {
         match &mut self.fs {

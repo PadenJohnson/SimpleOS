@@ -3,7 +3,7 @@
 //! with a box to search them by anything written in them; the note being written on the right
 //! in its own colour. New note, Delete (asked first, and it can be undone for a moment), the
 //! note's colour, Pin (keeps it at the top), Checklist (lines with a box to tick) and Read
-//! aloud. Notes save themselves a moment after typing stops, in Solon storage ("Notes.txt").
+//! aloud. Notes save themselves a moment after typing stops, in Theos storage ("Notes.txt").
 
 use alloc::format;
 use alloc::string::String;

@@ -11,7 +11,7 @@
 //!
 //! The timer doesn't tick steadily when nothing needs it to ("tickless", with the local APIC
 //! timer): the first core, about to sleep with nothing going on, sets the timer once for when
-//! Solon next needs to look (`idle_for`: up to a tenth of a second ahead, a quarter asleep)
+//! Theos next needs to look (`idle_for`: up to a tenth of a second ahead, a quarter asleep)
 //! instead of being woken a hundred times a second to find nothing to do; a key or the mouse
 //! still wakes it at once. The count of ticks (`TICKS`, which everything times itself by) is
 //! then read from the processor's time-stamp counter rather than counted, so it's right
@@ -19,7 +19,7 @@
 //!
 //! Real PCs send interrupts QEMU never does: "spurious" IRQ 7 / 15 from the 8259 PIC, and
 //! timers or other local-APIC interrupts the firmware left switched on. Every one of the 256
-//! vectors has a handler, so none of them can crash Solon, and every CPU exception gets its
+//! vectors has a handler, so none of them can crash Theos, and every CPU exception gets its
 //! own message. Double faults run on their own stack, so even running out of stack still
 //! shows the crash screen.
 
@@ -48,12 +48,12 @@ const VEC_KEYBOARD: u8 = IRQ_BASE + 1;
 const VEC_LAPIC_SPURIOUS: u8 = 0xFF;
 /// Wakes a core that halted for lack of work (processors without MONITOR/MWAIT).
 const VEC_WAKE: u8 = 0xF0;
-/// An app's call into Solon, and the end of its turn (`user.rs`).
+/// An app's call into Theos, and the end of its turn (`user.rs`).
 const VEC_APP_CALL: u8 = 0x80;
 const VEC_APP_TURN: u8 = 0x81;
 
 /// Timer ticks since boot (HZ per second).
-/// What the rest of Solon uses to hold off interrupts, sleep until one, and so on (the ARM
+/// What the rest of Theos uses to hold off interrupts, sleep until one, and so on (the ARM
 /// version of this module has the same).
 pub use x86_64::instructions::hlt;
 pub use x86_64::instructions::interrupts::without_interrupts;
@@ -103,7 +103,7 @@ pub fn tickless_start(allowed: bool) {
         TICK_BASE_US.store(crate::cpu::now_us().saturating_sub(TICKS.load(Ordering::Relaxed) * (1_000_000 / HZ)), Ordering::Relaxed);
         TICKLESS.store(true, Ordering::Relaxed);
     });
-    kprintln!("timer: tickless (set for when Solon next needs to look; the clock from the time-stamp counter)");
+    kprintln!("timer: tickless (set for when Theos next needs to look; the clock from the time-stamp counter)");
 }
 
 /// (Times the timer woke the first core, long sleeps it was set for) since the last call.
@@ -217,7 +217,7 @@ static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
     idt[VEC_KEYBOARD].set_handler_fn(keyboard);
     idt[VEC_MOUSE].set_handler_fn(mouse);
     idt[crate::user::VEC_STOP].set_handler_fn(app_stop);
-    // The two ways an app comes back into Solon of its own accord (`user.rs`): the only
+    // The two ways an app comes back into Theos of its own accord (`user.rs`): the only
     // entries ring 3 may use.
     let (call, turn) = crate::user::gates();
     unsafe {
@@ -234,7 +234,7 @@ static APIC_MODE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBoo
 static X2APIC: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// The local APIC timer's count for one tick (divided by 16).
 static TIMER_COUNT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-/// The I/O APICs (virtual address, first GSI, inputs) and what Solon routes through them
+/// The I/O APICs (virtual address, first GSI, inputs) and what Theos routes through them
 /// (GSI, vector, MPS flags), kept for after deep sleep.
 static IOAPICS: spin::Mutex<alloc::vec::Vec<(u64, u32, u32)>> = spin::Mutex::new(alloc::vec::Vec::new());
 static ROUTES: spin::Mutex<alloc::vec::Vec<(u32, u8, u16)>> = spin::Mutex::new(alloc::vec::Vec::new());
@@ -402,7 +402,7 @@ fn ioapic_set(virt: u64, reg: u32, val: u32) {
     }
 }
 
-/// Every I/O APIC input masked, then Solon's routes (to this core, fixed delivery, with the
+/// Every I/O APIC input masked, then Theos's routes (to this core, fixed delivery, with the
 /// polarity and trigger the firmware's overrides give; ISA's are high and edge otherwise).
 fn ioapic_program() {
     let apics = IOAPICS.lock();
@@ -565,12 +565,12 @@ pub fn init_ap() {
 }
 
 /// Firmware sometimes leaves the local APIC's own timer (and other local interrupts)
-/// running. Solon uses the old PIT and PIC, so switch those off; keep the APIC itself on,
+/// running. Theos uses the old PIT and PIC, so switch those off; keep the APIC itself on,
 /// because the PIC's interrupts pass through it on most PCs.
 fn quiet_lapic() {
     let base = unsafe { Msr::new(0x1B).read() };
     if base & (1 << 11) == 0 {
-        kprintln!("solon: local APIC off");
+        kprintln!("theos: local APIC off");
         return;
     }
     if base & (1 << 10) != 0 {
@@ -586,7 +586,7 @@ fn quiet_lapic() {
             let v = svr.read();
             svr.write((v & !0xFF) | VEC_LAPIC_SPURIOUS as u64);
         }
-        kprintln!("solon: local APIC (x2APIC) quieted");
+        kprintln!("theos: local APIC (x2APIC) quieted");
         return;
     }
     let phys = base & 0xF_FFFF_F000;
@@ -603,7 +603,7 @@ fn quiet_lapic() {
         let svr = core::ptr::read_volatile(reg(0xF0));
         core::ptr::write_volatile(reg(0xF0), (svr & !0xFF) | VEC_LAPIC_SPURIOUS as u32);
     }
-    kprintln!("solon: local APIC at {:#x} quieted", phys);
+    kprintln!("theos: local APIC at {:#x} quieted", phys);
 }
 
 fn lapic_eoi() {
@@ -626,7 +626,7 @@ fn pic_isr(cmd: u16) -> u8 {
 fn note_stray(what: &str) {
     let n = STRAY.fetch_add(1, Ordering::Relaxed);
     if n < 5 || n.is_power_of_two() {
-        kprintln!("solon: ignored stray interrupt ({}), {} so far", what, n + 1);
+        kprintln!("theos: ignored stray interrupt ({}), {} so far", what, n + 1);
     }
 }
 
@@ -758,15 +758,15 @@ extern "x86-interrupt" fn timer(mut frame: InterruptStackFrame) {
     // processor without MONITOR/MWAIT) is told.
     #[cfg(target_arch = "x86_64")]
     crate::smp::on_tick();
-    // An app whose turn is over is sent back into Solon (`user.rs`). Otherwise: watched
-    // work of Solon's own that has gone on too long is abandoned from here (the interrupt
+    // An app whose turn is over is sent back into Theos (`user.rs`). Otherwise: watched
+    // work of Theos's own that has gone on too long is abandoned from here (the interrupt
     // is already answered; this doesn't return then).
     if !crate::user::on_tick(&mut frame) {
         crate::guard::check_overdue();
     }
 }
 
-/// Solon wants the app running on this core stopped (`user.rs`).
+/// Theos wants the app running on this core stopped (`user.rs`).
 extern "x86-interrupt" fn app_stop(frame: InterruptStackFrame) {
     lapic_eoi();
     crate::user::stop_here(&frame);
@@ -860,7 +860,7 @@ extern "x86-interrupt" fn stray(_frame: InterruptStackFrame) {
 // ---- CPU exceptions ----------------------------------------------------------------------
 
 extern "x86-interrupt" fn nmi(_frame: InterruptStackFrame) {
-    // Hardware errors and watchdogs; nothing Solon can fix, so carry on.
+    // Hardware errors and watchdogs; nothing Theos can fix, so carry on.
     note_stray("NMI");
 }
 
@@ -898,9 +898,9 @@ fatal!(alignment_check, "ALIGNMENT CHECK", code);
 
 extern "x86-interrupt" fn simd_floating_point(frame: InterruptStackFrame) {
     crate::user::fault(&frame, "SIMD FLOATING POINT ERROR", None);
-    // In Solon itself, but with an app's floating-point settings still the processor's (an
+    // In Theos itself, but with an app's floating-point settings still the processor's (an
     // interrupt came while the app ran, and the app had asked to be stopped on inexact
-    // sums and the like): Solon's own settings, and the instruction once more.
+    // sums and the like): Theos's own settings, and the instruction once more.
     if crate::user::calm() {
         return;
     }

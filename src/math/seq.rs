@@ -46,7 +46,7 @@ pub fn sobol1_reversed_slow(mut index: u32) -> u32 {
 }
 
 /// The same a byte at a time: each byte of the index picks the sum (exclusive or) of its
-/// eight direction numbers from a table made when Solon is built.
+/// eight direction numbers from a table made when Theos is built.
 const SOBOL1: [[u32; 256]; 4] = {
     let mut dirs = [0u32; 32];
     let mut v = 1u32;

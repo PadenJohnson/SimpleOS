@@ -1,4 +1,4 @@
-//! exFAT: read support for any drive, write support for Solon's own library partition,
+//! exFAT: read support for any drive, write support for Theos's own library partition,
 //! and a formatter for setting that partition up.
 //!
 //! Writes are ordered so a power cut can't corrupt existing files: new data goes to free
@@ -52,7 +52,7 @@ fn sum32(sum: u32, b: u8) -> u32 {
     sum.rotate_right(1).wrapping_add(b as u32)
 }
 
-/// The up-case table Solon writes: ASCII a-z map to A-Z, everything else to itself.
+/// The up-case table Theos writes: ASCII a-z map to A-Z, everything else to itself.
 fn default_upcase() -> Vec<u16> {
     (0u16..128).map(|c| if (b'a' as u16..=b'z' as u16).contains(&c) { c - 32 } else { c }).collect()
 }
@@ -743,7 +743,7 @@ impl ExFat {
     }
 
     /// Start writing a big file in pieces: reserve its space now (marked in use so nothing
-    /// else takes it); `write_part` fills it; `finish` adds it to the folder. If Solon stops
+    /// else takes it); `write_part` fills it; `finish` adds it to the folder. If Theos stops
     /// part way, the reserved space shows up in the health check, which can free it.
     pub fn begin(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, dir: &DirEntry, name: &str, len: u64) -> Result<Pending, FsError> {
         if self.rw.is_none() {

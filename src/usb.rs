@@ -23,7 +23,7 @@ use crate::xhci::{dma_buf, EpConfig, EpType, Speed, UsbError, Xhci, CC_SHORT, CC
 
 pub struct Drive {
     pub id: u32,
-    /// This is the stick Solon booted from (the only USB drive Solon may write to).
+    /// This is the stick Theos booted from (the only USB drive Theos may write to).
     pub is_boot: bool,
     pub name: String,
     pub media: Media,
@@ -44,7 +44,7 @@ pub enum Media {
     /// An SD card in a slot built into the computer (an index into `Usb::cards`).
     Card(usize),
     /// Other partitions of an internal disk (an index into `disk::INTERNAL`): a Windows
-    /// that's installed beside Solon, a data partition. Read only.
+    /// that's installed beside Theos, a data partition. Read only.
     Internal(usize),
 }
 
@@ -209,7 +209,7 @@ enum Disk<'a> {
     Usb { hc: &'a mut Hc, ms: &'a mut MassStorage },
     Disc(crate::optical::DiscIo<'a>),
     Card(&'a mut crate::sdhci::Slot),
-    /// An internal disk (None: Solon storage is using the disks this moment).
+    /// An internal disk (None: Theos storage is using the disks this moment).
     Internal(Option<spin::MutexGuard<'static, Vec<crate::disk::InternalDisk>>>, usize),
 }
 
@@ -295,8 +295,8 @@ impl BlockDev for Disk<'_> {
     }
 }
 
-/// Solon's own boot stick as a *writable* block device. This is the only way to write to
-/// any USB drive, and it can only be obtained for the drive Solon booted from.
+/// Theos's own boot stick as a *writable* block device. This is the only way to write to
+/// any USB drive, and it can only be obtained for the drive Theos booted from.
 pub struct BootDisk<'a> {
     hc: &'a mut Hc,
     ms: &'a mut MassStorage,
@@ -399,7 +399,7 @@ fn hub_clear(hc: &mut Hc, slot: u8, port: u8, feature: u16) {
 }
 
 impl Usb {
-    /// `expect_stick`: Solon started from a USB stick (not an internal disk), so wait for it.
+    /// `expect_stick`: Theos started from a USB stick (not an internal disk), so wait for it.
     pub fn init(boot_disk: Option<[u8; 16]>, expect_stick: bool) -> Usb {
         let mut hcs = Vec::new();
         let mut ehcis = Vec::new();
@@ -433,7 +433,7 @@ impl Usb {
             }
         }
         if hcs.is_empty() {
-            kprintln!("usb: no USB controller Solon can use");
+            kprintln!("usb: no USB controller Theos can use");
         }
         let mut usb = Usb {
             hcs,
@@ -478,7 +478,7 @@ impl Usb {
 
     /// Handle plug/unplug and input reports. Returns true if the set of drives changed.
     /// Devices `poll` must ask for what they have to say: keyboards, mice and the like, and
-    /// Bluetooth adapters (nothing interrupts Solon for them).
+    /// Bluetooth adapters (nothing interrupts Theos for them).
     pub fn polled_input(&self) -> bool {
         !self.hids.is_empty() || !self.bt.is_empty()
     }
@@ -775,7 +775,7 @@ impl Usb {
                     eps.push(EpConfig { dci, kind: EpType::InterruptIn, max_packet: mps, interval, max_burst: burst });
                     hid_plans.push((f.num, dci, mps, HidKind::Report(Box::new(crate::hid::Device::new(desc)))));
                 } else {
-                    kprintln!("usb:   interface {} HID {:02x}/{:02x}: nothing Solon uses ({} fields)", f.num, f.sub, f.proto, desc.fields.len());
+                    kprintln!("usb:   interface {} HID {:02x}/{:02x}: nothing Theos uses ({} fields)", f.num, f.sub, f.proto, desc.fields.len());
                 }
             } else if f.class == 0xFF && f.sub == 0x5D && f.proto == 0x01 && int_in.is_some() {
                 // Xbox 360 controllers (and the many made like them).
@@ -893,7 +893,7 @@ impl Usb {
                 p.name,
                 if p.ipp { "IPP over USB" } else { "raw" },
                 p.langs,
-                if p.usable() { "" } else { " (no language Solon speaks yet)" }
+                if p.usable() { "" } else { " (no language Theos speaks yet)" }
             );
             self.printers.push(p);
             return Ok(true);
@@ -983,7 +983,7 @@ impl Usb {
             (fs::probe(&mut disk, blocks), is_boot)
         };
         if is_boot {
-            kprintln!("usb:   this is the stick Solon booted from");
+            kprintln!("usb:   this is the stick Theos booted from");
         }
         kprintln!(
             "usb:   storage \"{}\": {} MiB, {}-byte blocks, {} volume(s)",
@@ -1005,7 +1005,7 @@ impl Usb {
     /// was taken out (its slot no longer ready) puts the slot back to waiting.
     fn poll_slots(&mut self) -> bool {
         let mut changed = false;
-        // Taken out: removable USB media that's no longer ready (not Solon's own stick).
+        // Taken out: removable USB media that's no longer ready (not Theos's own stick).
         let mut k = 0;
         while k < self.drives.len() {
             let d = &mut self.drives[k];
@@ -1234,7 +1234,7 @@ impl Usb {
     }
 
     /// Add a file (`data` = Some) or folder to another USB drive ("Copy to USB"). Only ever
-    /// adds: nothing existing is changed or deleted. Solon's own boot stick is refused.
+    /// adds: nothing existing is changed or deleted. Theos's own boot stick is refused.
     pub fn usb_create(&mut self, drive: u32, vol: usize, dir: &DirEntry, name: &str, data: Option<&[u8]>) -> Result<DirEntry, FsError> {
         let Usb { hcs, drives, cards, .. } = self;
         let d = drives.iter_mut().find(|d| d.id == drive).ok_or(FsError::Io)?;
@@ -1303,7 +1303,7 @@ impl Usb {
     }
 
     /// Whether Copy to USB and Backup may add files to this volume: a USB drive or memory
-    /// card other than Solon's own stick, with a file system Solon writes (FAT, exFAT, or a
+    /// card other than Theos's own stick, with a file system Theos writes (FAT, exFAT, or a
     /// Linux drive put away properly). Never discs or internal disks' partitions.
     pub fn can_write(&self, drive: u32, vol: usize) -> bool {
         let Some(d) = self.drives.iter().find(|d| d.id == drive) else { return false };
@@ -1342,7 +1342,7 @@ impl Usb {
 
     /// Where a drive's real size can be checked (Disks, "Check real size"): the first block
     /// of its FAT or exFAT volume (0 if it has none), and how many blocks it says it has. Or
-    /// why it can't be checked now. Only USB drives and cards, never Solon's own stick.
+    /// why it can't be checked now. Only USB drives and cards, never Theos's own stick.
     pub fn check_span(&self, drive: u32) -> Result<(u64, u64), &'static str> {
         let d = self.drives.iter().find(|d| d.id == drive).ok_or("That drive isn't plugged in any more.")?;
         if d.is_boot || d.is_disc() || d.is_internal() || self.is_phone(drive) {
@@ -1364,7 +1364,7 @@ impl Usb {
     }
 
     /// Run `f` with a drive as a block device that can be written, for checking its real
-    /// size. None if it's gone, or isn't a USB drive or card (or is Solon's own stick).
+    /// size. None if it's gone, or isn't a USB drive or card (or is Theos's own stick).
     pub fn with_drive_rw<R>(&mut self, drive: u32, f: impl FnOnce(&mut dyn BlockDev) -> R) -> Option<R> {
         let Usb { hcs, drives, cards, .. } = self;
         let d = drives.iter_mut().find(|d| d.id == drive)?;
@@ -1384,12 +1384,12 @@ impl Usb {
         v.count_free(&mut disk).ok()
     }
 
-    /// The id of Solon's boot stick, if it's plugged in.
+    /// The id of Theos's boot stick, if it's plugged in.
     pub fn boot_drive(&self) -> Option<u32> {
         self.drives.iter().find(|d| d.is_boot).map(|d| d.id)
     }
 
-    /// Writable access to Solon's boot stick (and only that drive).
+    /// Writable access to Theos's boot stick (and only that drive).
     pub fn boot_disk(&mut self, drive: u32) -> Option<(BootDisk<'_>, u64)> {
         let Usb { hcs, drives, .. } = self;
         let d = drives.iter_mut().find(|d| d.id == drive && d.is_boot)?;
@@ -1398,7 +1398,7 @@ impl Usb {
         Some((BootDisk { hc: &mut hcs[*ctrl], ms }, blocks))
     }
 
-    /// The paired Bluetooth devices from Solon storage (Bluetooth.txt).
+    /// The paired Bluetooth devices from Theos storage (Bluetooth.txt).
     pub fn bt_load(&mut self, saved: &str) {
         self.bt_saved = Some(String::from(saved));
         for a in &mut self.bt {
@@ -1473,7 +1473,7 @@ impl Usb {
             Self::bt_do(hc, a, acts, bt_save);
             *crate::bt::STATUS.lock() = Some(a.stack.status.clone());
         }
-        // Firmware files asked for: from the Solon stick (or another drive), "firmware" folder.
+        // Firmware files asked for: from the Theos stick (or another drive), "firmware" folder.
         for k in 0..self.bt.len() {
             let Some(name) = self.bt[k].want_file.take() else { continue };
             let data = self.firmware_file(&name);
@@ -1527,7 +1527,7 @@ impl Usb {
     }
 
     /// A firmware file by its linux-firmware path ("intel/ibt-17-16-1.sfi"): in the "firmware"
-    /// folder of the Solon stick (or of another drive), following links.txt there.
+    /// folder of the Theos stick (or of another drive), following links.txt there.
     pub fn firmware_file(&mut self, name: &str) -> Option<Vec<u8>> {
         let ids: Vec<u32> = {
             let mut v: Vec<(bool, u32)> = self.drives.iter().map(|d| (!d.is_boot, d.id)).collect();
@@ -1683,7 +1683,7 @@ impl Usb {
             if ready {
                 let volumes = self.optical[k].read_disc(&mut self.hcs);
                 if volumes.is_empty() {
-                    continue; // blank, or nothing Solon can read
+                    continue; // blank, or nothing Theos can read
                 }
                 let o = &self.optical[k];
                 let name = volumes.first().map(|v| v.label.clone()).filter(|l| !l.is_empty()).unwrap_or_else(|| o.name.clone());
@@ -1748,9 +1748,9 @@ impl Usb {
         self.optical[k].eject(&mut self.hcs);
     }
 
-    /// Boot option "selftest=copyto": on every USB drive and card Solon may add files to, a
-    /// folder "Solon copy test" with a few files in it (the way Files' Copy to adds them),
-    /// each read back and compared. Drives Solon only reads say why. Returns how many failed.
+    /// Boot option "selftest=copyto": on every USB drive and card Theos may add files to, a
+    /// folder "Theos copy test" with a few files in it (the way Files' Copy to adds them),
+    /// each read back and compared. Drives Theos only reads say why. Returns how many failed.
     pub fn self_test_copy_to(&mut self) -> usize {
         let vols: Vec<(u32, usize, String, &'static str, Option<&'static str>)> = self
             .drives
@@ -1767,7 +1767,7 @@ impl Usb {
             }
             tried += 1;
             let Some(root) = self.source_root(id, vol) else { continue };
-            let folder = match self.usb_create(id, vol, &root, "Solon copy test", None) {
+            let folder = match self.usb_create(id, vol, &root, "Theos copy test", None) {
                 Ok(f) => f,
                 Err(e) => {
                     kprintln!("selftest: copyto {} ({}): folder FAILED: {:?}", name, kind, e);
@@ -1777,7 +1777,7 @@ impl Usb {
             };
             let big: Vec<u8> = (0..300_000u32).map(|k| (k.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
             let files: [(&str, Vec<u8>); 4] = [
-                ("Hello.txt", b"Hello from Solon\n".to_vec()),
+                ("Hello.txt", b"Hello from Theos\n".to_vec()),
                 ("Empty file", Vec::new()),
                 ("Picture data.bin", big),
                 ("Caf\u{e9} r\u{e9}sum\u{e9}.txt", b"accents\n".to_vec()),
@@ -1815,7 +1815,7 @@ impl Usb {
     }
 
     /// Boot option "selftest=drivecheck": the real size of every USB drive and card but
-    /// Solon's own stick checked, as Disks' "Check real size" does, and what's found said.
+    /// Theos's own stick checked, as Disks' "Check real size" does, and what's found said.
     pub fn self_test_drive_check(&mut self) {
         let ids: Vec<(u32, String)> = self.drives.iter().filter(|d| !d.is_boot && !d.is_disc() && !d.is_internal()).map(|d| (d.id, d.name.clone())).collect();
         for (id, name) in ids {
@@ -1834,7 +1834,7 @@ impl Usb {
         let d = self.drives.iter().find(|d| matches!(d.media, Media::Card(_))).ok_or("no SD card")?;
         let (id, root) = (d.id, d.volumes.first().ok_or("no volume on the card")?.root());
         let data: Vec<u8> = (0..300_000u32).map(|k| (k * 7 + k / 513) as u8).collect();
-        let e = self.usb_create(id, 0, &root, "Solon card test.bin", Some(&data)).map_err(|e| format!("write: {:?}", e))?;
+        let e = self.usb_create(id, 0, &root, "Theos card test.bin", Some(&data)).map_err(|e| format!("write: {:?}", e))?;
         let back = self.read_file(id, 0, &e).map_err(|e| format!("read: {:?}", e))?;
         if back != data {
             return Err(String::from("what was read back differs"));
@@ -1873,7 +1873,7 @@ impl Usb {
         self.self_test_files(false);
     }
 
-    /// Boot option "selftest=files": the same for every drive but Solon's own stick (USB
+    /// Boot option "selftest=files": the same for every drive but Theos's own stick (USB
     /// drives, card readers' slots, discs, internal disks' other partitions).
     pub fn self_test_files(&mut self, internal_only: bool) -> usize {
         let drives: Vec<(u32, String, usize)> = self.drives.iter().filter(|d| !d.is_boot && (d.is_internal() || !internal_only)).map(|d| (d.id, d.name.clone(), d.volumes.len())).collect();
@@ -2090,7 +2090,7 @@ pub struct UsbSource {
 }
 
 impl Usb {
-    /// Every browsable volume and phone storage (not Solon's own stick).
+    /// Every browsable volume and phone storage (not Theos's own stick).
     pub fn sources(&self) -> Vec<UsbSource> {
         let mut v = Vec::new();
         for d in self.drives.iter().filter(|d| !d.is_boot) {
@@ -2171,14 +2171,14 @@ impl Usb {
 }
 
 impl Usb {
-    /// The ID of the disk Solon started from (from the bootloader), if it has one.
+    /// The ID of the disk Theos started from (from the bootloader), if it has one.
     pub fn boot_disk_id(&self) -> Option<[u8; 16]> {
         self.boot_disk
     }
 }
 
 impl Usb {
-    /// Keep polling (devices behind hubs, ports that were just moved) until Solon's own stick
+    /// Keep polling (devices behind hubs, ports that were just moved) until Theos's own stick
     /// shows up or `secs` pass.
     fn wait_for_stick(&mut self, secs: u64) -> bool {
         let end = TICKS.load(Relaxed) + secs * HZ;
@@ -2189,10 +2189,10 @@ impl Usb {
         self.boot_drive().is_some()
     }
 
-    /// Solon started from a USB stick: find it before Solon storage is looked for.
+    /// Theos started from a USB stick: find it before Theos storage is looked for.
     fn find_stick(&mut self) {
         if self.wait_for_stick(3) {
-            kprintln!("usb: found Solon's stick");
+            kprintln!("usb: found Theos's stick");
             return;
         }
         // On Intel chipsets the stick may only work through the USB 2 controller: give the
@@ -2202,11 +2202,11 @@ impl Usb {
                 hc.unswitch_ports();
             }
             if self.wait_for_stick(4) {
-                kprintln!("usb: found Solon's stick after giving ports back to USB 2");
+                kprintln!("usb: found Theos's stick after giving ports back to USB 2");
                 return;
             }
         }
-        kprintln!("usb: Solon's stick wasn't found on any USB controller");
+        kprintln!("usb: Theos's stick wasn't found on any USB controller");
     }
 
     /// For the diagnostics screen: every controller and what's plugged into its ports.

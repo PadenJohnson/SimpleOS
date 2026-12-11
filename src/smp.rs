@@ -468,7 +468,7 @@ mod pc {
     // ---- deep sleep ------------------------------------------------------------------------------
 
     /// Every other core reset and left waiting to be started (INIT): whatever it was doing,
-    /// it runs nothing more. Before this Solon's memory is replaced by a hibernated one, whose
+    /// it runs nothing more. Before this Theos's memory is replaced by a hibernated one, whose
     /// `restart_all` starts the cores again.
     pub fn reset_others() {
         let ids = AP_IDS.lock().clone();
@@ -520,7 +520,7 @@ mod pc {
     #[unsafe(naked)]
     unsafe extern "C" fn ap_resume_entry() -> ! {
         core::arch::naked_asm!(
-            "lea rdi, [rip + SOLON_SLEEP_CTX]",
+            "lea rdi, [rip + THEOS_SLEEP_CTX]",
             "mov ecx, 0xC0000080",
             "mov eax, [rdi + 88]",
             "mov edx, [rdi + 92]",

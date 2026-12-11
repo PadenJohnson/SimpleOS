@@ -1,11 +1,11 @@
-//! Installing Solon on an internal disk, from the USB stick it was started from.
+//! Installing Theos on an internal disk, from the USB stick it was started from.
 //!
 //! 1. The stick's boot area is copied block for block: the protective MBR (Limine's BIOS
 //!    first stage), the shortened partition array with Limine's BIOS code after it, the boot
 //!    partition (Limine for UEFI, its config and the kernel) and the second half of Limine's
 //!    BIOS code just past it. So the disk starts on UEFI and old BIOS PCs like the stick does.
 //! 2. The disk gets its own partition table (whole disk, boot partition only, new IDs).
-//! 3. Solon storage is created after that and everything in the stick's Solon storage is
+//! 3. Theos storage is created after that and everything in the stick's Theos storage is
 //!    copied in (photos, documents, settings, the Recycle bin, hidden originals).
 //!
 //! The whole disk is erased: the user confirms that twice first.
@@ -59,20 +59,20 @@ pub struct Install {
 /// Why installing isn't possible on disk `i` right now (None = it is).
 pub fn blocker(storage: &Storage, usb: &Usb, i: usize) -> Option<&'static str> {
     if usb.boot_drive().is_none() {
-        return Some("Solon can only be installed while it runs from its USB stick.");
+        return Some("Theos can only be installed while it runs from its USB stick.");
     }
     let (_, blocks, bs) = storage.disk_info(i)?;
     if !storage.disk_writable(i) {
-        return Some("Solon only reads this RAID volume, so it can't be installed on it.");
+        return Some("Theos only reads this RAID volume, so it can't be installed on it.");
     }
     if bs != 512 {
         return Some("This disk uses 4K sectors, which the installer doesn't support yet.");
     }
     if blocks * (bs as u64) < MIN_DISK {
-        return Some("This disk is too small to install Solon on.");
+        return Some("This disk is too small to install Theos on.");
     }
     if storage.library_on_disk(i) {
-        return Some("Your Solon storage is on this disk, so it can't be erased. Copy your photos to a USB drive first.");
+        return Some("Your Theos storage is on this disk, so it can't be erased. Copy your photos to a USB drive first.");
     }
     None
 }
@@ -97,8 +97,8 @@ impl Install {
         if let Some(why) = blocker(storage, usb, disk) {
             return Err(why);
         }
-        let stick = usb.boot_drive().ok_or("Solon's USB stick isn't plugged in")?;
-        let (mut dev, stick_total) = usb.boot_disk(stick).ok_or("Solon's USB stick isn't plugged in")?;
+        let stick = usb.boot_drive().ok_or("Theos's USB stick isn't plugged in")?;
+        let (mut dev, stick_total) = usb.boot_disk(stick).ok_or("Theos's USB stick isn't plugged in")?;
         let g = part::read_gpt(&mut dev, stick_total).ok_or("The USB stick's partition table can't be read")?;
         if !g.valid {
             return Err("The USB stick's partition table is damaged");
@@ -132,8 +132,8 @@ impl Install {
     /// What's happening, and how far along (0..=100).
     pub fn progress(&self) -> (String, u32) {
         match &self.stage {
-            Stage::CopyBoot { next } => (String::from("Copying Solon onto the disk..."), (*next * 40 / self.copy_end.max(1)) as u32),
-            Stage::Table | Stage::Storage => (String::from("Setting up Solon storage..."), 42),
+            Stage::CopyBoot { next } => (String::from("Copying Theos onto the disk..."), (*next * 40 / self.copy_end.max(1)) as u32),
+            Stage::Table | Stage::Storage => (String::from("Setting up Theos storage..."), 42),
             Stage::Files | Stage::Rekey => {
                 let pct = 45 + (self.files_done * 55 / self.files_total.max(1)) as u32;
                 (format!("Copying your photos and files ({} of {})...", self.files_done, self.files_total.max(self.files_done)), pct.min(99))
@@ -168,7 +168,7 @@ impl Install {
                 self.stage = Stage::Storage;
             }
             Stage::Storage => {
-                let vol = storage.create_volume_on(self.disk, self.copy_end).map_err(|e| format!("Couldn't create Solon storage: {}", e.message()))?;
+                let vol = storage.create_volume_on(self.disk, self.copy_end).map_err(|e| format!("Couldn't create Theos storage: {}", e.message()))?;
                 // Everything in the stick's storage goes into the new one.
                 if storage.library.is_some() {
                     let src_root = storage.root(usb).map_err(|e| String::from(e.message()))?;
@@ -178,7 +178,7 @@ impl Install {
                     }
                     self.files_total = count_files(storage, usb, &src_root);
                 }
-                kprintln!("install: Solon storage created; {} file(s) to copy", self.files_total);
+                kprintln!("install: Theos storage created; {} file(s) to copy", self.files_total);
                 self.vol = Some(vol);
                 self.stage = Stage::Files;
             }

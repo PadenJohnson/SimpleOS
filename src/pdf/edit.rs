@@ -239,7 +239,7 @@ pub fn overlay_content(ov: &[Overlay]) -> String {
     for o in ov {
         match o {
             Overlay::Highlight { x0, y0, x1, y1, color } => {
-                c += &format!("q /SolonHL gs {} {} {} {} {} re f Q\n", rgb(*color, "rg"), num(x0.min(*x1)), num(y0.min(*y1)), num((x1 - x0).abs()), num((y1 - y0).abs()));
+                c += &format!("q /TheosHL gs {} {} {} {} {} re f Q\n", rgb(*color, "rg"), num(x0.min(*x1)), num(y0.min(*y1)), num((x1 - x0).abs()), num((y1 - y0).abs()));
             }
             Overlay::Ink { strokes, width, color } => {
                 c += &format!("q {} {} w 1 J 1 j\n", rgb(*color, "RG"), num(*width));
@@ -255,7 +255,7 @@ pub fn overlay_content(ov: &[Overlay]) -> String {
                 c += "Q\n";
             }
             Overlay::Text { x, y, size, color, text } => {
-                c += &format!("q BT /SolonF {} Tf {} TL {} 1 0 0 1 {} {} Tm\n", num(*size), num(size * 1.2), rgb(*color, "rg"), num(*x), num(*y));
+                c += &format!("q BT /TheosF {} Tf {} TL {} 1 0 0 1 {} {} Tm\n", num(*size), num(size * 1.2), rgb(*color, "rg"), num(*x), num(*y));
                 for (i, line) in text.split('\n').enumerate() {
                     if i > 0 {
                         c += "T*\n";
@@ -327,19 +327,19 @@ pub fn save(pages: &[OutPage], title: Option<&str>) -> Vec<u8> {
                         Obj::Dict(f) => f,
                         _ => Dict::default(),
                     };
-                    fonts.set("SolonF", Obj::Ref(u32::MAX, 0));
+                    fonts.set("TheosF", Obj::Ref(u32::MAX, 0));
                     res.set("Font", Obj::Dict(fonts));
                     let mut gss = match file.dget(&res, "ExtGState") {
                         Obj::Dict(g) => g,
                         _ => Dict::default(),
                     };
-                    gss.set("SolonHL", Obj::Ref(u32::MAX - 1, 0));
+                    gss.set("TheosHL", Obj::Ref(u32::MAX - 1, 0));
                     res.set("ExtGState", Obj::Dict(gss));
                     let mut rs = String::new();
                     c.ser_dict(&mut out, &res, &mut rs, None);
                     let rs = rs.replace(&format!("{} 0 R", "null"), "null");
                     // Our two placeholder references come out as "null": put the real ones in.
-                    let rs = rs.replacen("/SolonF null", &format!("/SolonF {} 0 R", font_id), 1).replacen("/SolonHL null", &format!("/SolonHL {} 0 R", hl_id), 1);
+                    let rs = rs.replacen("/TheosF null", &format!("/TheosF {} 0 R", font_id), 1).replacen("/TheosHL null", &format!("/TheosHL {} 0 R", hl_id), 1);
                     let mut contents = String::from("[");
                     contents += &format!("{} 0 R ", q);
                     match page.dict.get("Contents") {
@@ -399,7 +399,7 @@ pub fn save(pages: &[OutPage], title: Option<&str>) -> Vec<u8> {
                     id,
                     Vec::from(
                         format!(
-                            "<< /Type /Page /Parent {} 0 R /MediaBox [0 0 {} {}] /Rotate {} /Resources << /XObject << /Im0 {} 0 R >> /Font << /SolonF {} 0 R >> /ExtGState << /SolonHL {} 0 R >> >> /Contents {} 0 R >>",
+                            "<< /Type /Page /Parent {} 0 R /MediaBox [0 0 {} {}] /Rotate {} /Resources << /XObject << /Im0 {} 0 R >> /Font << /TheosF {} 0 R >> /ExtGState << /TheosHL {} 0 R >> >> /Contents {} 0 R >>",
                             pages_id,
                             num(pw),
                             num(phh),
@@ -426,6 +426,6 @@ pub fn save(pages: &[OutPage], title: Option<&str>) -> Vec<u8> {
         }
         v
     }))).unwrap_or_default();
-    let info = out.add_str(&format!("<< /Producer (Solon){} >>", t));
+    let info = out.add_str(&format!("<< /Producer (Theos){} >>", t));
     out.finish(root, Some(info))
 }

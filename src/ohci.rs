@@ -6,7 +6,7 @@
 //! The controller keeps lists of endpoint descriptors (EDs): control, bulk, and the periodic
 //! one every frame (1 ms) visits, where interrupt endpoints sit. A transfer is a chain of
 //! transfer descriptors (TDs) hung under an ED. Control and bulk transfers run one at a time
-//! (Solon's USB code waits for each); each data stage is one TD of up to 8 KiB through a
+//! (Theos's USB code waits for each); each data stage is one TD of up to 8 KiB through a
 //! buffer below 4 GiB, the most the controller reaches.
 
 use alloc::string::String;

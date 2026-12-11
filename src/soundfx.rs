@@ -1,5 +1,5 @@
 //! How everything sounds: bass, treble, clearer voices and evening out loud and quiet, for all
-//! Solon plays (music, videos, reading aloud, the recorder), on its way to the speakers
+//! Theos plays (music, videos, reading aloud, the recorder), on its way to the speakers
 //! (`hda::queue`). Made of the mathematics core's filters, leveller and limiter
 //! (`math::audio`); the limiter keeps a boost from ever clipping. With everything at
 //! normal, the sound goes through untouched.

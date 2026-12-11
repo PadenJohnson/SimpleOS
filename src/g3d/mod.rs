@@ -1,6 +1,6 @@
-//! Solon's 3D graphics core: Vulkan's model of drawing, carried out by the processor.
+//! Theos's 3D graphics core: Vulkan's model of drawing, carried out by the processor.
 //!
-//! Solon has no driver for any graphics chip's 3D side, and on most chips can't soon have
+//! Theos has no driver for any graphics chip's 3D side, and on most chips can't soon have
 //! one. What it can have is the part above the driver, shaped so that a driver (or a program
 //! written for another system) fits under or onto it later without anything being
 //! reinvented. So this follows Vulkan, the open standard the others are translated to
@@ -28,7 +28,7 @@
 //! attachments of a render pass; a `Texture` with a `Sampler` is a sampled image; a vertex
 //! buffer is a slice of the shader's `Vertex` type and an index buffer a slice of `u32`; a
 //! `Shader` is the vertex and fragment stage pair with its uniforms as fields. Shaders are
-//! Rust code for now, compiled into Solon like everything else; taking them as SPIR-V (what
+//! Rust code for now, compiled into Theos like everything else; taking them as SPIR-V (what
 //! GLSL and Direct3D's HLSL both compile to) is the next stage, and needs nothing here to
 //! change shape.
 //!
@@ -48,7 +48,7 @@
 //! part. This file uses nothing of the kernel but `alloc` and `libm`: `tools/g3dtest` runs
 //! it on another computer and checks the rules above pixel by pixel.
 
-// (The whole of the model is here, and `tools/g3dtest` checks all of it; Solon's own first
+// (The whole of the model is here, and `tools/g3dtest` checks all of it; Theos's own first
 // user, the 3D Viewer, needs only part.)
 #![allow(dead_code)]
 

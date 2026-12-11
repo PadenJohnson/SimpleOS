@@ -50,7 +50,7 @@ pub trait AudioDec {
 }
 
 /// Where a whole H.264 decoder comes from instead, if somewhere offers one (an app's player:
-/// Solon's own, run with the graphics chip's video engine, when this computer has one).
+/// Theos's own, run with the graphics chip's video engine, when this computer has one).
 static H264_ELSEWHERE: spin::Mutex<Option<fn(&[u8], bool) -> Option<Box<dyn VideoDec>>>> = spin::Mutex::new(None);
 
 /// From now on H.264 videos ask `make` for their decoder first (`avcc`, or `annexb`).
@@ -127,16 +127,16 @@ pub fn audio(info: &AudioInfo) -> Result<Box<dyn AudioDec>, String> {
             None => Err(String::from("This Apple Lossless sound's settings can't be read")),
         },
         &ACodec::Pcm { bits, big_endian, float } => Ok(Box::new(PcmDec { bits, big_endian, float, channels: info.channels.max(1), rate: info.rate.max(1) })),
-        other => Err(format!("The sound is {}, which Solon can't play yet", other.name())),
+        other => Err(format!("The sound is {}, which Theos can't play yet", other.name())),
     }
 }
 
 pub fn unsupported_video(c: &VCodec) -> String {
     let name = c.name();
     if matches!(c, VCodec::Hevc { .. } | VCodec::HevcAnnexB) {
-        format!("This video uses {} (\"High Efficiency\"), which Solon can't play yet", name)
+        format!("This video uses {} (\"High Efficiency\"), which Theos can't play yet", name)
     } else {
-        format!("This video's pictures are {}, which Solon can't play yet", name)
+        format!("This video's pictures are {}, which Theos can't play yet", name)
     }
 }
 
@@ -196,14 +196,14 @@ pub fn first_difference(a: &Frame, b: &Frame) -> Option<(char, usize, usize)> {
     None
 }
 
-/// How many pictures of each video are decoded twice (by the engine and by Solon's own
+/// How many pictures of each video are decoded twice (by the engine and by Theos's own
 /// decoder) and compared, before the engine is trusted with the rest.
 const CHECK_PICTURES: u32 = 48;
 
 /// H.264 decoded by the graphics chip's video engine (`intelvd`), checked: for its first
-/// pictures Solon's own decoder decodes the same packets alongside and each picture must be
-/// the same. If one differs (or the engine fails), Solon's decoder simply carries on from
-/// there, with everything it decoded so far. If the engine fails after the check, Solon's
+/// pictures Theos's own decoder decodes the same packets alongside and each picture must be
+/// the same. If one differs (or the engine fails), Theos's decoder simply carries on from
+/// there, with everything it decoded so far. If the engine fails after the check, Theos's
 /// decoder starts afresh at the next key frame.
 struct EngineH264 {
     hw: Option<H264>,
@@ -212,7 +212,7 @@ struct EngineH264 {
     annexb: bool,
     checked: u32,
     out: alloc::collections::VecDeque<Frame>,
-    /// Solon's decoder took over after the check: packets dropped until a key frame.
+    /// Theos's decoder took over after the check: packets dropped until a key frame.
     wait_key: bool,
 }
 
@@ -253,14 +253,14 @@ impl EngineH264 {
         false
     }
 
-    /// Solon's decoder from now on: the checking one (it has everything so far), or a fresh
+    /// Theos's decoder from now on: the checking one (it has everything so far), or a fresh
     /// one that waits for the next key frame.
     fn give_up(&mut self, why: &str) {
         self.hw = None;
         if self.sw.is_some() {
-            kprintln!("video: {}: Solon's own decoder carries on from here", why);
+            kprintln!("video: {}: Theos's own decoder carries on from here", why);
         } else {
-            kprintln!("video: {}: Solon's own decoder takes over from the next key frame", why);
+            kprintln!("video: {}: Theos's own decoder takes over from the next key frame", why);
             let mut d = H264::new();
             if !self.avcc.is_empty() {
                 let _ = d.configure(&self.avcc);
@@ -270,7 +270,7 @@ impl EngineH264 {
         }
     }
 
-    /// Pictures out of the engine (checked against Solon's decoder while checking).
+    /// Pictures out of the engine (checked against Theos's decoder while checking).
     fn collect(&mut self) {
         let Some(hw) = self.hw.as_mut() else {
             if let Some(sw) = self.sw.as_mut() {
@@ -287,18 +287,18 @@ impl EngineH264 {
         while let Some(f) = hw.pop() {
             if let Some(sw) = self.sw.as_mut() {
                 let Some(g) = sw.pop() else {
-                    self.give_up("the video engine gave a picture Solon's own decoder didn't");
+                    self.give_up("the video engine gave a picture Theos's own decoder didn't");
                     self.out.push_back(f);
                     return self.collect();
                 };
                 if let Some((plane, x, y)) = first_difference(&f, &g) {
                     self.out.push_back(g);
-                    self.give_up(&format!("picture {} from the video engine differs from Solon's own decoder's ({} at {},{})", self.checked + 1, plane, x, y));
+                    self.give_up(&format!("picture {} from the video engine differs from Theos's own decoder's ({} at {},{})", self.checked + 1, plane, x, y));
                     return self.collect();
                 }
                 self.checked += 1;
                 if self.checked >= CHECK_PICTURES {
-                    kprintln!("video: H.264 {}x{} by the graphics chip's video engine (its first {} pictures matched Solon's own decoder's)", f.width, f.height, self.checked);
+                    kprintln!("video: H.264 {}x{} by the graphics chip's video engine (its first {} pictures matched Theos's own decoder's)", f.width, f.height, self.checked);
                     self.sw = None;
                 }
             }

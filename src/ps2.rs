@@ -425,7 +425,7 @@ pub fn init() -> bool {
             saved => saved,
         };
         cfg |= 0b11; // enable IRQ1 (keyboard) and IRQ12 (mouse)
-        cfg |= 1 << 6; // translate the keyboard's scan codes to set 1 (what Solon reads)
+        cfg |= 1 << 6; // translate the keyboard's scan codes to set 1 (what Theos reads)
         cfg &= !(1 << 5 | 1 << 4); // make sure the mouse's and the keyboard's clocks run
         controller_cmd(0xAE); // the keyboard port on
         controller_cmd(0x60); // write controller config byte
@@ -506,7 +506,7 @@ pub fn on_key_byte(scancode: u8) {
             push(Event::Media(m));
             return;
         }
-        // Print Screen (E0 37; with Alt the keyboard sends 54 alone): Solon's code for it is 54.
+        // Print Screen (E0 37; with Alt the keyboard sends 54 alone): Theos's code for it is 54.
         if scancode & 0x7F == 0x37 {
             push(Event::Key(0x54 | (scancode & 0x80)));
             return;
@@ -609,7 +609,7 @@ unsafe fn mouse_query(cmd: u8) -> Option<[u8; 3]> {
 }
 
 /// Which touchpad is on the mouse port, switched to its own mode (with interrupts off, from
-/// `init`). Each one's answers go in the log, whatever they are, so a touchpad Solon doesn't
+/// `init`). Each one's answers go in the log, whatever they are, so a touchpad Theos doesn't
 /// know yet can be added from a log.
 unsafe fn find_touchpad() -> Option<crate::pstouch::Kind> {
     use crate::pstouch::Kind;
@@ -654,7 +654,7 @@ unsafe fn find_touchpad() -> Option<crate::pstouch::Kind> {
     let rushmore = ec[0] == 0x88 && ec[1] == 0x08;
     if !alps || !(pinnacle || rushmore) {
         if alps && e7[0] == 0x73 {
-            kprintln!("touchpad: an ALPS touchpad of a kind Solon doesn't know yet; it works as a mouse");
+            kprintln!("touchpad: an ALPS touchpad of a kind Theos doesn't know yet; it works as a mouse");
         }
         return None;
     }

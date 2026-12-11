@@ -1,4 +1,4 @@
-//! Internal disks (NVMe, SATA and IDE). Unlike USB drives these can be written, but Solon
+//! Internal disks (NVMe, SATA and IDE). Unlike USB drives these can be written, but Theos
 //! only ever writes inside its own library partition (see `library.rs`) and to the
 //! partition table when the user confirms creating that partition.
 //!
@@ -29,9 +29,9 @@ pub enum Driver {
     Raid(Box<crate::raid::Volume>),
 }
 
-/// The PC's internal disks. Solon storage writes to its own partition on one; the other
-/// partitions' files (a Windows that's installed beside Solon) are read through the same
-/// disks by `usb.rs`, which is why they're shared here. One user at a time: Solon storage
+/// The PC's internal disks. Theos storage writes to its own partition on one; the other
+/// partitions' files (a Windows that's installed beside Theos) are read through the same
+/// disks by `usb.rs`, which is why they're shared here. One user at a time: Theos storage
 /// waits for the lock, a reader that finds it taken reports an error.
 pub static INTERNAL: spin::Mutex<Vec<InternalDisk>> = spin::Mutex::new(Vec::new());
 
@@ -211,7 +211,7 @@ impl InternalDisk {
         }
     }
 
-    /// Whether Solon may write to it (a RAID volume can be one Solon only reads).
+    /// Whether Theos may write to it (a RAID volume can be one Theos only reads).
     pub fn writable(&self) -> bool {
         self.volume().is_none_or(|v| v.writable())
     }
@@ -341,7 +341,7 @@ pub fn scan() -> Vec<InternalDisk> {
             (0x06, 0x01) => add_sata(&mut out, &d),
             // "RAID On": Intel's Rapid Storage and AMD's RAID are AHCI underneath.
             (0x04, _) if matches!(d.vendor, 0x8086 | 0x1022) && ahci::is_ahci(&d) => add_sata(&mut out, &d),
-            (0x04, _) => kprintln!("disk:   a RAID controller Solon has no driver for"),
+            (0x04, _) => kprintln!("disk:   a RAID controller Theos has no driver for"),
             (0x01, _) => {
                 for disk in ide::init(&d) {
                     let name = if disk.model.is_empty() { String::from("ATA disk") } else { disk.model.clone() };

@@ -6,7 +6,7 @@
 //! sleep type from the firmware's `_S3` goes into the PM1 control register. Coming back, the
 //! firmware starts the first core in 16-bit real mode at that address, below 1 MB: a few
 //! instructions (`TRAMPOLINE`) go to 32-bit protected mode, then 64-bit long mode with a
-//! temporary page table (Solon's own, plus the low memory mapped where it is), and jump to
+//! temporary page table (Theos's own, plus the low memory mapped where it is), and jump to
 //! `resume_entry`, which puts the processor's registers back and returns from `suspend` as if
 //! from a function call. The same code starts the other cores again (INIT and STARTUP
 //! messages, `smp.rs`). Then `main.rs` sets up the devices again, as at start.
@@ -44,7 +44,7 @@ pub struct Ctx {
 }
 
 #[no_mangle]
-static mut SOLON_SLEEP_CTX: Ctx = Ctx { rbx: 0, rbp: 0, r12: 0, r13: 0, r14: 0, r15: 0, rsp: 0, rip: 0, cr0: 0, cr3: 0, cr4: 0, efer: 0, xcr0: 0, gdtr: [0; 16], idtr: [0; 16], cs: 0, ds: 0, tr: 0 };
+static mut THEOS_SLEEP_CTX: Ctx = Ctx { rbx: 0, rbp: 0, r12: 0, r13: 0, r14: 0, r15: 0, rsp: 0, rip: 0, cr0: 0, cr3: 0, cr4: 0, efer: 0, xcr0: 0, gdtr: [0; 16], idtr: [0; 16], cs: 0, ds: 0, tr: 0 };
 
 /// Model-specific registers to put back (the PAT gives the screen write-combining; the
 /// memory type ranges are the firmware's, but each core needs them).
@@ -53,11 +53,11 @@ static MSRS: Mutex<Vec<(u32, u64)>> = Mutex::new(Vec::new());
 // The wake-up code. Copied to `LOW`; offsets below are from its start. Fields filled in at
 // run time: the GDT's address, the two far jumps' targets, CR3, the stack and where to go.
 core::arch::global_asm!(
-    ".section .rodata.solon_tramp, \"a\"",
-    ".global solon_tramp_start",
-    ".global solon_tramp_end",
+    ".section .rodata.theos_tramp, \"a\"",
+    ".global theos_tramp_start",
+    ".global theos_tramp_end",
     ".code16",
-    "solon_tramp_start:",
+    "theos_tramp_start:",
     // A jump over the data block (fixed offsets, see `Layout`).
     ".byte 0xEB, 0x5E",
     ".fill 6, 1, 0",
@@ -119,15 +119,15 @@ core::arch::global_asm!(
     "mov rsp, [rbx + 0x38]",
     "mov rax, [rbx + 0x40]",
     "jmp rax",
-    "solon_tramp_end:",
+    "theos_tramp_end:",
     ".text",
 );
 
 // Offsets inside the trampoline, found by searching its bytes for the markers above would be
 // fragile; they're fixed by its layout instead and checked at start (`init`).
 extern "C" {
-    static solon_tramp_start: u8;
-    static solon_tramp_end: u8;
+    static theos_tramp_start: u8;
+    static theos_tramp_end: u8;
 }
 
 /// Where the fields are, relative to the start (the data block is at fixed offsets; the far
@@ -146,8 +146,8 @@ struct Layout {
 }
 
 fn layout() -> Option<Layout> {
-    let start = &raw const solon_tramp_start as usize;
-    let end = &raw const solon_tramp_end as usize;
+    let start = &raw const theos_tramp_start as usize;
+    let end = &raw const theos_tramp_end as usize;
     let code = unsafe { core::slice::from_raw_parts(start as *const u8, end - start) };
     // The 16-bit far jump: 66 EA, then the 4-byte target and 08 00.
     let far32 = 0x60 + code[0x60..].windows(2).position(|w| w == [0x66, 0xEA])? + 2;
@@ -244,7 +244,7 @@ pub fn prepare_trampoline(entry: u64, stack: u64) -> Option<u64> {
     let l = layout()?;
     let hhdm = crate::memory::hhdm();
     let dst = (hhdm + low) as *mut u8;
-    let src = &raw const solon_tramp_start as *const u8;
+    let src = &raw const theos_tramp_start as *const u8;
     unsafe {
         core::ptr::copy_nonoverlapping(src, dst, l.len);
         let put32 = |off: usize, v: u32| core::ptr::write_unaligned(dst.add(off) as *mut u32, v);
@@ -253,7 +253,7 @@ pub fn prepare_trampoline(entry: u64, stack: u64) -> Option<u64> {
         put32(l.far32, (low + l.code32 as u64) as u32);
         put32(l.far64, (low + l.code64 as u64) as u32);
         put32(l.gdtr + 2, (low + l.gdt as u64) as u32);
-        // The page table: a copy of Solon's top level (page 1), with the first 2 MiB mapped
+        // The page table: a copy of Theos's top level (page 1), with the first 2 MiB mapped
         // where they are (page 2: a page-directory-pointer table, page 3: a directory).
         let pml4 = (hhdm + low + 0x1000) as *mut u64;
         let pdpt = (hhdm + low + 0x2000) as *mut u64;
@@ -299,12 +299,12 @@ unsafe extern "C" fn save_ctx(ctx: *mut Ctx) -> u64 {
 
 /// Where the first core arrives in 64-bit mode after sleep (on the wake-up code's stack, with
 /// the temporary page table): the control registers first (SSE and AVX must be on before any
-/// compiled code runs), then Solon's stack, the rest in `resume_rest`, then back to `save_ctx`'s
+/// compiled code runs), then Theos's stack, the rest in `resume_rest`, then back to `save_ctx`'s
 /// caller with 1.
 #[unsafe(naked)]
 pub unsafe extern "C" fn resume_entry() -> ! {
     core::arch::naked_asm!(
-        "lea rdi, [rip + SOLON_SLEEP_CTX]",
+        "lea rdi, [rip + THEOS_SLEEP_CTX]",
         // EFER (no-execute, long mode), CR4 (PAE, SSE, XSAVE...), CR0, then the real CR3.
         "mov ecx, 0xC0000080",
         "mov eax, [rdi + 88]",
@@ -340,7 +340,7 @@ pub unsafe extern "C" fn resume_entry() -> ! {
         "retfq",
         "3:",
         "call {rest}",
-        "lea rdi, [rip + SOLON_SLEEP_CTX]",
+        "lea rdi, [rip + THEOS_SLEEP_CTX]",
         "mov rbx, [rdi]",
         "mov rbp, [rdi + 8]",
         "mov r12, [rdi + 16]",
@@ -354,12 +354,12 @@ pub unsafe extern "C" fn resume_entry() -> ! {
     )
 }
 
-/// Back from sleep, with Solon's stack and segments: the task register (its descriptor is
+/// Back from sleep, with Theos's stack and segments: the task register (its descriptor is
 /// still marked busy from before), the PAT and memory types, and the time stamp counter's
 /// jump (it starts again from 0).
 extern "C" fn resume_rest() {
     unsafe {
-        let ctx = &*(&raw const SOLON_SLEEP_CTX);
+        let ctx = &*(&raw const THEOS_SLEEP_CTX);
         let gdt_base = u64::from_le_bytes(ctx.gdtr[2..10].try_into().unwrap());
         let tr = ctx.tr as u16;
         if tr != 0 {
@@ -374,29 +374,29 @@ extern "C" fn resume_rest() {
 
 /// For hibernation: the processor's state put aside as for sleep, then `copy` called (it
 /// puts the memory aside as it is at this moment) and its answer given back in Some. When
-/// that memory is put back later, by another start of Solon that then jumps to
+/// that memory is put back later, by another start of Theos that then jumps to
 /// `resume_entry`, this returns a second time, with None. The other cores must be stopped
 /// and the devices quiet; interrupts are off throughout.
 pub fn checkpoint<T>(copy: impl FnOnce() -> T) -> Option<T> {
     capture();
     save_msrs();
     crate::cpu::before_sleep();
-    if unsafe { save_ctx(&raw mut SOLON_SLEEP_CTX) } != 0 {
+    if unsafe { save_ctx(&raw mut THEOS_SLEEP_CTX) } != 0 {
         return None;
     }
     Some(copy())
 }
 
-/// Where another start of Solon jumps to after putting a hibernated memory back, and the
+/// Where another start of Theos jumps to after putting a hibernated memory back, and the
 /// page table that was in use when it was put aside (`checkpoint`).
 pub fn resume_point() -> (u64, u64) {
-    (resume_entry as *const () as usize as u64, unsafe { (*(&raw const SOLON_SLEEP_CTX)).cr3 })
+    (resume_entry as *const () as usize as u64, unsafe { (*(&raw const THEOS_SLEEP_CTX)).cr3 })
 }
 
 /// The control registers and descriptor tables as they are, into the saved state.
 fn capture() {
     unsafe {
-        let ctx = &mut *(&raw mut SOLON_SLEEP_CTX);
+        let ctx = &mut *(&raw mut THEOS_SLEEP_CTX);
         core::arch::asm!("mov {}, cr0", out(reg) ctx.cr0);
         core::arch::asm!("mov {}, cr3", out(reg) ctx.cr3);
         core::arch::asm!("mov {}, cr4", out(reg) ctx.cr4);
@@ -429,7 +429,7 @@ pub fn suspend(acpi: &crate::power::Acpi) -> Result<(), &'static str> {
     save_msrs();
     let low = prepare_trampoline(resume_entry as *const () as usize as u64, stack_top).ok_or("no wake-up code")?;
     crate::cpu::before_sleep();
-    if unsafe { save_ctx(&raw mut SOLON_SLEEP_CTX) } != 0 {
+    if unsafe { save_ctx(&raw mut THEOS_SLEEP_CTX) } != 0 {
         // Awake.
         return Ok(());
     }

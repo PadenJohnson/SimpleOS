@@ -64,7 +64,7 @@ pub struct Ext {
     pub(super) groups: u64,
     /// The last file's runs (reading a big file a piece at a time).
     pub(super) last: Option<(u32, Vec<Run>)>,
-    /// Why Solon won't add files to it (None: it will), worked out when mounted.
+    /// Why Theos won't add files to it (None: it will), worked out when mounted.
     pub(super) refusal: Option<&'static str>,
     /// Files being added a piece at a time (the volume stays marked "not clean" meanwhile).
     pub(super) staging: u32,

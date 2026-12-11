@@ -1,4 +1,4 @@
-//! Intel graphics (2011 onward): Solon's own driver, alongside the firmware's screen.
+//! Intel graphics (2011 onward): Theos's own driver, alongside the firmware's screen.
 //!
 //! What it does:
 //! - Knows the chip: its generation from the PCI device ID (Sandy Bridge = gen 6 ... Raptor
@@ -59,7 +59,7 @@ impl Gen {
     fn gtt64(self) -> bool {
         !matches!(self, Gen::Snb | Gen::Ivb | Gen::Hsw)
     }
-    /// Solon can light a second monitor on this generation.
+    /// Theos can light a second monitor on this generation.
     fn lights_second(self) -> bool {
         matches!(self, Gen::Snb | Gen::Ivb | Gen::Hsw | Gen::Bdw | Gen::Skl)
     }
@@ -342,7 +342,7 @@ fn edid_name(e: &[u8]) -> Option<String> {
 pub fn init(devices: &[crate::pci::Device]) {
     let Some(d) = devices.iter().find(|d| d.vendor == 0x8086 && d.class == 0x03 && d.bus == 0 && d.dev == 2) else { return };
     let Some(gen) = generation(d.device) else {
-        kprintln!("intel: graphics {:04x} isn't one Solon drives (yet)", d.device);
+        kprintln!("intel: graphics {:04x} isn't one Theos drives (yet)", d.device);
         return;
     };
     let Some((bar, size)) = d.bar(0) else { return };
@@ -385,7 +385,7 @@ fn restore_supported(g: &Gpu) -> bool {
     }
 }
 
-/// Solon can light this computer's panel again after deep sleep.
+/// Theos can light this computer's panel again after deep sleep.
 pub fn can_restore() -> bool {
     GPU.lock().as_ref().is_some_and(restore_supported)
 }
@@ -468,7 +468,7 @@ pub fn after_sleep() -> bool {
     }
     let t0 = crate::cpu::now_us();
     // Coming back from hibernation is a start from power-off: the firmware has lit the panel
-    // already, as it had when Solon first started. Then nothing is brought back: the steps
+    // already, as it had when Theos first started. Then nothing is brought back: the steps
     // below are for a chip that was reset, and done to a picture that's showing they take it
     // apart (on a Latitude E6530 the screen flashed and stayed dark). Only the brightness is
     // put back as it was.
@@ -775,7 +775,7 @@ pub(crate) fn engine_chip() -> Option<EngineChip> {
 // pipe B, as i915 does it (ironlake_crtc_enable): the CPU pipe's timings come from the monitor's
 // EDID, its pixels cross to the chipset over the FDI link (trained by hand), the chipset's
 // transcoder B and one of its two PLLs make the signal, and the HDMI port (in DVI mode: no sound)
-// or the VGA DAC sends it. Its picture is Solon's own memory, put into the GPU's address space
+// or the VGA DAC sends it. Its picture is Theos's own memory, put into the GPU's address space
 // through the graphics translation table. Pipe A isn't touched, but for the low-power
 // watermarks, which only work with one pipe running. Every step goes to the log; if a step
 // fails, everything lit so far is switched off again.
@@ -846,7 +846,7 @@ fn monitor_mode(e: &[u8], max_khz: u32, size: Option<(u32, u32)>) -> Option<Mode
     chosen.map(Mode::from_timing).or_else(|| if size.is_none() { edid_mode(e, max_khz) } else { None })
 }
 
-/// The second monitor's picture: Solon's memory, where the GPU sees it (its address in the
+/// The second monitor's picture: Theos's memory, where the GPU sees it (its address in the
 /// graphics translation table) and where the processor writes it.
 struct Picture {
     mem: crate::memory::Dma,
@@ -857,7 +857,7 @@ struct Picture {
     virt: u64,
 }
 
-/// The monitor Solon lit, and its picture (kept for good once the desktop draws on it).
+/// The monitor Theos lit, and its picture (kept for good once the desktop draws on it).
 struct Lit {
     name: String,
     port: char,
@@ -919,9 +919,9 @@ fn light_off(g: &Gpu, st: &LitSteps) {
     }
 }
 
-/// Settings > Display asks for another refresh rate: the monitor Solon lit, lit again at
+/// Settings > Display asks for another refresh rate: the monitor Theos lit, lit again at
 /// the rate nearest it that its EDID offers at the same size (the desktop's picture stays as
-/// it is). What happened, or None if Solon lit no monitor here.
+/// it is). What happened, or None if Theos lit no monitor here.
 pub fn set_refresh(_want: u32) -> Option<String> {
     let gl = GPU.lock();
     let g = gl.as_ref()?;
@@ -963,13 +963,13 @@ pub fn set_refresh(_want: u32) -> Option<String> {
     Some(msg)
 }
 
-/// The monitor Solon lit: what it said about itself, its size, and its socket's fastest
+/// The monitor Theos lit: what it said about itself, its size, and its socket's fastest
 /// pixel clock (kHz).
 pub fn lit_edid() -> Option<(Vec<u8>, u32, u32, u32)> {
     LIT.lock().as_ref().filter(|l| !l.monitor.edid.is_empty()).map(|l| (l.monitor.edid.clone(), l.w, l.h, l.monitor.max_khz))
 }
 
-/// The refresh rate of the monitor Solon lit (whole hertz).
+/// The refresh rate of the monitor Theos lit (whole hertz).
 pub fn lit_hz() -> Option<u32> {
     LIT.lock().as_ref().map(|l| l.monitor.mode.hz())
 }
@@ -1093,7 +1093,7 @@ fn find_monitors(g: &Gpu, log: bool) -> Vec<Monitor> {
             let eld = crate::nvidia::audio::eld_from_edid(&e);
             match monitor_mode(&e, 225_000, None) {
                 Some(mode) => found.push(Monitor { name, port, mode, eld, edid: e.clone(), max_khz: 225_000 }),
-                None => kprintln!("intel: \"{}\" on HDMI {} has no mode Solon can send", name, port),
+                None => kprintln!("intel: \"{}\" on HDMI {} has no mode Theos can send", name, port),
             }
         }
     }
@@ -1231,7 +1231,7 @@ pub fn light_second() -> String {
     let gl = GPU.lock();
     let Some(g) = gl.as_ref() else { return String::from("no Intel graphics") };
     if !g.gen.lights_second() {
-        return String::from("Solon lights a second monitor on Sandy Bridge to Comet Lake graphics only (so far)");
+        return String::from("Theos lights a second monitor on Sandy Bridge to Comet Lake graphics only (so far)");
     }
     if LIT.lock().is_some() {
         return String::from("the second monitor is already lit");
@@ -2354,7 +2354,7 @@ static NIGHT: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
 /// is spent on each pixel sent. Only when every screen is this chip's (the firmware's picture
 /// in its aperture, `main_phys`; no second screen on another chip) and each lit pipe's table
 /// is in its ordinary 8-bit mode; and the tables read back as written. True if the engine does
-/// it (else everything is as it was, and Solon warms the pixels itself). All 256s puts the
+/// it (else everything is as it was, and Theos warms the pixels itself). All 256s puts the
 /// tables and planes back.
 pub fn set_night(gains: [u32; 3], main_phys: u64, other_second: bool) -> bool {
     let guard = GPU.lock();
@@ -2434,7 +2434,7 @@ pub fn set_night(gains: [u32; 3], main_phys: u64, other_second: bool) -> bool {
 
 /// The pointer's picture in graphics memory (256 by 256, 32-bit with opacity), where it is in
 /// the graphics translation table, and the processor's write-combined view of it; which pipe
-/// shows each screen (0 the firmware's, 1 the second Solon lit), its hot spot.
+/// shows each screen (0 the firmware's, 1 the second Theos lit), its hot spot.
 struct HwCursor {
     mem: crate::memory::Dma,
     gtt_off: u32,
@@ -2509,7 +2509,7 @@ pub fn cursor_ready(k: usize) -> bool {
         return false;
     }
     // Which pipe shows this screen: the firmware's picture's pipe (its plane's surface is
-    // where the picture is in the aperture), or the second monitor Solon lit (pipe B).
+    // where the picture is in the aperture), or the second monitor Theos lit (pipe B).
     let pipe = if k == 0 {
         let main = *MAIN_FB.lock();
         let Some((ap, size)) = g.aperture else { return false };
@@ -2820,7 +2820,7 @@ fn overlay_arm(g: &Gpu, o: &mut Overlay, place: (u32, u32, u32, u32), colours: (
 
 /// The overlay at another place on the screen (the player's window moved or changed size),
 /// with the frame it shows.
-#[allow(dead_code)] // (Videos runs separately now: Solon shows its picture itself)
+#[allow(dead_code)] // (Videos runs separately now: Theos shows its picture itself)
 pub fn overlay_place(place: (u32, u32, u32, u32)) {
     let guard = GPU.lock();
     let Some(g) = guard.as_ref() else { return };
@@ -2834,7 +2834,7 @@ pub fn overlay_place(place: (u32, u32, u32, u32)) {
 }
 
 /// Whether a video is on the overlay now.
-#[allow(dead_code)] // (Videos runs separately now: Solon shows its picture itself)
+#[allow(dead_code)] // (Videos runs separately now: Theos shows its picture itself)
 pub fn overlay_on() -> bool {
     OVERLAY.lock().as_ref().is_some_and(|o| o.on)
 }
@@ -2880,7 +2880,7 @@ fn overlay_after_sleep(g: &Gpu) {
 /// The two pictures' places in the translation table (the first, then the second).
 static FLIP_GTT: Mutex<[u32; 2]> = Mutex::new([0; 2]);
 
-/// The second monitor Solon lit, shown from two pictures in turn (Sandy Bridge to Broadwell):
+/// The second monitor Theos lit, shown from two pictures in turn (Sandy Bridge to Broadwell):
 /// a second picture made beside the first; (the one to draw into, the one shown now), the
 /// processor's views of them.
 pub fn second_flip() -> Option<(u64, u64)> {

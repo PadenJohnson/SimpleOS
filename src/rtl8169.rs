@@ -4,7 +4,7 @@
 //! r8169 drives them all.
 //!
 //! Two rings of descriptors, as with Intel's: each says where a buffer is and who owns it
-//! at the moment, the card or Solon. Polled, no interrupts; not touched until the local
+//! at the moment, the card or Theos. Polled, no interrupts; not touched until the local
 //! network is switched on.
 //!
 //! *Written from the chips' register descriptions and not yet tried on a real card* (QEMU
@@ -164,7 +164,7 @@ impl Rtl {
     }
 
     pub fn diag(&mut self) -> alloc::string::String {
-        alloc::format!("command {:#04x}, PHY status {:#04x}; Solon at receive {} send {}", self.r8(CMD), self.r8(PHY_STATUS), self.rx_at, self.tx_at)
+        alloc::format!("command {:#04x}, PHY status {:#04x}; Theos at receive {} send {}", self.r8(CMD), self.r8(PHY_STATUS), self.rx_at, self.tx_at)
     }
 
     pub fn speed(&self) -> &'static str {

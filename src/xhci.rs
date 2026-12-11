@@ -867,7 +867,7 @@ pub fn dma_buf(len: usize) -> Dma {
 }
 
 /// Intel 7/8/9-series chipsets: the USB ports start out wired to the old USB 2 (EHCI)
-/// controller, which Solon doesn't drive, and the operating system moves them over to the
+/// controller, which Theos doesn't drive, and the operating system moves them over to the
 /// USB 3 one (and back before power off: these chipsets reboot instead of switching off
 /// otherwise). Returns true if ports were moved.
 fn intel_route_ports(dev: &pci::Device, to_xhci: bool) -> bool {

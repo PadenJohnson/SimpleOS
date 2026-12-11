@@ -1,19 +1,19 @@
-//! The app engine: apps that run separately from Solon itself, alongside it.
+//! The app engine: apps that run separately from Theos itself, alongside it.
 //!
-//! Solon is one program (the kernel: the drivers, the file systems, the desktop and most
+//! Theos is one program (the kernel: the drivers, the file systems, the desktop and most
 //! of its apps, calling each other directly), and that is what keeps it small and quick.
 //! `guard` lets one of those apps fail without stopping the rest, but can't promise it:
 //! a built-in app can still write over anything. This is the layer above, for apps that
 //! are programs of their own, and the engine that runs them:
 //!
 //! - **Its own memory.** An app gets an address space with only its own memory in it (its
-//!   program, the memory it asks for, its stacks) and Solon's fonts to read. Solon's own
-//!   memory is there too, as it must be for the processor to get back into Solon, but
-//!   marked as Solon's alone.
+//!   program, the memory it asks for, its stacks) and Theos's fonts to read. Theos's own
+//!   memory is there too, as it must be for the processor to get back into Theos, but
+//!   marked as Theos's alone.
 //! - **The processor's lowest privilege** (ring 3 on a PC, EL0 on ARM): no devices, no
 //!   switching interrupts off, no stopping the processor.
-//! - **Calls instead of reach.** What an app wants from Solon it asks for by a call
-//!   (`appabi.rs`). Solon checks every value, and never follows a pointer an app hands it:
+//! - **Calls instead of reach.** What an app wants from Theos it asks for by a call
+//!   (`appabi.rs`). Theos checks every value, and never follows a pointer an app hands it:
 //!   it looks the address up in the app's own memory.
 //! - **Alongside, on the other cores.** An app's turn (from something happening in its
 //!   window until it waits for the next thing) is handed to a free core, so a game drawing
@@ -30,11 +30,11 @@
 //! last one into the app's window. It never sees the screen, other windows or other apps.
 //!
 //! So whatever such an app does wrong (reads where nothing is, divides by zero, loops for
-//! ever, asks for all the memory there is, tries Solon's own memory or a device) ends with
+//! ever, asks for all the memory there is, tries Theos's own memory or a device) ends with
 //! that app closed, a notice saying so, and all its memory handed back.
 //!
 //! The apps themselves are under `apps/`: built with the kernel (`build.rs`) and kept
-//! inside Solon's own file, each started when its window opens.
+//! inside Theos's own file, each started when its window opens.
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
@@ -72,7 +72,7 @@ pub struct Program {
     pub image: &'static [u8],
     /// The most memory it may have (MiB).
     pub memory_mib: usize,
-    /// The files in Solon storage it may read and write (in the storage's top folder).
+    /// The files in Theos storage it may read and write (in the storage's top folder).
     pub files: &'static [&'static str],
     /// Its own files (each person has their own: `people::own_file`).
     pub own_files: &'static [&'static str],
@@ -96,7 +96,7 @@ pub mod right {
     pub const HOTKEYS: u32 = 8;
     /// Save big files into Videos > Recordings, a piece at a time.
     pub const VIDEOS: u32 = 16;
-    /// Read and write the person's files: Solon storage, USB drives, phones and discs, and
+    /// Read and write the person's files: Theos storage, USB drives, phones and discs, and
     /// keep photos in Photos (through the first core, by handles: `wire`).
     pub const FILES: u32 = 32;
     /// Print: the printers there are, and pages sent to one of them.
@@ -113,7 +113,7 @@ pub mod programs {
 
     pub static CALCULATOR: Program = Program {
         name: "Calculator",
-        image: include_bytes!(concat!(env!("SOLON_APPS"), "/calculator")),
+        image: include_bytes!(concat!(env!("THEOS_APPS"), "/calculator")),
         memory_mib: 64,
         files: &[],
         own_files: &[],
@@ -125,7 +125,7 @@ pub mod programs {
     /// Every game, one program: which one a window is, is what it's started for.
     pub static GAMES: Program = Program {
         name: "Games",
-        image: include_bytes!(concat!(env!("SOLON_APPS"), "/games")),
+        image: include_bytes!(concat!(env!("THEOS_APPS"), "/games")),
         memory_mib: 1024,
         files: &["Games.txt"],
         own_files: &[],
@@ -135,7 +135,7 @@ pub mod programs {
     };
 
     /// The everyday tools: one program, started for one of them in each window.
-    static TOOLS: &[u8] = include_bytes!(concat!(env!("SOLON_APPS"), "/tools"));
+    static TOOLS: &[u8] = include_bytes!(concat!(env!("THEOS_APPS"), "/tools"));
 
     const fn tool(name: &'static str, rights: u32, background: u32) -> Program {
         Program { name, image: TOOLS, memory_mib: 1024, files: &[], own_files: &[], rights, settings: &[], background }
@@ -157,7 +157,7 @@ pub mod programs {
     pub static CONTACTS: Program = Program { name: "Contacts", image: TOOLS, memory_mib: 256, files: &[], own_files: &["Contacts.vcf"], rights: 0, settings: &[], background: rgb(246, 247, 250) };
 
     /// Music and the media editors: one program, started for one of them in each window.
-    static MEDIA: &[u8] = include_bytes!(concat!(env!("SOLON_APPS"), "/media"));
+    static MEDIA: &[u8] = include_bytes!(concat!(env!("THEOS_APPS"), "/media"));
 
     pub static MUSIC: Program = Program { name: "Music", image: MEDIA, memory_mib: 2048, files: &[], own_files: &["Playlists.txt"], rights: super::right::FILES, settings: &[], background: rgb(24, 26, 32) };
     pub static SOUND_EDITOR: Program = Program { name: "Sound Editor", image: MEDIA, memory_mib: 2048, files: &[], own_files: &[], rights: super::right::FILES, settings: &[], background: rgb(24, 26, 32) };
@@ -169,13 +169,13 @@ pub mod programs {
     pub static PHOTOS: Program = Program { name: "Photos", image: MEDIA, memory_mib: 4096, files: &["Albums.txt", "PhotoDates.txt", "People.txt"], own_files: &["Favorites.txt"], rights: super::right::FILES | super::right::PRINT, settings: &[], background: rgb(250, 250, 252) };
 
     /// The 3D Viewer and the 3D Editor: one program, started for one of them in each window.
-    static MODELS: &[u8] = include_bytes!(concat!(env!("SOLON_APPS"), "/models"));
+    static MODELS: &[u8] = include_bytes!(concat!(env!("THEOS_APPS"), "/models"));
 
     pub static VIEWER3D: Program = Program { name: "3D Viewer", image: MODELS, memory_mib: 4096, files: &[], own_files: &[], rights: super::right::FILES, settings: &[], background: rgb(246, 247, 250) };
     pub static EDITOR3D: Program = Program { name: "3D Editor", image: MODELS, memory_mib: 4096, files: &[], own_files: &[], rights: super::right::FILES, settings: &[], background: rgb(43, 45, 50) };
 
     /// The document and reading apps: one program, started for one of them in each window.
-    static DOCS: &[u8] = include_bytes!(concat!(env!("SOLON_APPS"), "/docs"));
+    static DOCS: &[u8] = include_bytes!(concat!(env!("THEOS_APPS"), "/docs"));
 
     const fn doc(name: &'static str, own_files: &'static [&'static str], background: u32) -> Program {
         Program { name, image: DOCS, memory_mib: 2048, files: &["Dictionary.txt"], own_files, rights: super::right::FILES | super::right::PRINT, settings: &[], background }
@@ -193,7 +193,7 @@ pub mod programs {
     /// and the microphones, see the camera, and save recordings.
     pub static STUDIO: Program = Program {
         name: "Recording Studio",
-        image: include_bytes!(concat!(env!("SOLON_APPS"), "/studio")),
+        image: include_bytes!(concat!(env!("THEOS_APPS"), "/studio")),
         memory_mib: 4096,
         files: &[],
         own_files: &[],
@@ -237,8 +237,8 @@ fn ticks() -> u64 {
 
 // ---- an app's memory -----------------------------------------------------------------------
 
-/// A stretch of an app's memory: where Solon sees it, how long, and what the app may do
-/// with it. `owned`: Solon's heap, freed with the app; otherwise Solon's own (the fonts),
+/// A stretch of an app's memory: where Theos sees it, how long, and what the app may do
+/// with it. `owned`: Theos's heap, freed with the app; otherwise Theos's own (the fonts),
 /// only shown to the app.
 struct Run {
     kptr: usize,
@@ -254,7 +254,7 @@ struct Memory {
     runs: BTreeMap<u64, Run>,
     /// Where the memory it has asked for ends.
     brk: u64,
-    /// Bytes of Solon's heap it has, and the most it may.
+    /// Bytes of Theos's heap it has, and the most it may.
     used: usize,
     share: usize,
 }
@@ -275,7 +275,7 @@ impl Memory {
 
     /// New memory for the app at `virt` (whole pages, zeroed): to read, to write too if
     /// `write`, to run if `exec`. None: it has had its share, there's none left, or
-    /// something is there already. Answers where Solon sees it.
+    /// something is there already. Answers where Theos sees it.
     fn add(&mut self, virt: u64, len: u64, write: bool, exec: bool) -> Option<*mut u8> {
         let len = len.div_ceil(PAGE) * PAGE;
         if len == 0 || virt % PAGE != 0 || virt + len > layout::END || !self.clear(virt, len) || self.used + len as usize > self.share {
@@ -298,7 +298,7 @@ impl Memory {
         Some(p)
     }
 
-    /// Solon's own memory at `kptr` (`len` bytes, in its program's image) shown to the app at
+    /// Theos's own memory at `kptr` (`len` bytes, in its program's image) shown to the app at
     /// `virt`, read-only. False if it couldn't be.
     fn show(&mut self, virt: u64, kptr: usize, len: usize) -> bool {
         let first = kptr as u64 & !(PAGE - 1);
@@ -318,7 +318,7 @@ impl Memory {
         true
     }
 
-    /// Each piece of `addr..addr + len` as Solon sees it: (where, bytes), stretch by
+    /// Each piece of `addr..addr + len` as Theos sees it: (where, bytes), stretch by
     /// stretch. False if any of it isn't the app's (or, to write, isn't the app's to write).
     fn pieces(&self, addr: u64, len: usize, write: bool, mut f: impl FnMut(*mut u8, usize)) -> bool {
         let Some(end) = addr.checked_add(len as u64) else { return false };
@@ -369,7 +369,7 @@ impl Memory {
 
     /// More memory for the app's heap: answers where it starts, 0 if it can't have it.
     fn grow(&mut self, bytes: u64) -> u64 {
-        // (0: how much more it may have: the rest of its share, if Solon's heap has it free.)
+        // (0: how much more it may have: the rest of its share, if Theos's heap has it free.)
         if bytes == 0 {
             let (heap, used) = crate::memory::heap_use();
             return self.share.saturating_sub(self.used).min(heap.saturating_sub(used)) as u64;
@@ -426,7 +426,7 @@ fn load(image: &[u8], mem: &mut Memory) -> Result<u64, &'static str> {
         let bytes = image.get(off as usize..off.checked_add(filesz).ok_or(bad)? as usize).ok_or(bad)?;
         let first = vaddr & !(PAGE - 1);
         let p = mem.add(first, end - first, flags & 2 != 0, flags & 1 != 0).ok_or("there wasn't the memory to start it, or its program file is damaged")?;
-        // (Straight in, as Solon sees it: a part the app may not write is written here all
+        // (Straight in, as Theos sees it: a part the app may not write is written here all
         // the same.)
         let at = unsafe { p.add((vaddr - first) as usize) };
         unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
@@ -440,7 +440,7 @@ fn load(image: &[u8], mem: &mut Memory) -> Result<u64, &'static str> {
     Ok(entry)
 }
 
-/// Solon's fonts, shown to the app where `appabi::layout::FONTS` says: a page listing them,
+/// Theos's fonts, shown to the app where `appabi::layout::FONTS` says: a page listing them,
 /// then each a mebibyte apart. False if they couldn't be.
 fn show_fonts(mem: &mut Memory) -> bool {
     let Some(list) = mem.add(layout::FONTS, PAGE, false, false) else { return false };
@@ -568,10 +568,10 @@ struct Process {
     passed: Vec<u8>,
     /// Over: why ("" if it just finished).
     stopped: Option<String>,
-    /// How much of Solon's heap was in use before it was started (for the log).
+    /// How much of Theos's heap was in use before it was started (for the log).
     heap_before: usize,
     /// For the log: turns, calls, pictures, the time its turns took and how much of that was
-    /// Solon serving its calls (microseconds), and parts of shared work.
+    /// Theos serving its calls (microseconds), and parts of shared work.
     turns: u64,
     calls: u64,
     pictures: u64,
@@ -602,7 +602,7 @@ struct Link {
     running: AtomicBool,
     /// The cores running its code now (by their place in `arch`'s list), for stopping it.
     cores: AtomicU64,
-    /// Solon's tick when it last came back for what has happened (or a turn began).
+    /// Theos's tick when it last came back for what has happened (or a turn began).
     seen: AtomicU64,
     /// It is to stop (closed, or not answering): why.
     stop: Mutex<Option<String>>,
@@ -697,15 +697,15 @@ impl Process {
     fn start(name: &'static str, program: &'static Program, arg: u64) -> Result<Process, &'static str> {
         let none = "there wasn't the memory to start it";
         let heap_before = crate::memory::heap_use().1;
-        // (Its program's share, but never more than three quarters of Solon's heap.)
+        // (Its program's share, but never more than three quarters of Theos's heap.)
         let share = (program.memory_mib << 20).min(crate::memory::heap_use().0 / 4 * 3);
         let mut mem = Memory::new(share).ok_or(none)?;
         let entry = load(program.image, &mut mem)?;
         mem.add(layout::STACK_TOP - layout::STACK, layout::STACK, true, false).ok_or(none)?;
         if !show_fonts(&mut mem) {
-            return Err("Solon's fonts couldn't be shown to it");
+            return Err("Theos's fonts couldn't be shown to it");
         }
-        // Solon's page for ending a turn, where the processor needs one (PCs): the app runs
+        // Theos's page for ending a turn, where the processor needs one (PCs): the app runs
         // into it when the timer says so.
         if !arch::TURN_CODE.is_empty() {
             let turn = mem.add(layout::TURN, PAGE, false, true).ok_or(none)?;
@@ -1110,7 +1110,7 @@ impl Process {
                 return After::Desk;
             }
             call::FS | call::OWN_READ | call::OWN_WRITE | call::SAVE_PHOTO => return self.files(n, a, b, c, d),
-            other => return self.stop(format!("it asked Solon for something there isn't (call {})", other)),
+            other => return self.stop(format!("it asked Theos for something there isn't (call {})", other)),
         }
         After::Run
     }
@@ -1669,7 +1669,7 @@ impl Process {
                         }
                     }
                     arch::Left::Fault(why) => {
-                        // (Stopped by Solon: why it was, said of a part.)
+                        // (Stopped by Theos: why it was, said of a part.)
                         let why = if link.stopping.load(SeqCst) { link.stop.lock().clone().unwrap_or(why) } else { why };
                         *failed.lock() = Some(format!("in a part of its shared work, {}", why));
                         break;
@@ -1773,7 +1773,7 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         kprintln!(
-            "user: {} closed: {} KiB given back ({} turns, {} calls, {} pictures, {} parts of shared work; {} ms in all, {} ms of it Solon answering its calls)",
+            "user: {} closed: {} KiB given back ({} turns, {} calls, {} pictures, {} parts of shared work; {} ms in all, {} ms of it Theos answering its calls)",
             self.name,
             self.mem.lock().kib(),
             self.turns,
@@ -1791,9 +1791,9 @@ impl Drop for Process {
 enum Origin {
     Storage,
     Usb(u32, usize),
-    /// The drive Solon started from (the books and songs that come on the stick).
+    /// The drive Theos started from (the books and songs that come on the stick).
     Boot,
-    /// A file the boot loader loaded with Solon (`movie::BOOT_FILES`, by its place there).
+    /// A file the boot loader loaded with Theos (`movie::BOOT_FILES`, by its place there).
     Loaded,
 }
 
@@ -1805,7 +1805,7 @@ struct Files {
     index: BTreeMap<(Origin, u32, u64, String), u32>,
     pending: Vec<Option<(Origin, crate::fs::Pending)>>,
     cache: Option<(Vec<u8>, Vec<u8>)>,
-    /// It saved something in Solon storage since the desktop last asked.
+    /// It saved something in Theos storage since the desktop last asked.
     stored: bool,
 }
 
@@ -2161,8 +2161,8 @@ fn run_turns(link: &Arc<Link>, one_core: bool) {
             let mut g = link.proc.lock();
             if let Some(p) = g.as_mut() {
                 if crate::guard::run(p.name, || p.turn(link, one_core)).is_none() {
-                    // (Solon itself failed while serving it: the app goes, as if it had.)
-                    p.stopped = Some(format!("Solon failed while answering it ({})", crate::guard::last()));
+                    // (Theos itself failed while serving it: the app goes, as if it had.)
+                    p.stopped = Some(format!("Theos failed while answering it ({})", crate::guard::last()));
                     *link.ended.lock() = p.stopped.clone();
                 }
             }
@@ -2260,7 +2260,7 @@ pub struct Hosted {
     files: Files,
     /// What it's been asked to open before it started (`call::TAKE_OPEN`'s bytes).
     to_open: Vec<Vec<u8>>,
-    /// Files it has written since the desktop last asked (its own, or in Solon storage's
+    /// Files it has written since the desktop last asked (its own, or in Theos storage's
     /// top folder), for the desktop's own copy of what they hold.
     written: Vec<String>,
     /// Whose files its own files are: the person it started for, whoever comes after.
@@ -2277,7 +2277,7 @@ pub struct Hosted {
 
 /// Something the desktop asks an app to open (`Hosted::open`).
 pub enum ToOpen {
-    /// A file in Solon storage, and the folder it's in.
+    /// A file in Theos storage, and the folder it's in.
     Library { dir: crate::fs::DirEntry, entry: crate::fs::DirEntry },
     /// A file on a USB drive, a phone or a disc.
     Usb { drive: u32, vol: usize, entry: crate::fs::DirEntry },
@@ -2338,7 +2338,7 @@ impl Hosted {
                     w.u8(6);
                     self.files.put(&mut w, Origin::Boot, entry);
                 }
-                // (A file in Solon storage without its folder: what holds it, looked up.)
+                // (A file in Theos storage without its folder: what holds it, looked up.)
                 (Origin::Storage, _) => return,
                 (Origin::Loaded, _) => return,
             },
@@ -2362,7 +2362,7 @@ impl Hosted {
                             body.u8(2);
                             self.files.put(&mut body, Origin::Boot, entry);
                         }
-                        // (Loaded with Solon: by its place among the boot loader's files.)
+                        // (Loaded with Theos: by its place among the boot loader's files.)
                         Source::Memory(b) => {
                             let files = crate::movie::BOOT_FILES.lock();
                             let Some(k) = files.iter().position(|(_, f)| f.as_ptr() == b.as_ptr()) else { continue };
@@ -2392,7 +2392,7 @@ impl Hosted {
         kick(&l);
     }
 
-    /// Solon storage or a drive came or went, or files changed (`event::CHANGED`).
+    /// Theos storage or a drive came or went, or files changed (`event::CHANGED`).
     pub fn changed(&mut self) {
         if let Some(l) = &self.link {
             if !l.inbox.lock().iter().any(|e| e.kind == event::CHANGED) {
@@ -2481,7 +2481,7 @@ impl Hosted {
         core::mem::take(&mut self.written)
     }
 
-    /// It saved something in Solon storage since this was last asked.
+    /// It saved something in Theos storage since this was last asked.
     pub fn take_stored(&mut self) -> bool {
         core::mem::take(&mut self.files.stored)
     }
@@ -2920,7 +2920,7 @@ impl Hosted {
 
     /// Each tick, on the first core (which alone may use storage): files it was saving when
     /// it ended given up, and the file it asked for, if it waits for one: read or written
-    /// (in Solon storage's top folder, where its program may), or a recording begun, a piece
+    /// (in Theos storage's top folder, where its program may), or a recording begun, a piece
     /// of it written, finished (in Videos > Recordings).
     pub fn serve(&mut self, storage: &mut crate::library::Storage, usb: &mut crate::usb::Usb, person: u32, settings: &crate::settings::Settings) {
         for p in core::mem::take(&mut self.leftover) {
@@ -3100,7 +3100,7 @@ impl Hosted {
         kick(&l);
     }
 
-    /// Its window was closed: the program ends, and its memory is Solon's again (once the
+    /// Its window was closed: the program ends, and its memory is Theos's again (once the
     /// core running it, if one is, has let it go).
     pub fn closed(&mut self) {
         self.end();
@@ -3172,7 +3172,7 @@ impl Drop for Link {
         if let Some(p) = self.proc.get_mut().take() {
             let (name, before) = (p.name, p.heap_before);
             drop(p);
-            kprintln!("user: Solon's heap holds {} KiB ({} KiB before {} was started)", crate::memory::heap_use().1 / 1024, before / 1024, name);
+            kprintln!("user: Theos's heap holds {} KiB ({} KiB before {} was started)", crate::memory::heap_use().1 / 1024, before / 1024, name);
         }
     }
 }
@@ -3184,17 +3184,17 @@ mod pc {
     //! An app on a PC runs in ring 3 with its own top-level page table: its own pages in
     //! the lower half, marked for ring 3, and the kernel's half the same in every one (the
     //! same lower tables, so nothing can differ), marked for ring 0 only. It comes back into
-    //! Solon three ways, each onto a stack of the core's own that the processor switches to
+    //! Theos three ways, each onto a stack of the core's own that the processor switches to
     //! by itself (its TSS's), at whose top the core keeps what it needs (`Core`):
     //!
     //! - `int 0x80`, a call. Its registers are saved, and `run`, which let the app go,
     //!   returns into the kernel as it was: the call is then served by ordinary code.
     //! - An interrupt. The handler runs and goes back to the app, like any other. But the
     //!   timer's (on the first core, the only one the timer interrupts), once the app's
-    //!   turn is over, sends it back not to where it was but to a page of Solon's in the
+    //!   turn is over, sends it back not to where it was but to a page of Theos's in the
     //!   app's space that holds one instruction, `int 0x81`: that saves the app's
     //!   registers just as a call does, and where it really was is put back among them.
-    //!   Solon stopping an app on another core sends that core an interrupt of its own
+    //!   Theos stopping an app on another core sends that core an interrupt of its own
     //!   (`VEC_STOP`).
     //! - A fault (an address that isn't its own, an instruction it may not use, a
     //!   division by zero). The processor's exception handlers ask `fault` first: if it
@@ -3232,7 +3232,7 @@ mod pc {
         /// sent it to the turn page.
         deadline: AtomicU64,
         was_at: AtomicU64,
-        /// Solon wants the app running here stopped.
+        /// Theos wants the app running here stopped.
         stop: AtomicBool,
         /// The last fault: its name, the instruction, and the address it was after.
         fault: Mutex<(&'static str, u64, Option<u64>)>,
@@ -3497,9 +3497,9 @@ mod pc {
         crate::interrupts::wrmsr_safe(0x174, 0);
     }
 
-    /// From the handler of a floating-point trap that happened in Solon itself: if the
-    /// processor still has floating-point settings that aren't Solon's (an app's: an
-    /// interrupt came while it ran), Solon's own are put back. True: that was it, and the
+    /// From the handler of a floating-point trap that happened in Theos itself: if the
+    /// processor still has floating-point settings that aren't Theos's (an app's: an
+    /// interrupt came while it ran), Theos's own are put back. True: that was it, and the
     /// instruction can be done again.
     pub fn calm() -> bool {
         let mut now: u32 = 0;
@@ -3528,7 +3528,7 @@ mod pc {
         x86_64::instructions::interrupts::disable();
         if core.stop.swap(false, SeqCst) {
             x86_64::instructions::interrupts::enable();
-            return Left::Fault(String::from("Solon stopped it"));
+            return Left::Fault(String::from("Theos stopped it"));
         }
         core.deadline.store(until, SeqCst);
         let how = unsafe { enter(regs, core as *const Core as *mut Core) };
@@ -3541,7 +3541,7 @@ mod pc {
         match how {
             1 => Left::Call,
             2 => match core.was_at.swap(0, SeqCst) {
-                0 => Left::Fault(String::from("it jumped into a page of Solon's that isn't for it")),
+                0 => Left::Fault(String::from("it jumped into a page of Theos's that isn't for it")),
                 at => {
                     regs.rip = at;
                     Left::TimeUp
@@ -3550,11 +3550,11 @@ mod pc {
             _ => {
                 let (what, at, addr) = *core.fault.lock();
                 Left::Fault(match (what, addr) {
-                    ("STOP", _) => String::from("Solon stopped it"),
-                    ("PAGE FAULT", Some(a)) if a >= 0xFFFF_8000_0000_0000 => format!("it tried to use Solon's own memory (at {:#x}, from its instruction at {:#x})", a, at),
+                    ("STOP", _) => String::from("Theos stopped it"),
+                    ("PAGE FAULT", Some(a)) if a >= 0xFFFF_8000_0000_0000 => format!("it tried to use Theos's own memory (at {:#x}, from its instruction at {:#x})", a, at),
                     ("PAGE FAULT", Some(a)) if is_guard(a) => format!("it ran out of stack (its instruction at {:#x})", at),
                     ("PAGE FAULT", Some(a)) => format!("it used memory that isn't its own (at {:#x}, from its instruction at {:#x})", a, at),
-                    ("GENERAL PROTECTION FAULT", _) => format!("it tried something only Solon itself may do (its instruction at {:#x})", at),
+                    ("GENERAL PROTECTION FAULT", _) => format!("it tried something only Theos itself may do (its instruction at {:#x})", at),
                     ("DIVIDE BY ZERO", _) => format!("it divided by zero (its instruction at {:#x})", at),
                     ("INVALID INSTRUCTION", _) => format!("it ran into something that isn't an instruction (at {:#x})", at),
                     (what, _) => format!("the processor stopped it ({}, its instruction at {:#x})", what, at),
@@ -3565,7 +3565,7 @@ mod pc {
 
     /// From a processor exception's handler, first thing: if it happened in an app (ring
     /// 3) it's the app's alone, and this doesn't return: the app's turn ends with a fault.
-    /// In Solon itself: returns, and the handler does what it always did.
+    /// In Theos itself: returns, and the handler does what it always did.
     pub fn fault(frame: &InterruptStackFrame, what: &'static str, addr: Option<u64>) {
         if frame.code_segment.0 & 3 != 3 {
             return;
@@ -3587,7 +3587,7 @@ mod pc {
 
     /// From the timer's interrupt. If it came while an app ran and the app's turn is over,
     /// the app goes on not where it was but at the turn page, whose one instruction
-    /// brings it back into Solon; if Solon wants the app stopped, it stops now. True if
+    /// brings it back into Theos; if Theos wants the app stopped, it stops now. True if
     /// the tick came during an app.
     pub fn on_tick(frame: &mut InterruptStackFrame) -> bool {
         if frame.code_segment.0 & 3 != 3 {

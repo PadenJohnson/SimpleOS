@@ -122,9 +122,9 @@ impl PclXlJob {
 
     pub fn start(layout: &Layout, dpi: u32) -> PclXlJob {
         let mut j = PclXlJob { data: Vec::new(), copies: layout.copies.clamp(1, 99), paper: layout.paper };
-        j.data.extend_from_slice(b"\x1b%-12345X@PJL JOB NAME=\"Solon\"\r\n@PJL ENTER LANGUAGE=PCLXL\r\n");
+        j.data.extend_from_slice(b"\x1b%-12345X@PJL JOB NAME=\"Theos\"\r\n@PJL ENTER LANGUAGE=PCLXL\r\n");
         // Little-endian binary stream, protocol class 2.0.
-        j.data.extend_from_slice(b") HP-PCL XL;2;0;Comment Solon\n");
+        j.data.extend_from_slice(b") HP-PCL XL;2;0;Comment Theos\n");
         j.ubyte(0, A_MEASURE); // inches
         j.xy(dpi as u16, dpi as u16, A_UNITS_PER_MEASURE);
         j.ubyte(0, A_ERROR_REPORT); // no error pages
@@ -233,8 +233,8 @@ pub struct PsJob {
 impl PsJob {
     pub fn start(layout: &Layout) -> PsJob {
         let mut d = Vec::new();
-        d.extend_from_slice(b"\x1b%-12345X@PJL JOB NAME=\"Solon\"\r\n@PJL ENTER LANGUAGE=POSTSCRIPT\r\n");
-        d.extend_from_slice(b"%!PS-Adobe-3.0\n%%Creator: Solon\n%%LanguageLevel: 2\n%%EndComments\n");
+        d.extend_from_slice(b"\x1b%-12345X@PJL JOB NAME=\"Theos\"\r\n@PJL ENTER LANGUAGE=POSTSCRIPT\r\n");
+        d.extend_from_slice(b"%!PS-Adobe-3.0\n%%Creator: Theos\n%%LanguageLevel: 2\n%%EndComments\n");
         d.extend_from_slice(format!("<< /NumCopies {} >> setpagedevice\n", layout.copies.clamp(1, 99)).as_bytes());
         PsJob { data: d, pages: 0, paper: layout.paper }
     }

@@ -1,4 +1,4 @@
-//! What Solon and an app that runs separately agree on: the calls the app makes, what it's
+//! What Theos and an app that runs separately agree on: the calls the app makes, what it's
 //! told, and where its memory is. This one file is part of both sides (the kernel's
 //! `user.rs` and the apps' `apps/sdk`), so they can't drift apart.
 //!
@@ -12,7 +12,7 @@
 //!
 //! An app starts with three values in the first three of those registers: what it was
 //! started for (`Start::arg`: which game, say), the processor's counter ticks a microsecond
-//! (its clock can then be read without a call), and how many cores Solon will share work
+//! (its clock can then be read without a call), and how many cores Theos will share work
 //! over (`call::PARALLEL`).
 
 #![allow(dead_code)]
@@ -21,7 +21,7 @@ pub mod call {
     /// (code, text, bytes): the app is done; `code` 0 if all went well, else the text says
     /// what went wrong. Doesn't come back.
     pub const EXIT: u64 = 0;
-    /// (text, bytes): a line for Solon's log.
+    /// (text, bytes): a line for Theos's log.
     pub const LOG: u64 = 1;
     /// (bytes) -> where the new memory starts, 0 if the app has had its share. (0) -> how
     /// many more bytes it may have.
@@ -29,22 +29,22 @@ pub mod call {
     /// (where to put an `Event`): waits until there is one.
     pub const EVENT: u64 = 3;
     /// (pixels, width, height): the app's picture (0x00RRGGBB, a row after another) goes
-    /// into its window. Solon copies it, so the app may draw the next straight away.
+    /// into its window. Theos copies it, so the app may draw the next straight away.
     pub const PIXELS: u64 = 4;
-    /// (ticks): a `FRAME` event that many of Solon's ticks from now (100 a second), and then
+    /// (ticks): a `FRAME` event that many of Theos's ticks from now (100 a second), and then
     /// none until asked again; 0: none. An app that's animating asks for 1 after each frame.
     pub const FRAMES: u64 = 5;
     /// -> the accent colour chosen in Settings, and 1 if all text is to be bold.
     pub const LOOK: u64 = 6;
     /// (scancode, the keyboard's state) -> the key it makes (`key`), the state after: what
-    /// a key types goes by the keyboard layout chosen in Settings, which Solon knows.
+    /// a key types goes by the keyboard layout chosen in Settings, which Theos knows.
     pub const KEY: u64 = 7;
     /// (text, bytes): onto the clipboard.
     pub const COPY: u64 = 8;
     /// (buffer, room) -> the clipboard's length in bytes; as much of it as fits is copied
     /// (whole characters).
     pub const PASTE: u64 = 9;
-    /// -> Solon's ticks since it started (100 a second; the ticks events speak in).
+    /// -> Theos's ticks since it started (100 a second; the ticks events speak in).
     pub const TICKS: u64 = 10;
     /// (scancode): a key the app has no use for; the desktop does what it does with it
     /// (Esc closes the window).
@@ -61,7 +61,7 @@ pub mod call {
     pub const SOUND_OFF: u64 = 14;
     /// (name, bytes, buffer, room) -> the file's length (`NONE` if there's no such file or
     /// the app may not read it); as much as fits is copied. Only the files its program may
-    /// use, in Solon storage.
+    /// use, in Theos storage.
     pub const READ: u64 = 15;
     /// (name, bytes, data, length) -> 0, or `NONE` if it couldn't be saved. The whole file.
     pub const WRITE: u64 = 16;
@@ -120,7 +120,7 @@ pub mod call {
     /// (and how many pixels it needs).
     pub const TAKE_CAMERA: u64 = 32;
     /// (name, bytes, total size, room for the name) -> a handle, and the name's length: a
-    /// file of that size begun in Videos > Recordings in Solon storage (the videos right);
+    /// file of that size begun in Videos > Recordings in Theos storage (the videos right);
     /// the name it was given (another if that one's taken) written back. `NONE`: it couldn't.
     pub const SAVE_BEGIN: u64 = 33;
     /// (handle, where, data, bytes) -> 0, or `NONE`: part of the file written.
@@ -132,19 +132,19 @@ pub mod call {
 
     /// (request, bytes, reply buffer, room) -> the reply's length, or `NONE` and the length
     /// it needs (asking again with as much room gets the same reply, not done twice): a file
-    /// operation in Solon storage, on a USB drive or on the boot stick (`wire::op`), done on
-    /// the first core. Entries come with handles (`wire`); only what Solon has shown the app
+    /// operation in Theos storage, on a USB drive or on the boot stick (`wire::op`), done on
+    /// the first core. Entries come with handles (`wire`); only what Theos has shown the app
     /// can be read or written (the files right).
     pub const FS: u64 = 36;
     /// (text, bytes, seconds): a notice along the bottom of the desktop.
     pub const NOTICE: u64 = 37;
     /// (name, bytes): the app with that name opened (as the Applications menu names it).
     pub const OPEN_APP: u64 = 38;
-    /// (what, value, text, bytes) -> answers: reading aloud with Solon's voice (`speak`).
+    /// (what, value, text, bytes) -> answers: reading aloud with Theos's voice (`speak`).
     pub const SPEAK: u64 = 39;
     /// (buffer, room) -> bytes: the settings, as Settings.txt holds them.
     pub const SETTINGS: u64 = 40;
-    /// (name, bytes, buffer, room) -> length, or `NONE`: one of the app's own files in Solon
+    /// (name, bytes, buffer, room) -> length, or `NONE`: one of the app's own files in Theos
     /// storage (each person has their own; only those its program lists).
     pub const OWN_READ: u64 = 41;
     /// (name, bytes, data, length) -> 0, or `NONE`.
@@ -169,7 +169,7 @@ pub mod call {
     /// dots per inch. The print right.
     pub const PRINTERS: u64 = 48;
     /// (pixels, width, height): one page to print, drawn at 100 pixels per inch, kept by
-    /// Solon until `PRINT`. The print right.
+    /// Theos until `PRINT`. The print right.
     pub const PRINT_PAGE: u64 = 49;
     /// (request, bytes): print the pages handed over with `PRINT_PAGE` (`wire`: the
     /// printer's kind and number, then paper, pages per sheet, fill, colour and copies) ->
@@ -181,13 +181,13 @@ pub mod call {
     /// cards (`wire`: file name, size, title).
     pub const RECENT: u64 = 52;
     /// (buffer, room) -> bytes, or `NONE`: what the desktop asked the app to open
-    /// (`event::OPEN`), as `wire`: 1 a file in Solon storage (its folder's entry, then its
+    /// (`event::OPEN`), as `wire`: 1 a file in Theos storage (its folder's entry, then its
     /// own), 2 a file on a USB drive (drive, volume, entry), 3 a file by its name (name,
     /// size), 4 words to look up, 5 the app's own item by its place in its list (a note or
-    /// a person the search found), 6 a file on the drive Solon started from (its entry), 7
+    /// a person the search found), 6 a file on the drive Theos started from (its entry), 7
     /// photos to show (where they're from, which to open or `u32::MAX`, how many, and each:
-    /// 0 in Solon storage (folder, file), 1 on a USB drive (drive, volume, file), 2 on the
-    /// drive Solon started from or loaded with it (file)).
+    /// 0 in Theos storage (folder, file), 1 on a USB drive (drive, volume, file), 2 on the
+    /// drive Theos started from or loaded with it (file)).
     pub const TAKE_OPEN: u64 = 53;
     /// (text, bytes): ring, as an alarm does (the reminder notice and its chime, until it's
     /// dismissed): the Clock's timer when it's done.
@@ -214,7 +214,7 @@ pub mod call {
     /// (request, bytes): show this video picture in the window (`wire`: the Y, U and V planes
     /// as an address and a length each, the Y stride, where the picture starts in them, its
     /// width and height, 1 BT.709 + 2 full range, then where in the window: x, y, w, h).
-    /// Solon puts it on the display engine's overlay plane where it can, else converts it on
+    /// Theos puts it on the display engine's overlay plane where it can, else converts it on
     /// every core, and draws just that part of the screen again when only it changed.
     /// The app paints the picture's place in this colour (`VIDEO_KEY`) where the picture
     /// shows, and draws whatever goes over it (titles, buttons) in other colours.
@@ -223,11 +223,11 @@ pub mod call {
     pub const VIDEO_OFF: u64 = 63;
     /// (on): the window fills the main screen (a video full screen), or not.
     pub const FULLSCREEN: u64 = 64;
-    /// (what, ...): H.264 decoded by Solon with the graphics chip's video engine, for a
+    /// (what, ...): H.264 decoded by Theos with the graphics chip's video engine, for a
     /// computer that has one (`h264` below).
     pub const H264: u64 = 65;
     /// (what, ...): a model's triangles drawn by the graphics chip's render engine, for a
-    /// computer whose engine Solon uses (`render3d` below).
+    /// computer whose engine Theos uses (`render3d` below).
     pub const RENDER3D: u64 = 66;
 
     /// What `READ` and `WRITE` answer when they can't.
@@ -242,7 +242,7 @@ pub struct Event {
     pub a: i32,
     pub b: i32,
     pub c: i32,
-    /// Solon's ticks when it happened (the low 32 bits), not when the app got to it: for a
+    /// Theos's ticks when it happened (the low 32 bits), not when the app got to it: for a
     /// double-click, say.
     pub t: u32,
 }
@@ -266,7 +266,7 @@ pub mod event {
     pub const MOVE: u32 = 5;
     /// The wheel turned over the window: `a` steps, down positive, the pointer at (`b`, `c`).
     pub const WHEEL: u32 = 6;
-    /// The frame asked for with `call::FRAMES`: `a` is Solon's ticks now.
+    /// The frame asked for with `call::FRAMES`: `a` is Theos's ticks now.
     pub const FRAME: u32 = 7;
     /// The window came to the front (`a` 1) or another did (`a` 0). Only the app in front
     /// has the keyboard and the sound.
@@ -279,13 +279,13 @@ pub mod event {
     /// A key pressed for the app from anywhere (the hotkeys right): `a` 1 Ctrl+Alt+R, 2
     /// Ctrl+Alt+P.
     pub const HOTKEY: u32 = 11;
-    /// Solon storage or a USB drive came or went, or files changed: lists made before may
+    /// Theos storage or a USB drive came or went, or files changed: lists made before may
     /// be out of date.
     pub const CHANGED: u32 = 12;
     /// Something to open, from elsewhere on the desktop (Files, the search, a "carry on"
     /// card): `call::TAKE_OPEN` brings it.
     pub const OPEN: u32 = 13;
-    /// The window was closed: keep what needs keeping, then end (in two seconds Solon ends
+    /// The window was closed: keep what needs keeping, then end (in two seconds Theos ends
     /// the app whatever it's doing).
     pub const CLOSE: u32 = 14;
     /// Undo was pressed on the notice `call::OFFER_UNDO` showed: put back what was deleted.
@@ -301,8 +301,8 @@ pub mod event {
     pub const MOUSE: u32 = 17;
     /// For trying the layer itself (boot option "failtest"): go wrong on purpose, the way
     /// `a` says. 0: a panic; 1: read where nothing is; 2: a loop that never ends; 3: write
-    /// into Solon's own memory; 4: ask for memory without end; 5: an instruction only
-    /// Solon may use; 6: run out of stack; 7: a call with values that make no sense; 8: a
+    /// into Theos's own memory; 4: ask for memory without end; 5: an instruction only
+    /// Theos may use; 6: run out of stack; 7: a call with values that make no sense; 8: a
     /// loop that never ends in a part of shared work; 9: a fault in one.
     pub const TEST: u32 = 99;
 }
@@ -390,13 +390,13 @@ pub mod wire {
         pub const DRIVE_READ_PART: u8 = 35;
         pub const USB_KIND: u8 = 36;
         pub const IS_PHONE: u8 = 37;
-        /// The files in a folder of the drive Solon started from (the books and songs that
+        /// The files in a folder of the drive Theos started from (the books and songs that
         /// come on the stick): its name -> entries.
         pub const BOOT_LIST: u8 = 40;
-        /// The photos the boot loader loaded with Solon (shown when there's no Solon
+        /// The photos the boot loader loaded with Theos (shown when there's no Theos
         /// storage): entries, read like any.
         pub const LOADED_PHOTOS: u8 = 41;
-        /// Photos' editing in Solon storage: (folder, file) -> whether a copy of the original
+        /// Photos' editing in Theos storage: (folder, file) -> whether a copy of the original
         /// is kept (`BACKUP_OF`); the original put back (`REVERT`, -> its entry); the file
         /// replaced by an edited one, the original kept (`REPLACE`: folder, file, ext, bytes
         /// -> the entry); an edited copy beside it (`SAVE_COPY`: folder or 0, name, ext, bytes
@@ -411,7 +411,7 @@ pub mod wire {
     }
 
     /// A reply's first byte: 0 all went well; 1-8 the file system's error (`FsError`, in its
-    /// order, plus one); `BAD` a handle Solon never gave, or a request it can't read.
+    /// order, plus one); `BAD` a handle Theos never gave, or a request it can't read.
     pub const OK: u8 = 0;
     pub const BAD: u8 = 100;
 
@@ -542,7 +542,7 @@ pub mod key {
 
 /// Where an app's memory is (the same on every computer): its program, the memory it asks
 /// for as it goes, its stack (which ends where nothing is, so running out of it is caught),
-/// the stacks its parts of shared work run on, and Solon's fonts, which every app reads
+/// the stacks its parts of shared work run on, and Theos's fonts, which every app reads
 /// where they are instead of carrying its own copy.
 pub mod layout {
     pub const IMAGE: u64 = 0x0040_0000;
@@ -551,7 +551,7 @@ pub mod layout {
     pub const HEAP_END: u64 = 0x40_0000_0000;
     pub const STACK_TOP: u64 = 0x40_8000_0000;
     pub const STACK: u64 = 1024 * 1024;
-    /// One page of Solon's own, for stopping an app that has had its turn (PCs).
+    /// One page of Theos's own, for stopping an app that has had its turn (PCs).
     pub const TURN: u64 = 0x40_8001_0000;
     /// Stacks for parts of shared work: one for each core, `PART_STACK` long, a gap of
     /// nothing below each.
@@ -559,7 +559,7 @@ pub mod layout {
     pub const PART_STACK: u64 = 512 * 1024;
     pub const PART_GAP: u64 = 1024 * 1024;
     pub const MAX_CORES: u64 = 64;
-    /// Solon's fonts, read-only: a page saying where each is (`FONT_COUNT` pairs of
+    /// Theos's fonts, read-only: a page saying where each is (`FONT_COUNT` pairs of
     /// address and length, as 64-bit numbers), then the fonts.
     pub const FONTS: u64 = 0x41_0000_0000;
     pub const FONT_COUNT: usize = 9;

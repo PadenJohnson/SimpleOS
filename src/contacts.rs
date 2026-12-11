@@ -1,7 +1,7 @@
 //! Contacts: an address book. The people in alphabetical order on the left (type to find one),
 //! the chosen one's details on the right: phones, email, address, birthday (with the age they
 //! turn) and notes. Add, change, delete (asked first). Birthdays show in the Calendar and on
-//! the desktop on the day. Kept in Solon storage as "Contacts.vcf", a vCard file: the format
+//! the desktop on the day. Kept in Theos storage as "Contacts.vcf", a vCard file: the format
 //! phones and email programs use, so contacts can move between them.
 
 use alloc::format;
@@ -514,7 +514,7 @@ impl ContactsApp {
             match parse_birthday(&t(5)) {
                 Some(b) => Some(b),
                 None => {
-                    f.problem = Some("That birthday isn't a date Solon understands: try \"June 4, 1945\".");
+                    f.problem = Some("That birthday isn't a date Theos understands: try \"June 4, 1945\".");
                     f.focus = 5;
                     return ContactsAction::Redraw;
                 }

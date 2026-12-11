@@ -4,7 +4,7 @@
 //! only speak their full report format, gamepads and joysticks; and Xbox 360-style
 //! controllers (XInput), which aren't HID but send a fixed report.
 //!
-//! A gamepad drives Solon as a keyboard: the d-pad and left stick are the arrow keys, A is
+//! A gamepad drives Theos as a keyboard: the d-pad and left stick are the arrow keys, A is
 //! Space, B Esc, X Ctrl, Y and Start Enter, and the shoulder buttons the Shift keys (the
 //! pinball flippers). Games and menus already use those keys.
 //!
@@ -14,7 +14,7 @@
 
 use alloc::vec::Vec;
 
-/// What a report asks Solon to do.
+/// What a report asks Theos to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Out {
     /// A set 1 scancode (bit 7: released), as a PS/2 keyboard sends.
@@ -462,7 +462,7 @@ pub fn describe(d: &Descriptor) -> &'static str {
     }
 }
 
-/// Whether Solon can use anything a descriptor describes.
+/// Whether Theos can use anything a descriptor describes.
 pub fn useful(d: &Descriptor) -> bool {
     describe(d) != "unknown"
 }
@@ -478,7 +478,7 @@ impl Device {
         bits.div_ceil(8) + self.desc.uses_ids as usize
     }
 
-    /// Turn one input report into input for Solon.
+    /// Turn one input report into input for Theos.
     pub fn report(&mut self, rep: &[u8]) -> Vec<Out> {
         let desc = core::mem::take(&mut self.desc);
         let out = self.interpret(&desc, rep);
@@ -917,7 +917,7 @@ impl XInput {
     }
 }
 
-/// USB keyboard usage -> PS/2 set 1 scancode (what the rest of Solon speaks). Modifiers
+/// USB keyboard usage -> PS/2 set 1 scancode (what the rest of Theos speaks). Modifiers
 /// (E0-E7) included.
 pub fn key_scancode(u: u8) -> Option<u8> {
     const MODS: [u8; 8] = [0x1D, 0x2A, 0x38, 0x5B, 0x1D, 0x36, 0x38, 0x5C];
@@ -956,7 +956,7 @@ pub fn usage_to_set1(u: u8) -> u8 {
         0x37 => 0x34, // .
         0x38 => 0x35, // /
         0x39 => 0x3A, // Caps Lock
-        0x46 => 0x54, // Print Screen (as Solon reads it: set 1's SysRq code)
+        0x46 => 0x54, // Print Screen (as Theos reads it: set 1's SysRq code)
         0x49 => 0x52, // Insert
         0x54 => 0x35, // keypad /
         0x55 => 0x37, // keypad *

@@ -1,6 +1,6 @@
-//! One piece of Solon failing without taking the rest down.
+//! One piece of Theos failing without taking the rest down.
 //!
-//! Solon is one program: the desktop, every app and every driver share one address space
+//! Theos is one program: the desktop, every app and every driver share one address space
 //! and call each other directly, which is what makes it small and quick. The price used to
 //! be that any mistake anywhere (a number out of range, something missing that was taken
 //! for granted, a page that isn't there) stopped everything with the crash screen, and a

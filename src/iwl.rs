@@ -8,7 +8,7 @@
 //! frames.
 //!
 //! The chip runs firmware of Intel's (linux-firmware's iwlwifi-6000g2a-6.ucode, on the
-//! Solon stick in "firmware"), loaded twice at each start: first an image that measures the
+//! Theos stick in "firmware"), loaded twice at each start: first an image that measures the
 //! radio (calibrations), whose results are kept, then the image that runs it, which is given
 //! them. Everything after that is commands to the firmware over a ring of descriptors in
 //! memory (and its answers over another), and frames the same way.
@@ -366,7 +366,7 @@ impl Iwl {
         self.w(HBUS_TARG_MEM_RADDR, addr);
         (0..n).map(|_| self.r(HBUS_TARG_MEM_RDAT)).collect()
     }
-    /// Keep the chip awake and its insides reachable (Solon never lets it doze).
+    /// Keep the chip awake and its insides reachable (Theos never lets it doze).
     fn grab(&self) -> bool {
         self.set(CSR_GP_CNTRL, MAC_ACCESS_REQ);
         self.poll(CSR_GP_CNTRL, MAC_CLOCK_READY | GOING_TO_SLEEP, MAC_CLOCK_READY, 15_000)
@@ -550,7 +550,7 @@ impl Iwl {
         self.w(FH_RSCSR_CHNL0_WPTR, 0);
         self.w(FH_RSCSR_CHNL0_RBDCB_BASE_REG, (self.rx_bd.phys() >> 8) as u32);
         self.w(FH_RSCSR_CHNL0_STTS_WPTR_REG, (self.rb_stts.phys() >> 4) as u32);
-        // On, 4 KB buffers, 256 of them, the host told when frames come (Solon looks itself).
+        // On, 4 KB buffers, 256 of them, the host told when frames come (Theos looks itself).
         self.w(FH_MEM_RCSR_CHNL0_CONFIG_REG, 0x8000_0000 | 0x4 | 0x1000 | (0x11 << 4) | (8 << 20));
         self.w(FH_RSCSR_CHNL0_WPTR, ((RING - 1) & !7) as u32);
     }
@@ -634,7 +634,7 @@ impl Iwl {
             return Err(String::from("the chip didn't answer (it may belong to the management engine)"));
         }
         self.w(CSR_INT, 0xFFFF_FFFF);
-        // The causes Linux enables (no interrupt reaches the processor, which Solon keeps
+        // The causes Linux enables (no interrupt reaches the processor, which Theos keeps
         // off at the PCI side and polls instead; the chip's status bits work as with them).
         self.w(CSR_INT_MASK, INT_SET_MASK);
         if self.r(CSR_GP_CNTRL) & HW_RF_KILL_SW == 0 {
@@ -897,7 +897,7 @@ impl Iwl {
             flags |= 1 << 5;
         }
         r[32..36].copy_from_slice(&flags.to_le_bytes());
-        // Groups, beacons, no decrypting (Solon decrypts), and everything when looking round.
+        // Groups, beacons, no decrypting (Theos decrypts), and everything when looking round.
         let mut filter = 1u32 << 2 | 1 << 6 | 1 << 3 | 1 << 4;
         if all {
             filter |= 1;

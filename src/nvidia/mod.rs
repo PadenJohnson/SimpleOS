@@ -29,7 +29,7 @@
 //! display engine (`light.rs`), running the VBIOS's scripts for it (`bios.rs`).
 //!
 //! Everything goes to the log, and the VBIOS, the monitors' EDIDs, the register snapshot and
-//! the video memory read in stage 3a can be saved to the Solon stick (F12, then S) to build the
+//! the video memory read in stage 3a can be saved to the Theos stick (F12, then S) to build the
 //! next stage from. Boot option "nonvidia" skips it all.
 
 use alloc::format;
@@ -185,7 +185,7 @@ pub fn probe(bar0: (u64, u64), bar1: Option<(u64, u64)>, fb: u64, at: (u8, u8, u
     let mut boot0 = r.rd(0x000000);
     if boot0 == 0xFFFF_FFFF || boot0 == 0 {
         // A laptop's second graphics chip ("Optimus"): the firmware leaves its register
-        // window off, or the whole chip. Solon draws with the built-in one; the sockets
+        // window off, or the whole chip. Theos draws with the built-in one; the sockets
         // wired to this one are looked at in `optimus.rs`.
         boot0 = optimus::wake(at, &r);
         if boot0 == 0xFFFF_FFFF || boot0 == 0 {
@@ -969,7 +969,7 @@ pub fn channel_test() -> String {
                 r.rd(0x611ec0), r.rd(0x611854), r.rd(0x611c30), r.rd(0x611020), r.rd(0x611024), r.rd(0x610b20), r.rd(0x610b24)
             );
         }
-        summary += if read { "The display engine ran a command from Solon: the command path works" } else { "The core channel started but didn't read Solon's command" };
+        summary += if read { "The display engine ran a command from Theos: the command path works" } else { "The core channel started but didn't read Theos's command" };
     } else {
         summary += "The core channel didn't start";
     }

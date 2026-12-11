@@ -5,8 +5,8 @@
 //! and apps can follow along (Books turns its pages).
 //!
 //! Two voices:
-//! - **The natural voice** (`speech::vits`), when a Piper voice is in Solon storage's Voices
-//!   folder or the stick's "voices" folder (a new Solon stick has one). Found 10 seconds after
+//! - **The natural voice** (`speech::vits`), when a Piper voice is in Theos storage's Voices
+//!   folder or the stick's "voices" folder (a new Theos stick has one). Found 10 seconds after
 //!   start and read a piece at a time from the main loop (it's tens of megabytes), then made
 //!   ready on another core. Its sentences are made on the other cores, the next one while
 //!   this one plays; the last few are kept, so Back is instant.
@@ -146,7 +146,7 @@ fn natural_possible() -> bool {
     crate::smp::threads() >= 2
 }
 
-/// Look for a voice: "name.onnx" and "name.onnx.json" in Solon storage's Voices folder, or
+/// Look for a voice: "name.onnx" and "name.onnx.json" in Theos storage's Voices folder, or
 /// the stick's "voices" folder.
 fn find(storage: &mut Storage, usb: &mut Usb) -> Natural {
     let pick = |list: &[DirEntry]| -> Option<(DirEntry, DirEntry)> {
@@ -171,7 +171,7 @@ fn find(storage: &mut Storage, usb: &mut Usb) -> Natural {
         if let Some((o, json)) = found {
             n.json = String::from_utf8_lossy(&json).into_owned();
             n.size = o.size;
-            n.status = Natural::Found(name_of(&o), "Solon storage");
+            n.status = Natural::Found(name_of(&o), "Theos storage");
             n.place = Some(Place::Storage(o));
             return n.status.clone();
         }
@@ -181,7 +181,7 @@ fn find(storage: &mut Storage, usb: &mut Usb) -> Natural {
             if let Some(json) = crate::display::boot_read_part(storage, usb, &j, 0, j.size as usize) {
                 n.json = String::from_utf8_lossy(&json).into_owned();
                 n.size = o.size;
-                n.status = Natural::Found(name_of(&o), "the Solon stick");
+                n.status = Natural::Found(name_of(&o), "the Theos stick");
                 n.place = Some(Place::Boot(o));
                 return n.status.clone();
             }

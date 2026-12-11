@@ -1,4 +1,4 @@
-//! Solon, the SimpleOS kernel: the entry point. Limine starts `kmain`, which sets up memory,
+//! Theos: the entry point. Limine starts `kmain`, which sets up memory,
 //! interrupts, the screens and every driver (graphics, USB, disks, sound), reads the settings,
 //! lights a second monitor if there is one, and then runs the desktop's main loop: sleep until
 //! an interrupt, handle input, let the apps and drivers do their work, and put what changed on
@@ -258,7 +258,7 @@ static RSDP_REQUEST: RsdpRequest = RsdpRequest::new();
 #[link_section = ".requests"]
 static DATE_AT_BOOT_REQUEST: DateAtBootRequest = DateAtBootRequest::new();
 
-/// The other processor cores: Limine starts them and parks them for Solon to take over.
+/// The other processor cores: Limine starts them and parks them for Theos to take over.
 #[used]
 #[link_section = ".requests"]
 static MP_REQUEST: MpRequest = MpRequest::new();
@@ -332,7 +332,7 @@ extern "C" fn kmain() -> ! {
     )
 }
 
-/// The processor's count when Solon was entered, to tell how long starting took.
+/// The processor's count when Theos was entered, to tell how long starting took.
 static ENTERED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 extern "C" fn kernel_main() -> ! {
@@ -341,14 +341,14 @@ extern "C" fn kernel_main() -> ! {
     #[cfg(target_arch = "aarch64")]
     mmio::setup_core();
     serial::init();
-    kprintln!("solon: kernel entered (build {}, {})", crate::stamp::build(), if cfg!(target_arch = "aarch64") { "64-bit ARM" } else { "64-bit PC" });
+    kprintln!("theos: kernel entered (build {}, {})", crate::stamp::build(), if cfg!(target_arch = "aarch64") { "64-bit ARM" } else { "64-bit PC" });
 
     assert!(BASE_REVISION.is_supported(), "bootloader does not support our protocol revision");
 
     let mmap = MEMORY_MAP_REQUEST.get_response().expect("no memory map");
     let hhdm = HHDM_REQUEST.get_response().expect("no HHDM").offset();
     let (heap, total) = memory::init(mmap.entries(), hhdm);
-    kprintln!("solon: heap {} MiB (of {} MiB usable RAM)", heap >> 20, total >> 20);
+    kprintln!("theos: heap {} MiB (of {} MiB usable RAM)", heap >> 20, total >> 20);
     // The firmware's ACPI tables: on PCs they say where the interrupt controllers and the
     // reference clocks are; on ARM also the serial port, whose log's start (so far only in
     // memory) goes out once it's found.
@@ -373,7 +373,7 @@ extern "C" fn kernel_main() -> ! {
         let pi4 = firmware::raspberry_pi4();
         if pi4 || boot_option("uncacheddma") {
             memory::set_dma_uncached();
-            kprintln!("solon: {}devices don't see the processor's caches: DMA buffers are used uncached", if pi4 { "Raspberry Pi 4: " } else { "" });
+            kprintln!("theos: {}devices don't see the processor's caches: DMA buffers are used uncached", if pi4 { "Raspberry Pi 4: " } else { "" });
         }
         if pi4 {
             pci::set_brcm(0xFD50_0000, 0x6_0000_0000, 0xF800_0000);
@@ -404,7 +404,7 @@ extern "C" fn kernel_main() -> ! {
         .and_then(|resp| resp.framebuffers().next())
         .and_then(|fb| Screen::new(&fb));
     let Some(mut screen) = screen else {
-        kprintln!("solon: no usable 32-bpp framebuffer");
+        kprintln!("theos: no usable 32-bpp framebuffer");
         halt();
     };
     // Boot option "secondtest" (QEMU has no second monitor): the right part of the screen plays
@@ -427,7 +427,7 @@ extern "C" fn kernel_main() -> ! {
     }
     let (w, h) = (screen.width, screen.height);
     screen.register_for_crashes();
-    kprintln!("solon: framebuffer {}x{}", w, h);
+    kprintln!("theos: framebuffer {}x{}", w, h);
     // The boot screen, until the desktop is ready.
     bootscreen::show(&screen);
     bootscreen::step(&screen, 3, 18, "Getting the screens ready...");
@@ -468,7 +468,7 @@ extern "C" fn kernel_main() -> ! {
         display::init_driver();
     }
 
-    // Which disk did we boot from? (Its GPT disk ID; lets Solon keep its library on its own stick.)
+    // Which disk did we boot from? (Its GPT disk ID; lets Theos keep its library on its own stick.)
     let boot_disk: Option<[u8; 16]> = EXECUTABLE_FILE_REQUEST.get_response().and_then(|r| r.file().gpt_disk_id()).map(|u| {
         let mut g = [0u8; 16];
         g[0..4].copy_from_slice(&u.a.to_le_bytes());
@@ -478,8 +478,8 @@ extern "C" fn kernel_main() -> ! {
         g
     });
     match boot_disk {
-        Some(g) => kprintln!("solon: booted from GPT disk {:02x}{:02x}{:02x}{:02x}-...", g[3], g[2], g[1], g[0]),
-        None => kprintln!("solon: boot disk has no GPT id"),
+        Some(g) => kprintln!("theos: booted from GPT disk {:02x}{:02x}{:02x}{:02x}-...", g[3], g[2], g[1], g[0]),
+        None => kprintln!("theos: boot disk has no GPT id"),
     }
 
     bootscreen::step(&screen, 18, 26, "Getting the keyboard and mouse ready...");
@@ -492,7 +492,7 @@ extern "C" fn kernel_main() -> ! {
     {
         let mouse_ok = ps2::init();
         kprintln!(
-            "solon: ps2 mouse init {}{}",
+            "theos: ps2 mouse init {}{}",
             if mouse_ok { "ok" } else { "FAILED" },
             match ps2::touchpad() {
                 Some(_) => " (touchpad in its own mode)",
@@ -508,10 +508,10 @@ extern "C" fn kernel_main() -> ! {
             kprintln!("floodtest: the same line again");
         }
     }
-    kprintln!("solon: stack {}", if STACK_SIZE_REQUEST.get_response().is_some() { "1 MiB" } else { "default (64 KiB)" });
+    kprintln!("theos: stack {}", if STACK_SIZE_REQUEST.get_response().is_some() { "1 MiB" } else { "default (64 KiB)" });
     cpu_irq::enable(); // the timer drives timeouts from here on
     // Boot option "straytest": fire the interrupts real PCs send unasked (spurious IRQ 7/15,
-    // a stray APIC vector, the APIC spurious vector, an NMI); Solon must carry on.
+    // a stray APIC vector, the APIC spurious vector, an NMI); Theos must carry on.
     #[cfg(target_arch = "x86_64")]
     if EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).is_some_and(|c| c.split_whitespace().any(|w| w == "straytest")) {
         unsafe {
@@ -521,7 +521,7 @@ extern "C" fn kernel_main() -> ! {
             x86_64::instructions::interrupts::software_interrupt::<0xFF>();
             x86_64::instructions::interrupts::software_interrupt::<2>();
         }
-        kprintln!("solon: stray interrupt test survived ({} ignored)", interrupts::STRAY.load(Relaxed));
+        kprintln!("theos: stray interrupt test survived ({} ignored)", interrupts::STRAY.load(Relaxed));
     }
 
     // Everything (timeouts, double-clicks, the clock) depends on the timer: make sure it ticks.
@@ -540,7 +540,7 @@ extern "C" fn kernel_main() -> ! {
             spins = 0;
         }
         if spins > 2_000_000_000 {
-            panic!("The system timer isn't sending interrupts on this computer, so Solon can't run yet.");
+            panic!("The system timer isn't sending interrupts on this computer, so Theos can't run yet.");
         }
         core::hint::spin_loop();
     }
@@ -599,7 +599,7 @@ extern "C" fn kernel_main() -> ! {
     // USB: controllers, keyboards/mice, and drives already plugged in.
     bootscreen::step(&screen, 32, 72, "Looking for disks, USB drives and the keyboard and mouse...");
     let t0 = TICKS.load(Relaxed);
-    // Internal disks first: if Solon started from one, it isn't waiting for a USB stick.
+    // Internal disks first: if Theos started from one, it isn't waiting for a USB stick.
     let mut disks = disk::scan();
     let boot_internal = boot_disk.is_some_and(|id| {
         disks.iter_mut().any(|d| {
@@ -621,7 +621,7 @@ extern "C" fn kernel_main() -> ! {
         disk::TEST_FAILING.store(true, Relaxed);
     }
     let mut storage = Storage::init(&mut usb, disks);
-    kprintln!("solon: usb ready in {} ms, {} drive(s)", (TICKS.load(Relaxed) - t0) * 1000 / HZ, usb.drives.len());
+    kprintln!("theos: usb ready in {} ms, {} drive(s)", (TICKS.load(Relaxed) - t0) * 1000 / HZ, usb.drives.len());
     // Installs from before the boot screen: the boot loader stays quiet from the next start.
     display::ensure_quiet_boot(&mut storage, &mut usb);
 
@@ -718,7 +718,7 @@ extern "C" fn kernel_main() -> ! {
     ps2::set_bounds(lw, lh);
 
     // Files on the boot drive (loaded into memory by the bootloader): for the media apps
-    // (the Video Editor's clips, Photos' pictures when there's no Solon storage).
+    // (the Video Editor's clips, Photos' pictures when there's no Theos storage).
     let files = MODULE_REQUEST.get_response().map(|r| r.modules()).unwrap_or(&[]);
     for f in files.iter() {
         let path = f.path().to_str().unwrap_or("?");
@@ -727,7 +727,7 @@ extern "C" fn kernel_main() -> ! {
         movie::BOOT_FILES.lock().push((name, bytes));
     }
 
-    // A second monitor: lit by Solon's NVIDIA driver now (unless Settings say to use the main
+    // A second monitor: lit by Theos's NVIDIA driver now (unless Settings say to use the main
     // screen only, or boot option "nolight"), when Settings ask for it later, or from the
     // diagnostics (F12, then L: its test picture shows for 3 seconds before the desktop).
     let no_light = boot_option("nolight");
@@ -738,7 +738,7 @@ extern "C" fn kernel_main() -> ! {
     if !no_light && settings.screens != 2 && display::waiting_monitor().is_some() {
         bootscreen::step(&screen, 88, 96, "Switching on the second monitor...");
         light_tries += 1;
-        kprintln!("solon: {}", display::light_waiting());
+        kprintln!("theos: {}", display::light_waiting());
         second = display::lit_monitor().map(|found| use_second(found, false));
         // Its sound may be the one chosen.
         hda::choose(settings.sound_out);
@@ -751,7 +751,7 @@ extern "C" fn kernel_main() -> ! {
     let mut changes = math::diff::TileMap::new(lw, lh);
     let mut desktop = Desktop::new(lw, lh, usb, storage, settings, view.res);
     desktop.main_fb_phys = memory::phys_of(screen.base_addr() as *const u8);
-    // The pointer by the graphics chip's own pointer plane where it has one Solon can use
+    // The pointer by the graphics chip's own pointer plane where it has one Theos can use
     // (boot option "cursor=software": always drawn in the picture).
     intel::set_main_fb(desktop.main_fb_phys);
     let boot_words = EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).unwrap_or("");
@@ -762,7 +762,7 @@ extern "C" fn kernel_main() -> ! {
     if boot_words.split_whitespace().any(|w| w == "testflip") {
         screen.test_flip();
     }
-    // Deep sleep: the firmware must be able to, and Solon must be able to light the screen
+    // Deep sleep: the firmware must be able to, and Theos must be able to light the screen
     // again afterwards (its own driver for QEMU's graphics, or for Intel's).
     let screen_back = display::vbe_present() || intel::can_restore();
     let deep = power::s3_possible(acpi.as_ref()) && sleep::low_page().is_some() && screen_back && !boot_option("nodeepsleep");
@@ -779,7 +779,7 @@ extern "C" fn kernel_main() -> ! {
         }
     }
     if let Some(why) = hibernate_note {
-        desktop.say(&alloc::format!("Solon started afresh: {}. What was open when it hibernated wasn't brought back.", why));
+        desktop.say(&alloc::format!("Theos started afresh: {}. What was open when it hibernated wasn't brought back.", why));
     }
     desktop.check_deep_sleep();
     // Deep idle states for the cores (see cpu.rs), tried carefully: marked in the settings
@@ -789,14 +789,14 @@ extern "C" fn kernel_main() -> ! {
     let deep_idle = cpu::deep_idle_hint().filter(|_| !boot_option("nodeepidle"));
     let mut idle_confirm_at = None;
     match (deep_idle, desktop.settings().deep_idle) {
-        (None, _) => kprintln!("cpu: idle cores halt (no deeper idle states Solon uses on this processor)"),
+        (None, _) => kprintln!("cpu: idle cores halt (no deeper idle states Theos uses on this processor)"),
         (Some(_), 1) => {
-            kprintln!("cpu: deep idle was being tried when Solon last stopped; left off from now on");
+            kprintln!("cpu: deep idle was being tried when Theos last stopped; left off from now on");
             desktop.set_deep_idle_mark(3);
         }
         (Some(_), 3) => kprintln!("cpu: deep idle is off (it didn't work here before)"),
         (Some((hint, states)), was) => {
-            // Only once the mark is safely saved (so not without Solon storage).
+            // Only once the mark is safely saved (so not without Theos storage).
             if was == 2 || desktop.set_deep_idle_mark(1) {
                 cpu::set_deep_idle(Some(hint));
                 kprintln!("cpu: idle cores sleep deeply (MWAIT hint {:#x} of states {:#x}{})", hint, states, if was == 2 { "" } else { "; on trial for a minute" });
@@ -808,7 +808,7 @@ extern "C" fn kernel_main() -> ! {
             }
         }
     }
-    // The processor's speed, chosen by Solon from here on where it knows how (`cpuspeed`;
+    // The processor's speed, chosen by Theos from here on where it knows how (`cpuspeed`;
     // boot option "nospeedcontrol": left where the firmware set it).
     cpuspeed::init(boot_words);
     // The graphics chip's own engines (Intel Sandy and Ivy Bridge: `intelgt`): the blitter puts
@@ -826,12 +826,12 @@ extern "C" fn kernel_main() -> ! {
         let was = if boot_option("tryengines") { 0 } else { intelgt::marked(desktop.settings().engines) };
         match was {
             1 => {
-                kprintln!("intelgt: the graphics chip's engines were being tried when Solon last stopped; left alone from now on (boot option tryengines tries again)");
+                kprintln!("intelgt: the graphics chip's engines were being tried when Theos last stopped; left alone from now on (boot option tryengines tries again)");
                 desktop.set_engines_mark(intelgt::mark(3));
             }
             3 => kprintln!("intelgt: the graphics chip's engines are left alone (they didn't work here before; boot option tryengines tries again)"),
             _ => {
-                // Only once the mark is safely saved (so not without Solon storage).
+                // Only once the mark is safely saved (so not without Theos storage).
                 if was == 2 || desktop.set_engines_mark(intelgt::mark(1)) {
                     intelgt::init(boot_words);
                     if was != 2 {
@@ -839,7 +839,7 @@ extern "C" fn kernel_main() -> ! {
                         kprintln!("intelgt: on trial for 20 seconds");
                     }
                 } else {
-                    kprintln!("intelgt: the graphics chip's engines aren't tried (nowhere to note the trial: no Solon storage)");
+                    kprintln!("intelgt: the graphics chip's engines aren't tried (nowhere to note the trial: no Theos storage)");
                 }
             }
         }
@@ -849,7 +849,7 @@ extern "C" fn kernel_main() -> ! {
     }
     kprintln!(
         "sleep: deep sleep {}",
-        if deep { "available" } else if !power::s3_possible(acpi.as_ref()) { "not offered by the firmware" } else if !screen_back { "not used: Solon can't light this screen again afterwards yet" } else { "not available" }
+        if deep { "available" } else if !power::s3_possible(acpi.as_ref()) { "not offered by the firmware" } else if !screen_back { "not used: Theos can't light this screen again afterwards yet" } else { "not available" }
     );
     let mut lay = spread(&mut desktop, &mut canvas, (lw, lh), second.as_ref(), scale);
     bootscreen::finish(&screen);
@@ -881,13 +881,13 @@ extern "C" fn kernel_main() -> ! {
         cursor2.set_zoom(lay.cursor_zoom(1, s2, full_of(s2)));
         place_pointer(&mut cursor2, s2, &lay, 1, mx, my, full_of(s2));
     }
-    kprintln!("solon: display {}x{}, desktop {}x{} (scale {}%)", view.res.0, view.res.1, lay.w, lay.h, scale * 50);
-    kprintln!("solon: desktop ready");
-    // How long that took: from Solon's first instruction, and from the power button (the
-    // firmware's own start-up and the boot menu come before Solon).
+    kprintln!("theos: display {}x{}, desktop {}x{} (scale {}%)", view.res.0, view.res.1, lay.w, lay.h, scale * 50);
+    kprintln!("theos: desktop ready");
+    // How long that took: from Theos's first instruction, and from the power button (the
+    // firmware's own start-up and the boot menu come before Theos).
     let (entered, now) = (ENTERED.load(Relaxed), cpu::raw_clock());
     let ms = |count: u64| count / cpu::tsc_per_us() / 1000;
-    kprintln!("solon: started in {} ms ({} ms after the computer was switched on)", ms(now.saturating_sub(entered)), ms(now));
+    kprintln!("theos: started in {} ms ({} ms after the computer was switched on)", ms(now.saturating_sub(entered)), ms(now));
     kprintln!("cpu: {}", cpu::describe_sample(&cpu::sample()));
     let crash_test = EXECUTABLE_CMDLINE_REQUEST
         .get_response()
@@ -911,7 +911,7 @@ extern "C" fn kernel_main() -> ! {
             kprintln!("selftest: {}", e);
         }
     }
-    // Boot option "selftest=copyto": files added to every USB drive Solon may write to (FAT,
+    // Boot option "selftest=copyto": files added to every USB drive Theos may write to (FAT,
     // exFAT, Linux, Mac), read back and compared ("selftest-delay=<seconds>": that long after
     // start, for cards put in later).
     if cmdline.split_whitespace().any(|w| w == "selftest=copyto") {
@@ -987,7 +987,7 @@ extern "C" fn kernel_main() -> ! {
             Err(e) => kprintln!("selftest: experiments FAILED: {}", e),
         }
     }
-    // Boot option "selftest=graphics": the graphics mathematics and where Solon uses it.
+    // Boot option "selftest=graphics": the graphics mathematics and where Theos uses it.
     if cmdline.split_whitespace().any(|w| w == "selftest=graphics") {
         match graphicstest::run() {
             Ok(what) => kprintln!("selftest: graphics PASSED ({})", what),
@@ -1029,7 +1029,7 @@ extern "C" fn kernel_main() -> ! {
         usb::FILES_TEST_AT.store(TICKS.load(Relaxed) + delay * HZ + 1, Relaxed);
     }
     // Boot options "selftest=raid", "selftest=raidwrite": RAID volumes' files read (and
-    // Solon storage set up on one, written and read back).
+    // Theos storage set up on one, written and read back).
     if let Some(w) = cmdline.split_whitespace().find(|w| *w == "selftest=raid" || *w == "selftest=raidwrite") {
         desktop.self_test_raid(w == "selftest=raidwrite");
     }
@@ -1078,7 +1078,7 @@ extern "C" fn kernel_main() -> ! {
                 Event::Mouse { x, y, buttons: b, wheel } => {
                     // (Not while a button is held: that's dragging.)
                     if b == 0 && shake.feed(x, y, now) && desktop.settings().shake_find {
-                        kprintln!("solon: the mouse was shaken (pointer shown big)");
+                        kprintln!("theos: the mouse was shaken (pointer shown big)");
                     }
                     body_only &= b == 0 && buttons == 0 && desktop.over_top_body(x, y) && desktop.over_top_body(mx, my);
                     redraw |= desktop.on_mouse(x, y, b, buttons, wheel, now);
@@ -1208,7 +1208,7 @@ extern "C" fn kernel_main() -> ! {
                 // Both screens wanted, and a monitor waiting that wasn't lit at start.
                 if second.is_none() && s.screens != 2 && !no_light && light_tries < 2 && display::waiting_monitor().is_some() {
                     light_tries += 1;
-                    kprintln!("solon: {}", display::light_waiting());
+                    kprintln!("theos: {}", display::light_waiting());
                     second = display::lit_monitor().map(|found| use_second(found, false));
                     hda::choose(s.sound_out);
                 }
@@ -1221,7 +1221,7 @@ extern "C" fn kernel_main() -> ! {
                 if let Some(s2) = &second {
                     cursor2.set_zoom(lay.cursor_zoom(1, s2, full_of(s2)));
                 }
-                kprintln!("solon: display {}x{}, desktop {}x{} (scale {}%)", view.res.0, view.res.1, lay.w, lay.h, scale * 50);
+                kprintln!("theos: display {}x{}, desktop {}x{} (scale {}%)", view.res.0, view.res.1, lay.w, lay.h, scale * 50);
                 { redraw = true; body_only = false; }
             }
             Some(PowerRequest::DeepSleep) => {
@@ -1269,7 +1269,7 @@ extern "C" fn kernel_main() -> ! {
                 let fb = [memory::phys_of(screen.base_addr() as *const u8), screen.width as u64, screen.height as u64, screen.pitch() as u64];
                 let outcome = match acpi.as_ref() {
                     Some(a) => hibernate_now(&mut desktop, a, fb, &notice),
-                    None => Err(alloc::string::String::from("This computer can't be switched off by Solon")),
+                    None => Err(alloc::string::String::from("This computer can't be switched off by Theos")),
                 };
                 match outcome {
                     Ok(()) => {
@@ -1343,7 +1343,7 @@ extern "C" fn kernel_main() -> ! {
             // A monitor plugged into the Intel graphics' HDMI or VGA socket since start: lit
             // straight away (unless Settings say to use the main screen only).
             if intel::plugged_in(cpu::now_us()) && !no_light && desktop.settings().screens != 2 {
-                kprintln!("solon: a monitor was plugged in; {}", intel::light_second());
+                kprintln!("theos: a monitor was plugged in; {}", intel::light_second());
             }
             // A monitor lit from the diagnostics, or just now (or the test one): the desktop
             // spreads onto it once its test picture has shown for 3 seconds.
@@ -1361,7 +1361,7 @@ extern "C" fn kernel_main() -> ! {
                     (mx, my) = ps2::mouse_pos();
                     cursor.set_zoom(lay.cursor_zoom(0, &screen, view.dst));
                     cursor2.set_zoom(lay.cursor_zoom(1, &s2, full_of(&s2)));
-                    // With the pointer on its own plane, the second monitor Solon lit can be
+                    // With the pointer on its own plane, the second monitor Theos lit can be
                     // shown from two pictures in turn (nothing drawn straight to it then).
                     if cursor2.use_hardware(&s2, 1) {
                         if let Some((back, front)) = intel::second_flip() {
@@ -1477,7 +1477,7 @@ extern "C" fn kernel_main() -> ! {
     }
 }
 
-/// A memory put aside by Hibernate, if Solon storage holds one: read back and carried on
+/// A memory put aside by Hibernate, if Theos storage holds one: read back and carried on
 /// from (this doesn't return then). Otherwise None, or why the one there wasn't used (it's
 /// then marked used, so it isn't tried at every start).
 #[cfg(target_arch = "x86_64")]
@@ -1508,7 +1508,7 @@ fn come_back(storage: &mut library::Storage, usb: &mut usb::Usb, screen: &Screen
     let marked = storage.overwrite_part(usb, &file, 0, &first).is_ok();
     match loaded {
         Ok(l) if marked => {
-            kprintln!("hibernate: {} MiB read back in {} ms; carrying on from where Solon was {} s ago", l.pages * 4096 >> 20, (cpu::now_us() - t0) / 1000, (rtc::unix_seconds() as u64).saturating_sub(l.when));
+            kprintln!("hibernate: {} MiB read back in {} ms; carrying on from where Theos was {} s ago", l.pages * 4096 >> 20, (cpu::now_us() - t0) / 1000, (rtc::unix_seconds() as u64).saturating_sub(l.when));
             usb.shutdown();
             smp::reset_others();
             cpu_irq::disable();
@@ -1534,7 +1534,7 @@ fn come_back(storage: &mut library::Storage, usb: &mut usb::Usb, screen: &Screen
 fn hibernate_now(desktop: &mut Desktop, acpi: &power::Acpi, screen: [u64; 4], notice: &dyn Fn(&str)) -> Result<(), alloc::string::String> {
     use alloc::string::String;
     let t0 = cpu::now_us();
-    // The file first, and the log (nothing may be written to Solon storage after the copy:
+    // The file first, and the log (nothing may be written to Theos storage after the copy:
     // its bookkeeping must be as the saved memory knows it).
     let room = hibernate::room_needed();
     let file = desktop.hibernate_file(room)?;
@@ -1591,7 +1591,7 @@ fn hibernate_now(desktop: &mut Desktop, acpi: &power::Acpi, screen: [u64; 4], no
 fn deep_sleep(desktop: &mut Desktop, acpi: &power::Acpi) -> bool {
     let t0 = cpu::now_us();
     // Scroll Lock alone while getting ready: real sleep switches the keyboard off, so if it's
-    // still lit with the screen dark, Solon stuck before sleeping (in `_PTS`, say).
+    // still lit with the screen dark, Theos stuck before sleeping (in `_PTS`, say).
     ps2::set_leds(1);
     desktop.mark_deep_sleep(true);
     desktop.prepare_deep_sleep();
@@ -1639,7 +1639,7 @@ fn use_second(found: (u64, u32, u32, u32), test: bool) -> Screen {
     let s2 = Screen::raw(virt as *mut u8, w2 as usize, h2 as usize, pitch2 as usize, (16, 8, 0));
     s2.clear();
     let name = if test { String::from("Test screen") } else { display::lit_name().unwrap_or_else(|| String::from("Second monitor")) };
-    kprintln!("solon: second monitor \"{}\" ({}x{}): showing the desktop", name, w2, h2);
+    kprintln!("theos: second monitor \"{}\" ({}x{}): showing the desktop", name, w2, h2);
     display::set_second(name, (w2, h2));
     s2
 }
@@ -1753,7 +1753,7 @@ fn spread(desktop: &mut Desktop, canvas: &mut Canvas, one: (usize, usize), secon
     ps2::set_area(lay.w, lay.h, &rects);
     if second.is_some() {
         kprintln!(
-            "solon: screens: {}, main screen {}, desktop {}x{}, first {:?}, second {:?}",
+            "theos: screens: {}, main screen {}, desktop {}x{}, first {:?}, second {:?}",
             settings::SCREENS[s.screens.min(2)], lay.main + 1, lay.w, lay.h, lay.parts[0], lay.parts[1]
         );
     }
@@ -1925,7 +1925,7 @@ impl View {
 }
 
 /// Show the desktop at resolution `want` ((0, 0) = the mode the screen started in, `boot`):
-/// switch the graphics card if Solon can, else scale it up from the start-up mode.
+/// switch the graphics card if Theos can, else scale it up from the start-up mode.
 fn apply_view(screen: &mut Screen, boot: (usize, usize), want: (u32, u32)) -> View {
     let target = if want == (0, 0) { boot } else { (want.0 as usize, want.1 as usize) };
     if display::vbe_present() && (screen.width, screen.height) != target {

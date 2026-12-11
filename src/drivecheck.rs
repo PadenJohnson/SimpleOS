@@ -3,7 +3,7 @@
 //! complains until the files are opened again.
 //!
 //! The well-known way to find out is to fill the drive and read it all back, which takes
-//! hours and needs the drive empty. Solon instead tries a few hundred places spread over the
+//! hours and needs the drive empty. Theos instead tries a few hundred places spread over the
 //! whole drive, and only ever where there are no files (clusters the drive's FAT or exFAT
 //! file system has marked free: where a new file could have been written anyway):
 //!
@@ -31,7 +31,7 @@ use alloc::vec::Vec;
 
 use crate::fs::{BlockDev, FsError};
 
-const MAGIC: &[u8; 8] = b"SOLONCHK";
+const MAGIC: &[u8; 8] = b"THEOSCHK";
 /// Places tried across the drive, and around where it seems to end.
 const SPOTS: usize = 256;
 /// The most written at one place (bytes).
@@ -110,8 +110,8 @@ fn gcd(a: u64, b: u64) -> u64 {
 impl Layout {
     /// The volume starting at byte `start` of a drive `drive` bytes long.
     fn read(dev: &mut dyn BlockDev, start: u64, drive: u64) -> Result<Layout, &'static str> {
-        const NOT: &str = "Solon can check drives set up the usual way for USB sticks and cards (FAT or exFAT). This one is set up differently, or not at all: \"Erase and format\" makes it one that can be checked.";
-        const ODD: &str = "The drive's file system looks damaged, so Solon can't tell where its empty space is.";
+        const NOT: &str = "Theos can check drives set up the usual way for USB sticks and cards (FAT or exFAT). This one is set up differently, or not at all: \"Erase and format\" makes it one that can be checked.";
+        const ODD: &str = "The drive's file system looks damaged, so Theos can't tell where its empty space is.";
         let b = read_at(dev, start, 512).map_err(|_| "The drive couldn't be read.")?;
         let mut l = if &b[3..11] == b"EXFAT   " {
             let (ss, cs) = (b[108] as u32, b[109] as u32);
@@ -306,7 +306,7 @@ impl Check {
         c.plan(dev, 2, lay.clusters + 2, SPOTS);
         kprintln!("drivecheck: {:?} volume, {} clusters of {} bytes; {} places to try, {} bytes each", lay.kind, lay.clusters, lay.cluster, c.spots.len(), spot);
         if c.spots.len() < 8 {
-            return Err("There's too little empty space on the drive to check it: Solon only writes its test marks where there are no files.");
+            return Err("There's too little empty space on the drive to check it: Theos only writes its test marks where there are no files.");
         }
         Ok(c)
     }

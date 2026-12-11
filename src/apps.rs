@@ -1,4 +1,4 @@
-//! The apps there are, and what Solon knows about each: its name, what it's for (the words
+//! The apps there are, and what Theos knows about each: its name, what it's for (the words
 //! the Applications menu's search finds it by), the smallest its window can be. One list for
 //! the desktop and for the programs that run separately (`apps/`), which build this file in
 //! too (the Guide names apps, and app icons are drawn by which app they are).

@@ -1,6 +1,6 @@
 //! The brightness of a laptop's screen.
 //!
-//! On Intel graphics Solon sets the backlight's PWM duty cycle itself, in the registers Linux's
+//! On Intel graphics Theos sets the backlight's PWM duty cycle itself, in the registers Linux's
 //! i915 driver uses: on Sandy Bridge and Ivy Bridge (2011-2012) the duty is in the processor's
 //! BLC_PWM_CPU_CTL and the full scale in the chipset's BLC_PWM_PCH_CTL2; from Haswell to Kaby
 //! Lake both halves of BLC_PWM_PCH_CTL2; from Cannon Point chipsets (2018) on, a frequency and

@@ -1,14 +1,14 @@
-//! Backup: copies everything in Solon storage to a USB drive, and back again.
+//! Backup: copies everything in Theos storage to a USB drive, and back again.
 //!
-//! On the drive everything goes in a "Solon Backup" folder, and Solon only ever adds to it
-//! (the rule for every USB drive that isn't Solon's own stick): nothing there is changed or
-//! deleted. "Files" holds the files themselves, in the same folders as in Solon, so they open
+//! On the drive everything goes in a "Theos Backup" folder, and Theos only ever adds to it
+//! (the rule for every USB drive that isn't Theos's own stick): nothing there is changed or
+//! deleted. "Files" holds the files themselves, in the same folders as in Theos, so they open
 //! on any computer. A file that changed since the last backup is added beside the old copy
 //! with the date in its name ("Letter (2026-11-21).docx"), so older versions stay too.
 //! "Index" gets a small text file for every backup, listing each file with its size, change
 //! time, checksum and where its copy is. Every file copied is read back and checked.
 //!
-//! Restoring copies the files of one backup into Solon storage. That only adds as well: a
+//! Restoring copies the files of one backup into Theos storage. That only adds as well: a
 //! file that is already there is left alone, and if it has changed since, the backup's copy
 //! is added beside it as "Name (restored)".
 
@@ -24,8 +24,11 @@ use crate::settings::Settings;
 use crate::usb::Usb;
 
 /// The folder on the USB drive.
-pub const FOLDER: &str = "Solon Backup";
-/// In Solon storage: when the last backup was made.
+pub const FOLDER: &str = "Theos Backup";
+/// The folder as it was called before Theos was renamed (2026-12-11): a drive that has one
+/// and not the new one goes on being backed up to it, and its backups can be restored.
+const OLD_FOLDER: &str = "Solon Backup";
+/// In Theos storage: when the last backup was made.
 pub const RECORD: &str = "Backup.txt";
 /// Big files are read and written a piece at a time (whole clusters, so writes line up).
 const PIECE: usize = crate::phone::PIECE;
@@ -52,18 +55,18 @@ use crate::math::check::{fnv1a as fnv, FNV0};
 /// One file in a backup.
 #[derive(Clone, Debug)]
 pub struct Rec {
-    /// Where it is in Solon storage ("Photos/Trip/IMG_1.jpg").
+    /// Where it is in Theos storage ("Photos/Trip/IMG_1.jpg").
     pub path: String,
     pub size: u64,
     pub mtime: u32,
     pub hash: u64,
-    /// Where its copy is, inside "Solon Backup/Files".
+    /// Where its copy is, inside "Theos Backup/Files".
     pub stored: String,
 }
 
 /// A backup's index file.
 fn index_text(date: &str, complete: bool, recs: &[Rec]) -> String {
-    let mut s = String::from("Solon backup\nversion\t1\n");
+    let mut s = String::from("Theos backup\nversion\t1\n");
     s += &format!("date\t{}\nstatus\t{}\nfiles\t{}\n", date, if complete { "complete" } else { "stopped" }, recs.len());
     for r in recs {
         s += &format!("F\t{}\t{:08x}\t{:016x}\t{}\t{}\n", r.size, r.mtime, r.hash, r.path, r.stored);
@@ -116,7 +119,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", count(n), if n == 1 { one } else { many })
 }
 
-// ---- the last backup, kept in Solon storage --------------------------------------------
+// ---- the last backup, kept in Theos storage --------------------------------------------
 
 #[derive(Clone, Debug)]
 pub struct LastBackup {
@@ -302,8 +305,8 @@ pub struct Job {
     pub drive_name: String,
     fat: bool,
     phase: Phase,
-    /// Backup: Solon storage (source) and "Solon Backup/Files" (copies).
-    /// Restore: "Solon Backup/Files" (source) and Solon storage.
+    /// Backup: Theos storage (source) and "Theos Backup/Files" (copies).
+    /// Restore: "Theos Backup/Files" (source) and Theos storage.
     src: Tree,
     dst: Tree,
     index_dir: DirEntry,
@@ -345,17 +348,18 @@ impl Job {
     pub fn backup(storage: &mut Storage, usb: &mut Usb, drive: u32, vol: usize, drive_name: &str) -> Result<Job, String> {
         let side = Side::Usb { drive, vol };
         let root = usb.source_root(drive, vol).ok_or("The USB drive isn't there any more")?;
-        let lib = storage.root(usb).map_err(|_| String::from("Solon storage isn't ready"))?;
+        let lib = storage.root(usb).map_err(|_| String::from("Theos storage isn't ready"))?;
         let fail = |e: FsError| -> String {
             match e {
-                FsError::ReadOnly => String::from("Solon can't write to this drive"),
+                FsError::ReadOnly => String::from("Theos can't write to this drive"),
                 FsError::Full => String::from("The USB drive is full"),
                 _ => format!("Couldn't get the USB drive ready ({})", e.message()),
             }
         };
         let mut top = Tree::new(side, root);
-        top.open(storage, usb, FOLDER, true).map_err(fail)?;
-        let base = top.dir(FOLDER).clone();
+        let folder = if !top.open(storage, usb, FOLDER, false).map_err(fail)? && top.open(storage, usb, OLD_FOLDER, false).map_err(fail)? { OLD_FOLDER } else { FOLDER };
+        top.open(storage, usb, folder, true).map_err(fail)?;
+        let base = top.dir(folder).clone();
         let mut bt = Tree::new(side, base);
         bt.open(storage, usb, "Files", true).map_err(fail)?;
         bt.open(storage, usb, "Index", true).map_err(fail)?;
@@ -418,17 +422,21 @@ impl Job {
         })
     }
 
-    /// Get ready to copy backup `index` (a file name in "Solon Backup/Index") into Solon.
+    /// Get ready to copy backup `index` (a file name in "Theos Backup/Index") into Theos.
     pub fn restore(storage: &mut Storage, usb: &mut Usb, drive: u32, vol: usize, drive_name: &str, index: &str) -> Result<Job, String> {
         let side = Side::Usb { drive, vol };
         let root = usb.source_root(drive, vol).ok_or("The USB drive isn't there any more")?;
-        let lib = storage.root(usb).map_err(|_| String::from("Solon storage isn't ready"))?;
+        let lib = storage.root(usb).map_err(|_| String::from("Theos storage isn't ready"))?;
         let mut top = Tree::new(side, root);
         let missing = || String::from("This drive has no backups");
-        if !top.open(storage, usb, FOLDER, false).map_err(|_| missing())? {
+        let folder = if top.open(storage, usb, FOLDER, false).map_err(|_| missing())? {
+            FOLDER
+        } else if top.open(storage, usb, OLD_FOLDER, false).map_err(|_| missing())? {
+            OLD_FOLDER
+        } else {
             return Err(missing());
-        }
-        let mut bt = Tree::new(side, top.dir(FOLDER).clone());
+        };
+        let mut bt = Tree::new(side, top.dir(folder).clone());
         let ok = bt.open(storage, usb, "Files", false).map_err(|_| missing())? && bt.open(storage, usb, "Index", false).map_err(|_| missing())?;
         if !ok {
             return Err(missing());
@@ -576,8 +584,8 @@ impl Job {
     fn fatal(&mut self, storage: &mut Storage, usb: &mut Usb, e: FsError) {
         let msg = match (e, self.mode) {
             (FsError::Full, Mode::Backup) => "The USB drive is full",
-            (FsError::Full, Mode::Restore) => "Solon storage is full",
-            (FsError::ReadOnly, Mode::Backup) => "Solon can't write to this USB drive",
+            (FsError::Full, Mode::Restore) => "Theos storage is full",
+            (FsError::ReadOnly, Mode::Backup) => "Theos can't write to this USB drive",
             _ => "Something went wrong reading or writing",
         };
         kprintln!("backup: stopped: {} ({:?})", msg, e);
@@ -1006,7 +1014,7 @@ impl Job {
             (Mode::Backup, None, true) => String::from("The backup was stopped"),
             (Mode::Restore, None, true) => String::from("Restoring was stopped"),
             (Mode::Backup, None, false) => format!("Backup finished: {} safe on {}", plural(self.recs.len(), "file is", "files are"), self.drive_name),
-            (Mode::Restore, None, false) => format!("Restore finished: {} copied into Solon", plural(self.new_files, "file", "files")),
+            (Mode::Restore, None, false) => format!("Restore finished: {} copied into Theos", plural(self.new_files, "file", "files")),
         };
         match self.mode {
             Mode::Backup => {
@@ -1025,12 +1033,12 @@ impl Job {
             }
             Mode::Restore => {
                 if self.same > 0 {
-                    lines.push(format!("{} already in Solon.", plural(self.same, "file was", "files were")));
+                    lines.push(format!("{} already in Theos.", plural(self.same, "file was", "files were")));
                 }
                 if self.kept_both > 0 {
                     lines.push(format!("{} had changed since, so the backup's copy was added as \"(restored)\".", plural(self.kept_both, "file", "files")));
                 }
-                lines.push(String::from("Nothing in Solon was deleted or replaced."));
+                lines.push(String::from("Nothing in Theos was deleted or replaced."));
             }
         }
         if self.failed > 0 {
@@ -1051,16 +1059,16 @@ fn newest_index(entries: &[DirEntry]) -> Option<DirEntry> {
     entries.iter().filter(|e| !e.is_dir && index_when(&e.name).is_some()).max_by(|a, b| a.name.cmp(&b.name)).cloned()
 }
 
-const README: &str = "This folder holds backups made by Solon.\r\n\
+const README: &str = "This folder holds backups made by Theos.\r\n\
 \r\n\
-Files: your photos, documents and other files, in the same folders as in Solon. They open on\r\n\
+Files: your photos, documents and other files, in the same folders as in Theos. They open on\r\n\
 any computer. When a file changed between backups, the older copy is kept too, with the date\r\n\
 it was replaced in its name, like \"Letter (2026-11-21).docx\".\r\n\
 \r\n\
 Index: one list for each backup, saying which files it had.\r\n\
 \r\n\
-To put the files back on a Solon computer, open Backup, choose this drive and press Restore.\r\n\
-Solon only ever adds to this folder: it never changes or deletes what's already here.\r\n";
+To put the files back on a Theos computer, open Backup, choose this drive and press Restore.\r\n\
+Theos only ever adds to this folder: it never changes or deletes what's already here.\r\n";
 
 // ---- the app ---------------------------------------------------------------------------
 
@@ -1086,7 +1094,7 @@ enum View {
 pub enum BackupAction {
     None,
     Redraw,
-    /// A job ended: Solon storage changed (refresh photos etc.), the calendar changed.
+    /// A job ended: Theos storage changed (refresh photos etc.), the calendar changed.
     Finished { storage_changed: bool, calendar_changed: bool, message: String },
 }
 
@@ -1098,7 +1106,7 @@ pub struct BackupApp {
     result: Option<(String, Vec<String>, bool)>,
     pub last: Option<LastBackup>,
     pub last_loaded: bool,
-    /// Solon storage has photos, documents or videos.
+    /// Theos storage has photos, documents or videos.
     pub has_data: bool,
     /// When the progress was last redrawn.
     drawn: u64,
@@ -1117,7 +1125,7 @@ impl BackupApp {
         let t = storage.read_root_file(usb, RECORD);
         self.last = t.and_then(|b| LastBackup::parse(&String::from_utf8_lossy(&b)));
         self.last_loaded = true;
-        // Is there anything worth backing up? (No reminders on an empty Solon.)
+        // Is there anything worth backing up? (No reminders on an empty Theos.)
         self.has_data = self.last.is_some()
             || storage.root(usb).and_then(|root| storage.list(usb, &root)).map_or(false, |top| {
                 top.iter().filter(|e| e.is_dir && ["Photos", "Documents", "Videos"].iter().any(|n| e.name.eq_ignore_ascii_case(n))).any(|d| storage.list(usb, d).map_or(false, |l| !l.is_empty()))
@@ -1150,7 +1158,7 @@ impl BackupApp {
             let mut backups = Vec::new();
             if let Some(root) = usb.source_root(drive, vol) {
                 let find = |usb: &mut Usb, dir: &DirEntry, n: &str| usb.list(drive, vol, dir).ok()?.into_iter().find(|e| e.is_dir && e.name.eq_ignore_ascii_case(n));
-                if let Some(f) = find(usb, &root, FOLDER) {
+                if let Some(f) = find(usb, &root, FOLDER).or_else(|| find(usb, &root, OLD_FOLDER)) {
                     if let Some(ix) = find(usb, &f, "Index") {
                         backups = usb.list(drive, vol, &ix).unwrap_or_default().into_iter().filter(|e| !e.is_dir && index_when(&e.name).is_some()).map(|e| e.name).collect();
                         backups.sort();
@@ -1158,7 +1166,7 @@ impl BackupApp {
                     }
                 }
             }
-            // A disc can't take a backup (nor a drive Solon only reads), but one that's on it
+            // A disc can't take a backup (nor a drive Theos only reads), but one that's on it
             // can be restored.
             if disc && backups.is_empty() {
                 continue;
@@ -1285,7 +1293,7 @@ impl BackupApp {
                         c.text(r.x + 24, y + k as i32 * 32, l, Size::Small, false, INK);
                     }
                     y += 120;
-                    for l in crate::docshell::wrap_lines("Tip: keep a drive just for backups, and store it somewhere safe away from the computer. A drive as big as Solon storage holds everything.", r.w - 48, 3) {
+                    for l in crate::docshell::wrap_lines("Tip: keep a drive just for backups, and store it somewhere safe away from the computer. A drive as big as Theos storage holds everything.", r.w - 48, 3) {
                         c.text(r.x + 24, y, &l, Size::Small, false, DIM);
                         y += 24;
                     }
@@ -1329,7 +1337,7 @@ impl BackupApp {
         let d = &self.drives[i];
         let y = r.y + 122;
         c.text(r.x + 24, y + 4, &crate::photos::ellipsize(&format!("Restore from {}", d.name), r.w - 48, Size::Medium, true), Size::Medium, true, INK);
-        c.text(r.x + 24, y + 42, "Choose which backup to copy back into Solon:", Size::Small, false, DIM);
+        c.text(r.x + 24, y + 42, "Choose which backup to copy back into Theos:", Size::Small, false, DIM);
         let first = sel.saturating_sub(Self::rows_fit(r) - 1);
         for (k, name) in d.backups.iter().enumerate().skip(first).take(Self::rows_fit(r)) {
             let b = Self::row(r, k - first);
@@ -1343,7 +1351,7 @@ impl BackupApp {
                 c.text(b.x + b.w - 90, b.y + 11, "Newest", Size::Small, false, GOOD);
             }
         }
-        let note = "Nothing in Solon is deleted or replaced. Files already in Solon are skipped; if one has changed since, the backup's copy is added beside it as \"(restored)\".";
+        let note = "Nothing in Theos is deleted or replaced. Files already in Theos are skipped; if one has changed since, the backup's copy is added beside it as \"(restored)\".";
         let lines = crate::docshell::wrap_lines(note, r.w - 48, 3);
         let (go, cancel) = Self::bottom_btns(r);
         for (k, l) in lines.iter().enumerate() {
@@ -1397,7 +1405,7 @@ impl BackupApp {
         }
         c.text(x, y + 112, &crate::photos::ellipsize(&job.current, bw, Size::Small, false), Size::Small, false, DIM);
         crate::docshell::button(c, Self::stop_btn(r), "Stop", false, ACCENT);
-        c.text(x + 140, Self::stop_btn(r).y + 12, "You can keep using Solon while this runs.", Size::Small, false, DIM);
+        c.text(x + 140, Self::stop_btn(r).y + 12, "You can keep using Theos while this runs.", Size::Small, false, DIM);
     }
 
     pub fn on_press(&mut self, x: i32, y: i32, r: Rect, storage: &mut Storage, usb: &mut Usb) -> BackupAction {

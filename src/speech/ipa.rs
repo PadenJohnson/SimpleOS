@@ -9,7 +9,7 @@
 //! - Short everyday words (the, of, to, a, and...) as espeak-ng says them inside a sentence:
 //!   unstressed, often with a weaker vowel.
 //! - A word not in the dictionary: its plural or possessive ending taken off and put back,
-//!   or else Solon's own letter-to-sound rules (`rules.rs`), turned into IPA.
+//!   or else Theos's own letter-to-sound rules (`rules.rs`), turned into IPA.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -136,7 +136,7 @@ fn short(w: &str) -> Option<&'static str> {
     SHORT.binary_search_by(|(k, _)| (*k).cmp(w)).ok().map(|i| SHORT[i].1)
 }
 
-/// Solon's own sound codes (`synth::PHONES`) as IPA, for words the dictionary hasn't got.
+/// Theos's own sound codes (`synth::PHONES`) as IPA, for words the dictionary hasn't got.
 fn from_code(code: &str, stressed: bool) -> &'static str {
     match (code, stressed) {
         ("IY", true) => "iː",
@@ -232,7 +232,7 @@ pub fn word(lex: &Lexicon, w: &str, spell: bool) -> String {
             }
         }
     }
-    // Solon's letter-to-sound rules, with the stress on the first strong vowel.
+    // Theos's letter-to-sound rules, with the stress on the first strong vowel.
     let code = super::rules::translate(&w);
     let mut ph: Vec<(u8, bool)> = Vec::new();
     super::text::parse_codes(&code, &mut ph);

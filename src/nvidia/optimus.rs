@@ -4,7 +4,7 @@
 //! laptop's own screen, and an NVIDIA one for games. On a good number of them (Dell's
 //! Latitude E6x30 and Precision, Lenovo's ThinkPad T and W series) the HDMI and DisplayPort
 //! sockets and the docking station's are wired to the NVIDIA chip only, so a second monitor
-//! there needs a driver for that chip, however little else Solon wants from it.
+//! there needs a driver for that chip, however little else Theos wants from it.
 //!
 //! This is the first stage of one, for chips whose display engine is the one before
 //! "nvdisplay" (GeForce 8 to GTX 10: nouveau's NV50 to Pascal), and it only looks:
@@ -239,7 +239,7 @@ static NEW: AtomicBool = AtomicBool::new(false);
 /// Stage 2: start a Fermi chip the firmware left unstarted, by running its VBIOS's start-up
 /// scripts as nouveau does (nvbios_post, then each output's own first script:
 /// nv50_devinit_init), and look at its sockets again. Only once, only with every script
-/// followed to its end beforehand without running it, so an opcode Solon doesn't know stops
+/// followed to its end beforehand without running it, so an opcode Theos doesn't know stops
 /// it before anything is written. False if it wasn't started.
 pub fn start(why: &str) -> bool {
     static TRIED: AtomicBool = AtomicBool::new(false);
@@ -398,7 +398,7 @@ fn look(rom: &[u8], from: &str) -> bool {
     }
     let external: Vec<&str> = conns.iter().map(|c| c.label.as_str()).filter(|l| !l.starts_with("eDP") && !l.starts_with("LVDS")).collect();
     if !external.is_empty() {
-        kprintln!("nvidia: these sockets are wired to this chip, which Solon can't light yet: {}", external.join(", "));
+        kprintln!("nvidia: these sockets are wired to this chip, which Theos can't light yet: {}", external.join(", "));
     }
     // The registers stage 2 will be built from.
     let mut regs = Vec::new();

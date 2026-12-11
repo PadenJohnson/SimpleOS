@@ -1,7 +1,7 @@
 //! Towns to say where the computer is (Settings > Date & time), for the sun and moon
 //! (`math::sun`): each with its latitude and longitude (degrees, north and east positive),
 //! its standard time's offset from UTC (minutes) and its daylight saving rule. Offline: no
-//! looking anything up. US state capitals and big cities first (Solon's clock follows US
+//! looking anything up. US state capitals and big cities first (Theos's clock follows US
 //! daylight saving), then Canada and Mexico, Europe and Africa, Asia and Oceania, South
 //! America.
 

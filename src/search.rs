@@ -1,5 +1,5 @@
 //! Search from the Applications menu: what's typed there finds not only apps but your things
-//! too: documents, photos, songs, videos and books in Solon storage (by name), people in
+//! too: documents, photos, songs, videos and books in Theos storage (by name), people in
 //! Contacts, notes (by what's written in them), and an offer to look the words up in the
 //! Encyclopedia. Each result opens in its app, at that thing.
 //!
@@ -18,7 +18,7 @@ use crate::usb::Usb;
 /// What a result opens.
 #[derive(Clone)]
 pub enum Target {
-    /// A file in Solon storage (and the folder it's in): its app decides how it opens.
+    /// A file in Theos storage (and the folder it's in): its app decides how it opens.
     File { dir: DirEntry, entry: DirEntry },
     /// A person in Contacts, a note (their places in the lists).
     Contact(usize),
@@ -117,7 +117,7 @@ fn kind_word(app: App) -> &'static str {
 }
 
 impl Index {
-    /// List every file in Solon storage that some app opens.
+    /// List every file in Theos storage that some app opens.
     pub fn build(storage: &mut Storage, usb: &mut Usb) -> Index {
         let mut has_encyclopedia = false;
         let mut files = Vec::new();
@@ -175,7 +175,7 @@ impl Index {
             .filter_map(|f| {
                 let r = rank_near(&f.key, words)?;
                 let stem = f.entry.name.rfind('.').map_or(f.entry.name.as_str(), |k| &f.entry.name[..k]);
-                let place = if f.dir.name.is_empty() { String::from("Solon storage") } else { f.dir.name.clone() };
+                let place = if f.dir.name.is_empty() { String::from("Theos storage") } else { f.dir.name.clone() };
                 let (title, detail) = match &f.song {
                     Some((t, a)) if !a.is_empty() => (t.clone(), format!("Song  \u{b7}  {}", a)),
                     Some((t, _)) => (t.clone(), format!("Song  \u{b7}  {}", place)),

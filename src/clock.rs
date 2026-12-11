@@ -1,7 +1,7 @@
 //! Clock: the time in big numbers, and three tabs.
 //! - Alarms: a time, a name, once or every day (or weekdays, or weekends), each switched on or
 //!   off. An alarm rings with a notice and a chime until it's dismissed, or put off for 10
-//!   minutes, even with the Clock closed. Kept in Solon storage ("Clock.txt").
+//!   minutes, even with the Clock closed. Kept in Theos storage ("Clock.txt").
 //! - Timer: 1, 3, 5, 10, 15, 30 or 60 minutes with one click, or any time with the minus and
 //!   plus buttons; start, pause, reset. Rings the same way when it's done.
 //! - Stopwatch: start, stop, laps, reset.

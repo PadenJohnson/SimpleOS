@@ -1,5 +1,5 @@
 //! The people who use the computer: each has a name, a picture (a colour with their
-//! initial), maybe a PIN, and settings of their own. With two or more, Solon asks "Who's
+//! initial), maybe a PIN, and settings of their own. With two or more, Theos asks "Who's
 //! using the computer?" when it starts, and the power menu has "Switch person".
 //!
 //! What's a person's own: everything in Settings that's about how they like the computer
@@ -250,7 +250,7 @@ impl People {
         self.list.iter().map(|p| p.id).max().unwrap_or(1).max(highest_used) + 1
     }
 
-    /// More than one person: Solon asks who's using it.
+    /// More than one person: Theos asks who's using it.
     pub fn several(&self) -> bool {
         self.list.len() >= 2
     }

@@ -185,7 +185,7 @@ pub fn init(rsdp_phys: u64) -> Option<Acpi> {
         facs,
     };
     // Let the power and sleep buttons report presses (their status bits), as an operating
-    // system does; Solon looks at them from its main loop.
+    // system does; Theos looks at them from its main loop.
     let half = a.pm1_evt_len as u16 / 2;
     for evt in [a.pm1a_evt, a.pm1b_evt] {
         if evt != 0 && half >= 2 {

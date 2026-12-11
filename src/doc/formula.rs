@@ -387,7 +387,7 @@ fn parse(f: &str) -> Result<Expr, &'static str> {
 /// like every number counts, INDEX picks one, and on their own they show the first.
 const MATRIX_FNS: &[&str] = &["MMULT", "MINVERSE", "TRANSPOSE", "LINEST", "TREND"];
 
-/// The names of functions Solon can calculate.
+/// The names of functions Theos can calculate.
 const KNOWN: &[&str] = &[
     "VLOOKUP", "HLOOKUP", "XLOOKUP", "INDEX", "MATCH", "CHOOSE", "YEAR", "MONTH", "DAY", "WEEKDAY", "DATE", "DAYS", "EDATE", "EOMONTH", "DATEDIF", "HOUR", "MINUTE", "SECOND",
     "TEXT", "FIND", "SEARCH", "SUBSTITUTE", "REPLACE", "VALUE", "PROPER", "REPT", "EXACT", "TEXTJOIN", "MEDIAN", "LARGE", "SMALL", "RANK", "RANK.EQ", "STDEV", "STDEV.S",
@@ -407,7 +407,7 @@ const KNOWN: &[&str] = &[
 #[path = "formula_more.rs"]
 mod more;
 
-/// Every function Solon can calculate (for the checks that the help covers them all).
+/// Every function Theos can calculate (for the checks that the help covers them all).
 #[allow(dead_code)]
 pub fn known() -> impl Iterator<Item = &'static str> {
     KNOWN.iter().chain(more::KNOWN_MORE.iter()).copied()

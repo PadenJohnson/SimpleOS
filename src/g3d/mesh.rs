@@ -312,7 +312,7 @@ fn obj(d: &[u8]) -> Result<Mesh, String> {
         m.indices.extend(f.indices.iter().map(|i| i + base));
     }
     if pos.is_empty() {
-        return Err(String::from("it isn't a model Solon can read (STL or OBJ)"));
+        return Err(String::from("it isn't a model Theos can read (STL or OBJ)"));
     }
     Ok(m)
 }

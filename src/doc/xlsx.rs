@@ -657,7 +657,7 @@ pub fn read(bytes: &[u8]) -> Result<Workbook, &'static str> {
         wb.sheets.push(sh);
     }
     if wb.sheets.is_empty() {
-        return Err("The workbook has no sheets Solon can show");
+        return Err("The workbook has no sheets Theos can show");
     }
     wb.recalc();
     Ok(wb)

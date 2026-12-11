@@ -1,4 +1,4 @@
-//! Solon's coordinate systems in one place: which way each space's axes point, where its
+//! Theos's coordinate systems in one place: which way each space's axes point, where its
 //! origin is, what its unit is, and the vectors, boxes and transforms that go between them.
 //! The 3D core, the physics engines, PDF, fonts, the photo editor and the apps all use these
 //! instead of keeping their own.

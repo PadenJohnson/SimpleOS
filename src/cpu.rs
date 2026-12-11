@@ -144,7 +144,7 @@ pub fn tsc_per_us() -> u64 {
     per_us
 }
 
-/// Vector instructions this processor has and Solon switched on (see `enable_simd`).
+/// Vector instructions this processor has and Theos switched on (see `enable_simd`).
 static SIMD: AtomicU64 = AtomicU64::new(0);
 const HAS_SSE41: u64 = 1;
 const HAS_AVX2: u64 = 2;
@@ -152,7 +152,7 @@ const HAS_AES: u64 = 4;
 
 /// Switch on the processor's floating-point and vector units on this core (every core calls
 /// this first thing): SSE (CR0, CR4) always, and AVX/AVX2 where the processor has them (the
-/// XSAVE state they need, in CR4 and XCR0). Solon has no processes to switch between, so no
+/// XSAVE state they need, in CR4 and XCR0). Theos has no processes to switch between, so no
 /// register state needs saving; interrupt handlers save the vector registers they use.
 pub fn enable_simd() {
     unsafe {
@@ -217,7 +217,7 @@ pub fn tiny_as_zero() {
     }
 }
 
-/// The processor has AVX2 (and Solon switched it on).
+/// The processor has AVX2 (and Theos switched it on).
 pub fn avx2() -> bool {
     SIMD.load(Relaxed) & HAS_AVX2 != 0
 }
@@ -311,7 +311,7 @@ pub fn now_us() -> u64 {
 /// The MWAIT hint idle cores sleep with (u64::MAX: none, they halt as before).
 static DEEP_IDLE: AtomicU64 = AtomicU64::new(u64::MAX);
 
-/// The deepest idle state this processor offers that Solon may use, as an MWAIT hint, and
+/// The deepest idle state this processor offers that Theos may use, as an MWAIT hint, and
 /// CPUID's list of states for the log. None on anything but a real Intel processor whose
 /// timer and clock keep running in those states.
 pub fn deep_idle_hint() -> Option<(u32, u32)> {
@@ -366,7 +366,7 @@ pub fn idle() {
 }
 
 /// The processor's own count, which runs from the moment the PC is switched on (divide by
-/// `tsc_per_us` once that's known). Works from Solon's first instruction.
+/// `tsc_per_us` once that's known). Works from Theos's first instruction.
 pub fn raw_clock() -> u64 {
     tsc()
 }
@@ -782,7 +782,7 @@ pub fn describe_sample(s: &Sample) -> String {
         parts.push(format!("package {}.{} W", mw / 1000, mw % 1000 / 100));
     }
     if parts.is_empty() {
-        String::from("no sensors this Solon can read")
+        String::from("no sensors this Theos can read")
     } else {
         parts.join(", ")
     }

@@ -1,4 +1,4 @@
-//! Solon's mathematics core: the numerical pieces several parts of Solon share, written once,
+//! Theos's mathematics core: the numerical pieces several parts of Theos share, written once,
 //! checked once (`tools/mathtest`), and kept free of the kernel (only `core`, `alloc` and
 //! `libm`), so the host tools that check the 3D core, the voice and the rest build them too.
 //!
@@ -7,7 +7,7 @@
 //! - `trig`: sines and cosines of a fraction of a turn, for the many random angles of
 //!   sampling: a polynomial on an eighth of a turn, six times quicker than `libm`'s and
 //!   within 2e-7 of it.
-//! - `rand`: one random-number generator for Solon's own randomness (games, shuffles, RAND,
+//! - `rand`: one random-number generator for Theos's own randomness (games, shuffles, RAND,
 //!   screensavers): SplitMix64, safe on every core at once, unbiased below n, fair shuffles.
 //! - `seq`: numbers that spread out (Owen-scrambled Sobol, Burley 2020) and a plain random
 //!   hash (PCG), the same on every core and every run.
@@ -92,7 +92,7 @@
 //! - `shallow`: water as its surface: columns of depth and flow (the shallow-water equations,
 //!   Kurganov and Petrova's scheme), waves, sloshing, a dam let go and bores under real
 //!   gravity for a few hundred numbers a step, and loose drops for the splashes.
-//! - `geom`: Solon's coordinate systems in one place (the screen, layouts, pages, glyphs, the
+//! - `geom`: Theos's coordinate systems in one place (the screen, layouts, pages, glyphs, the
 //!   3D world, clip space, textures: which way each axis points and what its unit is), the
 //!   vectors of either precision, 2D transforms, boxes, 4 x 4 matrices, layout and paper units.
 //! - `sdf`: shapes as distances (rounded boxes, circles, rings, lines with round ends): exact

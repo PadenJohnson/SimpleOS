@@ -1,6 +1,6 @@
 //! H.264 decoded by Intel Ivy Bridge's video engine (the MFX pipeline: "Quick Sync" decoding).
 //!
-//! Solon's own decoder (`video::h264d`) still reads the parameter sets and slice headers, builds
+//! Theos's own decoder (`video::h264d`) still reads the parameter sets and slice headers, builds
 //! the reference lists, marks references and puts pictures in display order; the engine
 //! decodes the macroblocks, predicts, transforms and filters them, into surfaces of its own.
 //! The commands are those Intel's VA-API driver gives this engine (intel-vaapi-driver's
@@ -11,11 +11,11 @@
 //!
 //! The engine's surfaces are NV12 (the Y plane, then U and V interleaved at half size) in the
 //! engine's Y-tiled layout (blocks of 32 rows of 128 bytes, each made of 16-byte columns);
-//! `read` turns one into Solon's planes. If the chip was told to swizzle tiled memory (bit 6 of
+//! `read` turns one into Theos's planes. If the chip was told to swizzle tiled memory (bit 6 of
 //! an address mixed with bit 9), reading follows: the start-up test decides which is right.
 //!
-//! Trusted only when checked: at start-up a short clip made by Solon's own encoder is decoded
-//! by the engine and by Solon's decoder, and each picture must be the same; each video the
+//! Trusted only when checked: at start-up a short clip made by Theos's own encoder is decoded
+//! by the engine and by Theos's decoder, and each picture must be the same; each video the
 //! engine plays is checked the same way for its first pictures (`media::dec`).
 
 use alloc::boxed::Box;
@@ -254,7 +254,7 @@ impl Accel for Mfx {
             };
             pocs[k] = poc;
         }
-        // Scaling matrices: Solon keeps them in zigzag order, the engine wants raster order.
+        // Scaling matrices: Theos keeps them in zigzag order, the engine wants raster order.
         let (pps, sps) = (p.pps, p.sps);
         let mut qm4 = [[0u8; 48]; 2];
         for (li, l) in pps.scaling4.iter().enumerate() {
@@ -592,7 +592,7 @@ impl Accel for Mfx {
     }
 }
 
-// ---- checking against Solon's own decoder -----------------------------------------------------------
+// ---- checking against Theos's own decoder -----------------------------------------------------------
 
 use crate::media::dec::first_difference;
 
@@ -602,7 +602,7 @@ pub fn engine() -> Option<Box<dyn Accel>> {
     intelgt::can(Can::Decode).then(|| Box::new(Mfx::new()) as Box<dyn Accel>)
 }
 
-/// A short test clip from Solon's own encoder: 160 x 96 in two slices a picture, a key frame
+/// A short test clip from Theos's own encoder: 160 x 96 in two slices a picture, a key frame
 /// then five P frames of a moving pattern with fine detail. MP4-style samples (4-byte lengths).
 fn test_clip() -> Vec<Vec<u8>> {
     let (w, h) = (160usize, 96usize);
@@ -648,7 +648,7 @@ fn test_clip() -> Vec<Vec<u8>> {
     out
 }
 
-/// The start-up test: the clip decoded by the engine and by Solon's decoder, each picture the
+/// The start-up test: the clip decoded by the engine and by Theos's decoder, each picture the
 /// same. Tried with the swizzling the chip's registers say, then the other way.
 pub fn self_test() -> Result<String, String> {
     let clip = test_clip();
@@ -662,7 +662,7 @@ pub fn self_test() -> Result<String, String> {
         want.push(f);
     }
     if want.len() != clip.len() {
-        return Err(format!("Solon's own decoder gave {} of {} test pictures", want.len(), clip.len()));
+        return Err(format!("Theos's own decoder gave {} of {} test pictures", want.len(), clip.len()));
     }
     let said = SWIZZLE.load(Relaxed);
     let mut why = String::new();
@@ -688,7 +688,7 @@ pub fn self_test() -> Result<String, String> {
         if got.len() == want.len() && wrong.is_empty() {
             SWIZZLE.store(swz, Relaxed);
             return Ok(format!(
-                "checked: {} pictures of a 160x96 test clip, 2 slices each, the same as Solon's own decoder's; {} us a picture; tiled memory {}swizzled{}",
+                "checked: {} pictures of a 160x96 test clip, 2 slices each, the same as Theos's own decoder's; {} us a picture; tiled memory {}swizzled{}",
                 got.len(),
                 us / got.len().max(1) as u64,
                 if swz { "" } else { "not " },
@@ -696,7 +696,7 @@ pub fn self_test() -> Result<String, String> {
             ));
         }
         why = match wrong.first() {
-            Some(&(k, (p, x, y))) => format!("{} of {} test pictures differ from Solon's own decoder's (first: picture {}, {} at {},{}; swizzle {})", wrong.len(), got.len(), k, p, x, y, swz),
+            Some(&(k, (p, x, y))) => format!("{} of {} test pictures differ from Theos's own decoder's (first: picture {}, {} at {},{}; swizzle {})", wrong.len(), got.len(), k, p, x, y, swz),
             None => format!("it gave {} of {} test pictures", got.len(), want.len()),
         };
         kprintln!("intelvd: {}", why);

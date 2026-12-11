@@ -49,7 +49,7 @@ pub enum Content {
     Text(String),
     Bool(bool),
     /// Formula text without the leading "=", and the value the file last saved for it
-    /// (shown if Solon can't work the formula out itself).
+    /// (shown if Theos can't work the formula out itself).
     Formula(String, Option<Value>),
 }
 
@@ -62,7 +62,7 @@ pub enum NumFmt {
     Money { symbol: char, decimals: u8 },
     Percent { decimals: u8 },
     Date,
-    /// A format code from a file Solon only approximates (kept when saving).
+    /// A format code from a file Theos only approximates (kept when saving).
     Custom(String),
 }
 

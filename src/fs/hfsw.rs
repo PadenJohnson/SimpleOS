@@ -1,5 +1,5 @@
 //! Adding files and folders to HFS+ ("Mac OS Extended") drives, the writing half of
-//! `hfsplus.rs`. Like Solon's other writers it only ever adds: nothing on the drive is
+//! `hfsplus.rs`. Like Theos's other writers it only ever adds: nothing on the drive is
 //! changed or deleted, apart from the bookkeeping a new file needs.
 //!
 //! A new file is a catalog record under its folder's number and name, plus a thread record
@@ -11,8 +11,8 @@
 //! the catalog's order (Apple's case-folding table, or code by code on case-sensitive HFSX).
 //!
 //! Journaled volumes (most are) are written to directly, the way Linux does: only when the
-//! journal is empty, and the volume is marked as "not put away" while Solon writes, so a
-//! Mac checks it if Solon were stopped part way. Refused: drives macOS didn't put away
+//! journal is empty, and the volume is marked as "not put away" while Theos writes, so a
+//! Mac checks it if Theos were stopped part way. Refused: drives macOS didn't put away
 //! properly, locked ones, Mac OS 9 volumes inside an HFS wrapper, a catalog or bitmap in
 //! more than eight pieces, and files that would need more than eight pieces.
 
@@ -61,8 +61,8 @@ const JOURNALED: u32 = 0x2000;
 const LOCKED: u32 = 0x8000 | 0x80;
 /// A folder record keeps a count of its subfolders.
 const HAS_FOLDER_COUNT: u16 = 0x10;
-/// "Solon" as the volume header's last-mounted-by signature.
-const SIGNATURE: u32 = u32::from_be_bytes(*b"SOLN");
+/// "Theos" as the volume header's last-mounted-by signature.
+const SIGNATURE: u32 = u32::from_be_bytes(*b"THEO");
 
 /// The catalog's header record (node 0, at byte 14), the parts the writer changes.
 struct Header {
@@ -164,14 +164,14 @@ pub(super) fn hfs_name(name: &str) -> Option<Vec<u16>> {
 }
 
 impl Hfs {
-    /// Whether Solon may add files here (None), or why not.
+    /// Whether Theos may add files here (None), or why not.
     pub fn write_refusal(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev) -> Option<&'static str> {
         if self.base != 0 {
-            return Some("it's a Mac OS 9 drive (HFS+ inside HFS), which Solon only reads");
+            return Some("it's a Mac OS 9 drive (HFS+ inside HFS), which Theos only reads");
         }
         let Ok(vh) = self.read_header(io, dev) else { return Some("its volume header can't be read") };
         let attrs = be32(&vh, 4);
-        // (Not put away is fine while Solon itself is adding a file a piece at a time.)
+        // (Not put away is fine while Theos itself is adding a file a piece at a time.)
         if attrs & UNMOUNTED == 0 && self.staging == 0 || attrs & INCONSISTENT != 0 {
             return Some("the Mac didn't put it away properly (it needs checking on a Mac first)");
         }
@@ -192,12 +192,12 @@ impl Hfs {
         for at in [112usize, 272] {
             let f = fork_at(&vh, at);
             if f.extents.iter().map(|e| e.1).sum::<u64>() < f.total_blocks {
-                return Some("its catalog or bitmap is in too many pieces for Solon");
+                return Some("its catalog or bitmap is in too many pieces for Theos");
             }
         }
         let Ok(head) = self.node(io, dev, true, 0) else { return Some("its catalog can't be read") };
         if be32(&head, 14 + 38) & 0x6 != 0x6 || head[8] != 1 {
-            return Some("its catalog is of an old kind Solon only reads");
+            return Some("its catalog is of an old kind Theos only reads");
         }
         None
     }
@@ -264,7 +264,7 @@ impl Hfs {
         Ok(())
     }
 
-    /// A catalog node written (and the copy Solon keeps of it replaced).
+    /// A catalog node written (and the copy Theos keeps of it replaced).
     fn put_node(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, n: u32, data: Vec<u8>) -> Result<(), FsError> {
         let fork = self.catalog.fork.clone();
         self.write_fork(io, dev, &fork, n as u64 * self.catalog.node_size as u64, &data)?;
@@ -326,7 +326,7 @@ impl Hfs {
         Ok((parent, pkey, uname, vh))
     }
 
-    /// Marked "not put away" while adding (so a Mac checks it if Solon stops part way).
+    /// Marked "not put away" while adding (so a Mac checks it if Theos stops part way).
     fn mark_busy(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, vh: &mut [u8]) -> Result<(), FsError> {
         let attrs = be32(vh, 4);
         put32(vh, 4, attrs & !UNMOUNTED);
@@ -729,7 +729,7 @@ impl Hfs {
             next = be32(&map, 0);
         }
         if (head.total() + new_nodes) as u64 > capacity {
-            kprintln!("hfs: the catalog's map is full; Solon doesn't add to it");
+            kprintln!("hfs: the catalog's map is full; Theos doesn't add to it");
             return Err(FsError::Full);
         }
         let mut fork = fork_at(vh, 272);

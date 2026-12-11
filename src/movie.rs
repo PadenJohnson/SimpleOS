@@ -16,7 +16,7 @@ use crate::video::{flac, h264, mp4};
 
 pub const RATE: u32 = 48_000;
 
-/// Reads media files (from Solon storage or the boot drive).
+/// Reads media files (from Theos storage or the boot drive).
 pub trait Io {
     fn read(&mut self, src: &Source, off: u64, len: usize) -> Option<Vec<u8>>;
     fn read_all(&mut self, src: &Source) -> Option<Vec<u8>>;
@@ -106,7 +106,7 @@ impl Media {
                     self.len_ms = e.duration_ms;
                     self.song = Some((e, 0, Vec::new()));
                 }
-                _ => self.broken = Some("Solon can't play this song"),
+                _ => self.broken = Some("Theos can't play this song"),
             },
             Kind::Photo => {}
         }
@@ -359,7 +359,7 @@ impl Project {
     // ---- saving --------------------------------------------------------------------------
 
     pub fn to_text(&self) -> String {
-        let mut s = String::from("solon-movie 1\n");
+        let mut s = String::from("theos-movie 1\n");
         for m in &self.media {
             let k = match m.kind {
                 Kind::Photo => "photo",
@@ -944,7 +944,7 @@ impl Export {
     }
 }
 
-/// File names Solon tries as songs (what's inside decides whether they play).
+/// File names Theos tries as songs (what's inside decides whether they play).
 pub fn is_music(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     [".mp3", ".m4a", ".caf", ".m4b", ".aac", ".flac", ".ogg", ".oga", ".opus", ".wav", ".aif", ".aiff", ".aifc", ".amr", ".mka", ".mp2", ".mpa", ".ac3", ".dts", ".wma"].iter().any(|e| n.ends_with(e))
@@ -960,7 +960,7 @@ pub fn is_cover_name(name: &str) -> bool {
 /// Files the bootloader loaded (development and test boots): name and bytes.
 pub static BOOT_FILES: spin::Mutex<Vec<(String, &'static [u8])>> = spin::Mutex::new(Vec::new());
 
-/// Reads media from Solon storage and the boot drive.
+/// Reads media from Theos storage and the boot drive.
 pub struct LibIo<'a> {
     pub storage: &'a mut crate::library::Storage,
     pub usb: &'a mut crate::usb::Usb,
@@ -1001,7 +1001,7 @@ impl Io for LibIo<'_> {
     }
 }
 
-/// File names Solon tries as videos (what's inside decides whether it can play them).
+/// File names Theos tries as videos (what's inside decides whether it can play them).
 pub fn is_video(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     [".mp4", ".mov", ".m4v", ".3gp", ".3g2", ".avi", ".mkv", ".webm", ".mpg", ".mpeg", ".vob", ".ts", ".m2ts", ".mts", ".m2t", ".wmv", ".asf", ".flv", ".divx", ".xvid", ".ogv", ".mod", ".tod"]

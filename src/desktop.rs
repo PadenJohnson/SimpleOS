@@ -1,4 +1,4 @@
-//! The Solon desktop: app windows (several at once), and a taskbar with the Applications menu.
+//! The Theos desktop: app windows (several at once), and a taskbar with the Applications menu.
 //! There are deliberately no login, account or download features.
 
 use alloc::format;
@@ -471,7 +471,7 @@ struct Handoff {
     entry: DirEntry,
 }
 
-/// Kinds of files offered to continue working on (the documents Solon's apps edit).
+/// Kinds of files offered to continue working on (the documents Theos's apps edit).
 const HANDOFF_KINDS: [&str; 6] = ["docx", "xlsx", "csv", "pdf", "txt", "md"];
 
 pub struct Desktop {
@@ -578,7 +578,7 @@ pub struct Desktop {
     screen_refresh: bool,
     /// Where the firmware's picture is (physical), to tell whose display engine shows it.
     pub main_fb_phys: u64,
-    /// The user's own desktop picture (file bytes), once looked for in Solon storage.
+    /// The user's own desktop picture (file bytes), once looked for in Theos storage.
     custom_wallpaper: Option<Vec<u8>>,
     custom_checked: bool,
     /// The apps that run separately: each a program of its own while its window is open
@@ -644,12 +644,12 @@ pub struct Desktop {
     menus_shown: [bool; 4],
     date: (u16, u8, u8),
     power_menu: bool,
-    /// One-time notice: Solon runs from its USB stick and could be installed.
+    /// One-time notice: Theos runs from its USB stick and could be installed.
     install_notice: bool,
     /// A new screen resolution being tried: the one to go back to, and when.
     display_trial: Option<(Option<(u32, u32)>, u64)>,
     display_checked: bool,
-    /// The internal disk Solon started from (it's installed there), for update notices.
+    /// The internal disk Theos started from (it's installed there), for update notices.
     installed_disk: Option<usize>,
     confirm: Option<PowerRequest>,
     screen_off: bool,
@@ -662,7 +662,7 @@ pub struct Desktop {
     low_off_at: Option<u64>,
     /// The Bluetooth state Settings last showed.
     bt_shown: Option<crate::bt::Status>,
-    /// Deep sleep works on this computer (the firmware can, and Solon can light the screen
+    /// Deep sleep works on this computer (the firmware can, and Theos can light the screen
     /// again afterwards).
     deep_ok: bool,
     deep_choose: bool,
@@ -721,7 +721,7 @@ pub enum PowerRequest {
     ShutDown,
     /// Deep sleep (S3): main.rs stops the devices, sleeps, and sets them up again.
     DeepSleep,
-    /// Everything in memory saved to Solon storage and the computer switched off; the next
+    /// Everything in memory saved to Theos storage and the computer switched off; the next
     /// start carries on from here (main.rs and hibernate.rs).
     Hibernate,
 }
@@ -755,7 +755,7 @@ struct ImportJob {
 
 const PHONE_INDEX: &str = "PhoneImports.txt";
 
-/// The user's own desktop picture in Solon storage (JPEG or PNG).
+/// The user's own desktop picture in Theos storage (JPEG or PNG).
 const CUSTOM_NAMES: [&str; 2] = ["Desktop picture.jpg", "Desktop picture.png"];
 
 /// The desktop wallpaper at one size, with the colours for text drawn on it.
@@ -971,7 +971,7 @@ impl Desktop {
         d.install_notice = !d.settings.install_notice && !d.settings.kids && (0..d.storage.disk_count()).any(|i| crate::install::blocker(&d.storage, &d.usb, i).is_none());
         crate::library::set_kids_lock(d.settings.kids);
         if d.install_notice {
-            kprintln!("solon: showing the install notice");
+            kprintln!("theos: showing the install notice");
         }
         d
     }
@@ -1133,7 +1133,7 @@ impl Desktop {
         }
         crate::keys::set_layouts(n.keyboard as usize, n.keyboard2.checked_sub(1).map(usize::from));
         crate::ps2::set_pointer(settings::pointer_percent(n.pointer_speed), settings::pointer_percent(n.pad_speed), n.pointer_accel, settings::SCROLL_SPEEDS[n.scroll.min(settings::SCROLL_SPEEDS.len() - 1)].1);
-        // The refresh rate wanted: a monitor Solon lit itself changes to it at once where its
+        // The refresh rate wanted: a monitor Theos lit itself changes to it at once where its
         // driver can (Intel), else when it's next lit.
         if n.refresh != old.refresh {
             if let Some(what) = crate::display::set_refresh(n.refresh) {
@@ -1708,7 +1708,7 @@ impl Desktop {
             c.elevation(b.x, b.y, b.w, b.h, 16, 4);
             c.round_rect(b.x, b.y, b.w, b.h, 16, WIN_BG);
             let (title, line, ok) = match req {
-                PowerRequest::Restart => ("Restart the computer?", "Your photos are saved. Solon will start again.", "Restart"),
+                PowerRequest::Restart => ("Restart the computer?", "Your photos are saved. Theos will start again.", "Restart"),
                 _ => ("Shut down the computer?", "Your photos are saved. The computer will turn off.", "Shut down"),
             };
             c.text(b.x + 24, b.y + 24, title, Size::Medium, true, rgb(40, 44, 52));
@@ -1764,11 +1764,11 @@ impl Desktop {
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
     pub fn hibernate_file(&mut self, room: u64) -> Result<crate::fs::DirEntry, String> {
         if self.storage.cluster_bytes() == 0 {
-            return Err(String::from("There's no Solon storage to save into"));
+            return Err(String::from("There's no Theos storage to save into"));
         }
         let have = self.storage.root_entry(&mut self.usb, HIBERNATE_FILE).map_or(0, |e| e.size);
         if have < room && self.storage.free_bytes() + have < room + (64 << 20) {
-            return Err(format!("Solon storage needs {} free to hibernate", crate::disk::human(room + (64 << 20))));
+            return Err(format!("Theos storage needs {} free to hibernate", crate::disk::human(room + (64 << 20))));
         }
         self.storage.reserve_root_file(&mut self.usb, HIBERNATE_FILE, room).map_err(|e| String::from(e.message()))
     }
@@ -1793,7 +1793,7 @@ impl Desktop {
         self.toast = Some((String::from("Back where you left off"), Self::now() + 8 * HZ));
     }
 
-    /// Solon storage as it is now (hibernation checks it's the same when it comes back).
+    /// Theos storage as it is now (hibernation checks it's the same when it comes back).
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))] // (hibernation: PCs only so far)
     pub fn storage_mark(&mut self) -> [u64; 2] {
         self.storage.mark(&mut self.usb)
@@ -2014,7 +2014,7 @@ impl Desktop {
     /// Apps that run separately (`user.rs`: programs of their own, each in its own memory)
     /// get their turn, and what came of it is seen to: a new picture drawn, a key the app
     /// had no use for acted on, the window closed if the program ended. One that went wrong
-    /// was stopped by Solon before this hears of it; nothing of the desktop's was in its reach.
+    /// was stopped by Theos before this hears of it; nothing of the desktop's was in its reach.
     fn tick_hosted(&mut self, now: u64) -> bool {
         let front = self.focused_app();
         let showing = !self.asleep && !self.screen_off;
@@ -2033,7 +2033,7 @@ impl Desktop {
                 redraw = true;
                 continue;
             };
-            // A file it asked for (in Solon storage's top folder, where its program may).
+            // A file it asked for (in Theos storage's top folder, where its program may).
             self.hosted[i].1.serve(&mut self.storage, &mut self.usb, self.person, &self.settings);
             // What only the desktop can do for it: a photo kept where Photos sees it.
             if let Some(req) = self.hosted[i].1.take_request() {
@@ -2536,10 +2536,10 @@ impl Desktop {
     /// that far ahead: `interrupts::idle_for`). One while anything is going on that wants
     /// looking after every tick without showing it (sound, speech, the network, work in the
     /// background, a recording). Three (a thirtieth of a second) with keyboards, mice or
-    /// touchpads that have to be asked for their news: nothing interrupts Solon for those, and
+    /// touchpads that have to be asked for their news: nothing interrupts Theos for those, and
     /// the first key or movement after a pause mustn't be felt to wait; the same with the
     /// local network on and settled. Else ten: a PS/2
-    /// keyboard or touchpad wakes Solon at once anyway, and everything else here keeps time in
+    /// keyboard or touchpad wakes Theos at once anyway, and everything else here keeps time in
     /// seconds. Asleep (the screen off, waiting for a key): twenty-five, five with a keyboard
     /// that's asked.
     pub fn quiet_ticks(&self) -> u64 {
@@ -2582,20 +2582,20 @@ impl Desktop {
                 Ok(next) if next < pending.len => job.stream = Some((pending, src, next)),
                 Ok(_) => match self.storage.finish_file(&mut self.usb, pending) {
                     Ok(e) => {
-                        kprintln!("solon: import \"{}\" done ({} bytes, in pieces)", e.name, e.size);
+                        kprintln!("theos: import \"{}\" done ({} bytes, in pieces)", e.name, e.size);
                         job.existing.push((e.name, e.size));
                         job.saved += 1;
                         job.keys.push(phone_key(&job.serial, &src));
                         job.done += 1;
                     }
                     Err(e) => {
-                        kprintln!("solon: import {} failed: {:?}", src.name, e);
+                        kprintln!("theos: import {} failed: {:?}", src.name, e);
                         job.failed += 1;
                         job.done += 1;
                     }
                 },
                 Err(e) => {
-                    kprintln!("solon: import {} failed: {:?}", src.name, e);
+                    kprintln!("theos: import {} failed: {:?}", src.name, e);
                     let _ = self.storage.abort_file(&mut self.usb, pending);
                     job.failed += 1;
                     job.done += 1;
@@ -2609,7 +2609,7 @@ impl Desktop {
                 None => Ok(SaveResult::AlreadyThere),
                 Some(name) if big => match self.storage.begin_file(&mut self.usb, &job.dest, &name, f.size) {
                     Ok(p) => {
-                        kprintln!("solon: import \"{}\" ({} bytes) in pieces", name, f.size);
+                        kprintln!("theos: import \"{}\" ({} bytes) in pieces", name, f.size);
                         job.stream = Some((p, f.clone(), 0));
                         return true; // the pieces come on the next ticks
                     }
@@ -2628,7 +2628,7 @@ impl Desktop {
                 }
                 Ok(SaveResult::AlreadyThere) => job.skipped += 1,
                 Err(e) => {
-                    kprintln!("solon: import {} failed: {:?}", f.name, e);
+                    kprintln!("theos: import {} failed: {:?}", f.name, e);
                     job.failed += 1;
                     if matches!(e, FsError::Full) {
                         job.failed += job.files.len() - job.done - 1;
@@ -2642,11 +2642,11 @@ impl Desktop {
             let (saved, skipped, failed) = (job.saved, job.skipped + job.seen_before, job.failed);
             let phone = job.serial.is_some();
             let keys = core::mem::take(&mut job.keys);
-            kprintln!("solon: import finished: {} saved, {} already there, {} failed", saved, skipped, failed);
+            kprintln!("theos: import finished: {} saved, {} already there, {} failed", saved, skipped, failed);
             let what = if phone { "photos and videos" } else { "photos" };
             let mut msg = if phone && saved == 1 { String::from("Imported 1 item") } else if saved == 1 { String::from("Imported 1 photo") } else { format!("Imported {} {}", saved, what) };
             if skipped > 0 {
-                msg += &format!(", {} already in Solon", skipped);
+                msg += &format!(", {} already in Theos", skipped);
             }
             if failed > 0 {
                 msg += &format!(", {} failed", failed);
@@ -2671,9 +2671,9 @@ impl Desktop {
         let total = all.len();
         let files: Vec<DirEntry> = all.into_iter().filter(|f| !known.contains(&phone_key(&serial, f))).collect();
         let seen_before = total - files.len();
-        kprintln!("solon: phone has {} photo(s)/video(s), {} new", total, files.len());
+        kprintln!("theos: phone has {} photo(s)/video(s), {} new", total, files.len());
         if files.is_empty() {
-            let msg = if total == 0 { String::from("No photos or videos found on the phone") } else { format!("Nothing new: all {} photos and videos are already in Solon", total) };
+            let msg = if total == 0 { String::from("No photos or videos found on the phone") } else { format!("Nothing new: all {} photos and videos are already in Theos", total) };
             self.toast = Some((msg.clone(), now + 6 * HZ));
             self.import.set_message(msg);
             return;
@@ -2703,7 +2703,7 @@ impl Desktop {
         all.extend(keys.iter().cloned());
         let text: String = all.iter().map(|l| format!("{}\n", l)).collect();
         if let Err(e) = self.storage.write_root_file(&mut self.usb, PHONE_INDEX, text.as_bytes()) {
-            kprintln!("solon: couldn't save the phone import list: {:?}", e);
+            kprintln!("theos: couldn't save the phone import list: {:?}", e);
         }
     }
 
@@ -2840,7 +2840,7 @@ impl Desktop {
                 let msg = if audio {
                     String::from("An audio CD - open Music to play it or copy it to your music")
                 } else if self.usb.disc_protected(id) {
-                    String::from("This DVD is copy-protected (as most films sold on DVD are), so Solon can't play it")
+                    String::from("This DVD is copy-protected (as most films sold on DVD are), so Theos can't play it")
                 } else if self.usb.source_root(id, 0).and_then(|r| self.usb.list(id, 0, &r).ok()).is_some_and(|l| l.iter().any(|e| e.name.ends_with(".vob") && e.name.starts_with("Title "))) {
                     format!("{} - open Videos to watch it", name)
                 } else {
@@ -2853,7 +2853,7 @@ impl Desktop {
                 if self.installed_disk.is_some() {
                     let cur = crate::update::Build::current();
                     if crate::update::find(&mut self.usb).iter().any(|(c, _)| c.build.id.trim_end_matches('+') != cur.id.trim_end_matches('+') && c.build.time >= cur.time) {
-                        self.toast = Some((String::from("A newer Solon is on this USB drive - open Disks and press Update from USB"), now + 12 * HZ));
+                        self.toast = Some((String::from("A newer Theos is on this USB drive - open Disks and press Update from USB"), now + 12 * HZ));
                     }
                 }
             } else if ids.len() < self.drive_ids.len() {
@@ -2916,7 +2916,7 @@ impl Desktop {
         }
         // (Videos ticks on its own: `tick_videos`.)
         // Started in a resolution being tried? Ask whether to keep it; go back if nobody answers.
-        // Load the calendar once Solon storage is there (for today's events on the desktop).
+        // Load the calendar once Theos storage is there (for today's events on the desktop).
         if !self.calendar.loaded() && self.storage.library.is_some() {
             let t = self.read_own("Calendar.txt");
             self.calendar.load(t.as_deref().and_then(|b| core::str::from_utf8(b).ok()));
@@ -3090,23 +3090,23 @@ impl Desktop {
     }
 
     /// F12 diagnostics: the kernel log, for reporting problems on real PCs.
-    /// F12, then S: the log (and what the NVIDIA driver read: VBIOS, registers) to the Solon
+    /// F12, then S: the log (and what the NVIDIA driver read: VBIOS, registers) to the Theos
     /// stick's boot partition, to read on another computer.
     pub fn save_diagnostics(&mut self) {
         // A laptop's second graphics chip the firmware left unstarted: started now, so the
         // log says how that went.
         crate::nvidia::optimus::start("the diagnostics were asked for");
-        self.save_log_files("SOLONLOG.TXT", false);
+        self.save_log_files("THEOSLOG.TXT", false);
     }
 
-    /// The log as it stands, without being asked: when Solon is turned off or restarted from
+    /// The log as it stands, without being asked: when Theos is turned off or restarted from
     /// its menu, and once when a second graphics chip has been looked at. Under its own name,
     /// so a log saved by hand (F12, then S) stays as it was.
     pub fn save_last_log(&mut self) {
         self.save_log_files("LASTLOG.TXT", true);
     }
 
-    /// The log (and the NVIDIA driver's findings) to the Solon stick, under `name`.
+    /// The log (and the NVIDIA driver's findings) to the Theos stick, under `name`.
     pub fn save_log_as(&mut self, name: &'static str) {
         self.save_log_files(name, false);
     }
@@ -3147,8 +3147,8 @@ impl Desktop {
             crate::display::write_boot_files(&mut self.storage, &mut self.usb, &files)
         });
         let msg = match saved {
-            Ok(()) => format!("Saved {} on the Solon stick", names.join(", ")),
-            Err(e) => format!("Couldn't save to the Solon stick: {}", e),
+            Ok(()) => format!("Saved {} on the Theos stick", names.join(", ")),
+            Err(e) => format!("Couldn't save to the Theos stick: {}", e),
         };
         drop(report);
         kprintln!("diagnostics: {}", msg);
@@ -3160,7 +3160,7 @@ impl Desktop {
     fn draw_log(&self, c: &mut Canvas) {
         let (w, h) = (c.w as i32, c.h as i32);
         c.fill_rect_alpha(0, 0, w, h, rgb(10, 12, 16), 235);
-        c.text(24, 16, "Solon diagnostics", Size::Medium, true, rgb(255, 255, 255));
+        c.text(24, 16, "Theos diagnostics", Size::Medium, true, rgb(255, 255, 255));
         let lines = crate::serial::LOG.lock().lines();
         let max = ((h - 90) / 18).max(1) as usize;
         let end = lines.len() - self.log_scroll.min(lines.len().saturating_sub(max.min(lines.len())));
@@ -3223,7 +3223,7 @@ impl Desktop {
                 self.set_network(on);
                 self.net.watch(true);
                 if on && !self.net.possible() {
-                    self.toast = Some((String::from("No network card Solon can use was found in this computer"), now + 6 * HZ));
+                    self.toast = Some((String::from("No network card Theos can use was found in this computer"), now + 6 * HZ));
                 }
                 true
             }
@@ -3281,7 +3281,7 @@ impl Desktop {
         }
     }
 
-    /// The people's pictures that are photos, from Solon storage.
+    /// The people's pictures that are photos, from Theos storage.
     fn load_pictures(&mut self) {
         let ids: Vec<u32> = self.people.list.iter().map(|p| p.id).collect();
         for id in ids {
@@ -3582,7 +3582,7 @@ impl Desktop {
             }
             PrinterId::Usb(id) if printer.ipp => {
                 let resp = self.usb.printer_ipp(id, &bytes)?;
-                let info = print::ipp_parse(&resp).ok_or("The printer sent a reply Solon can't read")?;
+                let info = print::ipp_parse(&resp).ok_or("The printer sent a reply Theos can't read")?;
                 kprintln!("print: printer replied status {:#06x} {:?}", info.status, info.state_reasons);
                 if info.status >= 0x0100 {
                     return Err("The printer refused the job");
@@ -3591,7 +3591,7 @@ impl Desktop {
             PrinterId::Usb(id) => self.usb.printer_send(id, &bytes)?,
             PrinterId::Net(id) if printer.ipp => {
                 let resp = self.net.ipp(id, &bytes)?;
-                let info = print::ipp_parse(&resp).ok_or("The printer sent a reply Solon can't read")?;
+                let info = print::ipp_parse(&resp).ok_or("The printer sent a reply Theos can't read")?;
                 kprintln!("print: printer replied status {:#06x} {:?}", info.status, info.state_reasons);
                 if info.status >= 0x0100 {
                     return Err("The printer refused the job");
@@ -3604,7 +3604,7 @@ impl Desktop {
         Ok(format!("Sent {} page{} to {}", pages, if pages == 1 { "" } else { "s" }, printer.name))
     }
 
-    /// Solon storage changed (Files, Disks): refresh what shows it.
+    /// Theos storage changed (Files, Disks): refresh what shows it.
     /// A ray traced picture is being refined in the 3D Viewer or Editor: someone is waiting
     /// for it, so the screensaver and sleep hold off (they run separately: kept awake).
     fn tracing(&self) -> bool {
@@ -3660,7 +3660,7 @@ impl Desktop {
     }
 
     /// Boot option "selftest=people": two people, each with notes of their own, a photo for a
-    /// picture, and a PIN asked for after sleep (needs Solon storage; leaves the two people
+    /// picture, and a PIN asked for after sleep (needs Theos storage; leaves the two people
     /// there, so "Who's using the computer?" shows them).
     pub fn self_test_people(&mut self) {
         let r = self.people_checks();
@@ -3675,11 +3675,11 @@ impl Desktop {
         let check = |ok: bool, what: &str| if ok { Ok(()) } else { Err(String::from(what)) };
         check(own_file("Notes.txt", 2) == "Notes-2.txt" && own_file("Notes.txt", 1) == "Notes.txt" && own_file("Albums.txt", 3) == "Albums.txt", "own_file")?;
         check(base_name("Calendar-3.txt") == "Calendar.txt" && base_name("Settings-12.txt") == "Settings.txt" && base_name("Trip-2.txt") == "Trip-2.txt", "base_name")?;
-        let hidden = crate::library::is_solon_file;
+        let hidden = crate::library::is_theos_file;
         check(hidden("Notes-2.txt") && hidden("People.txt") && hidden("People-2.png") && hidden("WiFi.txt") && hidden("Settings-4.txt"), "files hidden")?;
         check(!hidden("Notes-x.txt") && !hidden("Desktop picture-2.jpg") && !hidden("Holiday-2.txt"), "files shown")?;
         if self.storage.library.is_none() {
-            return Err(String::from("needs Solon storage"));
+            return Err(String::from("needs Theos storage"));
         }
         self.people.list = alloc::vec![
             Person { id: 1, name: String::from("Ann"), colour: 0, pin: settings::NO_PIN },
@@ -3747,7 +3747,7 @@ impl Desktop {
     }
 
     /// Boot option "selftest=raid" (`write`: "selftest=raidwrite"): read every file on the
-    /// internal disks' other partitions; and set up Solon storage on a RAID volume Solon may
+    /// internal disks' other partitions; and set up Theos storage on a RAID volume Theos may
     /// write to, then write a file there and read it back.
     pub fn self_test_raid(&mut self, write: bool) {
         self.usb.self_test_raid();
@@ -3757,9 +3757,9 @@ impl Desktop {
         let raid = self.storage.setup_options().into_iter().find(|o| self.storage.disk_is_raid(o.disk));
         let r: Result<(), String> = (|| {
             if self.storage.library.is_none() {
-                let o = raid.ok_or("no RAID volume with room for Solon storage")?;
+                let o = raid.ok_or("no RAID volume with room for Theos storage")?;
                 self.storage.create_library(o.disk).map_err(|e| format!("setting up: {:?}", e))?;
-                kprintln!("selftest: Solon storage set up on {}", o.disk_name);
+                kprintln!("selftest: Theos storage set up on {}", o.disk_name);
             }
             let root = self.storage.root(&mut self.usb).map_err(|e| format!("{:?}", e))?;
             let data: Vec<u8> = (0..3_000_000u32).map(|k| (k.wrapping_mul(2654435761) >> 13) as u8).collect();
@@ -3892,11 +3892,11 @@ impl Desktop {
             crate::wallpaper::soft_shade(&mut px, wu, hu, lay(lw / 2), lay(top - big / 4), lay(lw / 3), lay(big * 3 / 2), 90);
         }
         let hint = crate::wallpaper::ink_for(&px, wu, hu, (lay(lw / 4), lay(lh - BAR_H - 52), lay(lw / 2), lay(28)));
-        kprintln!("solon: wallpaper {} at {}x{}", crate::wallpaper::name(bg), w, h);
+        kprintln!("theos: wallpaper {} at {}x{}", crate::wallpaper::name(bg), w, h);
         Wall { bg, w, h, clock, px, ink, hint }
     }
 
-    /// The user's own desktop picture, decoded (read from Solon storage the first time).
+    /// The user's own desktop picture, decoded (read from Theos storage the first time).
     fn custom_image(&mut self) -> Option<crate::image::Image> {
         if self.custom_wallpaper.is_none() && !self.custom_checked && self.storage.library.is_some() {
             self.custom_checked = true;
@@ -3918,7 +3918,7 @@ impl Desktop {
             self.toast = Some((String::from("That photo can't be used as a desktop picture"), Self::now() + 5 * HZ));
             return;
         }
-        // Kept in Solon storage so it's there after a restart (only one at a time).
+        // Kept in Theos storage so it's there after a restart (only one at a time).
         if self.storage.library.is_some() {
             // (Each person's own: "Desktop picture-2.jpg" for the second person.)
             let name = self.own(if crate::image::sniff(&bytes) == Some(crate::image::Format::Png) { CUSTOM_NAMES[1] } else { CUSTOM_NAMES[0] });
@@ -3926,7 +3926,7 @@ impl Desktop {
                 let _ = self.storage.remove_root_file(&mut self.usb, &other);
             }
             if let Err(e) = self.storage.write_root_file(&mut self.usb, &name, &bytes) {
-                kprintln!("solon: couldn't save the desktop picture: {:?}", e);
+                kprintln!("theos: couldn't save the desktop picture: {:?}", e);
             }
         }
         self.custom_wallpaper = Some(bytes);
@@ -3968,7 +3968,7 @@ impl Desktop {
         if self.storage.library.is_none() || !self.backup.last_loaded || self.backup.busy() {
             return None;
         }
-        // Don't nag about an empty Solon.
+        // Don't nag about an empty Theos.
         if !self.backup.has_data {
             return None;
         }
@@ -4011,7 +4011,7 @@ impl Desktop {
         v
     }
 
-    /// Save one of the everyday apps' files (Clock.txt, Notes.txt, Contacts.vcf) in Solon storage.
+    /// Save one of the everyday apps' files (Clock.txt, Notes.txt, Contacts.vcf) in Theos storage.
     // ---- carry on: what was open lately -----------------------------------------------------
 
     /// Note something as the latest thing opened in its app (and save the list). True if
@@ -4028,7 +4028,7 @@ impl Desktop {
         if self.storage.library.is_some() {
             let text: String = self.recent.iter().map(|r| format!("{}\t{}\t{}\t{}\n", r.app.name(), r.size, r.name, r.title.replace(['\t', '\n'], " "))).collect();
             if let Err(e) = self.write_own("Recent.txt", text.as_bytes()) {
-                kprintln!("solon: couldn't save Recent.txt: {:?}", e);
+                kprintln!("theos: couldn't save Recent.txt: {:?}", e);
             }
         }
         true
@@ -4056,7 +4056,7 @@ impl Desktop {
     /// Open something from a "carry on" card again.
     fn open_recent(&mut self, r: Recent) -> bool {
         let now = Self::now();
-        kprintln!("solon: carry on with \"{}\" ({})", r.title, r.app.name());
+        kprintln!("theos: carry on with \"{}\" ({})", r.title, r.app.name());
         let gone = |me: &mut Desktop| {
             me.toast = Some((format!("\"{}\" isn't there any more", r.title), now + 5 * HZ));
             me.recent.retain(|o| !(o.app == r.app && o.name == r.name));
@@ -4105,14 +4105,14 @@ impl Desktop {
                 kprintln!("{}: saved ({} bytes)", what, text.len());
             }
         } else {
-            self.toast = Some((format!("Your {} are kept until the computer is turned off (no Solon storage)", what), Self::now() + 6 * HZ));
+            self.toast = Some((format!("Your {} are kept until the computer is turned off (no Theos storage)", what), Self::now() + 6 * HZ));
         }
     }
 
     /// A file into a folder of Photos (made if it isn't there): its name, or why not.
     fn save_in_photos(&mut self, folder: &str, name: &str, data: &[u8]) -> Result<String, String> {
         if self.storage.library.is_none() {
-            return Err(String::from("there's no Solon storage (set it up in Disks)"));
+            return Err(String::from("there's no Theos storage (set it up in Disks)"));
         }
         let usb = &mut self.usb;
         let r = (|| {
@@ -4407,7 +4407,7 @@ impl Desktop {
             }
             Err(e) => {
                 kprintln!("scan: couldn't save: {:?}", e);
-                let why = if self.storage.library.is_none() { "Set up Solon storage (in Disks) to keep scans." } else { "Couldn't save the scan." };
+                let why = if self.storage.library.is_none() { "Set up Theos storage (in Disks) to keep scans." } else { "Couldn't save the scan." };
                 self.toast = Some((String::from(why), now + 8 * HZ));
                 None
             }
@@ -4454,7 +4454,7 @@ impl Desktop {
         let name = match &src {
             DocSrc::Library { entry, .. } | DocSrc::Usb { entry, .. } => entry.name.clone(),
         };
-        // (A document in Solon storage is something to carry on with later.)
+        // (A document in Theos storage is something to carry on with later.)
         let app = crate::docapps::app_for(&name);
         if let DocSrc::Library { entry, .. } = &src {
             let title = String::from(name.rfind('.').map_or(name.as_str(), |k| &name[..k]));
@@ -4500,7 +4500,7 @@ impl Desktop {
             Action::ImportPhotos { source, drive, vol, files } => {
                 match self.storage.import_folder(&mut self.usb, if source.is_empty() { "USB drive" } else { &source }) {
                     Ok(dest) => {
-                        kprintln!("solon: importing {} photo(s) into \"{}\"", files.len(), dest.name);
+                        kprintln!("theos: importing {} photo(s) into \"{}\"", files.len(), dest.name);
                         let existing = self.storage.list(&mut self.usb, &dest).unwrap_or_default().into_iter().map(|e| (e.name, e.size)).collect();
                         self.job = Some(ImportJob { drive, vol, dest, files, existing, done: 0, saved: 0, skipped: 0, failed: 0, serial: None, stream: None, keys: Vec::new(), seen_before: 0 });
                         self.refresh_storage_view();
@@ -4517,10 +4517,10 @@ impl Desktop {
             Action::SetupStorage(disk) => {
                 match self.storage.create_library(disk) {
                     Ok(()) => {
-                        self.toast = Some((String::from("Solon storage is ready"), crate::interrupts::TICKS.load(core::sync::atomic::Ordering::Relaxed) + 5 * HZ));
+                        self.toast = Some((String::from("Theos storage is ready"), crate::interrupts::TICKS.load(core::sync::atomic::Ordering::Relaxed) + 5 * HZ));
                     }
                     Err(e) => {
-                        kprintln!("solon: storage setup failed: {:?}", e);
+                        kprintln!("theos: storage setup failed: {:?}", e);
                         self.import.set_message(format!("Storage setup failed: {}", e.message()));
                     }
                 }
@@ -4604,9 +4604,9 @@ impl Desktop {
         let b = self.notice_box();
         c.round_rect_alpha(b.x + 3, b.y + 6, b.w, b.h, 12, 0, 90);
         c.round_rect(b.x, b.y, b.w, b.h, 12, rgb(255, 255, 255));
-        c.text(b.x + 24, b.y + 20, "Solon is running from the USB stick", Size::Medium, true, rgb(40, 44, 52));
+        c.text(b.x + 24, b.y + 20, "Theos is running from the USB stick", Size::Medium, true, rgb(40, 44, 52));
         let lines = [
-            "You can install Solon on this computer's disk, so it starts",
+            "You can install Theos on this computer's disk, so it starts",
             "without the stick. Installing erases that disk, and copies your",
             "photos and files from the stick. It's in the Disks app.",
         ];
@@ -4898,7 +4898,7 @@ impl Desktop {
         self.desk_menu = None;
         self.dock_menu = None;
         let n = self.windows.len();
-        kprintln!("solon: bringing {} window(s) back", n);
+        kprintln!("theos: bringing {} window(s) back", n);
         if n == 0 {
             self.toast = Some((String::from("No windows are open"), Self::now() + 3 * HZ));
             return;
@@ -4950,7 +4950,7 @@ impl Desktop {
         }
         if self.is_open(app) {
             self.raise(app);
-            kprintln!("solon: switch to {}", app.name());
+            kprintln!("theos: switch to {}", app.name());
             return;
         }
         // On the screen of the last click.
@@ -4971,7 +4971,7 @@ impl Desktop {
         if matches!(app, App::Lab | App::Editor3d | App::Photos | App::Documents | App::Movie | App::Studio | App::Videos | App::Music | App::SoundEditor | App::Pinball | App::Shooter | App::Writer | App::Pdf | App::TextEdit | App::Calendar | App::Paint | App::Books | App::Encyclopedia) {
             self.set_maximized(app, true);
         }
-        kprintln!("solon: open {}", app.name());
+        kprintln!("theos: open {}", app.name());
         if app == App::Settings {
             self.settings_app.reload_time();
         }
@@ -4993,7 +4993,7 @@ impl Desktop {
     /// `force`: even a program at work ends (someone else is using the computer now).
     fn close_app_as(&mut self, app: App, force: bool) {
         // (A program of its own ends with its window, given a moment to keep what needs
-        // keeping, and its memory is Solon's again; one at work, the Recording Studio
+        // keeping, and its memory is Theos's again; one at work, the Recording Studio
         // recording or the Clock's timer running, only goes out of the way.)
         let busy = !force && self.host(app).is_some_and(|h| h.busy());
         if busy {
@@ -5042,7 +5042,7 @@ impl Desktop {
             self.resize = None;
         }
         self.capture = false;
-        kprintln!("solon: close {}", app.name());
+        kprintln!("theos: close {}", app.name());
     }
 
     // ---- dock and Applications menu -------------------------------------------------------
@@ -5154,7 +5154,7 @@ impl Desktop {
     /// The power menu's choices (kids mode: only Sleep), and "Switch person" when more than
     /// one person uses the computer.
     fn power_labels(&self) -> &'static [&'static str] {
-        // (Hibernate where this computer can: a PC with Solon storage to save into.)
+        // (Hibernate where this computer can: a PC with Theos storage to save into.)
         match (self.settings.kids, self.people.several(), self.hibernate_ok && self.storage.cluster_bytes() != 0) {
             (true, false, _) => &["Sleep"],
             (true, true, _) => &["Switch person", "Sleep"],
@@ -5264,7 +5264,7 @@ impl Desktop {
                 self.open(a);
                 self.draw_soon = true;
             }
-            None => kprintln!("solon: no app called {:?}", want),
+            None => kprintln!("theos: no app called {:?}", want),
         }
     }
 
@@ -5333,7 +5333,7 @@ impl Desktop {
     // ---- the menu's search: your things -----------------------------------------------------
 
     /// What's typed in the Applications menu changed: find the things that match (files in
-    /// Solon storage by name, people, notes, and an offer to look it up in the Encyclopedia).
+    /// Theos storage by name, people, notes, and an offer to look it up in the Encyclopedia).
     fn update_find(&mut self) {
         use crate::search::{rank, rank_near, Hit, Target};
         self.find_hits.clear();
@@ -5420,7 +5420,7 @@ impl Desktop {
     fn open_hit(&mut self, h: crate::search::Hit) -> bool {
         use crate::search::Target;
         let now = Self::now();
-        kprintln!("solon: found \"{}\" ({})", h.title, h.app.name());
+        kprintln!("theos: found \"{}\" ({})", h.title, h.app.name());
         match h.target {
             Target::File { dir, entry } => match h.app {
                 App::Photos => {
@@ -5428,7 +5428,7 @@ impl Desktop {
                     let beside = self.find_index.as_ref().map(|i| i.photos_beside(&dir)).unwrap_or_default();
                     let open_at = beside.iter().position(|(_, e)| e.name == entry.name);
                     let items: Vec<(String, Source)> = beside.into_iter().map(|(d, e)| (e.name.clone(), Source::Library { dir: d, entry: e })).collect();
-                    let origin = if dir.name.is_empty() { String::from("Solon storage") } else { format!("Solon storage / {}", dir.name) };
+                    let origin = if dir.name.is_empty() { String::from("Theos storage") } else { format!("Theos storage / {}", dir.name) };
                     self.show_photos(origin, items, open_at);
                 }
                 App::Music => {
@@ -5769,13 +5769,13 @@ impl Desktop {
             self.wallpaper = Some(self.make_layout_wallpaper(bg, cw, ch, c.scale));
         }
         let (ink, shadow, hint_ink) = self.wallpaper.as_ref().map_or((INK, false, INK), |wp| (wp.ink.0, wp.ink.1, wp.hint.0));
-        // The highlight colour: Solon's blue, or picked out of this background.
+        // The highlight colour: Theos's blue, or picked out of this background.
         if self.accent_for != Some((bg, self.settings.accent)) {
             self.accent_for = Some((bg, self.settings.accent));
             let pick = if self.settings.accent == 1 { self.wallpaper.as_ref().and_then(|wp| crate::gfx::accent_from(&wp.px)) } else { None };
             if crate::gfx::set_accent(pick) {
                 let c = crate::gfx::accent();
-                kprintln!("solon: highlight colour {:06x} ({})", c & 0xFF_FFFF, if pick.is_some() { "from the background" } else { "Solon's blue" });
+                kprintln!("theos: highlight colour {:06x} ({})", c & 0xFF_FFFF, if pick.is_some() { "from the background" } else { "Theos's blue" });
             }
         }
         if let Some(Wall { px, .. }) = &self.wallpaper {
@@ -5986,7 +5986,7 @@ impl Desktop {
     /// Save a screenshot taken while drawing, as a PNG in Photos > Screenshots.
     fn save_screenshot(&mut self, img: crate::image::Image) {
         if self.storage.library.is_none() {
-            self.toast = Some((String::from("Screenshots are kept in Photos: set up Solon storage first (in Disks)"), Self::now() + 8 * HZ));
+            self.toast = Some((String::from("Screenshots are kept in Photos: set up Theos storage first (in Disks)"), Self::now() + 8 * HZ));
             return;
         }
         let t0 = Self::now();
@@ -6172,7 +6172,7 @@ impl Desktop {
                         redraw = true;
                     }
                     SettingsAction::TrySpeech => {
-                        crate::speak::say(crate::speak::SAMPLE, "Hello. This is how Solon reads books, the encyclopedia and your documents aloud.");
+                        crate::speak::say(crate::speak::SAMPLE, "Hello. This is how Theos reads books, the encyclopedia and your documents aloud.");
                         redraw = true;
                     }
                     SettingsAction::TestSound(key) => {
@@ -6502,7 +6502,7 @@ impl Desktop {
         if let Some(rz) = self.resize {
             if released || buttons & 1 == 0 {
                 self.resize = None;
-                kprintln!("solon: {} resized to {}x{}", rz.app.name(), self.index_of(rz.app).map(|i| self.windows[i].w).unwrap_or(0), self.index_of(rz.app).map(|i| self.windows[i].h).unwrap_or(0));
+                kprintln!("theos: {} resized to {}x{}", rz.app.name(), self.index_of(rz.app).map(|i| self.windows[i].w).unwrap_or(0), self.index_of(rz.app).map(|i| self.windows[i].h).unwrap_or(0));
                 return true;
             }
             if moved {
@@ -6543,7 +6543,7 @@ impl Desktop {
             }
             return redraw;
         }
-        kprintln!("solon: click at {},{}", x, y);
+        kprintln!("theos: click at {},{}", x, y);
         if let Some(h) = self.hosted(App::Studio) {
             h.clicked(x, y);
         }
@@ -7126,7 +7126,7 @@ impl Desktop {
         s.deep_sleep = false;
         s.deep_chosen = false;
         self.apply_settings(s);
-        self.toast = Some((String::from("Deep sleep didn't come back last time, so Solon now sleeps lightly (SLEEPLOG.TXT on the stick has the log)"), Self::now() + 15 * HZ));
+        self.toast = Some((String::from("Deep sleep didn't come back last time, so Theos now sleeps lightly (SLEEPLOG.TXT on the stick has the log)"), Self::now() + 15 * HZ));
     }
 
     /// Before deep sleep: USB controllers and sound stopped (they'd write into memory).
@@ -7246,7 +7246,7 @@ impl Desktop {
                 kprintln!("power: the battery is almost empty: turning off in a minute");
                 self.wake("the battery is almost empty");
                 self.low_off_at = Some(now + 60 * HZ);
-                self.toast = Some((String::from("The battery is almost empty - plug in the charger, or Solon turns off in a minute"), now + 60 * HZ));
+                self.toast = Some((String::from("The battery is almost empty - plug in the charger, or Theos turns off in a minute"), now + 60 * HZ));
                 redraw = true;
             }
             (false, Some(_)) => {
@@ -7628,7 +7628,7 @@ fn test_scan_picture(r: &crate::scan::TestRequest) -> Vec<u8> {
         }
         c.circle(w as i32 / 2, h as i32 * 11 / 20, (w.min(h) / 8) as i32, rgb(255, 220, 120));
         c.fill_rect(0, (h * 3 / 5) as i32, w as i32, (h * 2 / 5) as i32, rgb(30, 80, 130));
-        c.text(20, h as i32 - 40, "Scanned by Solon's test scanner", Size::Small, true, rgb(255, 255, 255));
+        c.text(20, h as i32 - 40, "Scanned by Theos's test scanner", Size::Small, true, rgb(255, 255, 255));
     }
     if !r.color {
         for p in c.px.iter_mut() {

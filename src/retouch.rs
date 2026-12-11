@@ -883,7 +883,7 @@ pub fn faded_tables(hist: &[[u32; 256]]) -> [[u8; 256]; 3] {
     out
 }
 
-// ---- checked in Solon itself ---------------------------------------------------------------
+// ---- checked in Theos itself ---------------------------------------------------------------
 
 /// Boot option "selftest=retouch": a spot on a repeating pattern covered (its cover found
 /// where the pattern lines up, the pattern back once blended in), a cover from brighter

@@ -294,7 +294,7 @@ fn test_disc(cdb: &[u8; 12], len: usize) -> Result<Vec<u8>, u32> {
         }
         0x43 if cdb[2] == 5 => {
             let mut out = vec![0u8; 4];
-            for (kind, items) in [(0x80u8, ["Solon Test Tones", "Morning", "Noon", "Evening"]), (0x81, ["The Test Band", "", "", ""])] {
+            for (kind, items) in [(0x80u8, ["Theos Test Tones", "Morning", "Noon", "Evening"]), (0x81, ["The Test Band", "", "", ""])] {
                 let mut text = Vec::new();
                 for s in items {
                     text.extend_from_slice(s.as_bytes());

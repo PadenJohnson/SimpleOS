@@ -1,5 +1,5 @@
 //! Sound to the monitors: DisplayPort audio for each monitor the card shows a picture on (the
-//! firmware's and the one Solon lit), as nouveau switches it on (nvkm uoutp hda_eld: gv100
+//! firmware's and the one Theos lit), as nouveau switches it on (nvkm uoutp hda_eld: gv100
 //! sor dp_audio and hda device entry, gf119 sor hda_hpd and hda_eld). The card's own sound
 //! function, an HDA codec (hda.rs), then plays to the monitor; its pin for an output is the
 //! output's number + 4 and its device entry the head's number (Linux nvhdmi).

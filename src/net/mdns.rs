@@ -5,7 +5,7 @@
 //! address (DNS service discovery, RFC 6763). No name server is involved, and nothing
 //! leaves the link: the group address is one routers never pass on.
 //!
-//! Solon only asks. It announces nothing about itself and answers no questions.
+//! Theos only asks. It announces nothing about itself and answers no questions.
 
 use alloc::string::String;
 use alloc::vec::Vec;

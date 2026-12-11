@@ -3,13 +3,13 @@
 //!
 //! Every PC's firmware describes its devices in ACPI tables, and for some of them it supplies
 //! small programs in a bytecode called AML: how to ask the battery for its charge, how to tell
-//! whether the charger is plugged in. Windows and Linux run those programs, and so does Solon,
+//! whether the charger is plugged in. Windows and Linux run those programs, and so does Theos,
 //! with the acpi crate's interpreter (vendored in vendor/acpi, with fixes found by running it
 //! over real laptops' tables: tools/acpitest). `battery.rs` finds the devices and reads them.
 //!
 //! The interpreter runs on a worker core, never the first: it may wait on slow hardware, and
 //! firmware code can do things nobody tested. If it panics anyway, the panic handler returns
-//! here (`guard`) instead of showing the crash screen, and Solon just goes without the battery
+//! here (`guard`) instead of showing the crash screen, and Theos just goes without the battery
 //! icon. The embedded controller (EC), which most laptops' battery code talks to, is reached
 //! through its two I/O ports, found in the firmware's description of it (`_CRS`).
 
@@ -466,7 +466,7 @@ fn first_reading() {
             STOPPED.store(true, SeqCst);
         }
         None => {
-            kprintln!("battery: not read; Solon carries on without it");
+            kprintln!("battery: not read; Theos carries on without it");
             STOPPED.store(true, SeqCst);
         }
     }

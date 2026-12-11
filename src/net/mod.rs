@@ -1,7 +1,7 @@
-//! The local network: Solon talking to the printers and scanners in the same house, and to
+//! The local network: Theos talking to the printers and scanners in the same house, and to
 //! nothing else.
 //!
-//! Solon is offline by design, and this doesn't change that. What a network printer needs
+//! Theos is offline by design, and this doesn't change that. What a network printer needs
 //! is only that the computer can exchange packets with it across the cable (or the radio)
 //! they share, and that is all this does. It can't reach the internet, not as a setting
 //! but by what's here and what isn't:
@@ -299,7 +299,7 @@ impl Lan {
             m.extend_from_slice(&server);
         }
         // What's asked for: the range of this network and how long the address is good
-        // for. Not the router, not name servers: Solon has no use for a way out.
+        // for. Not the router, not name servers: Theos has no use for a way out.
         m.extend_from_slice(&[55, 3, 1, 51, 58]);
         m.push(255);
         m.resize(m.len().max(300), 0);
@@ -566,7 +566,7 @@ impl Lan {
             match u16::from_be_bytes([f[12], f[13]]) {
                 0x0806 => self.arp_in(nic, &f[14..], now),
                 0x0800 => self.ip_in(nic, &f[14..], now),
-                // (IPv6 and everything else: not for Solon.)
+                // (IPv6 and everything else: not for Theos.)
                 _ => {}
             }
         }

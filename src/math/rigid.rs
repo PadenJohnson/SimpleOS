@@ -47,7 +47,7 @@ use super::contact::islands;
 
 pub type V2 = [f64; 2];
 
-// (The plane's vectors: Solon's shared ones, `geom`.)
+// (The plane's vectors: Theos's shared ones, `geom`.)
 use super::geom::{add, cross2 as cross, dot, length as len, perp, rotate2 as rot, scale as mul, sub};
 
 /// The nearest point of segment ab to p.

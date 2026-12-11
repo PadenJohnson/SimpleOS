@@ -60,7 +60,7 @@ pub fn tsc_per_us() -> u64 {
 }
 
 /// The processor's own count, which runs from the moment it's switched on (divide by
-/// `tsc_per_us`). Works from Solon's first instruction.
+/// `tsc_per_us`). Works from Theos's first instruction.
 pub fn raw_clock() -> u64 {
     timestamp()
 }
@@ -209,7 +209,7 @@ pub fn latest() -> Sample {
 }
 
 pub fn describe_sample(_s: &Sample) -> String {
-    String::from("no sensors this Solon can read")
+    String::from("no sensors this Theos can read")
 }
 
 /// Degrees with one decimal, from milli-degrees.

@@ -1,4 +1,4 @@
-//! The screen while Solon starts: a sunrise over calm water, "SimpleOS", a progress bar and,
+//! The screen while Theos starts: a sunrise over calm water, "Theos", a progress bar and,
 //! in plain words, what's happening ("Looking for USB drives..."). The first core draws it at
 //! each step; once the other cores are awake one of them keeps the bar moving smoothly (it
 //! creeps on through long steps, such as finding USB devices, so the PC never looks stuck),
@@ -108,7 +108,7 @@ pub fn show(screen: &Screen) {
     }
     // The name, the bar and the words.
     let title_px = (r * 7 / 10).clamp(28, 120) as u16;
-    let title = "SimpleOS";
+    let title = "Theos";
     let tw = crate::font::width(title, Face::SansBold, title_px);
     let title_base = horizon + r * 2 + title_px as i32;
     c.text_face((wi - tw) / 2 * 64, title_base, title, Face::SansBold, title_px, rgb(255, 255, 255));

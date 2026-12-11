@@ -1,6 +1,6 @@
 //! BitLocker, read-only: Windows' disk encryption. Many Windows 11 PCs encrypt their disk
 //! out of the box ("device encryption"), and USB drives can be locked with "BitLocker To Go".
-//! Solon unlocks a volume with its 48-digit recovery key (kept in the owner's Microsoft
+//! Theos unlocks a volume with its 48-digit recovery key (kept in the owner's Microsoft
 //! account, or printed or saved when BitLocker was turned on), its password, or its startup
 //! key file (a .BEK file on a USB stick), and then reads it like any other drive; one whose
 //! protection is suspended (a "clear key") opens by itself. Nothing is ever written to it.
@@ -193,11 +193,11 @@ pub fn detect(dev: &mut dyn BlockDev, start: u64) -> Option<Locked> {
     if le16(&block, 12) != 4 || le16(&block, 14) != 4 {
         l.unusual = Some("Windows is in the middle of encrypting or decrypting it");
     } else if guid == GUID_EOW {
-        l.unusual = Some("it's encrypted as it's written to, which Solon can't read");
+        l.unusual = Some("it's encrypted as it's written to, which Theos can't read");
     } else if guid != GUID_NORMAL {
-        l.unusual = Some("it's a kind of BitLocker Solon doesn't know");
+        l.unusual = Some("it's a kind of BitLocker Theos doesn't know");
     } else if !(0x8000..=0x8005).contains(&l.method) {
-        l.unusual = Some("it's encrypted in a way Solon doesn't know");
+        l.unusual = Some("it's encrypted in a way Theos doesn't know");
     }
     // The entries: protectors, the FVEK, where the first sectors are, the description.
     let size = le32(&block, 64) as usize;

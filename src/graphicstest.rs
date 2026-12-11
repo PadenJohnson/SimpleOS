@@ -1,6 +1,6 @@
 //! Boot option "selftest=graphics": the graphics mathematics (`math::colour`, `blur`,
 //! `resize`, `curve`, `motion`) with this processor's vector instructions and cores, and
-//! where Solon uses them: a PDF's line joins, the photo editor's page, glow, background blur
+//! where Theos uses them: a PDF's line joins, the photo editor's page, glow, background blur
 //! and white balance, and a highlight colour picked out of a picture.
 
 use alloc::format;
@@ -167,7 +167,7 @@ pub fn run() -> Result<String, String> {
     }
     said.push(format!("auto white balance on 4000 K: temperature {} (-60 takes it out)", t));
     // A highlight colour out of an orange picture: orange, and white text reads on it as on
-    // Solon's blue.
+    // Theos's blue.
     let orange: Vec<u32> = (0..10_000).map(|i| if i % 3 == 0 { 0xFF20_2020 } else { 0xFFE0_7020 }).collect();
     let a = crate::gfx::accent_from(&orange).ok_or("no highlight from an orange picture")?;
     let hue = colour::oklch(colour::unpack(a))[2];

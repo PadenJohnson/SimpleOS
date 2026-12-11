@@ -1,6 +1,6 @@
 //! Scanning with "driverless" scanners: eSCL (Apple's AirScan, also called Mopria Scan), which
 //! nearly every printer-scanner made since about 2017 speaks (HP, Canon, Epson, Brother and
-//! others). Over USB it's plain HTTP on the same IPP-over-USB connection Solon already prints
+//! others). Over USB it's plain HTTP on the same IPP-over-USB connection Theos already prints
 //! through (`usbprint.rs`): ask what the scanner can do (`/eSCL/ScannerCapabilities`), start
 //! a scan (`POST /eSCL/ScanJobs`), watch its progress (`/eSCL/ScannerStatus`) and fetch each
 //! page (`NextDocument`), a JPEG (or a PDF from scanners that only make those).
@@ -362,7 +362,7 @@ impl Job {
             return Err("This scanner only makes PDFs: choose \"Documents (PDF)\".");
         }
         if s.pdf && !caps.pdf {
-            return Err("This scanner sends its scans in a kind of file Solon can't keep.");
+            return Err("This scanner sends its scans in a kind of file Theos can't keep.");
         }
         if s.source != Source::Glass {
             if let Ok(r) = h.request("GET", "/eSCL/ScannerStatus", None, &[]) {

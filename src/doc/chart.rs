@@ -356,7 +356,7 @@ pub fn read_drawing(data: &[u8]) -> Vec<(String, (u32, u32), (u32, u32))> {
     out
 }
 
-/// A chart part, read back: kind, title, series, trend line, legend. Kinds Solon doesn't
+/// A chart part, read back: kind, title, series, trend line, legend. Kinds Theos doesn't
 /// draw come in as the nearest one it does (a doughnut as a pie, the rest as lines).
 pub fn read_chart(data: &[u8]) -> Option<Chart> {
     let mut ch = Chart::default();

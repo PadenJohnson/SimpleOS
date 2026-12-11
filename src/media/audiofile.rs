@@ -58,7 +58,7 @@ pub fn open(read: &mut Read, size: u64, strong: bool) -> Option<Result<Box<dyn D
         return boxed(MpaFile::open(read, size, start + off as u64).map(|d| Box::new(d) as Box<dyn Demux>));
     }
     if start > 0 {
-        return boxed(Err(String::from("Solon can't read this kind of sound file yet")));
+        return boxed(Err(String::from("Theos can't read this kind of sound file yet")));
     }
     None
 }
@@ -655,7 +655,7 @@ impl OggFile {
                 break;
             }
         }
-        let kind = kind.ok_or("This Ogg file has no sound Solon can play")?;
+        let kind = kind.ok_or("This Ogg file has no sound Theos can play")?;
         let codec = match kind {
             OggKind::Vorbis => {
                 let h = headers.first().ok_or("This Ogg file can't be read")?;
@@ -1152,7 +1152,7 @@ impl PcmFile {
                     (1, 8 | 16 | 24 | 32) => ACodec::Pcm { bits, big_endian: false, float: false },
                     (3, 32) => ACodec::Pcm { bits, big_endian: false, float: true },
                     (0x55, _) => return MpaInWav::err(),
-                    (2 | 0x11, _) => return Err(String::from("This WAV file is ADPCM, which Solon can't play yet")),
+                    (2 | 0x11, _) => return Err(String::from("This WAV file is ADPCM, which Theos can't play yet")),
                     _ => return Err(format!("This WAV file's sound (format {}) can't be played yet", tag)),
                 };
                 return PcmFile::new(codec, rate, channels, bits, pos + 8, len);
@@ -1207,7 +1207,7 @@ impl PcmFile {
 struct MpaInWav;
 impl MpaInWav {
     fn err() -> Result<PcmFile, String> {
-        Err(String::from("This WAV file holds MP3 sound, which Solon can't play from a WAV file yet"))
+        Err(String::from("This WAV file holds MP3 sound, which Theos can't play from a WAV file yet"))
     }
 }
 
@@ -1395,7 +1395,7 @@ impl AmrFile {
         } else if h.starts_with(b"#!AMR\n") {
             (false, 6)
         } else {
-            return Err(String::from("This AMR file has more than one channel, which Solon can't play yet"));
+            return Err(String::from("This AMR file has more than one channel, which Theos can't play yet"));
         };
         // Frames are 20 ms; their sizes vary with the mode, so count from an average.
         let d = read(first, 4096).unwrap_or_default();

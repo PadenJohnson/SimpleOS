@@ -1,5 +1,5 @@
-//! Solon's library: an exFAT volume in Solon's own partition, either on an internal disk
-//! or on the USB stick Solon booted from. This is the only place in Solon that writes to
+//! Theos's library: an exFAT volume in Theos's own partition, either on an internal disk
+//! or on the USB stick Theos booted from. This is the only place in Theos that writes to
 //! any disk.
 //!
 //! Layout:  /Photos/<YYYY-MM-DD> <source>/<files>      (what Photos shows)
@@ -28,24 +28,24 @@ pub fn set_kids_lock(on: bool) {
 }
 
 const MIN_SIZE: u64 = 64 * 1024 * 1024;
-const LABEL: &str = "SOLON";
+const LABEL: &str = "THEOS";
 /// Recycle bin folder (at the top of the library) and its index of where items came from.
 pub const BIN: &str = "Recycle bin";
 
-/// The files Solon keeps at the top of its storage for itself (settings, albums, places in
+/// The files Theos keeps at the top of its storage for itself (settings, albums, places in
 /// books, scores...): not shown in Files or offered by the editors, so nobody opens or moves
 /// them by mistake. (Backups still copy them.)
-pub const SOLON_FILES: [&str; 21] = [
+pub const THEOS_FILES: [&str; 21] = [
     "Settings.txt", "RecycleBin.txt", "PhoneImports.txt", "Dictionary.txt", "Albums.txt", "Favorites.txt", "Books.txt", "Games.txt",
     "Bluetooth.txt", "Clock.txt", "Calendar.txt", "Notes.txt", "Contacts.vcf", "Backup.txt", "Wiki.txt", "Kids.txt", "Reminders.txt", "Videos.txt", "Recent.txt", "Playlists.txt", "PhotoDates.txt",
 ];
 
-/// Whether a file at the top of Solon storage is one of Solon's own: those above, each
+/// Whether a file at the top of Theos storage is one of Theos's own: those above, each
 /// person's copies of them ("Notes-2.txt", "Settings-3.txt"), People's files and the saved
 /// Wi-Fi networks. (The desktop pictures stay visible: they're photos the person chose.)
-pub fn is_solon_file(name: &str) -> bool {
+pub fn is_theos_file(name: &str) -> bool {
     let base = crate::people::base_name(name);
-    SOLON_FILES.iter().any(|f| f.eq_ignore_ascii_case(&base)) || crate::people::is_people_file(name) || name.eq_ignore_ascii_case("WiFi.txt")
+    THEOS_FILES.iter().any(|f| f.eq_ignore_ascii_case(&base)) || crate::people::is_people_file(name) || name.eq_ignore_ascii_case("WiFi.txt")
 }
 const BIN_INDEX: &str = "RecycleBin.txt";
 
@@ -56,9 +56,9 @@ pub struct PartView {
     pub format: String,
     pub label: String,
     pub free: Option<u64>,
-    /// Solon library partition.
-    pub solon: bool,
-    /// The Solon storage in use right now.
+    /// Theos library partition.
+    pub theos: bool,
+    /// The Theos storage in use right now.
     pub active: bool,
 }
 
@@ -72,9 +72,9 @@ pub struct DiskView {
     pub blocks: u64,
     pub block: usize,
     pub parts: Vec<PartView>,
-    /// Free space Solon storage could be set up in.
+    /// Free space Theos storage could be set up in.
     pub can_setup: Option<u64>,
-    /// Solon's own boot stick.
+    /// Theos's own boot stick.
     pub boot: bool,
     /// What the disk says about its own health (internal disks that keep such a report).
     pub health: Option<disk::Health>,
@@ -88,7 +88,7 @@ pub struct RaidView {
     pub what: String,
     /// Each of its disks and how it is ("working", "missing"...).
     pub disks: Vec<(String, &'static str)>,
-    /// Why Solon only reads it, or can't read it.
+    /// Why Theos only reads it, or can't read it.
     pub note: Option<&'static str>,
     /// Something's wrong (a disk missing, or it can't be read).
     pub warn: bool,
@@ -98,7 +98,7 @@ pub struct RaidView {
 enum Backend {
     /// Index into the internal disk list.
     Internal(usize),
-    /// Solon's own boot stick (USB drive id).
+    /// Theos's own boot stick (USB drive id).
     BootStick(u32),
 }
 
@@ -139,9 +139,9 @@ fn new_guid() -> ([u8; 16], u32) {
     (unique, seed)
 }
 
-/// Mount (and allow writing to) the first Solon partition on a device.
-fn mount_solon(dev: &mut dyn BlockDev, total: u64, name: &str) -> Option<Volume> {
-    for (start, len) in part::solon_partitions(dev, total) {
+/// Mount (and allow writing to) the first Theos partition on a device.
+fn mount_theos(dev: &mut dyn BlockDev, total: u64, name: &str) -> Option<Volume> {
+    for (start, len) in part::theos_partitions(dev, total) {
         match fs::mount(dev, start, len) {
             Some(mut vol) => match vol.enable_writes(dev) {
                 Ok(()) => {
@@ -150,16 +150,16 @@ fn mount_solon(dev: &mut dyn BlockDev, total: u64, name: &str) -> Option<Volume>
                 }
                 Err(e) => kprintln!("library: partition on {} can't be written: {:?}", name, e),
             },
-            None => kprintln!("library: Solon partition on {} has no readable file system", name),
+            None => kprintln!("library: Theos partition on {} has no readable file system", name),
         }
     }
     None
 }
 
-/// Create the Solon partition in free space, format it, add /Photos.
+/// Create the Theos partition in free space, format it, add /Photos.
 fn create_on(dev: &mut dyn BlockDev, total: u64, name: &str, min_start: u64) -> Result<Volume, FsError> {
     let (unique, seed) = new_guid();
-    let (start, len) = part::create_solon_partition(dev, total, unique, min_start)?;
+    let (start, len) = part::create_theos_partition(dev, total, unique, min_start)?;
     fs::exfat::format(dev, start, len, LABEL, seed)?;
     let mut vol = fs::mount(dev, start, len).ok_or(FsError::Corrupt)?;
     vol.enable_writes(dev)?;
@@ -175,7 +175,7 @@ fn disks_now() -> spin::MutexGuard<'static, Vec<InternalDisk>> {
 }
 
 impl Storage {
-    /// Find the library: Solon's own boot stick first (setting it up on first boot),
+    /// Find the library: Theos's own boot stick first (setting it up on first boot),
     /// then internal disks.
     pub fn init(usb: &mut Usb, disks: Vec<InternalDisk>) -> Storage {
         let mut disks = disks;
@@ -183,8 +183,8 @@ impl Storage {
 
         if let Some(id) = usb.boot_drive() {
             if let Some((mut dev, total)) = usb.boot_disk(id) {
-                let name = "this Solon USB stick";
-                let mut vol = mount_solon(&mut dev, total, name);
+                let name = "this Theos USB stick";
+                let mut vol = mount_theos(&mut dev, total, name);
                 if vol.is_none() {
                     // First boot from a freshly written stick: use the rest of it for the library.
                     let grown = part::grow_gpt(&mut dev, total);
@@ -203,7 +203,7 @@ impl Storage {
                     }
                 }
                 if let Some(vol) = vol {
-                    library = Some(Library { backend: Backend::BootStick(id), vol, disk_name: String::from("Solon USB stick") });
+                    library = Some(Library { backend: Backend::BootStick(id), vol, disk_name: String::from("Theos USB stick") });
                 }
             }
         }
@@ -211,7 +211,7 @@ impl Storage {
         if library.is_none() {
             for (i, d) in disks.iter_mut().enumerate() {
                 let (total, name) = (d.blocks, d.name.clone());
-                if let Some(vol) = mount_solon(d, total, &name) {
+                if let Some(vol) = mount_theos(d, total, &name) {
                     library = Some(Library { backend: Backend::Internal(i), vol, disk_name: name });
                     break;
                 }
@@ -221,7 +221,7 @@ impl Storage {
             kprintln!("library: none yet");
         }
         // The disks' other partitions that hold someone's files (a Windows installed
-        // beside Solon, a data partition): offered to read from, like a USB drive that's
+        // beside Theos, a data partition): offered to read from, like a USB drive that's
         // always there. Never written.
         for (i, d) in disks.iter_mut().enumerate() {
             let total = d.blocks;
@@ -238,7 +238,7 @@ impl Storage {
                 let small_fat = v.kind != fs::FsKind::Ntfs && v.size < 2 << 30;
                 let efi = small_fat && v.list(d, &v.root()).is_ok_and(|l| l.iter().any(|e| e.is_dir && e.name.eq_ignore_ascii_case("EFI")));
                 let label = v.label.to_ascii_lowercase();
-                if efi || ["system reserved", "recovery", "winre", "windows re tools", "solonboot"].contains(&label.trim()) {
+                if efi || ["system reserved", "recovery", "winre", "windows re tools", "theosboot", "solonboot"].contains(&label.trim()) {
                     continue;
                 }
                 kprintln!("disk: {}: {} \"{}\" ({}) can be read from", d.name, v.kind.name(), v.label, disk::human(v.size));
@@ -257,7 +257,7 @@ impl Storage {
         let mut out = Vec::new();
         for (i, d) in disks_now().iter_mut().enumerate() {
             let (total, bs) = (d.blocks, d.block_size);
-            // (Not on a RAID volume Solon only reads.)
+            // (Not on a RAID volume Theos only reads.)
             if !d.writable() || total == 0 {
                 continue;
             }
@@ -274,7 +274,7 @@ impl Storage {
         out
     }
 
-    /// Create the Solon partition in an internal disk's free space (user confirmed).
+    /// Create the Theos partition in an internal disk's free space (user confirmed).
     pub fn create_library(&mut self, disk: usize) -> Result<(), FsError> {
         if self.library.is_some() {
             return Err(FsError::Exists);
@@ -308,7 +308,7 @@ impl Storage {
         }
     }
 
-    /// If the library is on Solon's boot stick: (drive id, first block of its volume).
+    /// If the library is on Theos's boot stick: (drive id, first block of its volume).
     pub fn on_boot_stick(&self) -> Option<(u32, u64)> {
         match self.library.as_ref()?.backend {
             Backend::BootStick(id) => Some((id, self.library.as_ref()?.vol.start())),
@@ -397,7 +397,7 @@ impl Storage {
         Ok(moved.name)
     }
 
-    /// Where folder `dir` is in Solon storage ("Photos/2024 Trip"; "" for the top), found
+    /// Where folder `dir` is in Theos storage ("Photos/2024 Trip"; "" for the top), found
     /// by looking down from the top (folders are told apart by where their contents start).
     pub fn folder_path(&mut self, usb: &mut Usb, dir: &DirEntry) -> Option<String> {
         let root = self.root(usb).ok()?;
@@ -494,11 +494,11 @@ impl Storage {
         let mut out = Vec::new();
         for (i, d) in disks_now().iter_mut().enumerate() {
             let (total, bs) = (d.blocks, d.block_size);
-            let solon: Vec<u64> = part::solon_partitions(d, total).iter().map(|p| p.0).collect();
+            let theos: Vec<u64> = part::theos_partitions(d, total).iter().map(|p| p.0).collect();
             let mut parts = Vec::new();
             for (start, len) in part::partitions(d, total) {
                 let active = matches!(lib, Some((Backend::Internal(li), ls, _)) if li == i && ls == start);
-                let mut pv = PartView { start, blocks: len, format: String::from("Unknown"), label: String::new(), free: None, solon: solon.contains(&start), active };
+                let mut pv = PartView { start, blocks: len, format: String::from("Unknown"), label: String::new(), free: None, theos: theos.contains(&start), active };
                 if let Some(mut v) = fs::mount_any(d, start, len) {
                     pv.format = String::from(v.kind.name());
                     pv.label = v.label.clone();
@@ -669,7 +669,7 @@ impl Storage {
         self.with(usb, |vol, d| vol.delete(d, e))
     }
 
-    /// Every photo in Solon storage as (folder, file), except the Recycle bin and the
+    /// Every photo in Theos storage as (folder, file), except the Recycle bin and the
     /// hidden originals of edited photos. The Photos folder comes first, newest import first.
     pub fn all_photos(&mut self, usb: &mut Usb) -> Vec<(DirEntry, DirEntry)> {
         let mut out = Vec::new();
@@ -683,12 +683,12 @@ impl Storage {
         out
     }
 
-    /// Every spreadsheet (.xlsx, .csv) in Solon storage as (folder, file).
+    /// Every spreadsheet (.xlsx, .csv) in Theos storage as (folder, file).
     pub fn all_documents(&mut self, usb: &mut Usb) -> Vec<(DirEntry, DirEntry)> {
         self.all_files(usb, &is_document)
     }
 
-    /// Every file whose name passes `want`, in Solon storage, as (folder, file).
+    /// Every file whose name passes `want`, in Theos storage, as (folder, file).
     pub fn all_files(&mut self, usb: &mut Usb, want: &dyn Fn(&str) -> bool) -> Vec<(DirEntry, DirEntry)> {
         let mut out = Vec::new();
         let Ok(root) = self.root(usb) else { return out };
@@ -700,7 +700,7 @@ impl Storage {
                     if !hidden && depth < 8 {
                         stack.push((e, depth + 1));
                     }
-                } else if want(&e.name) && !(depth == 0 && is_solon_file(&e.name)) {
+                } else if want(&e.name) && !(depth == 0 && is_theos_file(&e.name)) {
                     out.push((dir.clone(), e));
                 }
             }
@@ -1049,7 +1049,7 @@ impl Storage {
     }
 }
 
-/// Spreadsheet files Solon can open.
+/// Spreadsheet files Theos can open.
 pub fn is_document(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     (n.ends_with(".xlsx") || n.ends_with(".csv")) && !n.starts_with("~$")
@@ -1073,7 +1073,7 @@ impl Storage {
 
 /// For the installer.
 impl Storage {
-    /// Part of a file in Solon storage.
+    /// Part of a file in Theos storage.
     pub fn read_part(&mut self, usb: &mut Usb, file: &DirEntry, offset: u64, len: usize) -> Result<Vec<u8>, FsError> {
         self.with(usb, |vol, d| vol.read_part(d, file, offset, len))
     }
@@ -1088,7 +1088,7 @@ impl Storage {
         disks_now().iter_mut().filter_map(|d| Some((d.name.clone(), String::from(d.health()?.trouble()?)))).collect()
     }
 
-    /// Whether Solon may write to internal disk `i` (not a RAID volume it only reads).
+    /// Whether Theos may write to internal disk `i` (not a RAID volume it only reads).
     pub fn disk_writable(&self, i: usize) -> bool {
         disks_now().get(i).is_some_and(|d| d.writable())
     }
@@ -1104,7 +1104,7 @@ impl Storage {
 
     /// Raw access to internal disk `i` (only the installer, after the user confirmed erasing it).
     /// After deep sleep: the internal disks' controllers set up again (the disks stay the
-    /// same, in the same order), and Solon's stick found again under its new USB id.
+    /// same, in the same order), and Theos's stick found again under its new USB id.
     pub fn after_sleep(&mut self, usb: &Usb) {
         let fresh = crate::disk::scan();
         let mut disks = disks_now();
@@ -1119,7 +1119,7 @@ impl Storage {
                 if let Some(id) = usb.boot_drive() {
                     l.backend = Backend::BootStick(id);
                 } else {
-                    kprintln!("storage: Solon's stick isn't back after sleep");
+                    kprintln!("storage: Theos's stick isn't back after sleep");
                 }
             }
         }
@@ -1148,12 +1148,12 @@ impl Storage {
         disks_now().get_mut(i).map(|d| f(d))
     }
 
-    /// Is Solon storage (the one in use) on internal disk `i`?
+    /// Is Theos storage (the one in use) on internal disk `i`?
     pub fn library_on_disk(&self, i: usize) -> bool {
         matches!(self.library.as_ref().map(|l| l.backend), Some(Backend::Internal(d)) if d == i)
     }
 
-    /// Create Solon storage on disk `i` from block `min_start` on (installer), without
+    /// Create Theos storage on disk `i` from block `min_start` on (installer), without
     /// switching to it.
     pub fn create_volume_on(&mut self, i: usize, min_start: u64) -> Result<Volume, FsError> {
         let mut disks = disks_now();
@@ -1164,7 +1164,7 @@ impl Storage {
 }
 
 impl Storage {
-    /// The internal disk Solon started from, if it started from one.
+    /// The internal disk Theos started from, if it started from one.
     pub fn boot_internal(&mut self, id: [u8; 16]) -> Option<usize> {
         let mut disks = disks_now();
         (0..disks.len()).find(|&i| {

@@ -1,7 +1,7 @@
 //! Disks app: what's inside the computer and plugged into it, how each disk is divided
-//! up, setting up Solon storage, checking its health, erasing USB drives, finding deleted
+//! up, setting up Theos storage, checking its health, erasing USB drives, finding deleted
 //! photos on them, and checking that one is really as big as it says (drivecheck.rs).
-//! Internal disks are never erased; Solon's own USB stick is never erased.
+//! Internal disks are never erased; Theos's own USB stick is never erased.
 
 use alloc::format;
 use alloc::string::String;
@@ -17,7 +17,7 @@ use crate::usb::Usb;
 const INK: u32 = rgb(40, 44, 52);
 const DIM: u32 = rgb(110, 116, 126);
 const DANGER: u32 = rgb(210, 70, 60);
-const SOLON: u32 = rgb(39, 174, 96);
+const THEOS: u32 = rgb(39, 174, 96);
 const FREE: u32 = rgb(226, 229, 234);
 const PART_COLORS: [u32; 4] = [rgb(52, 152, 219), rgb(155, 89, 182), rgb(230, 126, 34), rgb(26, 188, 156)];
 
@@ -55,7 +55,7 @@ enum Op {
 
 enum Dialog {
     None,
-    /// Create Solon storage on internal disk i.
+    /// Create Theos storage on internal disk i.
     Setup { disk: usize, name: String, bytes: u64 },
     Report { lines: Vec<String>, can_repair: bool },
     Erase1 { drive: u32, name: String, bytes: u64 },
@@ -100,12 +100,12 @@ pub struct DiskMgr {
     scroll: i32,
     dialog: Dialog,
     pending: Option<Op>,
-    /// Running from Solon's USB stick (so it can be installed).
+    /// Running from Theos's USB stick (so it can be installed).
     from_stick: bool,
     install: Option<Install>,
-    /// Started from a USB stick Solon can't reach (so it can't install or update).
+    /// Started from a USB stick Theos can't reach (so it can't install or update).
     stick_unseen: bool,
-    /// Internal disk Solon started from (installed).
+    /// Internal disk Theos started from (installed).
     pub boot_internal: Option<usize>,
     /// The kernel found for updating (waiting for the user to confirm).
     update_data: Option<Vec<u8>>,
@@ -121,7 +121,7 @@ struct Sizing {
     check: crate::drivecheck::Check,
 }
 
-/// Looking for deleted photos on a drive, and copying what's found into Solon storage.
+/// Looking for deleted photos on a drive, and copying what's found into Theos storage.
 struct Recovery {
     drive: u32,
     name: String,
@@ -152,7 +152,7 @@ fn verdict_text(name: &str, v: &crate::drivecheck::Verdict) -> (Vec<String>, Opt
         ]),
         Verdict::Partly { upto, size, tried } => Vec::from([
             format!("{} kept everything written to it, as far as it could be tried: the first {} of its {}.", name, human(*upto), human(*size)),
-            format!("The rest is full of files, where Solon doesn't write. Test marks in {} places read back right. {}", tried, put_back),
+            format!("The rest is full of files, where Theos doesn't write. Test marks in {} places read back right. {}", tried, put_back),
         ]),
         Verdict::Fake { says, holds, at_most: false } => {
             // Set up a little short of where it ends, on a whole megabyte.
@@ -161,7 +161,7 @@ fn verdict_text(name: &str, v: &crate::drivecheck::Verdict) -> (Vec<String>, Opt
             Vec::from([
                 format!("{} is not what it says.", name),
                 format!("It says it holds {}, but only about {} is really there. Whatever is saved past that is lost, and files already on it may be damaged.", human(*says), human(*holds)),
-                String::from("Copy what still opens somewhere safe. Solon can then set the drive up at its real size, so it keeps what's saved on it."),
+                String::from("Copy what still opens somewhere safe. Theos can then set the drive up at its real size, so it keeps what's saved on it."),
             ])
         }
         Verdict::Fake { says, holds, .. } => Vec::from([
@@ -190,9 +190,9 @@ fn card_h(v: &DiskView) -> i32 {
 
 fn part_name(p: &PartView, i: usize) -> String {
     if p.active {
-        String::from("Solon storage")
-    } else if p.solon {
-        String::from("Solon storage (not in use)")
+        String::from("Theos storage")
+    } else if p.theos {
+        String::from("Theos storage (not in use)")
     } else if !p.label.is_empty() {
         p.label.clone()
     } else {
@@ -201,8 +201,8 @@ fn part_name(p: &PartView, i: usize) -> String {
 }
 
 fn part_color(p: &PartView, i: usize) -> u32 {
-    if p.solon {
-        SOLON
+    if p.theos {
+        THEOS
     } else {
         PART_COLORS[i % PART_COLORS.len()]
     }
@@ -224,15 +224,15 @@ fn usb_views(storage: &Storage, usb: &mut Usb) -> Vec<DiskView> {
         };
         let mut parts = Vec::new();
         for (i, (start, len, format, label)) in vols.into_iter().enumerate() {
-            let solon = matches!(lib, Some((lid, ls)) if lid == id && ls == start);
-            let free = if solon { Some(lib_free) } else { usb.volume_free(id, i) };
-            parts.push(PartView { start, blocks: len, format, label, free, solon, active: solon });
+            let theos = matches!(lib, Some((lid, ls)) if lid == id && ls == start);
+            let free = if theos { Some(lib_free) } else { usb.volume_free(id, i) };
+            parts.push(PartView { start, blocks: len, format, label, free, theos, active: theos });
         }
-        // Solon storage made on the stick after it was first scanned.
+        // Theos storage made on the stick after it was first scanned.
         if let Some((lid, ls)) = lib {
-            if lid == id && !parts.iter().any(|p| p.solon) {
+            if lid == id && !parts.iter().any(|p| p.theos) {
                 let blocks = storage.size() / bs as u64;
-                parts.push(PartView { start: ls, blocks, format: String::from("exFAT"), label: String::new(), free: Some(lib_free), solon: true, active: true });
+                parts.push(PartView { start: ls, blocks, format: String::from("exFAT"), label: String::new(), free: Some(lib_free), theos: true, active: true });
                 parts.sort_by_key(|p| p.start);
             }
         }
@@ -271,13 +271,13 @@ impl DiskMgr {
             b.push((Btn::Update, "Update from USB"));
         }
         if from_stick && v.internal.is_some() {
-            b.push((Btn::Install, "Install Solon here"));
+            b.push((Btn::Install, "Install Theos here"));
         }
         if has_library && Self::holds_library(v) {
             b.push((Btn::Check, "Check health"));
         }
         if !has_library && v.internal.is_some() && v.can_setup.is_some() {
-            b.push((Btn::Setup, "Set up Solon storage"));
+            b.push((Btn::Setup, "Set up Theos storage"));
         }
         if v.usb.is_some() && !v.boot {
             b.push((Btn::Erase, "Erase and format..."));
@@ -320,7 +320,7 @@ impl DiskMgr {
             let b = Rect::new(r.x + PAD, r.y + PAD - self.scroll, r.w - 2 * PAD, self.banner_h() - 12);
             c.round_rect(b.x, b.y, b.w, b.h, 12, rgb(255, 243, 205));
             let lines = [
-                "Solon started from a USB stick it can't reach, so it can't be installed from here.",
+                "Theos started from a USB stick it can't reach, so it can't be installed from here.",
                 "Plug the stick into a different USB port (a blue USB 3 port if the PC has one)",
                 "and restart. If no port works, press F12 and take a picture for help.",
             ];
@@ -340,7 +340,7 @@ impl DiskMgr {
             c.round_rect(k.x, k.y, k.w, k.h, 12, rgb(255, 255, 255));
             // Heading
             let kind = match (v.usb, v.boot) {
-                (Some(_), true) => String::from("Solon's own USB stick (the computer started from it)"),
+                (Some(_), true) => String::from("Theos's own USB stick (the computer started from it)"),
                 (Some(_), false) => String::from("USB drive"),
                 (None, _) => format!("Inside this computer ({})", v.kind),
             };
@@ -393,14 +393,14 @@ impl DiskMgr {
             // Legend
             let mut y = bar.y + BAR_H + 12;
             if v.parts.is_empty() {
-                let msg = if v.can_setup.is_some() { "Empty - nothing stored on this disk yet." } else { "Nothing Solon can read on this disk." };
+                let msg = if v.can_setup.is_some() { "Empty - nothing stored on this disk yet." } else { "Nothing Theos can read on this disk." };
                 c.text(k.x + PAD, y + 4, msg, Size::Small, false, DIM);
             }
             for (j, p) in v.parts.iter().enumerate() {
                 c.round_rect(k.x + PAD, y + 5, 14, 14, 3, part_color(p, j));
                 let name = part_name(p, j);
                 c.text(k.x + PAD + 24, y + 3, &name, Size::Small, true, INK);
-                let fmt = if p.format == "Unknown" { String::from("Can't be read by Solon") } else { p.format.clone() };
+                let fmt = if p.format == "Unknown" { String::from("Can't be read by Theos") } else { p.format.clone() };
                 let mut info = format!("{}   {}", fmt, human(p.blocks * v.block as u64));
                 if let Some(f) = p.free {
                     info += &format!("   {} free", human(f));
@@ -409,7 +409,7 @@ impl DiskMgr {
                 c.text(x, y + 3, &info, Size::Small, false, DIM);
                 y += LINE_H;
             }
-            // A RAID volume: what it is, its disks, and why Solon only reads it.
+            // A RAID volume: what it is, its disks, and why Theos only reads it.
             if let Some(raid) = &v.raid {
                 if v.parts.is_empty() {
                     y += LINE_H;
@@ -422,7 +422,7 @@ impl DiskMgr {
                 x += text_width("Its disks:", Size::Small, false) + 10;
                 for (name, state) in &raid.disks {
                     let bad = *state != "working";
-                    let dot = if bad { DANGER } else { SOLON };
+                    let dot = if bad { DANGER } else { THEOS };
                     c.round_rect(x, y + 8, 9, 9, 4, dot);
                     let label = format!("{} ({})", name, state);
                     let room = k.x + k.w - PAD - x - 14;
@@ -453,9 +453,9 @@ impl DiskMgr {
         Some(match &self.dialog {
             Dialog::None => return None,
             Dialog::Setup { name, bytes, .. } => (
-                String::from("Set up Solon storage?"),
+                String::from("Set up Theos storage?"),
                 Vec::from([
-                    format!("Solon will use {} of empty space on {}", human(*bytes), name),
+                    format!("Theos will use {} of empty space on {}", human(*bytes), name),
                     String::from("for your photos. Nothing already on the disk is changed."),
                 ]),
                 Vec::from([("Set up", false), ("Cancel", false)]),
@@ -485,10 +485,10 @@ impl DiskMgr {
             Dialog::Busy(msg) => (String::from("Please wait"), Vec::from([msg.clone(), String::from("Don't unplug anything.")]), Vec::new()),
             Dialog::Message(msg) => (String::from("Disks"), crate::docshell::wrap_lines(msg, TEXT_W, 6), Vec::from([("OK", false)])),
             Dialog::Install1 { name, .. } => (
-                format!("Install Solon on {}?", name),
+                format!("Install Theos on {}?", name),
                 Vec::from([
                     String::from("Everything on this disk will be erased: Windows, programs"),
-                    String::from("and files. Solon, and everything in Solon storage on the"),
+                    String::from("and files. Theos, and everything in Theos storage on the"),
                     String::from("USB stick, will be copied onto it."),
                     String::from("Copy anything you want to keep to a USB drive first."),
                 ]),
@@ -500,29 +500,29 @@ impl DiskMgr {
                 Vec::from([("Erase and install", true), ("Cancel", false)]),
             ),
             Dialog::Progress(msg, _) => (
-                String::from("Installing Solon"),
+                String::from("Installing Theos"),
                 Vec::from([msg.clone(), String::from("Don't turn off the computer or unplug the USB stick."), String::new()]),
                 Vec::new(),
             ),
             Dialog::UpdateConfirm { label, build, older, same, .. } => (
-                String::from("Update Solon?"),
+                String::from("Update Theos?"),
                 Vec::from([
-                    format!("This computer has Solon {}.", Build::current().label()),
-                    format!("\"{}\" has Solon {}.", label, build.label()),
+                    format!("This computer has Theos {}.", Build::current().label()),
+                    format!("\"{}\" has Theos {}.", label, build.label()),
                     String::from(if *same { "That's the same version." } else if *older { "That's an OLDER version than the one on this computer." } else { "That's a newer version." }),
                     String::from("Photos, documents and settings aren't changed."),
                 ]),
                 Vec::from([(if *older { "Install older version" } else { "Update" }, *older), ("Cancel", false)]),
             ),
             Dialog::Updated(build) => (
-                String::from("Solon is updated"),
-                Vec::from([format!("Solon {} is ready.", build), String::from("Restart the computer to start it.")]),
+                String::from("Theos is updated"),
+                Vec::from([format!("Theos {} is ready.", build), String::from("Restart the computer to start it.")]),
                 Vec::from([("Restart now", false), ("Later", false)]),
             ),
             Dialog::Recover1 { name, .. } => (
                 String::from("Find deleted photos?"),
                 Vec::from([
-                    format!("Solon will look on {} for photos and videos that were", name),
+                    format!("Theos will look on {} for photos and videos that were", name),
                     String::from("deleted, or left behind when it was formatted. The drive is only"),
                     String::from("read; what's found is copied into Photos. Large cards take a while."),
                 ]),
@@ -542,7 +542,7 @@ impl DiskMgr {
                 String::from("Check this drive's real size?"),
                 crate::docshell::wrap_lines(
                     &format!(
-                        "Some USB sticks and memory cards say they hold far more than they do, and lose what's saved on them. Solon writes small test marks in the empty space on {}, reads them back, and puts back what was there. Files on it aren't touched. It takes about a minute.",
+                        "Some USB sticks and memory cards say they hold far more than they do, and lose what's saved on them. Theos writes small test marks in the empty space on {}, reads them back, and puts back what was there. Files on it aren't touched. It takes about a minute.",
                         name
                     ),
                     TEXT_W,
@@ -573,9 +573,9 @@ impl DiskMgr {
                 Vec::from([("Erase now", true), ("Cancel", false)]),
             ),
             Dialog::Installed(name) => (
-                String::from("Solon is installed"),
+                String::from("Theos is installed"),
                 Vec::from([
-                    format!("Solon is now on {}.", name),
+                    format!("Theos is now on {}.", name),
                     String::from("Remove the USB stick, then restart the computer."),
                     String::from("If it still starts the old system, choose the disk in"),
                     String::from("the PC's boot menu (often F12, F9 or Esc at power-on)."),
@@ -635,8 +635,8 @@ impl DiskMgr {
     fn dialog_choice(&mut self, k: usize) -> DiskAction {
         let dialog = core::mem::replace(&mut self.dialog, Dialog::None);
         match (dialog, k) {
-            (Dialog::Setup { disk, .. }, 0) => self.start(Op::Setup(disk), "Setting up Solon storage..."),
-            (Dialog::Report { can_repair: true, .. }, 0) => self.start(Op::Check(true), "Repairing Solon storage..."),
+            (Dialog::Setup { disk, .. }, 0) => self.start(Op::Setup(disk), "Setting up Theos storage..."),
+            (Dialog::Report { can_repair: true, .. }, 0) => self.start(Op::Check(true), "Repairing Theos storage..."),
             (Dialog::Erase1 { drive, name, bytes }, 0) => {
                 self.dialog = Dialog::Erase2 { drive, name, bytes };
                 DiskAction::Redraw
@@ -676,7 +676,7 @@ impl DiskMgr {
                 DiskAction::Redraw
             }
             (Dialog::Fix1 { drive, name, bytes }, 0) => self.start(Op::EraseTo(drive, bytes), &format!("Erasing {}...", name)),
-            (Dialog::UpdateConfirm { disk, .. }, 0) => self.start(Op::Update(disk), "Updating Solon..."),
+            (Dialog::UpdateConfirm { disk, .. }, 0) => self.start(Op::Update(disk), "Updating Theos..."),
             (Dialog::Progress(m, p), _) => {
                 self.dialog = Dialog::Progress(m, p);
                 DiskAction::None
@@ -789,7 +789,7 @@ impl DiskMgr {
             lines.push(String::from("Some may be damaged, if part of them was written over."));
         }
         if r.failed > 0 {
-            lines.push(format!("{} couldn't be copied (Solon storage may be full).", r.failed));
+            lines.push(format!("{} couldn't be copied (Theos storage may be full).", r.failed));
         }
         if r.stop && !r.scan.done {
             lines.push(String::from("(Stopped before the end of the drive.)"));
@@ -859,7 +859,7 @@ impl DiskMgr {
                         kprintln!("disks: {} file(s) couldn't be copied", failed);
                     }
                     self.refresh(storage, usb);
-                    DiskAction::Changed(String::from("Solon is installed"))
+                    DiskAction::Changed(String::from("Theos is installed"))
                 }
                 Ok(()) => {
                     let (msg, pct) = job.progress();
@@ -884,9 +884,9 @@ impl DiskMgr {
         let action = match op {
             Op::Setup(disk) => match storage.create_library(disk) {
                 Ok(()) => {
-                    kprintln!("disks: Solon storage created on disk {}", disk);
-                    self.dialog = Dialog::Message(String::from("Solon storage is ready."));
-                    DiskAction::Changed(String::from("Solon storage is ready"))
+                    kprintln!("disks: Theos storage created on disk {}", disk);
+                    self.dialog = Dialog::Message(String::from("Theos storage is ready."));
+                    DiskAction::Changed(String::from("Theos storage is ready"))
                 }
                 Err(e) => {
                     kprintln!("disks: setup failed: {:?}", e);
@@ -967,7 +967,7 @@ impl DiskMgr {
                         self.dialog = Dialog::UpdateConfirm { disk, label: c.label, build: c.build, older, same };
                     }
                     None => {
-                        self.dialog = Dialog::Message(String::from("No Solon update found. Plug in a new Solon stick, or a USB drive with the Solon \"boot\" folder on it, and try again."));
+                        self.dialog = Dialog::Message(String::from("No Theos update found. Plug in a new Theos stick, or a USB drive with the Theos \"boot\" folder on it, and try again."));
                     }
                 }
                 DiskAction::Redraw
@@ -975,7 +975,7 @@ impl DiskMgr {
             Op::Recover(drive) => {
                 let name = self.views.iter().find(|v| v.usb == Some(drive)).map(|v| v.name.clone()).unwrap_or_else(|| String::from("the drive"));
                 if storage.library.is_none() {
-                    self.dialog = Dialog::Message(String::from("Set up Solon storage first: what's found is copied there."));
+                    self.dialog = Dialog::Message(String::from("Set up Theos storage first: what's found is copied there."));
                     return Some(DiskAction::Redraw);
                 }
                 let Some((start, blocks)) = usb.recover_span(drive) else {
@@ -1021,7 +1021,7 @@ impl DiskMgr {
             Op::Update(disk) => match self.update_data.take().map(|d| (update::kernel_build(&d), update::apply(storage, disk, &d))) {
                 Some((new, Ok(()))) => {
                     self.dialog = Dialog::Updated(new.map(|b| b.label()).unwrap_or_default());
-                    DiskAction::Changed(String::from("Solon is updated: restart to use it"))
+                    DiskAction::Changed(String::from("Theos is updated: restart to use it"))
                 }
                 Some((_, Err(e))) => {
                     kprintln!("update: failed: {}", e);
@@ -1068,14 +1068,14 @@ impl DiskMgr {
                 self.dialog = match b {
                     Btn::Setup => Dialog::Setup { disk: v.internal.unwrap(), name: v.name.clone(), bytes: v.can_setup.unwrap_or(0) },
                     Btn::Check => {
-                        return self.start(Op::Check(false), "Checking Solon storage...");
+                        return self.start(Op::Check(false), "Checking Theos storage...");
                     }
                     Btn::Erase => Dialog::Erase1 { drive: v.usb.unwrap(), name: v.name.clone(), bytes: v.bytes },
                     Btn::Recover => Dialog::Recover1 { drive: v.usb.unwrap(), name: v.name.clone() },
                     Btn::Size => Dialog::Size1 { drive: v.usb.unwrap(), name: v.name.clone() },
                     Btn::Update => {
                         let disk = v.internal.unwrap();
-                        return self.start(Op::FindUpdate(disk), "Looking for a Solon update on USB drives...");
+                        return self.start(Op::FindUpdate(disk), "Looking for a Theos update on USB drives...");
                     }
                     Btn::Install => {
                         let disk = v.internal.unwrap();

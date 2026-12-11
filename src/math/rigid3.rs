@@ -79,7 +79,7 @@ const SAME: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 const LIMIT: usize = 96;
 const DIRECTIONS: usize = 128;
 
-// (Space's vectors: Solon's shared ones, `geom`.)
+// (Space's vectors: Theos's shared ones, `geom`.)
 use super::geom::{add, cross, dot, length as len, scale as mul, sub};
 fn unit(a: V3) -> V3 {
     let l = len(a);

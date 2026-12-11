@@ -12,9 +12,9 @@ pub enum Source {
     Memory(&'static [u8]),
     /// A file on a USB drive (read on demand).
     Usb { drive: u32, vol: usize, entry: DirEntry },
-    /// A file in Solon's library on the internal disk (and the folder it's in).
+    /// A file in Theos's library on the internal disk (and the folder it's in).
     Library { dir: DirEntry, entry: DirEntry },
-    /// A file in the boot partition Solon started from.
+    /// A file in the boot partition Theos started from.
     #[allow(dead_code)]
     Boot { entry: DirEntry },
 }

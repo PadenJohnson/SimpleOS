@@ -1,9 +1,9 @@
 //! Writing to ext2/3/4, add-only: new files and folders are added to a Linux drive (Files'
-//! "Copy to"); nothing that's there is changed or deleted, as with every drive Solon writes
+//! "Copy to"); nothing that's there is changed or deleted, as with every drive Theos writes
 //! to that isn't its own.
 //!
 //! Only on a volume that was put away properly (its journal empty, nothing to recover) and
-//! uses nothing Solon doesn't keep right (quotas, bigalloc, snapshots...). While adding, the
+//! uses nothing Theos doesn't keep right (quotas, bigalloc, snapshots...). While adding, the
 //! volume is marked "not clean" and marked clean again at the end, so if the power goes in
 //! between, Linux checks it before using it. Everything Linux checks is kept: the bitmaps and
 //! the counts of free blocks and inodes, and with "metadata_csum" every checksum (inodes,
@@ -15,7 +15,7 @@
 //! block with room, or a new block at its end; in a big folder with an index (an "htree"),
 //! into the block the index says, split in two by hash when it's full as Linux does (the
 //! index gets a second level when its root fills). Where the name will go is worked out
-//! before anything is taken, so a folder Solon can't add to is refused with nothing changed.
+//! before anything is taken, so a folder Theos can't add to is refused with nothing changed.
 //! Owner and group are the folder's, so the files belong to whoever owns the drive's folders.
 
 use alloc::string::String;
@@ -38,7 +38,7 @@ fn put32(b: &mut [u8], p: usize, v: u32) {
     b[p..p + 4].copy_from_slice(&v.to_le_bytes());
 }
 
-// Features Solon keeps right when it writes (any other, and it only reads).
+// Features Theos keeps right when it writes (any other, and it only reads).
 const INCOMPAT_OK: u32 = 0x2 | 0x10 | 0x40 | 0x80 | 0x200 | 0x400 | 0x2000 | 0x4000 | 0x8000 | 0x10000 | 0x20000;
 const RO_COMPAT_OK: u32 = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x400;
 const METADATA_CSUM: u32 = 0x400;
@@ -82,22 +82,22 @@ impl Sb {
 }
 
 impl Ext {
-    /// Whether Solon may add files here (None), or why not.
+    /// Whether Theos may add files here (None), or why not.
     pub fn write_refusal(&self, io: &mut VolumeIo, dev: &mut dyn BlockDev) -> Option<&'static str> {
         let mut sb = vec![0u8; 1024];
         if io.read_at(dev, 1024, &mut sb).is_err() {
             return Some("can't be read");
         }
         let (state, incompat, ro) = (le16(&sb, 58), le32(&sb, 96), le32(&sb, 100));
-        // (Not clean is fine while Solon itself is adding a file a piece at a time.)
+        // (Not clean is fine while Theos itself is adding a file a piece at a time.)
         if incompat & 0x4 != 0 || state & 2 != 0 || state & 1 == 0 && self.staging == 0 {
             return Some("Linux didn't put it away properly (it needs checking on Linux first)");
         }
         if incompat & !INCOMPAT_OK != 0 || ro & !RO_COMPAT_OK != 0 {
-            return Some("it uses something Solon can't keep right when writing (quotas or the like)");
+            return Some("it uses something Theos can't keep right when writing (quotas or the like)");
         }
         if le32(&sb, 76) < 1 || self.block < dev.block_size() || self.block > 32768 {
-            return Some("it's an old or unusual kind Solon only reads");
+            return Some("it's an old or unusual kind Theos only reads");
         }
         None
     }
@@ -452,7 +452,7 @@ impl Ext {
         let pino = self.inode(io, dev, parent)?;
         let pflags = le32(&pino, 32);
         if le16(&pino, 0) & 0xF000 != 0x4000 || pflags & (0x1000_0000 | 0x800 | 0x4000_0000) != 0 {
-            kprintln!("ext4: Solon can't add to this folder (inline, encrypted or case-folded)");
+            kprintln!("ext4: Theos can't add to this folder (inline, encrypted or case-folded)");
             return Err(FsError::ReadOnly);
         }
         if self.list(io, dev, dir)?.iter().any(|e| e.name == name) || name.starts_with('.') && self.raw_names(io, dev, parent)?.iter().any(|n| n == name) {
@@ -867,7 +867,7 @@ impl Ext {
     }
 
     /// Where a new name will go in folder `pino`, worked out before anything is taken, so
-    /// that a folder Solon can't add to is refused with nothing changed.
+    /// that a folder Theos can't add to is refused with nothing changed.
     fn plan_link(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev, sb: &Sb, pino: &[u8], name: &str) -> Result<Slot, FsError> {
         let need = (8 + name.len() + 3) & !3;
         let runs = self.runs(io, dev, pino)?;
@@ -883,9 +883,9 @@ impl Ext {
             }
             // A full index block: a level added under the root, or (one level down) split
             // in two with the root taking the new one. Folders deeper than that need
-            // Linux's "large folder" feature, which Solon leaves alone.
+            // Linux's "large folder" feature, which Theos leaves alone.
             if path.count >= path.limit && path.levels > 0 && path.root_count >= path.root_limit {
-                kprintln!("ext4: the folder's index is full; Solon doesn't add a third level");
+                kprintln!("ext4: the folder's index is full; Theos doesn't add a third level");
                 return Err(FsError::Full);
             }
             if !self.can_grow(io, dev, pino, nblocks)? {
@@ -924,7 +924,7 @@ impl Ext {
             lb + 1 < 12 + (self.block / 4) as u64
         };
         if !ok {
-            kprintln!("ext4: the folder can't be made bigger by Solon (its block map is full)");
+            kprintln!("ext4: the folder can't be made bigger by Theos (its block map is full)");
         }
         Ok(ok)
     }
@@ -1196,7 +1196,7 @@ impl Ext {
                     return Ok(());
                 }
             }
-            kprintln!("ext4: the folder's extent tree is full; Solon doesn't grow it further");
+            kprintln!("ext4: the folder's extent tree is full; Theos doesn't grow it further");
             Err(FsError::Full)
         } else if lb < 12 {
             put32(pino, 40 + 4 * lb as usize, pb as u32);
@@ -1216,7 +1216,7 @@ impl Ext {
             put32(&mut blk, 4 * (lb - 12) as usize, pb as u32);
             io.write_sectors(dev, ind * self.block as u64 / io.sector as u64, &blk)
         } else {
-            kprintln!("ext4: the folder needs a double indirect block; Solon doesn't add one");
+            kprintln!("ext4: the folder needs a double indirect block; Theos doesn't add one");
             Err(FsError::Full)
         }
     }

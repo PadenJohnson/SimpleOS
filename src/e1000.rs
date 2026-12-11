@@ -5,7 +5,7 @@
 //! descriptors, which is what's used here: a ring of buffers to receive into, a ring of
 //! frames to send, each a list in memory the card walks by itself.
 //!
-//! Polled, like the rest of Solon's devices: no interrupts. The card is not touched until
+//! Polled, like the rest of Theos's devices: no interrupts. The card is not touched until
 //! the local network is switched on.
 
 use alloc::vec::Vec;
@@ -146,7 +146,7 @@ impl E1000 {
             // driver has taken the card over, as Linux does; otherwise the firmware may go on
             // treating the network as its own.
             c.w(CTRL_EXT, c.r(CTRL_EXT) | 1 << 28);
-            // The plain descriptors Solon uses, whatever the firmware's own driver chose
+            // The plain descriptors Theos uses, whatever the firmware's own driver chose
             // (extended ones put the status elsewhere); one receive queue, no offloads.
             c.w(RFCTL, c.r(RFCTL) & !(1 << 15));
             c.w(MRQC, 0);
@@ -214,7 +214,7 @@ impl E1000 {
         }
         let s = &self.stats;
         alloc::format!(
-            "received {} ({} broadcast, {} multicast, {} missed, {} without a buffer, {} damaged), sent {} of {}; RCTL {:#x} TCTL {:#x} CTRL {:#x} STATUS {:#x}; receive ring {}/{} (Solon at {}), send ring {}/{} (Solon at {})",
+            "received {} ({} broadcast, {} multicast, {} missed, {} without a buffer, {} damaged), sent {} of {}; RCTL {:#x} TCTL {:#x} CTRL {:#x} STATUS {:#x}; receive ring {}/{} (Theos at {}), send ring {}/{} (Theos at {})",
             s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], self.r(RCTL), self.r(TCTL), self.r(CTRL), self.r(STATUS), self.r(RDH), self.r(RDT), self.rx_at, self.r(TDH), self.r(TDT), self.tx_at
         )
     }

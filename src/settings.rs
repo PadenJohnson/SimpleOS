@@ -1,4 +1,4 @@
-//! User settings, saved as a small text file ("Settings.txt") in the Solon library.
+//! User settings, saved as a small text file ("Settings.txt") in the Theos library.
 
 use alloc::format;
 use alloc::string::String;
@@ -111,7 +111,7 @@ pub struct Settings {
     pub clock24: bool,
     pub show_date: bool,
     pub mouse: usize,
-    /// The "install Solon on this computer" notice was shown.
+    /// The "install Theos on this computer" notice was shown.
     pub install_notice: bool,
     /// Screensaver: index into SAVERS.
     pub saver: usize,
@@ -144,7 +144,7 @@ pub struct Settings {
     pub voices: bool,
     pub even: bool,
     /// Night light (NIGHT: off, evenings, always) and how warm (WARMTH); the highlight colour
-    /// (0: Solon's blue, 1: picked out of the background).
+    /// (0: Theos's blue, 1: picked out of the background).
     pub night: usize,
     pub warmth: usize,
     pub accent: usize,
@@ -181,7 +181,7 @@ pub struct Settings {
     pub keyboard: u8,
     pub keyboard2: u8,
     pub scroll: usize,
-    /// The refresh rate wanted for monitors Solon switches on itself, in hundredths of a
+    /// The refresh rate wanted for monitors Theos switches on itself, in hundredths of a
     /// hertz (0: each monitor's own choice).
     pub refresh: u32,
     /// Where the computer is: a town in `places::PLACES` (its number plus one; 0: not said),
@@ -211,7 +211,7 @@ pub struct Settings {
     pub deep_idle: u8,
     /// The graphics chip's own engines (`intelgt`: the blitter, the video decoder), marked the
     /// same way in the two low bits (0 not tried here yet, 1 being tried, 2 work, 3 leave them
-    /// alone); above them, which revision of Solon's engine code the mark is about
+    /// alone); above them, which revision of Theos's engine code the mark is about
     /// (`intelgt::REV`: changed code is tried afresh).
     pub engines: u8,
     /// The local network (printers and scanners in the house; never the internet) is on.

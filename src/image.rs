@@ -1,4 +1,4 @@
-//! Decoded images (every photo format Solon reads; see imgfmt/) and high-quality downscaling.
+//! Decoded images (every photo format Theos reads; see imgfmt/) and high-quality downscaling.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -40,7 +40,7 @@ pub enum Format {
     Tga,
 }
 
-/// Every photo / picture file Solon can open (lower-case extensions).
+/// Every photo / picture file Theos can open (lower-case extensions).
 pub const PHOTO_EXTS: [&str; 41] = [
     "jpg", "jpeg", "jpe", "jfif", "png", "apng", "gif", "bmp", "dib", "tif", "tiff", "webp", "heic", "heif", "hif", "psd", "psb", "ico", "cur", "tga", "pbm", "pgm", "ppm", "pnm", "pam", "dng", "cr2", "cr3", "crw", "nef", "nrw",
     "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "srw", "3fr", "erf",
@@ -102,7 +102,7 @@ fn tiff_date(t: &[u8]) -> Option<(u16, u8, u8)> {
     find(ifd0, 0x8769).and_then(|e| u32a(e + 8)).and_then(|x| find(x, 0x9003)).and_then(date).or_else(|| find(ifd0, 0x0132).and_then(date))
 }
 
-/// True for a file name Solon treats as a photo.
+/// True for a file name Theos treats as a photo.
 pub fn is_photo_name(name: &str) -> bool {
     let Some(i) = name.rfind('.') else { return false };
     let ext = name[i + 1..].to_ascii_lowercase();

@@ -240,7 +240,7 @@ impl Cursor {
     }
 
     /// Show the pointer with the display engine's own pointer plane (for screen `k`), if it
-    /// has one Solon can use (the drawing never has to step round it, and moving it is one
+    /// has one Theos can use (the drawing never has to step round it, and moving it is one
     /// register written). True if it does.
     pub fn use_hardware(&mut self, s: &Screen, k: usize) -> bool {
         if self.hw.is_none() && crate::intel::cursor_ready(k) {

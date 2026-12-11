@@ -4,7 +4,7 @@
 //! (SSE2's or NEON's 16-bit lanes). Dividing by 255 is `(x + 1 + (x >> 8)) >> 8`, exact for
 //! every value a mix can make (0 to 65025).
 //!
-//! The top byte isn't mixed: Solon keeps a flag there (what a colour filter must leave
+//! The top byte isn't mixed: Theos keeps a flag there (what a colour filter must leave
 //! alone), so each mixed pixel takes the bits of `keep` from the pixel underneath, and none
 //! of the colour's.
 

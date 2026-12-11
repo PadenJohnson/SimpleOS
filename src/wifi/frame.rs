@@ -33,7 +33,7 @@ pub enum Security {
     /// WPA2 with a password, CCMP between the station and the access point, and this
     /// cipher for what goes to everyone (CCMP, or TKIP on older "mixed" networks).
     Wpa2Psk { group_tkip: bool },
-    /// Kinds Solon can't join: WEP, WPA (the first), WPA3 only, and enterprise (a user
+    /// Kinds Theos can't join: WEP, WPA (the first), WPA3 only, and enterprise (a user
     /// name and a server checking it).
     Unsupported(&'static str),
 }
@@ -143,11 +143,11 @@ fn rsn_security(rsn: &[u8]) -> Security {
     let ieee = |s: u8| move |x: &[u8; 4]| *x == [0x00, 0x0F, 0xAC, s];
     if !akm.iter().any(ieee(2)) && !akm.iter().any(ieee(6)) {
         return Security::Unsupported(if akm.iter().any(ieee(8)) {
-            "WPA3 only (Solon has WPA2: many routers can be set to \"WPA2/WPA3\")"
+            "WPA3 only (Theos has WPA2: many routers can be set to \"WPA2/WPA3\")"
         } else if akm.iter().any(ieee(1)) || akm.iter().any(ieee(5)) {
             "enterprise security (a user name and a login server)"
         } else {
-            "a kind of security Solon doesn't have"
+            "a kind of security Theos doesn't have"
         });
     }
     if !pairwise.iter().any(ieee(4)) {
@@ -156,7 +156,7 @@ fn rsn_security(rsn: &[u8]) -> Security {
     match group {
         g if g == [0x00, 0x0F, 0xAC, 4] => Security::Wpa2Psk { group_tkip: false },
         g if g == [0x00, 0x0F, 0xAC, 2] => Security::Wpa2Psk { group_tkip: true },
-        _ => Security::Unsupported("a kind of security Solon doesn't have"),
+        _ => Security::Unsupported("a kind of security Theos doesn't have"),
     }
 }
 
@@ -235,7 +235,7 @@ pub fn auth(me: Mac, bssid: Mac, seq: u16) -> Vec<u8> {
     f
 }
 
-/// The RSN IE Solon sends: CCMP between it and the access point, the access point's group
+/// The RSN IE Theos sends: CCMP between it and the access point, the access point's group
 /// cipher, a password (PSK).
 pub fn our_rsn(group_tkip: bool) -> Vec<u8> {
     alloc::vec![48, 20, 1, 0, 0x00, 0x0F, 0xAC, if group_tkip { 2 } else { 4 }, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 2, 0, 0]

@@ -1,5 +1,5 @@
 //! Import app: browse USB drives and SD cards (read-only), view their photos, and copy
-//! them into Solon's library. Also where Solon storage gets set up.
+//! them into Theos's library. Also where Theos storage gets set up.
 
 use alloc::format;
 use alloc::string::String;
@@ -33,7 +33,7 @@ pub enum Action {
     ImportPhotos { source: String, drive: u32, vol: usize, files: Vec<DirEntry> },
     /// Copy every photo and video on a phone that wasn't imported before.
     ImportPhone { source: String, drive: u32, vol: usize },
-    /// Create Solon storage on this internal disk (user confirmed).
+    /// Create Theos storage on this internal disk (user confirmed).
     SetupStorage(usize),
 }
 
@@ -87,7 +87,7 @@ struct DriveRow {
 fn drive_rows(usb: &Usb) -> Vec<DriveRow> {
     let mut rows = Vec::new();
     for d in usb.drives.iter().filter(|d| !d.is_boot) {
-        // (Solon's own boot stick is hidden: its library shows up as Solon storage.)
+        // (Theos's own boot stick is hidden: its library shows up as Theos storage.)
         if d.volumes.is_empty() {
             rows.push(DriveRow {
                 drive: d.id,
@@ -124,7 +124,7 @@ impl Import {
     fn row_count(&self, usb: &Usb) -> usize {
         match &self.folder {
             Some(f) => f.entries.len(),
-            None => drive_rows(usb).len() + 1, // + the Solon storage row
+            None => drive_rows(usb).len() + 1, // + the Theos storage row
         }
     }
 
@@ -271,7 +271,7 @@ impl Import {
             c.text(rr.x + 56, rr.y + 23, &row.detail, Size::Small, false, INK_DIM);
         }
 
-        // Solon storage section
+        // Theos storage section
         let n = rows.len();
         let title_y = r.y + HEADER_H + 8 + (n.max(1) as i32) * ROW_H - self.scroll;
         c.text(r.x + PAD, title_y + 20, "This computer", Size::Small, true, INK_DIM);
@@ -285,17 +285,17 @@ impl Import {
         c.fill_rect(gx + 6, gy + 16, 16, 4, rgb(255, 255, 255));
         match (&sv.library, sv.options.first()) {
             (Some((disk, free, size)), _) => {
-                c.text(rr.x + 56, rr.y + 4, "Solon storage", Size::Small, true, INK);
+                c.text(rr.x + 56, rr.y + 4, "Theos storage", Size::Small, true, INK);
                 let d = format!("{}  |  {} free of {}", disk, human(*free), human(*size));
                 c.text(rr.x + 56, rr.y + 23, &d, Size::Small, false, INK_DIM);
             }
             (None, Some((_, disk, bytes, _))) => {
-                c.text(rr.x + 56, rr.y + 4, "Set up Solon storage", Size::Small, true, INK);
+                c.text(rr.x + 56, rr.y + 4, "Set up Theos storage", Size::Small, true, INK);
                 let d = format!("Use {} of free space on {} to keep imported photos", human(*bytes), disk);
                 c.text(rr.x + 56, rr.y + 23, &d, Size::Small, false, INK_DIM);
             }
             (None, None) => {
-                c.text(rr.x + 56, rr.y + 4, "No Solon storage", Size::Small, true, INK_FAINT);
+                c.text(rr.x + 56, rr.y + 4, "No Theos storage", Size::Small, true, INK_FAINT);
                 c.text(rr.x + 56, rr.y + 23, "No internal disk with free space was found.", Size::Small, false, INK_DIM);
             }
         }
@@ -405,8 +405,8 @@ impl Import {
         let d = Self::dialog(r);
         c.round_rect_alpha(d.x + 3, d.y + 6, d.w, d.h, 12, 0, 80);
         c.round_rect(d.x, d.y, d.w, d.h, 12, rgb(255, 255, 255));
-        c.text(d.x + 24, d.y + 22, "Set up Solon storage?", Size::Medium, true, INK);
-        let l1 = format!("Solon will create a {} partition named \"Solon Library\"", human(bytes));
+        c.text(d.x + 24, d.y + 22, "Set up Theos storage?", Size::Medium, true, INK);
+        let l1 = format!("Theos will create a {} partition named \"Theos Library\"", human(bytes));
         let l2 = if blank { format!("on {}, which is empty.", disk) } else { format!("in the free space on {}.", disk) };
         c.text(d.x + 24, d.y + 62, &l1, Size::Small, false, INK);
         c.text(d.x + 24, d.y + 82, &l2, Size::Small, false, INK);
@@ -458,12 +458,12 @@ impl Import {
         self.message = None;
         match usb.list(f.drive, f.vol, &dir) {
             Ok(entries) => {
-                kprintln!("solon: import list \"{}\": {} entries", dir.name, entries.len());
+                kprintln!("theos: import list \"{}\": {} entries", dir.name, entries.len());
                 f.entries = entries;
                 f.path.push(dir);
             }
             Err(e) => {
-                kprintln!("solon: import list failed: {:?}", e);
+                kprintln!("theos: import list failed: {:?}", e);
                 self.message = Some(String::from(e.message()));
                 if f.path.is_empty() {
                     f.entries.clear();
@@ -521,7 +521,7 @@ impl Import {
             return Action::None;
         }
         if sv.library.is_none() {
-            self.message = Some(String::from("Set up Solon storage first (Back, then \"Set up Solon storage\")."));
+            self.message = Some(String::from("Set up Theos storage first (Back, then \"Set up Theos storage\")."));
             return Action::Redraw;
         }
         let Some(f) = &self.folder else { return Action::None };
@@ -537,7 +537,7 @@ impl Import {
             return Action::None;
         }
         if sv.library.is_none() {
-            self.message = Some(String::from("Set up Solon storage first (Back, then \"Set up Solon storage\")."));
+            self.message = Some(String::from("Set up Theos storage first (Back, then \"Set up Theos storage\")."));
             return Action::Redraw;
         }
         let Some(f) = &self.folder else { return Action::None };
@@ -556,7 +556,7 @@ impl Import {
                         usb.retry_phones();
                         self.message = usb.phones.iter().find(|p| p.id == row.drive).and_then(|p| p.problem).map(String::from);
                     } else {
-                        self.message = Some(String::from("Solon can't read this drive's format."));
+                        self.message = Some(String::from("Theos can't read this drive's format."));
                     }
                 } else if i == rows.len() && sv.library.is_none() {
                     if let Some(o) = sv.options.first() {

@@ -1,4 +1,4 @@
-//! Photo frame and screensaver: photos from Solon storage one after another, full screen,
+//! Photo frame and screensaver: photos from Theos storage one after another, full screen,
 //! fading into each other, with the time and date. It starts by itself when the computer
 //! isn't used for a while (Settings: what to show, how soon, how long each photo stays), or
 //! from the Photo Frame app. Moving the mouse or pressing a key ends it.
@@ -253,7 +253,7 @@ impl Slideshow {
         let date = format!("{} {}", crate::settings::long_date_text(self.date.0, self.date.1, self.date.2), self.date.0);
         c.text_face((cx - width(&date, Face::Sans, small) / 2) * 64, base + small as i32 * 2, &date, Face::Sans, small, rgb(170, 180, 196));
         if self.manual && !self.clock_only {
-            let msg = "Your photos show here once there are some in Solon (use Import).";
+            let msg = "Your photos show here once there are some in Theos (use Import).";
             c.text_face((w / 2 - width(msg, Face::Sans, 16) / 2) * 64, h - 40, msg, Face::Sans, 16, rgb(150, 160, 176));
         }
     }

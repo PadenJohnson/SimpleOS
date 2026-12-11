@@ -18,7 +18,7 @@
 //!   from the firmware file (the "Realtech" epatch format, or the newer "RTBTCore" one), the
 //!   configuration file appended, and it all goes in 252-byte pieces (0xfc20).
 //!
-//! The files come from linux-firmware (tools/get-bt-firmware.sh puts them on the Solon stick,
+//! The files come from linux-firmware (tools/get-bt-firmware.sh puts them on the Theos stick,
 //! in a "firmware" folder). This file only works out what to send; `usb.rs` sends it and finds
 //! the files. It uses nothing but `alloc`, so `tools/bttest` checks it on the host.
 
@@ -256,7 +256,7 @@ impl Loader {
                             self.step = Step::IntelSfi;
                             vec_one(FwAction::NeedFile(format!("{}.sfi", self.name)))
                         }
-                        v => self.fail(format!("an older Intel adapter (variant {:#04x}) that Solon can't load firmware into yet", v)),
+                        v => self.fail(format!("an older Intel adapter (variant {:#04x}) that Theos can't load firmware into yet", v)),
                     }
                 } else {
                     // The TLV form: type, length, value.
@@ -334,7 +334,7 @@ impl Loader {
                         self.step = Step::RtkRom;
                         self.send(cmd(0xfc6d, &[]), false)
                     }
-                    None => self.done(format!("Realtek chip {:04x} revision {:#x}: patched already, or one Solon doesn't know", subver, hci_rev)),
+                    None => self.done(format!("Realtek chip {:04x} revision {:#x}: patched already, or one Theos doesn't know", subver, hci_rev)),
                 }
             }
             (Step::RtkRom, 0xfc6d) => {
@@ -360,7 +360,7 @@ impl Loader {
         match self.step {
             Step::IntelSfi => match data {
                 Some(fw) => self.intel_send(&fw),
-                None => self.fail(format!("the firmware file {} isn't on the Solon stick", name)),
+                None => self.fail(format!("the firmware file {} isn't on the Theos stick", name)),
             },
             Step::IntelDdc => match data {
                 Some(d) => {
@@ -394,7 +394,7 @@ impl Loader {
                     }
                     Err(e) => self.fail(format!("{}: {}", name, e)),
                 },
-                None => self.fail(format!("the patch file {} isn't on the Solon stick", name)),
+                None => self.fail(format!("the patch file {} isn't on the Theos stick", name)),
             },
             Step::RtkConfig => {
                 if let Some(c) = data {
@@ -411,7 +411,7 @@ impl Loader {
         const RSA: usize = 644;
         const ECDSA: usize = 320;
         if fw.len() < RSA + 4 || le32(fw, 8) != 0x0001_0000 {
-            return self.fail(String::from("the firmware file isn't one Solon understands (CSS header)"));
+            return self.fail(String::from("the firmware file isn't one Theos understands (CSS header)"));
         }
         let mut frags: Vec<(u8, &[u8])> = Vec::new();
         let payload = if self.variant >= 0x17 {

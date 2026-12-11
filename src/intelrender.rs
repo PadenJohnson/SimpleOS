@@ -1,7 +1,7 @@
 //! The graphics chip's render engine on Intel Ivy Bridge: textured, scaled, blended
 //! rectangles (what a compositor is made of) and depth-tested, textured triangles (3D).
 //!
-//! The render engine runs the chip's 3D pipeline. Solon gives it, for each job, the whole
+//! The render engine runs the chip's 3D pipeline. Theos gives it, for each job, the whole
 //! state the way the X driver's "UXA" composite code does for this chip (xf86-video-intel's
 //! src/uxa/i965_render.c and i965_3d.c, MIT licence): every stage but the pixel shader
 //! bypassed (the corners come already in screen coordinates), the pixel shader one of that

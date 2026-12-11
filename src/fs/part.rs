@@ -1,5 +1,5 @@
-//! Partition tables: none ("superfloppy"), MBR, and GPT, plus creating Solon's own
-//! GPT partition in free space (the only partition-table write Solon ever does).
+//! Partition tables: none ("superfloppy"), MBR, and GPT, plus creating Theos's own
+//! GPT partition in free space (the only partition-table write Theos ever does).
 
 use alloc::string::String;
 use alloc::vec;
@@ -8,8 +8,10 @@ use alloc::vec::Vec;
 use super::{exfat, fat, le32, le64, utf16_name, BlockDev, FsError};
 use crate::math::check::crc32;
 
-/// GPT partition type that marks Solon's library. Solon writes to no other partition.
-pub const SOLON_TYPE: [u8; 16] = guid(0x5010A1B5, 0x2026, 0x4A4C, [0x9C, 0x4E, 0x53, 0x4F, 0x4C, 0x4F, 0x4E, 0x4C]);
+/// GPT partition type that marks Theos's library. Theos writes to no other partition. (Its
+/// last bytes spell "SOLONL": the name from before Theos was renamed, kept so libraries made
+/// then are still found.)
+pub const THEOS_TYPE: [u8; 16] = guid(0x5010A1B5, 0x2026, 0x4A4C, [0x9C, 0x4E, 0x53, 0x4F, 0x4C, 0x4F, 0x4E, 0x4C]);
 /// GPT partition type of ordinary data partitions (Windows' C: and D:, shared data).
 pub const BASIC_DATA: [u8; 16] = guid(0xEBD0A0A2, 0xB9E5, 0x4433, [0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7]);
 /// Partitions that hold someone's files: Windows' (basic data, also BitLocker's), Linux's
@@ -219,12 +221,12 @@ pub fn read_gpt(dev: &mut dyn BlockDev, total: u64) -> Option<Gpt> {
     })
 }
 
-/// What's on a disk, for deciding whether Solon can make room for its library.
+/// What's on a disk, for deciding whether Theos can make room for its library.
 pub enum Layout {
     /// No partition table and nothing recognisable at the start: safe to set up.
     Blank,
     Gpt(Gpt),
-    /// MBR or a bare file system: Solon won't modify these.
+    /// MBR or a bare file system: Theos won't modify these.
     Other,
 }
 
@@ -281,11 +283,11 @@ pub fn largest_free(layout: &Layout, total: u64, bs: usize, min_start: u64) -> O
 fn put_entry(entries: &mut [u8], slot: usize, first: u64, last: u64, unique: [u8; 16]) {
     let e = &mut entries[slot * ENTRY_SIZE..(slot + 1) * ENTRY_SIZE];
     e.fill(0);
-    e[0..16].copy_from_slice(&SOLON_TYPE);
+    e[0..16].copy_from_slice(&THEOS_TYPE);
     e[16..32].copy_from_slice(&unique);
     e[32..40].copy_from_slice(&first.to_le_bytes());
     e[40..48].copy_from_slice(&last.to_le_bytes());
-    for (i, u) in "Solon Library".encode_utf16().enumerate() {
+    for (i, u) in "Theos Library".encode_utf16().enumerate() {
         e[56 + i * 2..58 + i * 2].copy_from_slice(&u.to_le_bytes());
     }
 }
@@ -309,9 +311,9 @@ fn write_padded(dev: &mut dyn BlockDev, lba: u64, data: &[u8]) -> Result<(), FsE
     dev.write_blocks(lba, &buf)
 }
 
-/// Create the Solon library partition in the largest free region. Existing partitions are
+/// Create the Theos library partition in the largest free region. Existing partitions are
 /// never moved, resized or rewritten. Returns (first block, block count).
-pub fn create_solon_partition(dev: &mut dyn BlockDev, total: u64, unique: [u8; 16], min_start: u64) -> Result<(u64, u64), FsError> {
+pub fn create_theos_partition(dev: &mut dyn BlockDev, total: u64, unique: [u8; 16], min_start: u64) -> Result<(u64, u64), FsError> {
     let bs = dev.block_size();
     let lay = layout(dev, total);
     let (first, len) = largest_free(&lay, total, bs, min_start).ok_or(FsError::Full)?;
@@ -376,7 +378,7 @@ pub fn create_solon_partition(dev: &mut dyn BlockDev, total: u64, unique: [u8; 1
         Layout::Other => return Err(FsError::ReadOnly),
     }
     dev.flush()?;
-    kprintln!("part: created Solon partition at block {} ({} blocks)", first, len);
+    kprintln!("part: created Theos partition at block {} ({} blocks)", first, len);
     Ok((first, len))
 }
 
@@ -409,15 +411,15 @@ pub fn grow_gpt(dev: &mut dyn BlockDev, total: u64) -> Result<bool, FsError> {
     Ok(true)
 }
 
-/// Solon library partitions on a disk: (first block, block count).
-pub fn solon_partitions(dev: &mut dyn BlockDev, total: u64) -> Vec<(u64, u64)> {
+/// Theos library partitions on a disk: (first block, block count).
+pub fn theos_partitions(dev: &mut dyn BlockDev, total: u64) -> Vec<(u64, u64)> {
     match layout(dev, total) {
-        Layout::Gpt(g) => g.parts.iter().filter(|p| p.type_guid == SOLON_TYPE).map(|p| (p.first, p.last - p.first + 1)).collect(),
+        Layout::Gpt(g) => g.parts.iter().filter(|p| p.type_guid == THEOS_TYPE).map(|p| (p.first, p.last - p.first + 1)).collect(),
         _ => Vec::new(),
     }
 }
 
-/// On Solon's boot stick, the BIOS bootloader keeps part of itself just past the boot
+/// On Theos's boot stick, the BIOS bootloader keeps part of itself just past the boot
 /// partition (where the image's backup partition table used to be). Keep 2 MiB clear.
 pub fn boot_stick_min_start(lay: &Layout, bs: usize) -> u64 {
     match lay {
@@ -468,7 +470,7 @@ pub fn esp(g: &Gpt) -> Option<(usize, u64, u64)> {
     g.parts.iter().find(|p| p.type_guid == ESP_TYPE).map(|p| (p.slot, p.first, p.last))
 }
 
-/// Installer: after the boot area of Solon's stick has been copied onto an internal disk,
+/// Installer: after the boot area of Theos's stick has been copied onto an internal disk,
 /// give the disk its own partition table. It has the same shape as the stick's (Limine
 /// keeps its BIOS code right after the shortened entry array, so the array must stay the
 /// same size), holds only the boot partition, spans the whole disk, and gets new IDs.
@@ -503,7 +505,7 @@ pub fn install_table(dev: &mut dyn BlockDev, total: u64, stick: &Gpt, esp_slot: 
     Ok(())
 }
 
-/// A GPT disk's own ID (to tell which disk Solon started from).
+/// A GPT disk's own ID (to tell which disk Theos started from).
 pub fn disk_guid(dev: &mut dyn BlockDev, total: u64) -> Option<[u8; 16]> {
     let g = read_gpt(dev, total)?;
     g.header.get(56..72).map(|b| b.try_into().unwrap())

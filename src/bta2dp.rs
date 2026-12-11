@@ -7,9 +7,9 @@
 //! RTP packets: a 12-byte header (a counter and the time in samples), a byte saying how
 //! many SBC frames follow, and the frames (sbc.rs makes them).
 //!
-//! Either side may lead. Solon leads after pairing (it opened the channel). A device that
-//! reconnects by itself opens the channel and then either leads (Solon answers its
-//! commands: one end point, a source, SBC at 44.1 or 48 kHz) or waits, in which case Solon
+//! Either side may lead. Theos leads after pairing (it opened the channel). A device that
+//! reconnects by itself opens the channel and then either leads (Theos answers its
+//! commands: one end point, a source, SBC at 44.1 or 48 kHz) or waits, in which case Theos
 //! starts asking after a second.
 //!
 //! Only the protocol, like bt.rs: bytes in, bytes out, nothing but `alloc`, so
@@ -45,7 +45,7 @@ pub enum Out {
     OpenMedia,
     /// It's set up: sound can be sent (the user can choose it).
     Ready,
-    /// It can't play Solon's sound.
+    /// It can't play Theos's sound.
     Failed(&'static str),
 }
 
@@ -277,7 +277,7 @@ impl Sink {
                 }
             }
             (State::GettingCapabilities, GET_CAPABILITIES) => {
-                // Our choice from what it offers: 48 kHz if it has it (Solon's own rate).
+                // Our choice from what it offers: 48 kHz if it has it (Theos's own rate).
                 let pick = sbc_in(p).filter(|_| ok).and_then(|c| {
                     let rate = if c[0] & 0x10 != 0 { 0x10 } else if c[0] & 0x20 != 0 { 0x20 } else { return None };
                     let top = if rate == 0x10 { BITPOOL_48 } else { BITPOOL_44 };
@@ -292,7 +292,7 @@ impl Sink {
                     }
                     _ => {
                         self.state = State::Idle;
-                        out.push(Out::Failed("it doesn't take the sound format Solon sends (SBC at 44.1 or 48 kHz)"));
+                        out.push(Out::Failed("it doesn't take the sound format Theos sends (SBC at 44.1 or 48 kHz)"));
                     }
                 }
             }

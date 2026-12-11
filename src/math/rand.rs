@@ -1,4 +1,4 @@
-//! One random-number generator for Solon's own randomness: the games, Music's and the
+//! One random-number generator for Theos's own randomness: the games, Music's and the
 //! slideshow's shuffles, the spreadsheet's RAND, the screensavers and Experiments, the
 //! Encyclopedia's "Surprise me". (Not the codecs', which must follow their specs bit for
 //! bit, nor what Bluetooth and Wi-Fi need for security.)

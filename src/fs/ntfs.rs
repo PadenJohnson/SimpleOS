@@ -1,5 +1,5 @@
 //! NTFS, read-only: the file system of Windows' own disks and of most big external drives
-//! made for Windows. Solon lists folders and reads files; it never writes to one.
+//! made for Windows. Theos lists folders and reads files; it never writes to one.
 //!
 //! Everything on an NTFS volume is a record in the Master File Table (the MFT, itself a
 //! file: record 0). A record holds attributes: the file's names, its times, and its data,
@@ -81,7 +81,7 @@ pub struct Ntfs {
     last: Option<(u64, Content)>,
     /// The piece of a compressed file unpacked last: (record, which piece, its bytes).
     unpacked: Option<(u64, u64, Vec<u8>)>,
-    /// Free space (bytes), once counted: Solon never writes here, so it stays true.
+    /// Free space (bytes), once counted: Theos never writes here, so it stays true.
     free: Option<u64>,
 }
 

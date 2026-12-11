@@ -393,7 +393,7 @@ pub struct SettingsApp {
     remove_ask: Option<u32>,
 }
 
-/// The resolutions offered: the PC's modes that are big enough for Solon's desktop.
+/// The resolutions offered: the PC's modes that are big enough for Theos's desktop.
 fn res_modes() -> Vec<(u32, u32)> {
     let info = crate::display::INFO.lock().clone().unwrap_or_default();
     info.modes.into_iter().filter(|&m| crate::display::usable(m)).collect()
@@ -570,7 +570,7 @@ impl SettingsApp {
             Page::Bluetooth => self.bluetooth(&mut ui),
             Page::ThisPc => self.this_pc(&mut ui),
             Page::About => {
-                ui.card("Solon");
+                ui.card("Theos");
                 let row = ui.row("Version", "", ROW);
                 let v = crate::update::Build::current().label();
                 ui.text(row.x + row.w - text_width(&v, Size::Small, false), row.y + 20, &v, Size::Small, false, INK);
@@ -584,7 +584,7 @@ impl SettingsApp {
                 let g = crate::photos::ellipsize(&g, row.w - 120, Size::Small, false);
                 ui.text(row.x + row.w - text_width(&g, Size::Small, false), row.y + 20, &g, Size::Small, false, INK);
                 let row = ui.row("Settings", "", ROW);
-                let note = if saved { "Saved in Solon storage, kept after a restart" } else { "Kept until the computer is turned off (no Solon storage yet)" };
+                let note = if saved { "Saved in Theos storage, kept after a restart" } else { "Kept until the computer is turned off (no Theos storage yet)" };
                 ui.text(row.x + row.w - text_width(note, Size::Small, false), row.y + 20, note, Size::Small, false, INK);
                 ui.end_card();
             }
@@ -632,7 +632,7 @@ impl SettingsApp {
         let outs = crate::hda::outputs();
         ui.card("Play sound through");
         if outs.is_empty() {
-            ui.row("No sound device found", "Solon plays through the computer's jacks and the monitors on an NVIDIA graphics card", ROW + 8);
+            ui.row("No sound device found", "Theos plays through the computer's jacks and the monitors on an NVIDIA graphics card", ROW + 8);
             ui.end_card();
             return;
         }
@@ -672,7 +672,7 @@ impl SettingsApp {
         }
         ui.end_card();
         ui.card("Volume");
-        let row = ui.row("How loud", "For everything Solon plays", ROW + 8);
+        let row = ui.row("How loud", "For everything Theos plays", ROW + 8);
         let opts: Vec<(&str, bool, bool, Act)> = VOLUMES.iter().map(|&(l, v)| (l, s.volume == v, true, Act::Volume(v))).collect();
         ui.seg(row, &opts);
         ui.end_card();
@@ -779,7 +779,7 @@ impl SettingsApp {
             ui.end_card();
         }
         ui.card("How it works");
-        ui.row("With two or more people", "Solon asks \"Who's using the computer?\" when it starts", ROW + 8);
+        ui.row("With two or more people", "Theos asks \"Who's using the computer?\" when it starts", ROW + 8);
         ui.row("Switch person", "is in the power menu (bottom right): the open windows close", ROW + 8);
         ui.row("Each person's own", "Background, text size, pointer, colours, voice, kids mode", ROW + 8);
         ui.row("and their own", "Notes, contacts, calendar, favourite photos, places in books and videos, playlists", ROW + 8);
@@ -870,7 +870,7 @@ impl SettingsApp {
         ui.info("Name", if cpu.brand.is_empty() { "Not named by the processor" } else { &cpu.brand });
         let n = |k: u32, one: &str, many: &str| format!("{} {}", k, if k == 1 { one } else { many });
         let used = crate::smp::threads() as u32;
-        let use_note = if used >= cpu.threads { String::from("Solon uses them all") } else if used > 1 { format!("Solon uses {}", used) } else { String::from("Solon uses one") };
+        let use_note = if used >= cpu.threads { String::from("Theos uses them all") } else if used > 1 { format!("Theos uses {}", used) } else { String::from("Theos uses one") };
         // Hybrid processors: performance and efficiency cores.
         let cores = match crate::cpu::core_kinds() {
             Some((p, e)) => format!("{} performance + {} efficiency cores", p, e),
@@ -884,7 +884,7 @@ impl SettingsApp {
             None => format!("Base {}{}", ghz(base), boost),
         };
         ui.info("Speed", &speed);
-        // How the speed is set (Solon, the processor itself, or the firmware's as it was).
+        // How the speed is set (Theos, the processor itself, or the firmware's as it was).
         if let Some(how) = crate::cpuspeed::summary() {
             ui.info("Speed control", &how);
         }
@@ -922,7 +922,7 @@ impl SettingsApp {
                 let slots = b.dimms.len();
                 ui.info("Installed", &format!("{} GB in {} of {} {}", total / 1024, fitted.len(), slots, if slots == 1 { "slot" } else { "slots" }));
                 let (heap, used) = crate::memory::heap_use();
-                ui.info("Solon's use", &format!("{} for photos, songs, videos and documents; {} of it in use now", crate::disk::human(heap as u64), crate::disk::human(used as u64)));
+                ui.info("Theos's use", &format!("{} for photos, songs, videos and documents; {} of it in use now", crate::disk::human(heap as u64), crate::disk::human(used as u64)));
                 for d in fitted {
                     let mut v = format!("{} GB", d.mib / 1024);
                     if !d.kind.is_empty() {
@@ -956,7 +956,7 @@ impl SettingsApp {
             }
             None => {
                 ui.card("Sensors");
-                ui.row("No sensor chip Solon can read", "Fans, board temperatures and voltages show for Nuvoton NCT67xx, ITE IT86xx/IT87xx and Fintek F718xx chips", ROW + 8);
+                ui.row("No sensor chip Theos can read", "Fans, board temperatures and voltages show for Nuvoton NCT67xx, ITE IT86xx/IT87xx and Fintek F718xx chips", ROW + 8);
                 ui.end_card();
             }
         }
@@ -1087,7 +1087,7 @@ impl SettingsApp {
             label += " (best)";
         }
         ui.drop_right(row, 210, &label, if modes.len() > 1 { Act::Open(Drop::Resolution) } else { Act::None });
-        // The refresh rate: for monitors Solon lights itself (the firmware chose the main
+        // The refresh rate: for monitors Theos lights itself (the firmware chose the main
         // screen's, which is shown).
         let rates = crate::display::refresh_choices();
         let help = crate::display::refresh_help(s.refresh);
@@ -1111,10 +1111,10 @@ impl SettingsApp {
             graphics = sum;
         }
         ui.stacked("Graphics", &graphics, crate::gpu::support());
-        // What the chip's own engines do for Solon right now (Intel Sandy and Ivy Bridge):
+        // What the chip's own engines do for Theos right now (Intel Sandy and Ivy Bridge):
         // what `intelgt::Can` holds.
         if let Some(does) = crate::intelgt::summary() {
-            ui.stacked_long("The graphics chip", &does, "Each only after passing its test when Solon starts");
+            ui.stacked_long("The graphics chip", &does, "Each only after passing its test when Theos starts");
         }
         let n = crate::display::screens();
         let monitors: Option<String> = crate::nvidia::REPORT.lock().as_ref().filter(|r| !r.connectors.is_empty()).map(|r| {
@@ -1136,17 +1136,17 @@ impl SettingsApp {
         });
         let monitors = monitors.or_else(crate::intel::monitors_line);
         let help = if crate::display::second().is_some() {
-            String::from("Solon shows the desktop on two of them (Screens, below)")
+            String::from("Theos shows the desktop on two of them (Screens, below)")
         } else if crate::display::waiting_monitor().is_some() && s.screens == 2 {
-            String::from("Solon leaves the second one off: Screens, below, says to use the main screen only")
+            String::from("Theos leaves the second one off: Screens, below, says to use the main screen only")
         } else if crate::display::waiting_monitor().is_some() {
-            String::from("Solon couldn't light the second one (F12 shows why)")
+            String::from("Theos couldn't light the second one (F12 shows why)")
         } else if n > 1 {
-            String::from("Solon uses the first; using more is being worked on")
+            String::from("Theos uses the first; using more is being worked on")
         } else if crate::intel::drives_second() {
-            String::from("Plug a monitor into the HDMI or VGA socket (or a docking station's): Solon lights it")
+            String::from("Plug a monitor into the HDMI or VGA socket (or a docking station's): Theos lights it")
         } else if monitors.is_some() {
-            String::from("Plug a second monitor into a DisplayPort and restart: Solon lights it at start")
+            String::from("Plug a second monitor into a DisplayPort and restart: Theos lights it at start")
         } else {
             String::from("A second monitor needs a driver for this graphics card")
         };
@@ -1203,7 +1203,7 @@ impl SettingsApp {
             let help = if deep {
                 "Deep: everything off but the memory; it uses almost no battery"
             } else if new_here {
-                "Light. Deep sleep is new on this computer's graphics: try it (if the screen doesn't come back, Solon restarts and saves a log to the stick)"
+                "Light. Deep sleep is new on this computer's graphics: try it (if the screen doesn't come back, Theos restarts and saves a log to the stick)"
             } else {
                 "Light: screen and disks off, the computer stays on"
             };

@@ -1,13 +1,13 @@
-//! Finding deleted photos and videos on a camera's card or a USB stick. Solon only reads
+//! Finding deleted photos and videos on a camera's card or a USB stick. Theos only reads
 //! the drive (writing to it could overwrite what's being looked for); what it finds is copied
-//! into Solon storage, where Photos shows it.
+//! into Theos storage, where Photos shows it.
 //!
 //! Two ways, as the photo recovery programs do:
 //! - **Deleted files**: on FAT and exFAT, deleting a file only marks its folder entry
 //!   deleted and its clusters free. An entry whose clusters are all still free, and whose
 //!   first bytes are what its name says (a JPEG starts FF D8 FF...), is read back from where
 //!   it was, in one piece (cameras write their files in one piece). Long names come back too.
-//! - **Searching free space**: every free cluster (on a card with no file system Solon
+//! - **Searching free space**: every free cluster (on a card with no file system Theos
 //!   knows, every sector) is looked at for the start of a photo or video; one that's found is
 //!   followed to its end by its own structure (JPEG markers, PNG chunks, MP4/MOV/HEIC boxes,
 //!   the size in an AVI's or BMP's header). This finds photos on a card that was formatted.
@@ -530,7 +530,7 @@ enum Kind {
     /// Windows' NTFS: deleted files are brought back from the Master File Table, and its
     /// free space is searched like a card's.
     Ntfs,
-    /// No file system Solon knows: every sector is looked at.
+    /// No file system Theos knows: every sector is looked at.
     Raw,
 }
 
@@ -669,7 +669,7 @@ impl Scan {
     }
 
     /// NTFS: read the Master File Table's own pieces and the cluster $Bitmap, so deleted
-    /// files can be found. (Solon only reads the drive, here as everywhere.)
+    /// files can be found. (Theos only reads the drive, here as everywhere.)
     fn ntfs_setup(&mut self, dev: &mut dyn BlockDev, b: &[u8]) -> Result<(), FsError> {
         let bps = le16(b, 11) as u64;
         let spc = b[13];

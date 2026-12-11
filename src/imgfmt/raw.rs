@@ -1,5 +1,5 @@
 //! Camera RAW files (Canon CR2/CR3, Nikon NEF, Sony ARW, Fujifilm RAF, Olympus ORF,
-//! Panasonic RW2, Pentax PEF, Samsung SRW, Adobe DNG, ...): Solon shows the full-size JPEG
+//! Panasonic RW2, Pentax PEF, Samsung SRW, Adobe DNG, ...): Theos shows the full-size JPEG
 //! preview every camera stores inside the file (developing the raw sensor data itself isn't
 //! supported).
 
@@ -81,5 +81,5 @@ pub fn decode(d: &[u8]) -> Result<Image, &'static str> {
             return Ok(super::orient(img, o));
         }
     }
-    Err("This RAW photo has no preview Solon can show")
+    Err("This RAW photo has no preview Theos can show")
 }

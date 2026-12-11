@@ -2,7 +2,7 @@
 //! switching it on and off, and the printers and scanners found on it.
 //!
 //! `net` is the part that decides what may be sent (only ever to the same link: see there);
-//! this is the part that touches hardware and the rest of Solon. Nothing here runs until the
+//! this is the part that touches hardware and the rest of Theos. Nothing here runs until the
 //! local network is switched on in Printers: the card isn't even woken.
 //!
 //! A printer found on the link is asked what it can do the same way a USB one is (IPP's
@@ -95,7 +95,7 @@ impl NetPrinter {
 pub struct Hardware {
     pub name: String,
     pub wireless: bool,
-    /// Solon can use it.
+    /// Theos can use it.
     pub usable: bool,
 }
 
@@ -185,7 +185,7 @@ pub struct WifiNet {
     /// dBm.
     pub signal: i8,
     pub locked: bool,
-    /// Why Solon can't join it, if it can't.
+    /// Why Theos can't join it, if it can't.
     pub unusable: Option<&'static str>,
     pub connected: bool,
     pub saved: bool,
@@ -218,9 +218,9 @@ enum Radio {
 pub struct Net {
     /// The local network is switched on (the setting).
     pub on: bool,
-    /// The wired card Solon can use, if there is one. Not touched while the network is off.
+    /// The wired card Theos can use, if there is one. Not touched while the network is off.
     wired: Option<(pci::Device, Wired)>,
-    /// The Wi-Fi chip Solon can use, if there is one (not touched while the network is off),
+    /// The Wi-Fi chip Theos can use, if there is one (not touched while the network is off),
     /// whether the network runs on it rather than the cable, and how its start went.
     wifi_chip: Option<pci::Device>,
     use_wifi: bool,
@@ -305,13 +305,13 @@ impl Net {
                 "net: {}: {}",
                 name,
                 if radio {
-                    format!("Solon can use it, with Intel's firmware file {} (it's off until the local network is switched on)", iwl::firmware_name(d.device))
+                    format!("Theos can use it, with Intel's firmware file {} (it's off until the local network is switched on)", iwl::firmware_name(d.device))
                 } else if usable {
-                    String::from("Solon can use it (it's off until the local network is switched on)")
+                    String::from("Theos can use it (it's off until the local network is switched on)")
                 } else if wireless {
-                    String::from("no driver in Solon yet (a cable to the router reaches wireless printers too)")
+                    String::from("no driver in Theos yet (a cable to the router reaches wireless printers too)")
                 } else {
-                    String::from("no driver in Solon yet")
+                    String::from("no driver in Theos yet")
                 }
             );
             n.hardware.push(Hardware { name, wireless, usable });
@@ -371,7 +371,7 @@ impl Net {
         let Some(data) = data else {
             let file = name.rsplit('/').next().unwrap_or(name);
             kprintln!("net: the Wi-Fi's firmware ({}) isn't in the \"firmware\" folder of any drive", name);
-            self.radio = Radio::Failed(format!("The Wi-Fi needs Intel's firmware file {} in the \"firmware\" folder of the Solon stick", file));
+            self.radio = Radio::Failed(format!("The Wi-Fi needs Intel's firmware file {} in the \"firmware\" folder of the Theos stick", file));
             return;
         };
         let t = crate::cpu::now_us();
@@ -565,7 +565,7 @@ impl Net {
             return;
         }
         let Some((dev, kind)) = self.wired else {
-            kprintln!("net: switched on, but there's no network card Solon can use");
+            kprintln!("net: switched on, but there's no network card Theos can use");
             return;
         };
         let card = match kind {
@@ -630,7 +630,7 @@ impl Net {
             changed = true;
             // No DHCP server answered: what went over the cable, in case one should have.
             if matches!(lan.addressing, crate::net::Addressing::Own { .. }) {
-                kprintln!("net: no DHCP server answered: {} frames sent and {} received by Solon, {} dropped as from beyond the link; the card: {}", lan.counts.sent, lan.counts.received, lan.counts.dropped_far, card.diag());
+                kprintln!("net: no DHCP server answered: {} frames sent and {} received by Theos, {} dropped as from beyond the link; the card: {}", lan.counts.sent, lan.counts.received, lan.counts.dropped_far, card.diag());
             }
             kprintln!("net: address {} (mask {}), {}", ip_text(lan.ip), ip_text(lan.mask), if matches!(lan.addressing, crate::net::Addressing::Own { .. }) { "taken from the link-local range: nothing here hands addresses out" } else { "from the network's DHCP server" });
         }
@@ -712,7 +712,7 @@ impl Net {
             if self.use_wifi {
                 return (self.wifi_view().map_or(String::new(), |v| v.state), false);
             }
-            return (String::from(if self.hardware.iter().any(|h| h.wireless) { "This computer's Wi-Fi isn't supported yet, and there's no cable network card Solon can use" } else { "No network card Solon can use was found" }), false);
+            return (String::from(if self.hardware.iter().any(|h| h.wireless) { "This computer's Wi-Fi isn't supported yet, and there's no cable network card Theos can use" } else { "No network card Theos can use was found" }), false);
         };
         let wifi = matches!(self.card, Some(Card::Wifi(_)));
         if !self.link {
@@ -807,7 +807,7 @@ impl Net {
                 }
             }
         }
-        // No driverless printing: data straight to its port, if it takes a language Solon has.
+        // No driverless printing: data straight to its port, if it takes a language Theos has.
         if lang.is_none() {
             if let Some((_, langs)) = &raw {
                 let has = |f: &dyn Fn(&str) -> bool| langs.iter().any(|l| f(l));
@@ -828,7 +828,7 @@ impl Net {
             kprintln!("net:   {} {}", ip_text(ip), if scanner.is_some() { "scans (eSCL)" } else { "says it scans, but didn't say how" });
         }
         if lang.is_none() && problem.is_none() && scanner.is_none() {
-            problem = Some("This printer doesn't offer a kind of printing Solon has (AirPrint, Mopria, PCL or PostScript over the network).");
+            problem = Some("This printer doesn't offer a kind of printing Theos has (AirPrint, Mopria, PCL or PostScript over the network).");
         }
         let p = &mut self.printers[k];
         if let Some(i) = &info {
@@ -842,7 +842,7 @@ impl Net {
     /// One HTTP exchange with something on the link.
     pub fn http(&mut self, to: Ip, port: u16, method: &str, path: &str, content_type: Option<&str>, body: &[u8], patience_ms: u64) -> Result<scan::Response, &'static str> {
         let (Some(lan), Some(card)) = (self.lan.as_mut(), self.card.as_mut()) else { return Err("the local network is off") };
-        let mut head = format!("{} {} HTTP/1.1\r\nHost: {}:{}\r\nUser-Agent: Solon\r\nConnection: close\r\n", method, path, ip_text(to), port).into_bytes();
+        let mut head = format!("{} {} HTTP/1.1\r\nHost: {}:{}\r\nUser-Agent: Theos\r\nConnection: close\r\n", method, path, ip_text(to), port).into_bytes();
         if let Some(ct) = content_type {
             head.extend_from_slice(format!("Content-Type: {}\r\n", ct).as_bytes());
         }
@@ -948,7 +948,7 @@ fn exchange(lan: &mut Lan, card: &mut dyn Nic, to: Ip, port: u16, parts: &[&[u8]
             got.extend_from_slice(&more);
             // (No scan or reply is this big: something is wrong at the other end.)
             if got.len() > 256 << 20 {
-                break Err("it sent more than Solon can take");
+                break Err("it sent more than Theos can take");
             }
         }
         if reply {

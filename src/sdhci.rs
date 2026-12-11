@@ -4,7 +4,7 @@
 //!
 //! An SD card in a slot shows up like a USB drive (`usb.rs` keeps it with the drives and
 //! notices cards going in and coming out); an eMMC chip is an internal disk (`disk.rs`), where
-//! Solon storage can be set up.
+//! Theos storage can be set up.
 //!
 //! The card is started as the SD and MMC specifications say: reset (CMD0), its voltage
 //! (CMD8, then ACMD41 for SD cards, CMD1 for MMC/eMMC), its identity (CMD2) and address (CMD3),

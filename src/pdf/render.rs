@@ -15,7 +15,7 @@ use crate::gfx::{mix, Canvas};
 use crate::raster::Raster;
 use ttf_parser::OutlineBuilder;
 
-// (A page's transforms are Solon's shared 2D ones, PDF's order: `math::geom::affine`.)
+// (A page's transforms are Theos's shared 2D ones, PDF's order: `math::geom::affine`.)
 pub use crate::math::geom::affine::{apply, invert, mul, scale_of, IDENTITY as ID};
 pub use crate::math::geom::Affine as M;
 
@@ -1657,13 +1657,13 @@ impl PdfDoc {
         let (w, h) = (c.w, c.h);
         let mut res = Dict::default();
         let mut fonts = Dict::default();
-        fonts.set("SolonF", Obj::Ref(u32::MAX, 0));
+        fonts.set("TheosF", Obj::Ref(u32::MAX, 0));
         res.set("Font", Obj::Dict(fonts));
         let mut hl = Dict::default();
         hl.set("ca", Obj::Real(0.4));
         hl.set("BM", Obj::Name(b"Multiply".to_vec()));
         let mut gss = Dict::default();
-        gss.set("SolonHL", Obj::Dict(hl));
+        gss.set("TheosHL", Obj::Dict(hl));
         res.set("ExtGState", Obj::Dict(gss));
         let mut r = Ren { doc: self, c, raster: Raster::new(w, h), gs: Vec::new(), budget: 500_000, hidden: 0, marked: Vec::new(), pbase: Vec::new() };
         let gs = GS {

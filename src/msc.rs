@@ -247,7 +247,7 @@ impl MassStorage {
         Ok(())
     }
 
-    /// Write blocks. Only for Solon's own boot stick (`usb::Usb::boot_disk`) and, when the user
+    /// Write blocks. Only for Theos's own boot stick (`usb::Usb::boot_disk`) and, when the user
     /// asks, Copy to USB (`usb_create`, add-only) and Erase (`format_drive`, never the boot stick).
     pub fn write(&mut self, hc: &mut Hc, lba: u64, data: &[u8]) -> Result<(), IoError> {
         let bs = self.block_size as usize;
@@ -353,7 +353,7 @@ impl MassStorage {
 
         let mut got = 0;
         if len > 0 && !dir_in {
-            // Data out (writes: Solon's own stick, and drives and cards it adds files to).
+            // Data out (writes: Theos's own stick, and drives and cards it adds files to).
             match hc.bulk(self.slot, self.dci_out, self.data.phys(), len, ms) {
                 Ok(n) => got = n,
                 Err(UsbError::Stall) => self.clear_halt(hc, self.dci_out, self.ep_out_addr),

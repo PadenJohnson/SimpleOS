@@ -2,25 +2,25 @@
 //! next start carrying on from where it was (sleep that survives a flat battery or a pulled
 //! plug). PCs only so far.
 //!
-//! **Putting aside.** Solon gets ready as for deep sleep (devices quiet, the other cores
+//! **Putting aside.** Theos gets ready as for deep sleep (devices quiet, the other cores
 //! stopped, the processor's state saved: `sleep::checkpoint`), then copies every page of
 //! memory that holds something into a buffer: the kernel, what the boot loader left it (its
 //! page tables and stack), and the heap's and low pool's blocks in use. Free blocks are left
 //! out, pages of zeros are only noted. Then it wakes its devices again as after sleep, writes
-//! the buffer into a file that was made beforehand (`FILE`, at the top of Solon storage),
+//! the buffer into a file that was made beforehand (`FILE`, at the top of Theos storage),
 //! and switches the computer off. The file is written where it already lies on the disk
 //! and nothing else is written after the copy, so the disk's bookkeeping is exactly as the
 //! saved memory knows it.
 //!
-//! **Coming back.** The next start gets as far as Solon storage, finds the file, and checks
+//! **Coming back.** The next start gets as far as Theos storage, finds the file, and checks
 //! that it's this computer, this build and this disk as left (`load`). It reads the pages
 //! into spare memory, marks the file used (so a start that goes wrong isn't tried twice),
 //! silences every device, and jumps to a few instructions in a page of their own (`STUB`)
-//! that put each page back where it was and jump into the saved Solon where deep sleep's
+//! that put each page back where it was and jump into the saved Theos where deep sleep's
 //! wake-up arrives (`sleep::resume_entry`). From there on it's waking from deep sleep: the
 //! devices are set up again, and the desktop is as it was left.
 //!
-//! The pages can't simply be read back into place: the Solon doing the reading lives in
+//! The pages can't simply be read back into place: the Theos doing the reading lives in
 //! some of the same memory. So it takes one stretch of spare memory, reads a page straight
 //! into place where its place is inside that stretch, and otherwise into a spare page of
 //! it with a note (from, to); the stub's own page, stack, list of notes and page table are
@@ -31,16 +31,16 @@ use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use limine::memory_map::{Entry, EntryType};
 use spin::Mutex;
 
-/// The file, at the top of Solon storage.
+/// The file, at the top of Theos storage.
 pub const FILE: &str = "Hibernate.sys";
-const MAGIC: u64 = u64::from_le_bytes(*b"SOLONHIB");
+const MAGIC: u64 = u64::from_le_bytes(*b"THEOSHIB");
 const VERSION: u64 = 2;
 const PAGE: usize = 4096;
 /// Runs of pages noted at most (16 bytes each).
 const RUNS: usize = 1 << 18;
 
-/// Memory that holds something of Solon's whole (the kernel, what the boot loader left):
-/// (base, bytes). And every stretch that is memory Solon may write at all.
+/// Memory that holds something of Theos's whole (the kernel, what the boot loader left):
+/// (base, bytes). And every stretch that is memory Theos may write at all.
 static WHOLE: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 static RAM: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 /// A check sum of where the firmware keeps its ACPI tables (they must not have moved).
@@ -84,7 +84,7 @@ pub fn init(entries: &[&Entry]) {
 pub struct Same {
     /// The screen the firmware set up: where its picture is, and its shape.
     pub screen: [u64; 4],
-    /// Solon storage as it was left: its free room, and a check sum of the names and sizes
+    /// Theos storage as it was left: its free room, and a check sum of the names and sizes
     /// at its top.
     pub disk: [u64; 2],
 }
@@ -204,7 +204,7 @@ pub fn copy(a: &mut Aside, same: Same) -> Result<usize, &'static str> {
             p += 1;
             continue;
         }
-        // SAFETY: a page of Solon's own memory, through the direct map.
+        // SAFETY: a page of Theos's own memory, through the direct map.
         let page = unsafe { core::slice::from_raw_parts((hhdm + (p * PAGE) as u64) as *const u8, PAGE) };
         let zero = page.iter().all(|&b| b == 0);
         let kind = if zero { 0u64 } else { 1 };
@@ -275,7 +275,7 @@ pub fn copy(a: &mut Aside, same: Same) -> Result<usize, &'static str> {
 /// A saved memory read in and ready to be put back.
 pub struct Loaded {
     /// The first page of notes (from, to), the stub's page, its stack's top, its page
-    /// table, the saved Solon's page table and where to jump into it: all physical but the
+    /// table, the saved Theos's page table and where to jump into it: all physical but the
     /// last.
     list: u64,
     stub: u64,
@@ -305,10 +305,10 @@ pub fn used_up(head: &[u8]) -> Vec<u8> {
 /// checking it was put aside by this build on this computer with the disk as it is now.
 pub fn load(head: &[u8], same: Same, read: &mut dyn FnMut(u64, &mut [u8]) -> bool) -> Result<Loaded, &'static str> {
     if !waiting(head) || word(head, h::VERSION) != VERSION {
-        return Err("the file isn't one this Solon can come back from");
+        return Err("the file isn't one this Theos can come back from");
     }
     if word(head, h::BUILD) != build_mark() {
-        return Err("Solon was updated since");
+        return Err("Theos was updated since");
     }
     let hhdm = crate::memory::hhdm();
     if word(head, h::HHDM) != hhdm || word(head, h::FIRMWARE) != FIRMWARE.load(Relaxed) {
@@ -318,11 +318,11 @@ pub fn load(head: &[u8], same: Same, read: &mut dyn FnMut(u64, &mut [u8]) -> boo
         return Err("the screen is set up differently now");
     }
     if (0..2).any(|k| word(head, h::DISK + k) != same.disk[k]) {
-        return Err("Solon storage was changed since");
+        return Err("Theos storage was changed since");
     }
     let ram = RAM.lock().clone();
     let inside = |base: u64, len: u64| ram.iter().any(|r| base >= r.0 && base + len <= r.0 + r.1);
-    // The memory the saved Solon hands out must all still be memory (the firmware could
+    // The memory the saved Theos hands out must all still be memory (the firmware could
     // have taken some of it this time).
     for k in 0..2 {
         let (base, len) = (word(head, h::POOLS + k * 2), word(head, h::POOLS + k * 2 + 1));
@@ -360,7 +360,7 @@ pub fn load(head: &[u8], same: Same, read: &mut dyn FnMut(u64, &mut [u8]) -> boo
     let note_pages = (total as usize).div_ceil(255) + 1;
     let spare = total as usize + table_pages + note_pages + 16;
     let layout = core::alloc::Layout::from_size_align(spare * PAGE, PAGE).map_err(|_| "too much to put back")?;
-    // SAFETY: a plain block of memory, never given back (this Solon ends when it's used).
+    // SAFETY: a plain block of memory, never given back (this Theos ends when it's used).
     let block = unsafe { alloc::alloc::alloc(layout) };
     if block.is_null() {
         return Err("not enough memory to read it into");
@@ -484,11 +484,11 @@ pub fn load(head: &[u8], same: Same, read: &mut dyn FnMut(u64, &mut [u8]) -> boo
 core::arch::global_asm!(
     r#"
     .section .text
-    .global solon_hib_stub_start
-    .global solon_hib_stub_end
-// rdi: the notes, rsi: the stub's page table, rdx: the saved Solon's page table,
+    .global theos_hib_stub_start
+    .global theos_hib_stub_end
+// rdi: the notes, rsi: the stub's page table, rdx: the saved Theos's page table,
 // rcx: where to jump into it, r8: the stack's top. Everything where it is in memory.
-solon_hib_stub_start:
+theos_hib_stub_start:
     cli
     cld
     mov r12, rsi
@@ -514,24 +514,24 @@ solon_hib_stub_start:
     rep movsq
     add r9, 16
     jmp 2b
-    // The saved Solon's own half of the address space into this table, then into it.
+    // The saved Theos's own half of the address space into this table, then into it.
 4:  lea rsi, [r13 + 2048]
     lea rdi, [r12 + 2048]
     mov ecx, 256
     rep movsq
     mov cr3, r12
     jmp r14
-solon_hib_stub_end:
+theos_hib_stub_end:
 "#
 );
 
 unsafe extern "C" {
-    static solon_hib_stub_start: u8;
-    static solon_hib_stub_end: u8;
+    static theos_hib_stub_start: u8;
+    static theos_hib_stub_end: u8;
 }
 
 fn stub_code() -> &'static [u8] {
-    let (a, b) = (&raw const solon_hib_stub_start as usize, &raw const solon_hib_stub_end as usize);
+    let (a, b) = (&raw const theos_hib_stub_start as usize, &raw const theos_hib_stub_end as usize);
     // SAFETY: the bytes between the two labels above.
     unsafe { core::slice::from_raw_parts(a as *const u8, b - a) }
 }
@@ -542,7 +542,7 @@ pub fn enter(l: Loaded) -> ! {
     let hhdm = crate::memory::hhdm();
     unsafe {
         // The stub runs where it is in memory (the lower half of addresses, which this
-        // Solon doesn't use): that half of its table goes into the one in use, so the jump
+        // Theos doesn't use): that half of its table goes into the one in use, so the jump
         // to it works before the tables are changed.
         let (frame, _) = x86_64::registers::control::Cr3::read();
         let cur = (hhdm + frame.start_address().as_u64()) as *mut u64;

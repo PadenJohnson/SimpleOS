@@ -1,6 +1,6 @@
 //! Phones and cameras over USB: MTP (Android "File transfer") and PTP (iPhone photos and
 //! videos, digital cameras). Both are the same request/response protocol over two bulk
-//! endpoints. Solon only reads from phones.
+//! endpoints. Theos only reads from phones.
 //!
 //! Boot option "testphone" adds a pretend phone that answers like a real one (for testing
 //! without a phone; QEMU can't emulate one on Windows).
@@ -125,7 +125,7 @@ impl<'a> Rd<'a> {
     }
 }
 
-/// Skip an MTP property value of data type `ty` (None = a type Solon doesn't know).
+/// Skip an MTP property value of data type `ty` (None = a type Theos doesn't know).
 fn skip_value(r: &mut Rd, ty: u16) -> Option<()> {
     let size = |t: u16| -> Option<usize> {
         Some(match t {
@@ -301,7 +301,7 @@ impl Phone {
                     if want == usize::MAX && got.len() >= 4 {
                         want = u32::from_le_bytes(got[..4].try_into().unwrap()) as usize;
                         if want < 12 {
-                            return Err("the phone sent something Solon doesn't understand");
+                            return Err("the phone sent something Theos doesn't understand");
                         }
                         if want == 0xFFFF_FFFF {
                             want = usize::MAX - 1; // unknown length: read until a short packet
@@ -719,7 +719,7 @@ impl TestPhone {
         self.replies.push_back(container(3, code, tid, &params(p)));
     }
 
-    /// A command container from Solon.
+    /// A command container from Theos.
     fn receive(&mut self, c: &[u8]) {
         if c.len() < 12 || u16::from_le_bytes([c[4], c[5]]) != 1 {
             return;

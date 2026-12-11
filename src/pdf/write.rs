@@ -297,7 +297,7 @@ impl DocPdf {
         let kids: String = self.pages.iter().map(|p| format!("{} 0 R ", p)).collect();
         self.out.set(self.pages_id, Vec::from(format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids, self.pages.len()).as_bytes()));
         let root = self.out.add_str(&format!("<< /Type /Catalog /Pages {} 0 R >>", self.pages_id));
-        let info = self.out.add_str("<< /Producer (Solon) /Creator (Solon) >>");
+        let info = self.out.add_str("<< /Producer (Theos) /Creator (Theos) >>");
         self.out.finish(root, Some(info))
     }
 }

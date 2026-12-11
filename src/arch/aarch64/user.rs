@@ -33,7 +33,7 @@ pub struct Core {
     pub slot: u32,
     /// When the app's turn is over (`cpu::now_us`).
     deadline: AtomicU64,
-    /// Solon wants the app running here stopped.
+    /// Theos wants the app running here stopped.
     stop: AtomicBool,
     /// The last fault: the processor's syndrome, the address it was after, the instruction.
     fault: Mutex<(u64, u64, u64)>,
@@ -250,7 +250,7 @@ pub fn run(core: &Core, regs: &mut Regs, until: u64) -> Left {
     crate::interrupts::cpu_irq::disable();
     if core.stop.swap(false, SeqCst) {
         crate::interrupts::cpu_irq::enable();
-        return Left::Fault(String::from("Solon stopped it"));
+        return Left::Fault(String::from("Theos stopped it"));
     }
     core.deadline.store(until, SeqCst);
     let how = unsafe { enter(regs, core as *const Core as *mut Core) };
@@ -264,11 +264,11 @@ pub fn run(core: &Core, regs: &mut Regs, until: u64) -> Left {
         _ => {
             let (esr, far, at) = *core.fault.lock();
             Left::Fault(match esr >> 26 {
-                0x3F => String::from("Solon stopped it"),
-                0x20 | 0x24 if far >> 55 & 1 != 0 => format!("it tried to use Solon's own memory (at {:#x}, from its instruction at {:#x})", far, at),
+                0x3F => String::from("Theos stopped it"),
+                0x20 | 0x24 if far >> 55 & 1 != 0 => format!("it tried to use Theos's own memory (at {:#x}, from its instruction at {:#x})", far, at),
                 0x24 if is_guard(far) => format!("it ran out of stack (its instruction at {:#x})", at),
                 0x20 | 0x24 => format!("it used memory that isn't its own (at {:#x}, from its instruction at {:#x})", far, at),
-                0x01 | 0x18 => format!("it tried something only Solon itself may do (its instruction at {:#x})", at),
+                0x01 | 0x18 => format!("it tried something only Theos itself may do (its instruction at {:#x})", at),
                 0x00 | 0x0E => format!("it ran into something that isn't an instruction (at {:#x})", at),
                 0x22 | 0x26 => format!("its stack or its place in the program went askew (at {:#x})", at),
                 _ => format!("the processor stopped it (syndrome {:#x}, its instruction at {:#x})", esr, at),

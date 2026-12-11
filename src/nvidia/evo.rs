@@ -424,7 +424,7 @@ impl Light<'_, '_> {
         }
         let Some(mut core) = core else {
             self.core_stop();
-            return Err(String::from("the display engine reads its commands from nowhere Solon can put them"));
+            return Err(String::from("the display engine reads its commands from nowhere Theos can put them"));
         };
         // The mode set. Refused as "invalid state" (as the Latitude E6530's engine did on 6
         // and 7 December, with nouveau's own values), it's tried again with one more of the
@@ -919,7 +919,7 @@ impl Light<'_, '_> {
     }
 }
 
-/// The test picture: Solon's name, what's lit, colour bars and a grey ramp.
+/// The test picture: Theos's name, what's lit, colour bars and a grey ramp.
 fn test_picture(w: u32, h: u32, info: &str) -> crate::gfx::Canvas {
     use crate::font::Face;
     use crate::gfx::{rgb, Canvas};
@@ -931,11 +931,11 @@ fn test_picture(w: u32, h: u32, info: &str) -> crate::gfx::Canvas {
     c.fill_rect(0, hi - b, wi, b, rgb(255, 255, 255));
     c.fill_rect(0, 0, b, hi, rgb(255, 255, 255));
     c.fill_rect(wi - b, 0, b, hi, rgb(255, 255, 255));
-    let title = "Solon";
+    let title = "Theos";
     let tpx = (hi / 6).clamp(48, 220) as u16;
     let tw = crate::font::width(title, Face::SansBold, tpx);
     c.text_face_wait((wi / 2 - tw / 2) * 64, hi / 3, title, Face::SansBold, tpx, rgb(255, 255, 255));
-    let sub = "Your laptop's HDMI socket, lit by Solon's own driver for its NVIDIA chip";
+    let sub = "Your laptop's HDMI socket, lit by Theos's own driver for its NVIDIA chip";
     let spx = (hi / 26).clamp(16, 60) as u16;
     let sw = crate::font::width(sub, Face::Sans, spx);
     c.text_face_wait((wi / 2 - sw / 2) * 64, hi / 3 + spx as i32 * 2, sub, Face::Sans, spx, rgb(220, 235, 245));

@@ -8,18 +8,18 @@
 //! a start-up test grants its part, an engine that stops takes its part back, and everything
 //! that would use the chip asks `can`.
 //!
-//! Each engine takes commands from a ring in memory. Solon writes commands at the ring's tail
+//! Each engine takes commands from a ring in memory. Theos writes commands at the ring's tail
 //! and moves the tail register on; the engine reads from its head up to the tail and, at the
 //! end of each job, writes the job's number into its status page once everything the job wrote
-//! is in memory: that's how Solon knows a job is done. The engines are set up as Linux's i915
+//! is in memory: that's how Theos knows a job is done. The engines are set up as Linux's i915
 //! driver sets up these chips' "legacy ring" engines (intel_ring_submission.c and
 //! gen6_engine_cs.c, MIT licence): the ring stopped and emptied, the status page given, the
 //! ring started. The engines' registers only answer while the chip is held awake
-//! ("forcewake"): Solon holds it just for as long as it's reading or writing them (`Awake`),
+//! ("forcewake"): Theos holds it just for as long as it's reading or writing them (`Awake`),
 //! as i915 does, so the graphics can go back to sleep between jobs (held all the time, it
 //! keeps the whole processor package out of its deep idle states).
 //!
-//! The engines see memory through the graphics translation table (GTT). Solon gives them memory
+//! The engines see memory through the graphics translation table (GTT). Theos gives them memory
 //! of their own in the upper half of the table's range (the firmware's picture, the pointer and
 //! the second monitor's pictures are near its start), cached in the last-level cache the
 //! processor and the graphics share, which keeps the two coherent on these chips: neither side
@@ -28,12 +28,12 @@
 //! Nothing is trusted blind. At start-up the blitter fills and copies rectangles whose pixels
 //! are then checked one by one, and copies a strip of the screen's picture that must match
 //! what the processor reads there (so the screen's address for the engine is the right one);
-//! the video engine decodes a short clip that Solon's own decoder decodes too. Only an engine
+//! the video engine decodes a short clip that Theos's own decoder decodes too. Only an engine
 //! whose answers match is used. A job that doesn't finish in time stops that engine for good:
-//! its registers go to the log, it's reset, and Solon carries on as before (the processor
+//! its registers go to the log, it's reset, and Theos carries on as before (the processor
 //! draws and decodes). Boot option "noengines": none of this.
 //!
-//! What the blitter does: puts the desktop on the screen. Solon keeps the last picture sent
+//! What the blitter does: puts the desktop on the screen. Theos keeps the last picture sent
 //! (to send only what changed); kept in memory the blitter reads, the changed rectangles are
 //! copied to the screen by the blitter, and the processor never writes the graphics memory
 //! itself (writing it is slow: write-combined, across the chip's memory bridge).
@@ -130,7 +130,7 @@ static FAKE: AtomicBool = AtomicBool::new(false);
 
 // ---- what the chip can do -----------------------------------------------------------------------
 
-/// What the chip does for Solon. Each is granted when its start-up test passes and taken back
+/// What the chip does for Theos. Each is granted when its start-up test passes and taken back
 /// for good when the engine behind it stops: the one place that's asked before the chip is
 /// given work.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -205,7 +205,7 @@ fn store_fence() {
 
 // ---- memory the engines reach ---------------------------------------------------------------
 
-/// The part of the translation table Solon gives the engines' memory: its entries (mapped),
+/// The part of the translation table Theos gives the engines' memory: its entries (mapped),
 /// the pages free in it, a scratch page that freed entries point at (an engine that strays
 /// reads and writes that, not memory in use), and what's mapped (to map it again after deep
 /// sleep).
@@ -347,7 +347,7 @@ struct Kind {
     /// finish).
     patience: u64,
     work: &'static str,
-    /// What it does for Solon (taken back if it stops).
+    /// What it does for Theos (taken back if it stops).
     can: u32,
 }
 
@@ -408,7 +408,7 @@ impl Engine {
         }
     }
 
-    /// Not used from now on: its ring let go, and what it did for Solon taken back.
+    /// Not used from now on: its ring let go, and what it did for Theos taken back.
     fn let_go(self, ring: &mut Option<Ring>) {
         *ring = None;
         CAN.fetch_and(!self.kind().can, Relaxed);
@@ -680,7 +680,7 @@ impl Ring {
         );
         w(GDRST, self.kind.domain);
         let reset = wait_for(GDRST, self.kind.domain, 0, 500_000);
-        kprintln!("intelgt: the {} {}; not used again (Solon does its work itself)", self.kind.name, if reset { "was reset" } else { "didn't finish resetting" });
+        kprintln!("intelgt: the {} {}; not used again (Theos does its work itself)", self.kind.name, if reset { "was reset" } else { "didn't finish resetting" });
     }
 }
 
@@ -1177,7 +1177,7 @@ pub fn marked(stored: u8) -> u8 {
     }
 }
 
-/// For Settings: what the chip does for Solon right now, in a few words each (None where
+/// For Settings: what the chip does for Theos right now, in a few words each (None where
 /// there's no such chip).
 pub fn summary() -> Option<String> {
     TABLE.lock().as_ref()?;
@@ -1199,7 +1199,7 @@ pub fn summary() -> Option<String> {
     if crate::intel::overlay_shown() {
         does.push("shows videos itself");
     }
-    let mut line = if does.is_empty() { String::from("nothing (Solon does it all itself)") } else { does.join(", ") };
+    let mut line = if does.is_empty() { String::from("nothing (Theos does it all itself)") } else { does.join(", ") };
     // (A sentence: its first letter a capital.)
     line[..1].make_ascii_uppercase();
     Some(line)

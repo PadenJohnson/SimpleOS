@@ -217,7 +217,7 @@ impl Device {
 
     /// Agree the format with the camera (probe, then commit) and start the stream.
     fn start(&mut self, hc: &mut Hc) -> Result<(), String> {
-        let (f, fr) = self.choice().ok_or("no picture format Solon can show")?;
+        let (f, fr) = self.choice().ok_or("no picture format Theos can show")?;
         let (fmt_index, kind, frame, w, h, interval) = (f.index, f.kind, fr.index, fr.w, fr.h, fr.interval);
         let len = if self.info.uvc >= 0x0150 { 48 } else if self.info.uvc >= 0x0110 { 34 } else { 26 };
         let mut buf = dma_buf(64);

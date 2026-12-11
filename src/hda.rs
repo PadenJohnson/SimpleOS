@@ -917,7 +917,7 @@ impl Ctl {
 }
 
 /// What a jack is, from its pin's configuration: a name, where it is, and its order for the
-/// automatic choice. None for jacks Solon doesn't play to.
+/// automatic choice. None for jacks Theos doesn't play to.
 fn describe(config: u32) -> Option<(String, &'static str, u32)> {
     let device = (config >> 20) & 0xF;
     let connectivity = config >> 30;

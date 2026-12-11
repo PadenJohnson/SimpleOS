@@ -1,5 +1,5 @@
 //! A video's picture on the screen: 4:2:0 YUV converted and scaled to the screen's colours on
-//! every core. Videos' (its picture handed to Solon: `user.rs`'s video service) and the
+//! every core. Videos' (its picture handed to Theos: `user.rs`'s video service) and the
 //! Video Editor's previews use it; where the display engine's overlay plane can, it does this
 //! itself instead (`intel::overlay_frame`).
 
@@ -19,7 +19,7 @@ unsafe impl Sync for Rows {}
 /// source rows it falls between blended once (at the source's width), each column's
 /// brightness and colour samples gathered (its place and weight worked out once a picture),
 /// then the colour worked out over the whole row at once. Wrapping sums and walking slices
-/// side by side: nothing to check inside the loops (Solon keeps overflow checks on, which a
+/// side by side: nothing to check inside the loops (Theos keeps overflow checks on, which a
 /// plain sum in a pixel loop pays for every time), so the last step runs in the vector
 /// registers. (On the Pi's processor: 7.5 ms a picture to 4.5 on one core, 480x360 to
 /// 798x598, the same pixels.)

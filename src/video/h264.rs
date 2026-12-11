@@ -1,4 +1,4 @@
-//! An H.264 encoder (Constrained Baseline profile, CAVLC), small enough to live in Solon.
+//! An H.264 encoder (Constrained Baseline profile, CAVLC), small enough to live in Theos.
 //!
 //! * Key frames (IDR) code every 16x16 macroblock with Intra 16x16 prediction
 //!   (vertical, horizontal or DC; chroma DC).

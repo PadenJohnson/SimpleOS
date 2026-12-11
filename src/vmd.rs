@@ -1,7 +1,7 @@
 //! Intel VMD ("Volume Management Device"): with Intel Rapid Storage Technology's "VMD" (or
 //! "RAID") setting, which is on by default on most laptops with an 11th-generation Core or newer,
 //! the NVMe drives disappear from the computer's PCI bus and sit in a PCI domain of their own
-//! behind the VMD controller. Without this, Solon would see no internal disk on those laptops.
+//! behind the VMD controller. Without this, Theos would see no internal disk on those laptops.
 //!
 //! The VMD controller (one of Intel's device IDs below, class RAID) has three windows (as Linux's
 //! `drivers/pci/controller/vmd.c` uses them): BAR 0 is that domain's configuration space, laid

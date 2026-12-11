@@ -1,5 +1,5 @@
 //! Anti-aliased filling of outlines (font glyphs, PDF paths): lines and curves are turned into
-//! exact per-pixel coverage (the signed-area method), in fixed point because Solon's kernel
+//! exact per-pixel coverage (the signed-area method), in fixed point because Theos's kernel
 //! has no hardware floating point. Supports the nonzero and even-odd fill rules.
 
 use alloc::vec;

@@ -729,7 +729,7 @@ impl Fat {
     }
 }
 
-/// Replacing files in place (for updating Solon's boot files).
+/// Replacing files in place (for updating Theos's boot files).
 impl Fat {
     /// Byte offsets of a file's directory records: (long-name records, short record) and
     /// the short record itself.

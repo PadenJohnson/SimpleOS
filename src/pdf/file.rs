@@ -262,7 +262,7 @@ impl PdfFile {
         let e = self.resolve(&enc);
         let Some(d) = e.as_dict() else { return Ok(()) };
         if !d.is("Filter", "Standard") {
-            return Err(String::from("it's protected in a way Solon can't open"));
+            return Err(String::from("it's protected in a way Theos can't open"));
         }
         let int = |k: &str, def: i64| d.get(k).and_then(|o| o.as_i64()).unwrap_or(def);
         let bytes = |k: &str| d.get(k).and_then(|o| o.as_str()).map(|s| s.to_vec()).unwrap_or_default();

@@ -136,7 +136,7 @@ impl Station {
             self.counter += 1;
             let mut s = Sha1::new();
             s.update(&self.rng);
-            s.update(b"solon nonce");
+            s.update(b"theos nonce");
             s.update(&self.counter.to_le_bytes());
             let d = s.finish();
             out[half * 16..half * 16 + 16].copy_from_slice(&d[..16]);
@@ -258,7 +258,7 @@ impl Station {
             }
             Security::Wpa2Psk { group_tkip: true } => {
                 self.problem = Some(Problem::Unsupported("older mixed WPA/WPA2 security (TKIP for broadcasts): set the router to WPA2 with AES"));
-                self.said.push(format!("wifi: \"{}\" sends broadcasts with TKIP, which Solon doesn't have", bss.name()));
+                self.said.push(format!("wifi: \"{}\" sends broadcasts with TKIP, which Theos doesn't have", bss.name()));
                 return;
             }
             Security::Wpa2Psk { .. } if key.is_none() => {
@@ -502,7 +502,7 @@ impl Station {
         let replay = u64::from_be_bytes(e[9..17].try_into().unwrap());
         let data_len = be16(e, 97) as usize;
         let Some(key_data) = e.get(99..99 + data_len) else { return };
-        // HMAC-SHA-1 and AES key wrap: the only kind Solon speaks (CCMP between station and AP).
+        // HMAC-SHA-1 and AES key wrap: the only kind Theos speaks (CCMP between station and AP).
         if info & 0x0007 != 2 {
             self.said.push(format!("wifi: handshake of an unknown kind ({:#x})", info));
             return;

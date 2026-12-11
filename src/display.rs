@@ -2,14 +2,14 @@
 //! (its name, best resolution and refresh rate, from EDID), and changing the resolution.
 //!
 //! Changes happen at once where possible:
-//! - On graphics Solon can drive itself (QEMU, VirtualBox and Bochs: the "Bochs VBE"
+//! - On graphics Theos can drive itself (QEMU, VirtualBox and Bochs: the "Bochs VBE"
 //!   registers), the card switches to the new mode.
 //! - Otherwise the screen stays in the mode the PC started in (normally the monitor's best)
 //!   and a lower resolution is drawn at its size and scaled up to fill the screen, the way a
 //!   monitor shows a resolution that isn't its own.
 //! - Only a resolution bigger than the start-up mode on other graphics needs a restart: it's
-//!   written into the boot loader's settings (limine.conf) with a "# solon-trial" note, and
-//!   after the restart Solon asks "Keep this resolution?". If nobody answers, the old one
+//!   written into the boot loader's settings (limine.conf) with a "# theos-trial" note, and
+//!   after the restart Theos asks "Keep this resolution?". If nobody answers, the old one
 //!   goes back.
 
 use alloc::format;
@@ -39,7 +39,7 @@ pub struct DisplayInfo {
     pub edid: Vec<u8>,
 }
 
-/// Solon can draw a desktop no smaller than this (scaled pixels), so smaller resolutions
+/// Theos can draw a desktop no smaller than this (scaled pixels), so smaller resolutions
 /// aren't offered.
 pub fn usable(m: (u32, u32)) -> bool {
     m.0 as usize >= crate::settings::MIN_W && m.1 as usize >= crate::settings::MIN_H
@@ -72,7 +72,7 @@ pub fn change_for(m: (u32, u32)) -> Change {
 const VBE_INDEX: u16 = 0x01CE;
 const VBE_DATA: u16 = 0x01CF;
 
-/// The card's video memory: physical address and size, and where Solon maps it.
+/// The card's video memory: physical address and size, and where Theos maps it.
 struct Vbe {
     phys: u64,
     size: u64,
@@ -101,7 +101,7 @@ pub fn vbe_present() -> bool {
     VBE.lock().is_some()
 }
 
-/// Look for graphics Solon can switch modes on itself: QEMU's standard VGA (1234:1111) or
+/// Look for graphics Theos can switch modes on itself: QEMU's standard VGA (1234:1111) or
 /// VirtualBox's (80EE:BEEF), answering on the Bochs VBE registers.
 pub fn init_driver() {
     let Some(dev) = crate::pci::scan().into_iter().find(|d| d.class == 3 && matches!((d.vendor, d.device), (0x1234, 0x1111) | (0x80EE, 0xBEEF))) else { return };
@@ -183,7 +183,7 @@ pub fn second() -> Option<(String, (u32, u32))> {
     SECOND.lock().clone()
 }
 
-/// A monitor plugged in that nothing shows a picture on yet, which Solon's NVIDIA driver (RTX
+/// A monitor plugged in that nothing shows a picture on yet, which Theos's NVIDIA driver (RTX
 /// 30 series) or Intel driver (Sandy and Ivy Bridge) can light: its name and resolution.
 pub fn waiting_monitor() -> Option<(String, (u32, u32))> {
     crate::nvidia::light::waiting().or_else(crate::intel::waiting)
@@ -208,7 +208,7 @@ pub fn lit_monitor() -> Option<(u64, u32, u32, u32)> {
 /// the rate nearest it.
 pub static REFRESH: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// The refresh rate asked for changed: the monitor Solon lit changes to it now where its
+/// The refresh rate asked for changed: the monitor Theos lit changes to it now where its
 /// driver can (Intel), else it's used the next time a monitor is lit. What happened.
 pub fn set_refresh(hz100: u32) -> Option<String> {
     REFRESH.store(hz100, core::sync::atomic::Ordering::Relaxed);
@@ -220,7 +220,7 @@ pub fn set_refresh(hz100: u32) -> Option<String> {
 }
 
 /// The refresh rates to choose from (hundredths of a hertz, fastest first): those the
-/// monitor Solon lights itself offers at the size it shows (and its socket carries).
+/// monitor Theos lights itself offers at the size it shows (and its socket carries).
 pub fn refresh_choices() -> Vec<u32> {
     if let Some((e, w, h, max)) = crate::intel::lit_edid() {
         let mut v: Vec<u32> = crate::edid::timings(&e).iter().filter(|t| (t.hact, t.vact) == (w, h) && crate::intel::fits(t, max)).map(|t| t.hz100()).collect();
@@ -247,8 +247,8 @@ pub fn refresh_help(want: u32) -> String {
         return format!("{}: changes when it's next lit (the next start)", n);
     }
     match main {
-        Some(m) => format!("This screen: {}, set by the PC's firmware. A second monitor Solon lights uses this", m),
-        None => String::from("Set by the PC's firmware here. A second monitor Solon lights uses this"),
+        Some(m) => format!("This screen: {}, set by the PC's firmware. A second monitor Theos lights uses this", m),
+        None => String::from("Set by the PC's firmware here. A second monitor Theos lights uses this"),
     }
 }
 
@@ -307,15 +307,15 @@ fn parse_edid(e: &[u8], info: &mut DisplayInfo) {
     }
 }
 
-/// Work on the boot partition Solon started from (internal disk or its USB stick).
+/// Work on the boot partition Theos started from (internal disk or its USB stick).
 fn with_boot_esp<R>(storage: &mut Storage, usb: &mut Usb, f: impl FnOnce(&mut fs::Volume, &mut dyn fs::BlockDev) -> Result<R, String>) -> Result<R, String> {
-    let id = usb.boot_disk_id().ok_or("Solon can't tell which disk it started from")?;
+    let id = usb.boot_disk_id().ok_or("Theos can't tell which disk it started from")?;
     if let Some(i) = storage.boot_internal(id) {
         let total = storage.disk_info(i).map(|d| d.1).unwrap_or(0);
         return storage.with_disk(i, |dev| on_esp(dev, total, f)).unwrap_or_else(|| Err(String::from("disk not found")));
     }
-    let drive = usb.boot_drive().ok_or("the Solon USB stick isn't reachable")?;
-    let (mut dev, total) = usb.boot_disk(drive).ok_or("the Solon USB stick isn't reachable")?;
+    let drive = usb.boot_drive().ok_or("the Theos USB stick isn't reachable")?;
+    let (mut dev, total) = usb.boot_disk(drive).ok_or("the Theos USB stick isn't reachable")?;
     on_esp(&mut dev, total, f)
 }
 
@@ -327,7 +327,7 @@ fn on_esp<R>(dev: &mut dyn fs::BlockDev, total: u64, f: impl FnOnce(&mut fs::Vol
 }
 
 /// The boot partition, kept mounted for reading songs from it: mounting it again for each
-/// read would work out a file's clusters again every time. Forgotten whenever Solon writes
+/// read would work out a file's clusters again every time. Forgotten whenever Theos writes
 /// there.
 static BOOT_VOL: spin::Mutex<Option<fs::Volume>> = spin::Mutex::new(None);
 
@@ -352,13 +352,13 @@ fn with_boot_read<R>(storage: &mut Storage, usb: &mut Usb, f: impl FnOnce(&mut f
         *BOOT_VOL.lock() = Some(vol);
         r
     };
-    let id = usb.boot_disk_id().ok_or("Solon can't tell which disk it started from")?;
+    let id = usb.boot_disk_id().ok_or("Theos can't tell which disk it started from")?;
     if let Some(i) = storage.boot_internal(id) {
         let total = storage.disk_info(i).map(|d| d.1).unwrap_or(0);
         return storage.with_disk(i, |dev| run(dev, total)).unwrap_or_else(|| Err(String::from("disk not found")));
     }
-    let drive = usb.boot_drive().ok_or("the Solon USB stick isn't reachable")?;
-    let (mut dev, total) = usb.boot_disk(drive).ok_or("the Solon USB stick isn't reachable")?;
+    let drive = usb.boot_drive().ok_or("the Theos USB stick isn't reachable")?;
+    let (mut dev, total) = usb.boot_disk(drive).ok_or("the Theos USB stick isn't reachable")?;
     run(&mut dev, total)
 }
 
@@ -441,7 +441,7 @@ pub fn write_config(storage: &mut Storage, usb: &mut Usb, text: &str) -> Result<
     })
 }
 
-/// Write files to the top of the boot partition (the Solon stick or the installed disk's),
+/// Write files to the top of the boot partition (the Theos stick or the installed disk's),
 /// replacing ones with the same names: the diagnostics saved with F12, S.
 pub fn write_boot_files(storage: &mut Storage, usb: &mut Usb, files: &[(&str, &[u8])]) -> Result<(), String> {
     forget_boot_volume();
@@ -468,7 +468,8 @@ fn parse_res(s: &str) -> Option<(u32, u32)> {
 
 /// A resolution being tried: the one to go back to (None = the firmware's choice).
 pub fn trial(text: &str) -> Option<Option<(u32, u32)>> {
-    let p = text.lines().find_map(|l| l.trim().strip_prefix("# solon-trial previous="))?;
+    // (Or the note as Theos wrote it before it was renamed.)
+    let p = text.lines().find_map(|l| l.trim().strip_prefix("# theos-trial previous=").or_else(|| l.trim().strip_prefix("# solon-trial previous=")))?;
     Some(parse_res(p))
 }
 
@@ -478,7 +479,7 @@ pub fn with_resolution(text: &str, res: Option<(u32, u32)>, trial_previous: Opti
     let mut out = String::new();
     for l in text.lines() {
         let t = l.trim();
-        if t.starts_with("resolution:") || t.starts_with("# solon-trial") {
+        if t.starts_with("resolution:") || t.starts_with("# theos-trial") || t.starts_with("# solon-trial") {
             continue;
         }
         out.push_str(l);
@@ -492,8 +493,8 @@ pub fn with_resolution(text: &str, res: Option<(u32, u32)>, trial_previous: Opti
     }
     if let Some(prev) = trial_previous {
         match prev {
-            Some((w, h)) => out.push_str(&format!("# solon-trial previous={}x{}\n", w, h)),
-            None => out.push_str("# solon-trial previous=default\n"),
+            Some((w, h)) => out.push_str(&format!("# theos-trial previous={}x{}\n", w, h)),
+            None => out.push_str("# theos-trial previous=default\n"),
         }
     }
     out

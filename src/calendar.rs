@@ -1,6 +1,6 @@
 //! Calendar: a month at a time with today marked, holidays, and your own events —
 //! birthdays (every year), appointments with times, things that happen every week or month.
-//! Events are kept in Solon storage ("Calendar.txt"); the desktop shows today's under the clock.
+//! Events are kept in Theos storage ("Calendar.txt"); the desktop shows today's under the clock.
 //! The birthdays in Contacts show too (not editable here: they belong to Contacts).
 
 use alloc::format;

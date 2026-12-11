@@ -3,7 +3,7 @@
 //! address and which register holds the device's HID descriptor (`laptop.rs`); from there it's
 //! the same reports as a USB mouse or touch screen, read by `hid.rs`.
 //!
-//! The device asks to be read by pulling a pin low; Solon doesn't follow that pin (every
+//! The device asks to be read by pulling a pin low; Theos doesn't follow that pin (every
 //! chipset wires its GPIO controller differently) but asks the device ~100 times a second.
 //! A device with nothing to say answers with a zero length, as the protocol requires.
 

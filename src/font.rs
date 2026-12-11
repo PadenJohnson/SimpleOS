@@ -48,18 +48,18 @@ impl Face {
     }
 }
 
-/// The font files: in Solon itself, inside its own file; in an app that runs separately
-/// (built with `solon_app` set), where Solon shows them to it (`appabi::layout::FONTS`).
-#[cfg(not(solon_app))]
+/// The font files: in Theos itself, inside its own file; in an app that runs separately
+/// (built with `theos_app` set), where Theos shows them to it (`appabi::layout::FONTS`).
+#[cfg(not(theos_app))]
 pub fn data_at(i: usize) -> &'static [u8] {
     DATA[i]
 }
-#[cfg(solon_app)]
+#[cfg(theos_app)]
 pub fn data_at(i: usize) -> &'static [u8] {
     crate::fonts_shown(i)
 }
 
-#[cfg(not(solon_app))]
+#[cfg(not(theos_app))]
 static DATA: [&[u8]; 9] = [
     include_bytes!("../fonts/NotoSans-Regular.ttf"),
     include_bytes!("../fonts/NotoSans-Bold.ttf"),
