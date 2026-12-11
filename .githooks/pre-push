@@ -41,8 +41,6 @@ echo "pre-push: building the USB images..."
 tools/make-usb.sh > test-out/make-pc.log 2>&1 || fail "tools/make-usb.sh failed; see test-out/make-pc.log"
 tools/make-usb.sh --pi > test-out/make-pi.log 2>&1 || fail "tools/make-usb.sh --pi failed; see test-out/make-pi.log"
 took
-# Compressing them for the release while they're boot-tested.
-tools/publish-usb.sh pack "$sha" > test-out/pack.log 2>&1 & pack=$!
 # The boot tests, all at once (each in its own folder; 768 MB each, so three fit).
 echo "pre-push: boot tests of the images (UEFI, BIOS and the Raspberry Pi's, at the same time)..."
 boot() { # name, image, extra test.sh options
@@ -65,8 +63,13 @@ wait $t1 || { echo "pre-push: the image didn't boot (UEFI); see test-out/usb-uef
 wait $t2 || { echo "pre-push: the image didn't boot (BIOS); see test-out/usb-bios.log" >&2; ok=0; }
 [ -z "$t3" ] || wait $t3 || { echo "pre-push: the Raspberry Pi image didn't boot; see test-out/usb-pi.log" >&2; ok=0; }
 rm -f test-out/stick-*.img
-wait $pack || echo "pre-push: packing failed (see test-out/pack.log); upload packs again" >&2
 [ $ok = 1 ] || fail "a boot test failed"
+took
+# Compressing them for the release once they've booted. (Alongside the boot tests, xz on every
+# core starved the emulated PC enough that the old BIOS's reads from the USB stick timed out:
+# "Disk error 0xc" before Solon started, while the same image booted on its own.)
+echo "pre-push: compressing the images for the release..."
+tools/publish-usb.sh pack "$sha" > test-out/pack.log 2>&1 || echo "pre-push: packing failed (see test-out/pack.log); upload packs again" >&2
 took
 tools/publish-usb.sh upload "$sha" || fail "publishing the image failed"
 # The release's tag can only point at the commit once the push has landed: do that afterwards.
