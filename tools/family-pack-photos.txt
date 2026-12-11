@@ -1,0 +1,29 @@
+# The Family Pack's photos (tools/make-family-pack.py): Wikimedia Commons file | name in the
+# pack. Each must be public domain or CC0 on Commons (the script checks); most are Commons'
+# featured pictures, and NASA's and the US Fish and Wildlife Service's own photos.
+File:NASA-Apollo8-Dec24-Earthrise.jpg|Earthrise, from Apollo 8 (1968)
+File:The Earth seen from Apollo 17.jpg|The Blue Marble, from Apollo 17 (1972)
+File:Aldrin Apollo 11 original.jpg|Buzz Aldrin on the Moon (1969)
+File:Astronaut-EVA.jpg|An astronaut floating free in space (1984)
+File:Saturn during Equinox.jpg|Saturn and its rings
+File:M104 ngc4594 sombrero galaxy hi-res.jpg|The Sombrero Galaxy
+File:Webb's First Deep Field.jpg|Thousands of galaxies, from the Webb telescope
+File:Etna eruption seen from the International Space Station.jpg|Mount Etna erupting, seen from space
+File:Aurora borealis over Eielson Air Force Base, Alaska.jpg|The northern lights over Alaska
+File:Lofoten, Norway (Unsplash).jpg|The northern lights over Lofoten, Norway
+File:Beech and ferns in Gullmarsskogen.jpg|A beech wood with ferns
+File:Snowy road Sosonka 2013 G1.jpg|A snowy road through the woods
+File:Red Panda (24986761703).jpg|A red panda
+File:Mexican Wolf 2 yfb-edit 1.jpg|A Mexican wolf
+File:Lynx lynx-4.JPG|A lynx
+File:Mongoose pile.jpg|A heap of mongooses
+File:Tursiops truncatus 01.jpg|Bottlenose dolphins
+File:Erinaceus roumanicus 2013 G5.jpg|A hedgehog
+File:Âne d'Ethiopie.jpg|A donkey
+File:Bradypus.jpg|A three-toed sloth
+File:Japanese Squirrel edited version.jpg|A Japanese squirrel
+File:Streifenhoernchen.jpg|A chipmunk
+File:Graugans Anser Anser.jpg|A greylag goose
+File:Dreizehenmöwe im Flug.jpg|A kittiwake flying
+File:Sheep lounging in the shade of a tree at Röe Castle.jpg|Sheep resting in the shade
+File:Capra aegagrus hircus in isla Margarita.jpg|A goat

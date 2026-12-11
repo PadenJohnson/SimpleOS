@@ -17,11 +17,13 @@ tag=latest
 # owner/name from the origin remote (https://github.com/o/r(.git) or git@github.com:o/r(.git)).
 repo=$(git remote get-url origin | sed -E 's#^(https://github.com/|git@github.com:)##; s#\.git$##')
 
-# The images are mostly empty space and already-compressed files: xz makes 136 MB about 37.
+# The images are mostly empty space and already-compressed files (photos, songs, books). xz's
+# level 3 and zip's level 1: on the 195 MB image 80 s instead of 145 for a file 1.5% bigger
+# (120 MB against 118), and the zip 17 s instead of 39 for 1% more.
 pack() {
   (cd dist && rm -f theos-usb.zip theos.img.xz theos-pi-usb.zip theos-pi.img.xz SHA256SUMS.txt &&
-    zip -qr theos-usb.zip theos-usb && xz -T0 -6 -k theos.img &&
-    zip -qr theos-pi-usb.zip theos-pi-usb && xz -T0 -6 -k theos-pi.img &&
+    zip -qr -1 theos-usb.zip theos-usb && xz -T0 -3 -k theos.img &&
+    zip -qr -1 theos-pi-usb.zip theos-pi-usb && xz -T0 -3 -k theos-pi.img &&
     sha256sum theos.img.xz theos-usb.zip theos-pi.img.xz theos-pi-usb.zip > SHA256SUMS.txt)
 }
 
