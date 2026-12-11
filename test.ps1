@@ -1,10 +1,10 @@
 # Headless boot test (Windows): build, boot in QEMU with no window, drive the mouse and keyboard,
 # take screenshots, and check the serial log for expected lines.
-# Usage:  powershell -ExecutionPolicy Bypass -File .\test.ps1 [-Seconds 8] [-Expect "solon: desktop ready"]
+# Usage:  powershell -ExecutionPolicy Bypass -File .\test.ps1 [-Seconds 8] [-Expect "theos: desktop ready"]
 # test.sh is the Linux version: keep its options and checks in step when changing this file.
 param(
     [int]$Seconds = 8,
-    [string[]]$Expect = @("solon: kernel entered", "solon: desktop ready"),
+    [string[]]$Expect = @("theos: kernel entered", "theos: desktop ready"),
     [string]$Qemu = "C:\Program Files\qemu\qemu-system-x86_64.exe",
     # Input to send after boot, in order: "key:esc", "move:-560,-300" (relative mouse move),
     # "click", "rclick" (right button), "dblclick", "wait:500" (ms), "shot:name" (extra screenshot test-out\name.png)
@@ -25,10 +25,10 @@ param(
     [switch]$LegacyBios,      # boot with SeaBIOS (old BIOS PCs) instead of UEFI
     [string]$Cmdline = "",    # kernel command line (development boot only), e.g. "testprinter=pcl"
     [string]$Resolution = "", # screen mode (development boot only), e.g. "1920x1080"
-    [switch]$StickOnUsb2,     # with -BootStick: put the stick on a USB 2 controller Solon can't use
+    [switch]$StickOnUsb2,     # with -BootStick: put the stick on a USB 2 controller Theos can't use
     [switch]$NoEsp,           # no development boot folder: boot from an internal disk (after installing)
     [switch]$Sound,           # add an Intel HD Audio sound card; what it plays lands in test-out\sound.wav
-    [switch]$ExpectExit,      # the test ends with Solon turning the machine off or restarting
+    [switch]$ExpectExit,      # the test ends with Theos turning the machine off or restarting
     # Secure Boot on, with Microsoft's keys like a real PC (Fedora's OVMF Secure Boot build in
     # test-out\sb\: OVMF_CODE.secboot.fd and OVMF_VARS.secboot.fd). The firmware settings
     # (enrolled keys) are kept between runs in test-out\sb\vars.fd; -ResetSecureBoot starts over.
@@ -78,7 +78,7 @@ if ($Sound) {
     $args += @("-audiodev", "wav,id=snd0,path=test-out\sound.wav", "-device", "intel-hda", "-device", "hda-output,audiodev=snd0")
 }
 if ($BootStick -and $StickOnUsb2) {
-    # The stick on a USB 2 (EHCI) controller, which Solon doesn't drive (like some laptops' ports).
+    # The stick on a USB 2 (EHCI) controller, which Theos doesn't drive (like some laptops' ports).
     $args += @("-device", "usb-ehci,id=ehci",
                "-drive", "`"if=none,id=bootstick,format=raw,file=$BootStick`"",
                "-device", "usb-storage,bus=ehci.0,drive=bootstick,bootindex=0")
@@ -92,7 +92,7 @@ $i = 0
 foreach ($d in $Internal) {
     $kind, $file = $d -split ':', 2
     $args += @("-drive", "`"if=none,id=int$i,format=raw,file=$file`"")
-    if ($kind -eq "nvme") { $args += @("-device", "nvme,serial=SOLONTEST$i,drive=int$i") }
+    if ($kind -eq "nvme") { $args += @("-device", "nvme,serial=THEOSTEST$i,drive=int$i") }
     else { $args += @("-device", "ide-hd,drive=int$i,bus=ide.$($i + 2)") }
     $i++
 }
@@ -107,7 +107,7 @@ if ($Usb.Count) {
             "mouse" { $args += @("-device", "usb-mouse,bus=xhci.0") }
             "disk"  {
                 # Writable copy: the firmware (OVMF) crashes on read-only USB disks at boot.
-                # Comparing the copy afterwards proves Solon never wrote to the drive.
+                # Comparing the copy afterwards proves Theos never wrote to the drive.
                 $copy = "test-out\usb-disk$n.img"
                 Copy-Item $rest $copy -Force
                 $script:diskChecks += ,@($rest, $copy)
@@ -116,7 +116,7 @@ if ($Usb.Count) {
                 $n++
             }
             "rwdisk" {
-                # Used in place and writable (for tests where Solon writes to the drive).
+                # Used in place and writable (for tests where Theos writes to the drive).
                 $args += @("-drive", "`"if=none,id=disk$n,format=raw,file=$rest`"",
                            "-device", "usb-storage,bus=xhci.0,drive=disk$n,id=dev-disk$n")
                 $n++
@@ -210,7 +210,7 @@ try {
     }
     Start-Sleep -Milliseconds 500
     if ($ExpectExit) {
-        # Solon should have switched the machine off (QEMU exits) or restarted it.
+        # Theos should have switched the machine off (QEMU exits) or restarted it.
         Start-Sleep -Seconds 3
         Write-Host ("QEMU " + $(if ($p.HasExited) { "exited (machine turned off)" } else { "still running" }))
     } else {
