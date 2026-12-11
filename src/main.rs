@@ -708,6 +708,11 @@ extern "C" fn kernel_main() -> ! {
     if !settings.size_fits(settings.size, view.res.0, view.res.1) {
         settings.size = 0;
     }
+    // Boot option "oldscale": the larger text sizes drawn small and enlarged, as before.
+    {
+        let cmdline = EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).unwrap_or("");
+        NATIVE.store(!cmdline.split_whitespace().any(|w| w == "oldscale"), Relaxed);
+    }
     let mut scale = settings.scale();
     let (mut lw, mut lh) = view.logical(scale);
     ps2::set_bounds(lw, lh);
@@ -1737,9 +1742,11 @@ impl Layout {
 /// where the pointer can go. `one`: the first screen's size in desktop pixels.
 fn spread(desktop: &mut Desktop, canvas: &mut Canvas, one: (usize, usize), second: Option<&Screen>, scale: u32) -> Layout {
     let s = desktop.settings();
-    let two = second.map(|s2| (s2.width * 2 / scale as usize, s2.height * 2 / scale as usize));
+    let two = second.map(|s2| (layout_len(s2.width, scale), layout_len(s2.height, scale)));
     let lay = Layout::new(&s, one, two);
-    *canvas = Canvas::new(lay.w, lay.h);
+    // At a larger text size the canvas is the screens' own pixels and the desktop is drawn
+    // onto it in layout pixels (`Canvas::scale`): words and shapes sharp, as at normal size.
+    *canvas = if native(scale) { Canvas::with_scale(device_len(lay.w, scale), device_len(lay.h, scale), scale) } else { Canvas::new(lay.w, lay.h) };
     let (screens, main) = lay.desktop_screens();
     let rects: alloc::vec::Vec<(i32, i32, i32, i32)> = screens.iter().map(|(_, r)| (r.x, r.y, r.w, r.h)).collect();
     desktop.set_layout(lay.w, lay.h, screens, main);
@@ -1786,15 +1793,56 @@ fn blank_unused(lay: &Layout, screen: &Screen, first_full: (usize, usize, usize,
 #[allow(clippy::too_many_arguments)]
 fn present_all(canvas: &Canvas, lay: &Layout, scale: u32, screen: &Screen, first_full: (usize, usize, usize, usize), second: Option<&Screen>, area: Option<gfx::Rect>, changes: &mut math::diff::TileMap) {
     use screen::Track;
+    // (A canvas at the screens' own pixels: the layout's parts and areas are mapped onto it,
+    // each part no bigger than its screen, and it's sent as it is.)
+    let on_canvas = canvas.scale != 2;
+    let area = area.map(|a| if on_canvas { canvas.device_rect(a) } else { a });
     let area = area.map(|a| (a.x.max(0) as usize, a.y.max(0) as usize, a.w.max(0) as usize, a.h.max(0) as usize));
-    let first = lay.parts[0];
+    let part = |k: usize, dst: (usize, usize, usize, usize)| -> Option<(usize, usize, usize, usize)> {
+        let p = lay.parts[k]?;
+        if !on_canvas {
+            return Some(p);
+        }
+        let d = canvas.device_rect(gfx::Rect::new(p.0 as i32, p.1 as i32, p.2 as i32, p.3 as i32));
+        let (x, y) = (d.x.max(0) as usize, d.y.max(0) as usize);
+        let (mut w, mut h) = ((d.w.max(0) as usize).min(canvas.w - x.min(canvas.w)), (d.h.max(0) as usize).min(canvas.h - y.min(canvas.h)));
+        if !(lay.mirror && k != lay.main) {
+            (w, h) = (w.min(dst.2), h.min(dst.3));
+        }
+        Some((x, y, w, h))
+    };
+    let scale = if on_canvas { 2 } else { scale };
+    let dst0 = lay.dst(0, screen, first_full);
+    let first = part(0, dst0);
     if let Some(p) = first {
-        screen.present_tracked(canvas, p, scale, lay.dst(0, screen, first_full), area, Track::Mark(changes));
+        screen.present_tracked(canvas, p, scale, dst0, area, Track::Mark(changes));
     }
-    if let (Some(s2), Some(p)) = (second, lay.parts[1]) {
-        let track = if first == Some(p) { Track::Hint(changes) } else { Track::Mark(changes) };
-        s2.present_tracked(canvas, p, scale, lay.dst(1, s2, full_of(s2)), area, track);
+    if let Some(s2) = second {
+        let dst1 = lay.dst(1, s2, full_of(s2));
+        if let Some(p) = part(1, dst1) {
+            let track = if first == Some(p) { Track::Hint(changes) } else { Track::Mark(changes) };
+            s2.present_tracked(canvas, p, scale, dst1, area, track);
+        }
     }
+}
+
+/// Settings > Size's larger sizes drawn at the screens' own pixels (`Canvas::scale`); boot
+/// option "oldscale": drawn small and enlarged, as before.
+static NATIVE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+
+fn native(scale: u32) -> bool {
+    scale != 2 && NATIVE.load(Relaxed)
+}
+
+/// A screen's length in layout pixels at `scale` halves (rounded up when the canvas is the
+/// screen's own pixels, so it covers the screen to its last pixel).
+fn layout_len(len: usize, scale: u32) -> usize {
+    if native(scale) { (len * 2).div_ceil(scale as usize) } else { len * 2 / scale as usize }
+}
+
+/// A length in layout pixels as device pixels at `scale` halves (`math::geom::Units::px`).
+fn device_len(len: usize, scale: u32) -> usize {
+    (len * scale as usize + 1) / 2
 }
 
 /// The magnifier's lens: the desktop around the pointer, enlarged `zoom` times, in a framed
@@ -1825,6 +1873,8 @@ fn draw_lens(canvas: &Canvas, lay: &Layout, screen: &Screen, first_full: (usize,
                     // Smoothly enlarged (each pixel blended from the four nearest).
                     let fx = (mx as i64 * 256 + (x as i64 + bx as i64 - sx as i64) * step_x as i64).clamp(px as i64 * 256, ((px + pw) as i64 - 1) * 256);
                     let fy = (my as i64 * 256 + (y as i64 + by as i64 - sy as i64) * step_y as i64).clamp(py as i64 * 256, ((py + ph) as i64 - 1) * 256);
+                    // (On a canvas at the screen's own pixels, its pixels for the layout's place.)
+                    let (fx, fy) = (fx * canvas.scale as i64 / 2, fy * canvas.scale as i64 / 2);
                     let (x0, y0) = (((fx >> 8) as usize).min(canvas.w - 1), ((fy >> 8) as usize).min(canvas.h - 1));
                     let (x1, y1) = ((x0 + 1).min(canvas.w - 1), (y0 + 1).min(canvas.h - 1));
                     let (wx, wy) = ((fx & 255) as u32, (fy & 255) as u32);
@@ -1870,7 +1920,7 @@ struct View {
 impl View {
     /// The desktop's size in its own (text-size scaled) pixels.
     fn logical(&self, scale: u32) -> (usize, usize) {
-        (self.res.0 * 2 / scale as usize, self.res.1 * 2 / scale as usize)
+        (layout_len(self.res.0, scale), layout_len(self.res.1, scale))
     }
 }
 
@@ -1903,12 +1953,13 @@ fn apply_view(screen: &mut Screen, boot: (usize, usize), want: (u32, u32)) -> Vi
 /// A full-screen message (shutting down, restarting...) on a screen whose desktop pixels
 /// measure `size`.
 fn message(screen: &Screen, size: (usize, usize), scale: u32, dst: (usize, usize, usize, usize), title: &str, line: &str) {
-    let mut c = Canvas::new(size.0, size.1);
-    let (w, h) = (c.w as i32, c.h as i32);
+    // (Laid out in layout pixels, drawn at the screen's own when the desktop is.)
+    let mut c = if native(scale) { Canvas::with_scale(dst.2, dst.3, scale) } else { Canvas::new(size.0, size.1) };
+    let (w, h) = (size.0 as i32, size.1 as i32);
     c.fill_rect(0, 0, w, h, gfx::rgb(14, 20, 28));
     c.text_centered(w / 2, h / 2 - 30, title, gfx::Size::Large, true, gfx::rgb(240, 242, 245));
     c.text_centered(w / 2, h / 2 + 20, line, gfx::Size::Small, false, gfx::rgb(170, 180, 190));
-    screen.present(&c, scale, dst);
+    screen.present(&c, if native(scale) { 2 } else { scale }, dst);
 }
 
 fn halt() -> ! {

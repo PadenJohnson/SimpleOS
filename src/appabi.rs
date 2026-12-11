@@ -249,7 +249,10 @@ pub struct Event {
 
 pub mod event {
     /// The window's inside is `a` by `b` pixels (first thing, and whenever it changes):
-    /// draw the picture at that size.
+    /// draw the picture at that size. For an app that draws at the screen's own pixels when
+    /// asked (`status::NATIVE`), `c` is the scale in halves (3: 1.5 times, 4: twice; 0 or 2:
+    /// one to one): its picture is then that many times `a` by `b` (`(a·c + 1) / 2`), drawn
+    /// in `a` by `b` layout pixels (`Canvas::with_scale`).
     pub const SIZE: u32 = 1;
     /// A button went down at (`a`, `b`); `c`: 1 the left button, 2 the right.
     pub const PRESS: u32 = 2;
@@ -500,6 +503,9 @@ pub mod status {
     /// It holds the pointer (something follows it about): every move comes to it, wherever
     /// the pointer is, as while a button is held.
     pub const CAPTURED: u64 = 16;
+    /// It can draw at the screen's own pixels (`event::SIZE`'s scale): at a larger text size
+    /// its picture is placed as it is, sharp, rather than enlarged.
+    pub const NATIVE: u64 = 32;
 }
 
 /// A key as `call::KEY` answers it: `kind << 32 | value` (a character, or F's number).

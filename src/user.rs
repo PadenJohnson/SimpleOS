@@ -930,7 +930,7 @@ impl Process {
             }
             call::STATUS => {
                 use crate::appabi::status as st;
-                link.status.store(a & (st::BUSY | st::RECORDING | st::AWAKE | st::MOUSE | st::CAPTURED), SeqCst);
+                link.status.store(a & (st::BUSY | st::RECORDING | st::AWAKE | st::MOUSE | st::CAPTURED | st::NATIVE), SeqCst);
                 self.regs.answer(0);
             }
             n if (call::SCREEN_ON..=call::SAVE_END).contains(&n) => return self.with_rights(link, n, a, b, c, d),
@@ -2251,7 +2251,9 @@ pub struct Hosted {
     /// A way to go wrong on purpose, for trying this layer (`event::TEST`'s value).
     test: Option<i32>,
     /// The size its window's inside was last told as.
-    size: (i32, i32),
+    /// Its window's inside as last told (`event::SIZE`): width, height, and the scale it
+    /// draws at.
+    size: (i32, i32, u32),
     /// Files it was saving when it ended, to be given up on the first core.
     leftover: Vec<crate::fs::Pending>,
     /// What it has been shown of the files (`wire`'s handles), on the first core's side.
@@ -2296,7 +2298,7 @@ pub struct Shown(Origin, crate::fs::DirEntry);
 
 impl Hosted {
     pub const fn new(name: &'static str, program: &'static Program, arg: u64) -> Hosted {
-        Hosted { name, program, arg, link: None, failed: None, test: None, size: (0, 0), leftover: Vec::new(), files: Files::new(), to_open: Vec::new(), written: Vec::new(), owner: None, closing: None, media_waiting: None, video_px: None, held: false }
+        Hosted { name, program, arg, link: None, failed: None, test: None, size: (0, 0, 0), leftover: Vec::new(), files: Files::new(), to_open: Vec::new(), written: Vec::new(), owner: None, closing: None, media_waiting: None, video_px: None, held: false }
     }
 
     /// Open this in it (from Files, the search, a "carry on" card): the files it's given
@@ -2534,6 +2536,10 @@ impl Hosted {
             return;
         }
         let Some(l) = self.link.clone() else { return };
+        // (A canvas at the screen's own pixels: the studio gets those, and the places on them.)
+        let main = canvas.device_rect(main);
+        let pointer = pointer.map(|(x, y)| canvas.device_point(x, y));
+        let windows: Vec<(u16, &str, Rect)> = windows.iter().map(|&(id, name, r)| (id, name, canvas.device_rect(r))).collect();
         let (mw, mh) = (main.w.max(0) as usize, main.h.max(0) as usize);
         let mut sc = l.screen.lock();
         if (sc.w, sc.h) != (mw, mh) {
@@ -2656,7 +2662,7 @@ impl Hosted {
                     passed: Mutex::new(Vec::new()),
                 });
                 self.link = Some(link);
-                self.size = (0, 0);
+                self.size = (0, 0, 0);
                 self.pass_opens();
                 if let Some(what) = self.media_waiting.take() {
                     self.media(what);
@@ -2682,10 +2688,13 @@ impl Hosted {
             return;
         };
         let (w, h) = (body.w.clamp(1, 8192), body.h.clamp(1, 8192));
-        if self.size != (w, h) {
-            self.size = (w, h);
-            l.post(Event { kind: event::SIZE, a: w, b: h, c: 0, t: 0 });
+        // (On a canvas at the screen's own pixels, an app that can draws at them too.)
+        let sc = if c.scale != 2 && l.status.load(SeqCst) & crate::appabi::status::NATIVE != 0 { c.scale } else { 2 };
+        if self.size != (w, h, sc) {
+            self.size = (w, h, sc);
+            l.post(Event { kind: event::SIZE, a: w, b: h, c: sc as i32, t: 0 });
         }
+        let want = if sc == 2 { (w, h) } else { ((w * sc as i32 + 1) / 2, (h * sc as i32 + 1) / 2) };
         if let Some(how) = self.test.take() {
             kprintln!("user: fail test: {} is asked to go wrong (kind {})", self.name, how);
             l.post(Event { kind: event::TEST, a: how, b: 0, c: 0, t: 0 });
@@ -2697,11 +2706,16 @@ impl Hosted {
             c.fill_rect(body.x, body.y, body.w, body.h, self.program.background);
             return;
         }
-        if (pic.w as i32, pic.h as i32) != (body.w, body.h) {
+        if (pic.w as i32, pic.h as i32) != want {
             // (Its picture at the window's old size, until the new one comes.)
             c.fill_rect(body.x, body.y, body.w, body.h, self.program.background);
         }
-        c.put_pixels(&pic.px, pic.w, pic.h, body.x, body.y);
+        // (Drawn at the screen's own pixels: placed as it is; else enlarged into place.)
+        if sc != 2 && (pic.w as i32, pic.h as i32) == want {
+            c.put_pixels_sharp(&pic.px, pic.w, pic.h, body.x, body.y);
+        } else {
+            c.put_pixels(&pic.px, pic.w, pic.h, body.x, body.y);
+        }
         pic.fresh = false;
         drop(pic);
         self.draw_video(c, body);
@@ -2721,6 +2735,9 @@ impl Hosted {
         if place.w <= 1 || place.h <= 1 {
             return;
         }
+        // (On a canvas at the screen's own pixels, its place there: the picture is converted
+        // at that size.)
+        let place = c.device_rect(place);
         // (The overlay plane takes screen places: a picture wholly on the screen. It shows
         // through where the app painted the key colour.)
         if crate::intel::overlay_ok() && place.x >= 0 && place.y >= 0 {
@@ -2737,7 +2754,7 @@ impl Hosted {
         drop(g);
         // Where the app left the key colour, the picture; what it drew over it stays.
         let Some((_, w, h, px)) = &self.video_px else { return };
-        let clip = c.clip_rect();
+        let clip = c.device_clip();
         for row in 0..*h as i32 {
             let y = place.y + row;
             if y < clip.y || y >= clip.y + clip.h || y < 0 || y as usize >= c.h {

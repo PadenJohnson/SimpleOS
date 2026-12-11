@@ -287,6 +287,12 @@ pub struct Canvas {
     /// step over the same pixels again (`remembered`).
     memo: Vec<Memo>,
     memo_clock: u64,
+    /// Layout pixels to these pixels, in halves (2: one to one; 3 and 4: Settings > Size's
+    /// Large and Extra large on a canvas at the screen's own pixels). Everything is drawn in
+    /// layout pixels and mapped here: edges land on whole pixels where things meet, rounded
+    /// shapes, shadows and words are drawn at the size they show; pictures laid out in
+    /// layout pixels are enlarged into their place.
+    pub scale: u32,
 }
 
 #[derive(Clone)]
@@ -316,7 +322,89 @@ fn step_key(parts: &[i64]) -> u64 {
 
 impl Canvas {
     pub fn new(w: usize, h: usize) -> Self {
-        Self { w, h, px: vec![0; w * h], clip_box: (0, 0, w as i32, h as i32), memo: Vec::new(), memo_clock: 0 }
+        Self { w, h, px: vec![0; w * h], clip_box: (0, 0, w as i32, h as i32), memo: Vec::new(), memo_clock: 0, scale: 2 }
+    }
+
+    /// A canvas of `w` by `h` pixels that layouts are drawn on at `scale` halves (see `scale`).
+    pub fn with_scale(w: usize, h: usize, scale: u32) -> Self {
+        Self { scale: scale.clamp(2, 8), ..Self::new(w, h) }
+    }
+
+    /// Whether layout pixels aren't these pixels.
+    #[inline]
+    fn scaled(&self) -> bool {
+        self.scale != 2
+    }
+
+    /// A place in layout pixels as a place in these pixels.
+    #[inline]
+    fn dv(&self, v: i32) -> i32 {
+        (v * self.scale as i32 + 1).div_euclid(2)
+    }
+
+    /// A length (a radius, a blur, a line's width) in these pixels, at least one if it was.
+    #[inline]
+    fn dl(&self, v: i32) -> i32 {
+        if v <= 0 { v } else { ((v * self.scale as i32 + 1) / 2).max(1) }
+    }
+
+    #[inline]
+    fn df(&self, v: f32) -> f32 {
+        v * self.scale as f32 * 0.5
+    }
+
+    /// A rectangle in layout pixels as these pixels: its edges mapped (so things laid out to
+    /// meet still meet), but a thin one (three layout pixels or fewer: a line, a border) the
+    /// same thickness wherever it lies.
+    pub fn device_rect(&self, r: Rect) -> Rect {
+        if !self.scaled() {
+            return r;
+        }
+        let side = |a: i32, len: i32| -> (i32, i32) {
+            let a0 = self.dv(a);
+            if len > 0 && len <= 3 { (a0, self.dl(len)) } else { (a0, self.dv(a + len) - a0) }
+        };
+        let ((x, w), (y, h)) = (side(r.x, r.w), side(r.y, r.h));
+        Rect::new(x, y, w, h)
+    }
+
+    /// A point in layout pixels as these pixels.
+    pub fn device_point(&self, x: i32, y: i32) -> (i32, i32) {
+        if self.scaled() { (self.dv(x), self.dv(y)) } else { (x, y) }
+    }
+
+
+    /// Draw `f` in these pixels (the steps below, given places already mapped).
+    #[inline]
+    fn flat<R>(&mut self, f: impl FnOnce(&mut Canvas) -> R) -> R {
+        let s = self.scale;
+        self.scale = 2;
+        let r = f(self);
+        self.scale = s;
+        r
+    }
+
+    /// Words' pen (1/64 pixel), baseline and size in layout pixels as these pixels' (the size
+    /// rounded down: words never run wider than laid out).
+    fn text_place(&self, x64: i32, base: i32, px: u16) -> (i32, i32, u16) {
+        let f = self.df(1.0);
+        ((x64 as f32 * f) as i32, (base as f32 * f + 0.5) as i32, ((px as f32 * f) as u16).max(1))
+    }
+
+    /// A picture `w` by `h` (a row after another), laid out at (x, y) in layout pixels,
+    /// enlarged into its place (each of these pixels from the nearest of the picture's, as the
+    /// screen enlarged the whole desktop before). `put` gives each pixel's new value.
+    fn enlarge(&mut self, w: usize, h: usize, x: i32, y: i32, mut put: impl FnMut(&mut u32, usize)) {
+        let d = Rect::new(self.dv(x), self.dv(y), self.dv(x + w as i32) - self.dv(x), self.dv(y + h as i32) - self.dv(y));
+        let Some((x0, y0, x1, y1)) = self.clip(d.x, d.y, d.w, d.h) else { return };
+        let cols: Vec<usize> = (x0..x1).map(|dx| (((dx as i32 - d.x) as usize * w) / d.w.max(1) as usize).min(w - 1)).collect();
+        for row in y0..y1 {
+            let sy = (((row as i32 - d.y) as usize * h) / d.h.max(1) as usize).min(h - 1);
+            let line = &mut self.px[row * self.w + x0..row * self.w + x1];
+            for (p, &sx) in line.iter_mut().zip(&cols) {
+                put(p, sy * w + sx);
+            }
+        }
     }
 
     /// A rectangle (x, y, w, h) cut to the canvas and the clip, as (x0, y0, x1, y1).
@@ -394,6 +482,7 @@ impl Canvas {
             return;
         }
         let lut = filter_lut(f);
+        let area = area.map(|r| self.device_rect(r));
         let (x0, y0, x1, y1) = match area {
             Some(r) => (r.x.max(0) as usize, r.y.max(0) as usize, ((r.x + r.w).max(0) as usize).min(self.w), ((r.y + r.h).max(0) as usize).min(self.h)),
             None => (0, 0, self.w, self.h),
@@ -412,6 +501,7 @@ impl Canvas {
     }
 
     pub fn set_clip(&mut self, r: Rect) {
+        let r = self.device_rect(r);
         self.clip_box = (r.x.max(0), r.y.max(0), (r.x + r.w).min(self.w as i32), (r.y + r.h).min(self.h as i32));
     }
 
@@ -422,6 +512,18 @@ impl Canvas {
     /// The rectangle drawing is kept to now (to put it back after drawing inside a part).
     #[allow(dead_code)] // (the separate apps use it)
     pub fn clip_rect(&self) -> Rect {
+        let (x0, y0, x1, y1) = self.clip_box;
+        if self.scaled() {
+            // (In layout pixels: the ones whose places land inside it.)
+            let s = self.scale as i32;
+            let (lx0, ly0, lx1, ly1) = ((x0 * 2 + s - 1) / s, (y0 * 2 + s - 1) / s, x1 * 2 / s, y1 * 2 / s);
+            return Rect::new(lx0, ly0, lx1 - lx0, ly1 - ly0);
+        }
+        Rect::new(x0, y0, x1 - x0, y1 - y0)
+    }
+
+    /// The rectangle drawing is kept to, in these pixels (for code that writes pixels itself).
+    pub fn device_clip(&self) -> Rect {
         let (x0, y0, x1, y1) = self.clip_box;
         Rect::new(x0, y0, x1 - x0, y1 - y0)
     }
@@ -436,8 +538,35 @@ impl Canvas {
         }
     }
 
+    /// An image laid out as `img` (its size in layout pixels), shown from `hi`, the same
+    /// picture made at this canvas's own pixels, when it's there and the canvas is scaled.
+    pub fn draw_image_sharp(&mut self, img: &crate::image::Image, hi: Option<&crate::image::Image>, x: i32, y: i32) {
+        match hi {
+            Some(hi) if self.scaled() => {
+                let (dx, dy) = (self.dv(x), self.dv(y));
+                self.flat(|me| me.draw_image(hi, dx, dy));
+            }
+            _ => self.draw_image(img, x, y),
+        }
+    }
+
     /// Draw an image (0xAARRGGBB) with its top-left at (x, y), alpha-blending if it has transparency.
     pub fn draw_image(&mut self, img: &crate::image::Image, x: i32, y: i32) {
+        if self.scaled() {
+            if img.w == 0 || img.h == 0 || img.px.len() < img.w * img.h {
+                return;
+            }
+            let opaque = img.opaque;
+            return self.enlarge(img.w, img.h, x, y, |d, i| {
+                let s = img.px[i];
+                let a = if opaque { 255 } else { s >> 24 };
+                if a == 255 {
+                    *d = (s & 0xFF_FFFF) | KEEP;
+                } else if a > 0 {
+                    *d = mix(*d, s & 0xFF_FFFF, a) | if a >= 128 { KEEP } else { *d & KEEP };
+                }
+            });
+        }
         let Some((x0, y0, x1, y1)) = self.clip(x, y, img.w as i32, img.h as i32) else { return };
         for row in y0..y1 {
             let sy = (row as i32 - y) as usize;
@@ -482,6 +611,16 @@ impl Canvas {
     }
 
     pub fn blend(&mut self, x: i32, y: i32, c: u32, alpha: u32) {
+        if self.scaled() {
+            let d = self.device_rect(Rect::new(x, y, 1, 1));
+            return self.flat(|me| {
+                for yy in d.y..d.y + d.h {
+                    for xx in d.x..d.x + d.w {
+                        me.blend(xx, yy, c, alpha);
+                    }
+                }
+            });
+        }
         if let Some(i) = self.idx(x, y) {
             self.px[i] = if alpha >= 255 { c } else { lay(self.px[i], c, alpha) };
         }
@@ -502,6 +641,12 @@ impl Canvas {
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
+        let (x, y, w, h) = if self.scaled() {
+            let d = self.device_rect(Rect::new(x, y, w, h));
+            (d.x, d.y, d.w, d.h)
+        } else {
+            (x, y, w, h)
+        };
         if let Some((x0, y0, x1, y1)) = self.clip(x, y, w, h) {
             for row in y0..y1 {
                 self.px[row * self.w + x0..row * self.w + x1].fill(c);
@@ -510,6 +655,12 @@ impl Canvas {
     }
 
     pub fn fill_rect_alpha(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32, alpha: u32) {
+        let (x, y, w, h) = if self.scaled() {
+            let d = self.device_rect(Rect::new(x, y, w, h));
+            (d.x, d.y, d.w, d.h)
+        } else {
+            (x, y, w, h)
+        };
         if let Some((x0, y0, x1, y1)) = self.clip(x, y, w, h) {
             let keep = crate::math::px::Keep::BelowHalf(KEEP);
             for row in y0..y1 {
@@ -519,6 +670,10 @@ impl Canvas {
     }
 
     pub fn gradient_v(&mut self, x: i32, y: i32, w: i32, h: i32, top: u32, bottom: u32) {
+        if self.scaled() {
+            let d = self.device_rect(Rect::new(x, y, w, h));
+            return self.flat(|me| me.gradient_v(d.x, d.y, d.w, d.h, top, bottom));
+        }
         for row in 0..h {
             let t = (row * 255 / (h - 1).max(1)) as u32;
             self.fill_rect(x, y + row, w, 1, mix(top, bottom, t));
@@ -527,6 +682,13 @@ impl Canvas {
 
     /// A filled rounded rectangle with smooth (anti-aliased) corners.
     pub fn round_rect_alpha(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: u32, alpha: u32) {
+        if self.scaled() {
+            // (Straight sides on whole pixels, the corners by their distance.)
+            let d = self.device_rect(Rect::new(x, y, w, h));
+            let rr = self.df(r.min(w / 2).min(h / 2).max(0) as f32);
+            let s = Shape::round_box(d.x as f32, d.y as f32, d.w as f32, d.h as f32, rr);
+            return self.flat(|me| me.shape(&s, Fill::Inside, c, alpha));
+        }
         let r = r.min(w / 2).min(h / 2).max(0);
         if r == 0 {
             self.fill_rect_alpha(x, y, w, h, c, alpha);
@@ -573,6 +735,11 @@ impl Canvas {
     /// light (or taken down, for dark glass), its colours a little richer, a sheet of `tint`
     /// over it at `alpha` (of 255), a fine darker edge and a fine light line along its top.
     pub fn glass(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, tint: u32, alpha: u32) {
+        if self.scaled() {
+            let d = self.device_rect(Rect::new(x, y, w, h));
+            let r = self.dl(r);
+            return self.flat(|me| me.glass(d.x, d.y, d.w, d.h, r, tint, alpha));
+        }
         // (It reads what's behind it and a margin round it; it changes only its rectangle.)
         let pad = 36;
         let key = step_key(&[1, x as i64, y as i64, w as i64, h as i64, r as i64, tint as i64, alpha as i64]);
@@ -727,6 +894,10 @@ impl Canvas {
 
     /// A straight line `w` pixels wide, with smooth (anti-aliased) edges.
     pub fn line_thick(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, w: i32, c: u32) {
+        if self.scaled() {
+            let (a, b, cc, dd, ww) = (self.dv(x0), self.dv(y0), self.dv(x1), self.dv(y1), self.dl(w.max(1)));
+            return self.flat(|me| me.line_thick(a, b, cc, dd, ww, c));
+        }
         let (dx, dy) = ((x1 - x0) as f32, (y1 - y0) as f32);
         let len = libm::sqrtf(dx * dx + dy * dy).max(0.001);
         let half = w.max(1) as f32 / 2.0;
@@ -760,6 +931,11 @@ impl Canvas {
 
     /// A filled circle with a smooth edge.
     pub fn circle_alpha(&mut self, cx: i32, cy: i32, r: i32, c: u32, alpha: u32) {
+        if self.scaled() {
+            // (Its middle is pixel (cx, cy)'s, its edge half a pixel beyond r, as below.)
+            let s = Shape::Circle { c: [self.df(cx as f32 + 0.5), self.df(cy as f32 + 0.5)], r: self.df(r as f32 + 0.5) };
+            return self.flat(|me| me.shape(&s, Fill::Inside, c, alpha));
+        }
         let inner = (r - 1).max(0) * (r - 1).max(0);
         for dy in -r - 1..=r + 1 {
             for dx in -r - 1..=r + 1 {
@@ -779,6 +955,11 @@ impl Canvas {
     /// Every place within `r` of a path through `pts`, shaded once (where the brush went).
     #[allow(dead_code)] // (the separate apps use it)
     pub fn stroke_alpha(&mut self, pts: &[(i32, i32)], r: i32, c: u32, alpha: u32) {
+        if self.scaled() {
+            let pts: Vec<(i32, i32)> = pts.iter().map(|&(x, y)| (self.dv(x), self.dv(y))).collect();
+            let r = self.dl(r);
+            return self.flat(|me| me.stroke_alpha(&pts, r, c, alpha));
+        }
         if pts.is_empty() {
             return;
         }
@@ -816,6 +997,13 @@ impl Canvas {
     /// A circle's outline `thick` wide (inside `r`), with smooth edges.
     #[allow(dead_code)] // (the separate apps use it)
     pub fn ring(&mut self, cx: i32, cy: i32, r: i32, thick: i32, c: u32, alpha: u32) {
+        if self.scaled() {
+            let r_in = (r - thick).max(0);
+            let mid = (r + r_in) as f32 * 0.5 + 0.5;
+            let s = Shape::Circle { c: [self.df(cx as f32 + 0.5), self.df(cy as f32 + 0.5)], r: self.df(mid) };
+            let w = self.df((r - r_in) as f32);
+            return self.flat(|me| me.shape(&s, Fill::Outline(w), c, alpha));
+        }
         let r_in = (r - thick).max(0);
         for dy in -r - 1..=r + 1 {
             for dx in -r - 1..=r + 1 {
@@ -830,6 +1018,10 @@ impl Canvas {
     }
 
     pub fn triangle(&mut self, p: [(i32, i32); 3], c: u32) {
+        if self.scaled() {
+            let p = p.map(|(x, y)| (self.dv(x), self.dv(y)));
+            return self.flat(|me| me.triangle(p, c));
+        }
         let minx = p.iter().map(|q| q.0).min().unwrap();
         let maxx = p.iter().map(|q| q.0).max().unwrap();
         let miny = p.iter().map(|q| q.1).min().unwrap();
@@ -858,6 +1050,11 @@ impl Canvas {
     /// if the screen is being drawn with them just now, where `text_face` would leave the
     /// words out.
     pub fn text_face_wait(&mut self, x64: i32, base: i32, s: &str, face: Face, px: u16, c: u32) -> i32 {
+        if self.scaled() {
+            let (x, b, p) = self.text_place(x64, base, px);
+            let f = self.df(1.0);
+            return (self.flat(|me| me.text_face_wait(x, b, s, face, p, c)) as f32 / f) as i32;
+        }
         let mut pen = x64;
         for ch in s.chars() {
             // (The fonts are let go between letters, so the screen's own words aren't kept
@@ -877,6 +1074,11 @@ impl Canvas {
     /// Draw text in any face and pixel size with its baseline at `base`, starting at x64
     /// (in 1/64 px). Returns the advance in 1/64 px.
     pub fn text_face(&mut self, x64: i32, base: i32, s: &str, face: Face, px: u16, c: u32) -> i32 {
+        if self.scaled() {
+            let (x, b, p) = self.text_place(x64, base, px);
+            let f = self.df(1.0);
+            return (self.flat(|me| me.text_face(x, b, s, face, p, c)) as f32 / f) as i32;
+        }
         let Some(mut fonts) = crate::font::FONTS.try_lock() else { return 0 };
         let mut pen = x64;
         for ch in s.chars() {
@@ -893,6 +1095,18 @@ impl Canvas {
 
     /// Blend colour `c` through an 8-bit coverage mask whose top-left is at (x, y).
     pub fn coverage(&mut self, x: i32, y: i32, w: usize, h: usize, cov: &[u8], c: u32) {
+        if self.scaled() {
+            if w == 0 || h == 0 || cov.len() < w * h {
+                return;
+            }
+            let c = c & 0xFF_FFFF;
+            return self.enlarge(w, h, x, y, |d, i| {
+                let a = cov[i] as u32;
+                if a > 0 {
+                    *d = mix(*d, c, a) | (*d & KEEP);
+                }
+            });
+        }
         let Some((x0, y0, x1, y1)) = self.clip(x, y, w as i32, h as i32) else { return };
         for row in y0..y1 {
             let sy = (row as i32 - y) as usize;
@@ -925,6 +1139,11 @@ impl Canvas {
     /// `blur` pixels as light does round a real thing, never with a visible end). Only the
     /// band round the edge is drawn (the inside will be covered anyway).
     pub fn shadow(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, blur: i32, alpha: u32) {
+        if self.scaled() {
+            let d = self.device_rect(Rect::new(x, y, w, h));
+            let (r, blur) = (self.dl(r), self.dl(blur));
+            return self.flat(|me| me.shadow(d.x, d.y, d.w, d.h, r, blur, alpha));
+        }
         // (It reads and changes only a band round the shape: the rows at the top and bottom,
         // and the sides between; the middle is left alone.)
         let ext = (blur.max(1) * 5 + 2) / 4;
@@ -1016,6 +1235,11 @@ impl Canvas {
     pub fn mono_char(&mut self, x: i32, y: i32, ch: char, px: u8, c: u32) {
         use noto_sans_mono_bitmap::{get_raster, FontWeight};
         let g = get_raster(ch, FontWeight::Regular, mono_raster(px)).or_else(|| get_raster('?', FontWeight::Regular, mono_raster(px)));
+        if let (true, Some(g)) = (self.scaled(), &g) {
+            // (A bitmap font: its pixels enlarged into place.)
+            let (w, h) = (g.width(), g.height());
+            return self.coverage(x, y, w, h, g.pixels(), c);
+        }
         if let Some(g) = g {
             for (gy, row) in g.rows().enumerate() {
                 for (gx, &a) in row.iter().enumerate() {
@@ -1033,8 +1257,11 @@ impl Canvas {
     /// (x, y), clipped: an app's that runs separately. Only the mark a picture's pixels may
     /// carry (`KEEP`) comes with them.
     pub fn put_pixels(&mut self, px: &[u32], w: usize, h: usize, x: i32, y: i32) {
-        if px.len() < w * h {
+        if px.len() < w * h || w == 0 || h == 0 {
             return;
+        }
+        if self.scaled() {
+            return self.enlarge(w, h, x, y, |d, i| *d = px[i] & (0xFF_FFFF | KEEP));
         }
         let Some((x0, y0, x1, y1)) = self.clip(x, y, w as i32, h as i32) else { return };
         for row in y0..y1 {
@@ -1047,8 +1274,30 @@ impl Canvas {
         }
     }
 
+    /// A picture made at this canvas's own pixels (an app that draws at the screen's), laid
+    /// out at (x, y): placed as it is (clipped).
+    pub fn put_pixels_sharp(&mut self, px: &[u32], w: usize, h: usize, x: i32, y: i32) {
+        if self.scaled() {
+            let (dx, dy) = (self.dv(x), self.dv(y));
+            return self.flat(|me| me.put_pixels(px, w, h, dx, dy));
+        }
+        self.put_pixels(px, w, h, x, y)
+    }
+
     /// Copy another canvas in with its top-left at (x, y) (clipped).
     pub fn blit(&mut self, src: &Canvas, x: i32, y: i32) {
+        if self.scaled() {
+            // (One drawn at this scale already goes in as it is; one laid out in layout pixels
+            // is enlarged into place.)
+            if src.scale == self.scale {
+                let (dx, dy) = (self.dv(x), self.dv(y));
+                return self.flat(|me| me.blit(src, dx, dy));
+            }
+            if src.w == 0 || src.h == 0 {
+                return;
+            }
+            return self.enlarge(src.w, src.h, x, y, |d, i| *d = src.px[i]);
+        }
         let Some((x0, y0, x1, y1)) = self.clip(x, y, src.w as i32, src.h as i32) else { return };
         for row in y0..y1 {
             let sy = (row as i32 - y) as usize;
@@ -1070,6 +1319,19 @@ impl Canvas {
     /// A shape laid out in fractions of a pixel (`math::sdf`): the whole pixels inside it
     /// filled, only its edges worked out (each pixel by its share inside), `alpha` of 255.
     pub fn shape(&mut self, s: &Shape, fill: Fill, c: u32, alpha: u32) {
+        if self.scaled() {
+            let f = self.df(1.0);
+            let s = match *s {
+                Shape::RoundBox { c, half, r } => Shape::RoundBox { c: [c[0] * f, c[1] * f], half: [half[0] * f, half[1] * f], r: r.map(|v| v * f) },
+                Shape::Circle { c, r } => Shape::Circle { c: [c[0] * f, c[1] * f], r: r * f },
+                Shape::Capsule { a, b, r } => Shape::Capsule { a: [a[0] * f, a[1] * f], b: [b[0] * f, b[1] * f], r: r * f },
+            };
+            let fill = match fill {
+                Fill::Outline(w) => Fill::Outline(w * f),
+                inside => inside,
+            };
+            return self.flat(|me| me.shape(&s, fill, c, alpha));
+        }
         let grow = match fill {
             Fill::Inside => 1.0,
             Fill::Outline(w) => w * 0.5 + 1.0,
@@ -1119,6 +1381,11 @@ impl Canvas {
     /// Gaussian (`sigma` pixels), worked out rather than blurred, at fractions of a pixel;
     /// `alpha` of 255 at its darkest.
     pub fn soft_shadow(&mut self, b: crate::math::geom::Box2, r: f32, sigma: f32, alpha: u32) {
+        if self.scaled() {
+            let f = self.df(1.0);
+            let b = crate::math::geom::Box2 { x0: b.x0 * f, y0: b.y0 * f, x1: b.x1 * f, y1: b.y1 * f };
+            return self.flat(|me| me.soft_shadow(b, r * f, sigma * f, alpha));
+        }
         let (bx0, by0, bx1, by1) = b.grow(3.5 * sigma + 1.0).pixels();
         let (cx0, cy0, cx1, cy1) = self.clip_box;
         let (x0, y0, x1, y1) = (bx0.max(cx0), by0.max(cy0), bx1.min(cx1), by1.min(cy1));
@@ -1143,11 +1410,9 @@ impl Canvas {
     }
 }
 
-/// Drawing in layout pixels onto a canvas of device pixels (`math::geom::Units`): a window
-/// laid out once, drawn at the screen's own pixels at any size. Rectangles meet edge to edge
-/// on whole device pixels; rounded shapes and shadows by their distance, so their edges are
-/// as sharp at 1.5 times as at 1; words at the size they'll show, from their outlines. What
-/// a vector layout is, on Solon's canvas.
+/// Drawing a layout at another size onto a canvas (`math::geom::Units`): the canvas's own
+/// calls with its scale set for the while (`Canvas::scale`), for pictures made apart from the
+/// screen (`tools/edittest layout`).
 #[allow(dead_code)]
 pub struct Scaled<'a> {
     pub c: &'a mut Canvas,
@@ -1156,57 +1421,42 @@ pub struct Scaled<'a> {
 
 #[allow(dead_code)]
 impl Scaled<'_> {
-    fn f(&self) -> f32 {
-        self.u.factor()
+    fn with<R>(&mut self, f: impl FnOnce(&mut Canvas) -> R) -> R {
+        let s = self.c.scale;
+        self.c.scale = self.u.scale;
+        let r = f(self.c);
+        self.c.scale = s;
+        r
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, col: u32) {
-        let u = self.u;
-        let (x0, y0) = (u.px(x), u.px(y));
-        self.c.fill_rect(x0, y0, u.px(x + w) - x0, u.px(y + h) - y0, col);
+        self.with(|c| c.fill_rect(x, y, w, h, col));
     }
 
     pub fn round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, col: u32) {
-        let f = self.f();
-        let s = Shape::round_box(x as f32 * f, y as f32 * f, w as f32 * f, h as f32 * f, r as f32 * f);
-        self.c.shape(&s, Fill::Inside, col, 255);
+        self.with(|c| c.round_rect(x, y, w, h, r, col));
     }
 
     /// Its outline only, `width` layout pixels wide, inside its edge.
     pub fn outline_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, width: f32, col: u32) {
-        let f = self.f();
         let inset = width * 0.5;
-        let s = Shape::round_box((x as f32 + inset) * f, (y as f32 + inset) * f, (w as f32 - width) * f, (h as f32 - width) * f, (r as f32 - inset).max(0.0) * f);
-        self.c.shape(&s, Fill::Outline(width * f), col, 255);
+        let s = Shape::round_box(x as f32 + inset, y as f32 + inset, w as f32 - width, h as f32 - width, (r as f32 - inset).max(0.0));
+        self.with(|c| c.shape(&s, Fill::Outline(width), col, 255));
     }
 
     pub fn circle(&mut self, cx: i32, cy: i32, r: i32, col: u32) {
-        let f = self.f();
-        self.c.shape(&Shape::Circle { c: [cx as f32 * f, cy as f32 * f], r: r as f32 * f }, Fill::Inside, col, 255);
+        self.with(|c| c.circle(cx, cy, r, col));
     }
 
     pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, width: f32, col: u32) {
-        let f = self.f();
-        self.c.shape(&Shape::Capsule { a: [x0 as f32 * f, y0 as f32 * f], b: [x1 as f32 * f, y1 as f32 * f], r: width * 0.5 * f }, Fill::Inside, col, 255);
+        self.with(|c| c.line_thick(x0, y0, x1, y1, width as i32, col));
     }
 
-    /// As `Canvas::elevation`: a thing standing `level` above what's under it.
     pub fn elevation(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, level: i32) {
-        let f = self.f();
-        let level = level.clamp(1, 5) as f32;
-        let b = |dy: f32| crate::math::geom::Box2::new(x as f32 * f, (y as f32 + dy) * f, w as f32 * f, h as f32 * f);
-        // (Canvas::elevation's two shadows: its blur spreads two sigmas.)
-        self.c.soft_shadow(b(2.0 * level + 2.0), r as f32 * f, (7.0 * level + 6.0) * 0.5 * f, (22.0 + 9.0 * level) as u32);
-        self.c.soft_shadow(b(1.0), r as f32 * f, (level + 2.0) * 0.5 * f, (26.0 + 4.0 * level) as u32);
+        self.with(|c| c.elevation(x, y, w, h, r, level));
     }
 
-    /// Words, their top-left at (x, y) as `Canvas::text` places them; the advance in layout
-    /// pixels.
     pub fn text(&mut self, x: i32, y: i32, s: &str, size: Size, bold: bool, col: u32) -> i32 {
-        let f = self.f();
-        let px = (size.px() as f32 * f + 0.5) as u16;
-        let base = (((y + size.baseline()) as f32) * f + 0.5) as i32;
-        let w = self.c.text_face((x as f32 * f * 64.0) as i32, base, s, ui_face(bold), px, col);
-        (w as f32 / 64.0 / f) as i32
+        self.with(|c| c.text(x, y, s, size, bold, col))
     }
 }

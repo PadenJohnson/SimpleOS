@@ -519,11 +519,16 @@ pub fn draw(c: &mut Canvas, app: App, x: i32, y: i32) {
 }
 
 pub fn draw_icon(c: &mut Canvas, icon: Icon, x: i32, y: i32) {
+    // (On a canvas at the screen's own pixels, painted at that size.)
+    if c.scale != 2 {
+        let hi = lit_at(icon, c.scale);
+        return c.draw_image_sharp(&lit(icon), Some(&hi), x, y);
+    }
     c.draw_image(&lit(icon), x, y);
 }
 
-/// The icons lit so far (each is worked out once).
-static LIT: spin::Mutex<alloc::vec::Vec<(Icon, alloc::sync::Arc<crate::image::Image>)>> = spin::Mutex::new(alloc::vec::Vec::new());
+/// The icons lit so far (each is worked out once), and at which layout scale (`Canvas::scale`).
+static LIT: spin::Mutex<alloc::vec::Vec<(Icon, u32, alloc::sync::Arc<crate::image::Image>)>> = spin::Mutex::new(alloc::vec::Vec::new());
 
 const W: usize = 68;
 const H: usize = 70;
@@ -532,12 +537,19 @@ const H: usize = 70;
 /// edges: painted once on black and once on white to recover the transparency; its symbol
 /// (where it differs from its bare tile) given a fine shadow below it.
 fn lit(icon: Icon) -> alloc::sync::Arc<crate::image::Image> {
-    if let Some(i) = LIT.lock().iter().find(|e| e.0 == icon) {
-        return i.1.clone();
+    lit_at(icon, 2)
+}
+
+/// The same painted at `scale` halves of its size (on a canvas laid out in its own pixels:
+/// `Canvas::scale`), for a screen drawn at its own pixels.
+fn lit_at(icon: Icon, scale: u32) -> alloc::sync::Arc<crate::image::Image> {
+    if let Some(i) = LIT.lock().iter().find(|e| e.0 == icon && e.1 == scale) {
+        return i.2.clone();
     }
+    let (iw, ih) = ((W * scale as usize + 1) / 2, (H * scale as usize + 1) / 2);
     let rgba = |paint: &dyn Fn(&mut Canvas)| -> alloc::vec::Vec<[u32; 4]> {
-        let mut black = Canvas::new(W, H);
-        let mut white = Canvas::new(W, H);
+        let mut black = Canvas::with_scale(iw, ih, scale);
+        let mut white = Canvas::with_scale(iw, ih, scale);
         white.px.fill(0xFF_FFFF);
         paint(&mut black);
         paint(&mut white);
@@ -551,17 +563,17 @@ fn lit(icon: Icon) -> alloc::sync::Arc<crate::image::Image> {
     let bare = rgba(&|c| paint_tile(c, icon));
     // The symbol: where the icon differs from its tile.
     let mask: alloc::vec::Vec<u32> = full.iter().zip(&bare).map(|(f, b)| ((1..4).map(|k| f[k].abs_diff(b[k])).sum::<u32>() * 4).min(255)).collect();
-    let mut px = alloc::vec![0u32; W * H];
-    for y in 0..H {
-        for x in 0..W {
-            let i = y * W + x;
+    let mut px = alloc::vec![0u32; iw * ih];
+    for y in 0..ih {
+        for x in 0..iw {
+            let i = y * iw + x;
             let mut p = full[i];
             // The shadow: the symbol a pixel lower, softened, darkening the tile under it.
             let mut sh = 0u32;
             for (dx, dy, k) in [(0i32, -1i32, 4u32), (-1, -1, 2), (1, -1, 2), (0, -2, 2), (-1, -2, 1), (1, -2, 1)] {
                 let (xx, yy) = (x as i32 + dx, y as i32 + dy);
-                if xx >= 0 && yy >= 0 && (xx as usize) < W && (yy as usize) < H {
-                    sh += mask[yy as usize * W + xx as usize] * k;
+                if xx >= 0 && yy >= 0 && (xx as usize) < iw && (yy as usize) < ih {
+                    sh += mask[yy as usize * iw + xx as usize] * k;
                 }
             }
             let sh = (sh / 12).min(255) * (255 - mask[i]) / 255;
@@ -576,26 +588,34 @@ fn lit(icon: Icon) -> alloc::sync::Arc<crate::image::Image> {
             px[i] = a << 24 | un(p[1]) << 16 | un(p[2]) << 8 | un(p[3]);
         }
     }
-    let img = alloc::sync::Arc::new(crate::image::Image { w: W, h: H, px, opaque: false });
-    LIT.lock().push((icon, img.clone()));
+    let img = alloc::sync::Arc::new(crate::image::Image { w: iw, h: ih, px, opaque: false });
+    LIT.lock().push((icon, scale, img.clone()));
     img
 }
 
 /// An icon at `size` px (instead of 64), lit, with its shadow, as an image with smooth
 /// transparent edges (the full-size one shrunk, each pixel the average of those it covers).
 pub fn image(icon: Icon, size: u32) -> crate::image::Image {
-    let src = lit(icon);
-    let (dw, dh) = ((W as u32 * size).div_ceil(64) as usize, (H as u32 * size).div_ceil(64) as usize);
+    image_at(icon, size, 2)
+}
+
+/// The same at `scale` halves of that size, from the icon painted at that scale (for a screen
+/// drawn at its own pixels: `Canvas::draw_image_sharp`).
+pub fn image_at(icon: Icon, size: u32, scale: u32) -> crate::image::Image {
+    let src = lit_at(icon, scale);
+    let (iw, ih) = (src.w, src.h);
+    let size = (size * scale + 1) / 2;
+    let (dw, dh) = ((68 * size).div_ceil(64) as usize, (70 * size).div_ceil(64) as usize);
     let mut px = alloc::vec![0u32; dw * dh];
     for y in 0..dh {
-        let (sy0, sy1) = (y * H / dh, ((y + 1) * H).div_ceil(dh).min(H));
+        let (sy0, sy1) = (y * ih / dh, ((y + 1) * ih).div_ceil(dh).min(ih));
         for x in 0..dw {
-            let (sx0, sx1) = (x * W / dw, ((x + 1) * W).div_ceil(dw).min(W));
+            let (sx0, sx1) = (x * iw / dw, ((x + 1) * iw).div_ceil(dw).min(iw));
             let mut acc = [0u32; 4];
             let mut n = 0;
             for sy in sy0..sy1 {
                 for sx in sx0..sx1 {
-                    let p = src.px[sy * W + sx];
+                    let p = src.px[sy * iw + sx];
                     let a = p >> 24;
                     // (Premultiplied while averaging.)
                     acc[0] += a;

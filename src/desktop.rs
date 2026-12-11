@@ -120,6 +120,8 @@ struct Saved {
 
 impl Saved {
     fn take(c: &Canvas, r: Rect) -> Saved {
+        // (Kept in the canvas's own pixels.)
+        let r = c.device_rect(r);
         let (x0, y0) = (r.x.max(0), r.y.max(0));
         let (x1, y1) = ((r.x + r.w).min(c.w as i32), (r.y + r.h).min(c.h as i32));
         let r = Rect::new(x0, y0, (x1 - x0).max(0), (y1 - y0).max(0));
@@ -553,8 +555,11 @@ pub struct Desktop {
     /// The Applications menu is showing a folder.
     folder: Option<Folder>,
     /// Icons drawn small, for the dock (42 px) and title bars (22 px).
-    dock_icons: Vec<(icons::Icon, crate::image::Image)>,
-    title_icons: Vec<(icons::Icon, crate::image::Image)>,
+    /// The dock's and the title bars' icons at layout size, and made at the canvas's own
+    /// pixels when it's scaled (`icons_scale`).
+    dock_icons: Vec<(icons::Icon, crate::image::Image, Option<crate::image::Image>)>,
+    title_icons: Vec<(icons::Icon, crate::image::Image, Option<crate::image::Image>)>,
+    icons_scale: u32,
     /// The wallpaper, drawn once per size and choice: for the whole desktop, and for each
     /// screen (kept, so arranging the screens differently doesn't draw them again).
     wallpaper: Option<Wall>,
@@ -856,6 +861,7 @@ impl Desktop {
             folder: None,
             dock_icons: Vec::new(),
             title_icons: Vec::new(),
+            icons_scale: 2,
             wallpaper: None,
             screen_walls: Vec::new(),
             accent_for: None,
@@ -1083,6 +1089,23 @@ impl Desktop {
     /// things drawn at full size: the slideshow, the diagnostics).
     fn on_main(&self, c: &mut Canvas, f: impl FnOnce(&mut Canvas)) {
         let m = self.main_screen();
+        if c.scale != 2 {
+            // (A canvas at the screen's own pixels: drawn at layout size on what's there, then
+            // enlarged into place, as the whole desktop was before.)
+            let (mw, mh) = (m.w.max(1) as usize, m.h.max(1) as usize);
+            let d = c.device_rect(m);
+            let mut sub = Canvas::new(mw, mh);
+            for y in 0..mh {
+                let sy = ((d.y.max(0) as usize) + y * d.h.max(1) as usize / mh).min(c.h - 1);
+                for x in 0..mw {
+                    let sx = ((d.x.max(0) as usize) + x * d.w.max(1) as usize / mw).min(c.w - 1);
+                    sub.px[y * mw + x] = c.px[sy * c.w + sx];
+                }
+            }
+            f(&mut sub);
+            c.blit(&sub, m.x, m.y);
+            return;
+        }
         if m == Rect::new(0, 0, c.w as i32, c.h as i32) {
             f(c);
             return;
@@ -3808,17 +3831,22 @@ impl Desktop {
 
     /// The wallpaper for every screen in one canvas-sized picture (black where no screen is);
     /// the clock's colours are the main screen's.
-    fn make_layout_wallpaper(&mut self, bg: usize, w: i32, h: i32) -> Wall {
+    /// `w` by `h` are the canvas's own pixels, `scale` its layout's (`Canvas::scale`): each
+    /// screen's picture is made at the pixels it shows at.
+    fn make_layout_wallpaper(&mut self, bg: usize, w: i32, h: i32, scale: u32) -> Wall {
+        let u = crate::math::geom::Units { scale };
         let mut px = alloc::vec![0u32; (w.max(0) * h.max(0)) as usize];
         let (mut ink, mut hint) = ((INK, false), (INK, false));
         let screens = self.screens.clone();
         let mut old = core::mem::take(&mut self.screen_walls);
         for (k, s) in screens.iter().enumerate() {
+            let s = Rect::new(u.px(s.x), u.px(s.y), u.px(s.x + s.w) - u.px(s.x), u.px(s.y + s.h) - u.px(s.y));
+            let s = &s;
             let clock = k == self.main;
             // (A wall made for the other role does if nothing was shaded behind a clock.)
             let wall = match old.iter().position(|o| (o.bg, o.w, o.h) == (bg, s.w, s.h) && (o.clock == clock || !o.ink.1)) {
                 Some(i) => old.swap_remove(i),
-                None => self.make_wallpaper(bg, s.w, s.h, clock),
+                None => self.make_wallpaper(bg, s.w, s.h, clock, scale),
             };
             if clock {
                 (ink, hint) = (wall.ink, wall.hint);
@@ -3838,8 +3866,11 @@ impl Desktop {
     }
 
     /// The wallpaper for background `bg` at w x h, and the text colours that suit it.
-    fn make_wallpaper(&mut self, bg: usize, w: i32, h: i32, clock: bool) -> Wall {
+    fn make_wallpaper(&mut self, bg: usize, w: i32, h: i32, clock: bool, scale: u32) -> Wall {
         use crate::wallpaper::{CUSTOM, FIRST_PHOTO, PHOTOS};
+        // (The clock's place is laid out in layout pixels: worked out there, then mapped.)
+        let sc = scale.max(2) as i32;
+        let lay = |v: i32| v * sc / 2;
         let (wu, hu) = (w as usize, h as usize);
         if bg < FIRST_PHOTO {
             let ink = crate::wallpaper::ink(bg);
@@ -3851,15 +3882,16 @@ impl Desktop {
             Some(img) => crate::wallpaper::photo(img, wu, hu),
             None => crate::wallpaper::make(0, wu, hu),
         };
-        let big = (h / 9).clamp(56, 120);
-        let top = h / 5 + big;
+        let (lw, lh) = (w * 2 / sc, h * 2 / sc);
+        let big = (lh / 9).clamp(56, 120);
+        let top = lh / 5 + big;
         let mut px = px;
-        let ink = crate::wallpaper::ink_for(&px, wu, hu, (w / 4, top - big, w / 2, big + big / 2 + 40));
+        let ink = crate::wallpaper::ink_for(&px, wu, hu, (lay(lw / 4), lay(top - big), lay(lw / 2), lay(big + big / 2 + 40)));
         if ink.1 && clock {
             // White clock: darken softly behind it so it reads on any photo.
-            crate::wallpaper::soft_shade(&mut px, wu, hu, w / 2, top - big / 4, w / 3, big * 3 / 2, 90);
+            crate::wallpaper::soft_shade(&mut px, wu, hu, lay(lw / 2), lay(top - big / 4), lay(lw / 3), lay(big * 3 / 2), 90);
         }
-        let hint = crate::wallpaper::ink_for(&px, wu, hu, (w / 4, h - BAR_H - 52, w / 2, 28));
+        let hint = crate::wallpaper::ink_for(&px, wu, hu, (lay(lw / 4), lay(lh - BAR_H - 52), lay(lw / 2), lay(28)));
         kprintln!("solon: wallpaper {} at {}x{}", crate::wallpaper::name(bg), w, h);
         Wall { bg, w, h, clock, px, ink, hint }
     }
@@ -5452,11 +5484,13 @@ impl Desktop {
         Rect::new(b.x + 20 + (i % cols) as i32 * MENU_COL, b.y + MENU_HEAD - 4 + (i / cols) as i32 * row, MENU_COL - 4, row - 4)
     }
 
-    fn icon_img(list: &[(icons::Icon, crate::image::Image)], icon: icons::Icon) -> Option<&crate::image::Image> {
-        list.iter().find(|(i, _)| *i == icon).map(|(_, img)| img)
+    fn icon_img(list: &[(icons::Icon, crate::image::Image, Option<crate::image::Image>)], icon: icons::Icon) -> Option<(&crate::image::Image, Option<&crate::image::Image>)> {
+        list.iter().find(|(i, _, _)| *i == icon).map(|(_, img, hi)| (img, hi.as_ref()))
     }
 
     fn make_icons(&mut self) {
+        let sc = self.icons_scale;
+        let hi = |i: icons::Icon, size: u32| (sc != 2).then(|| icons::image_at(i, size, sc));
         let mut all: Vec<icons::Icon> = APPS.iter().map(|e| e.icon()).collect();
         // Every app inside a folder, so its tile is ready when the folder opens.
         for e in APPS {
@@ -5465,8 +5499,8 @@ impl Desktop {
             }
         }
         all.push(icons::Icon::Back);
-        self.dock_icons = all.iter().map(|&i| (i, icons::image(i, DOCK_ICON as u32))).collect();
-        self.title_icons = all.iter().map(|&i| (i, icons::image(i, 22))).collect();
+        self.dock_icons = all.iter().map(|&i| (i, icons::image(i, DOCK_ICON as u32), hi(i, DOCK_ICON as u32))).collect();
+        self.title_icons = all.iter().map(|&i| (i, icons::image(i, 22), hi(i, 22))).collect();
     }
 
     /// Every screen's taskbar.
@@ -5506,8 +5540,8 @@ impl Desktop {
                     }
                 }
                 DockItem::Entry(e) => {
-                    if let Some(img) = Self::icon_img(&self.dock_icons, e.icon()) {
-                        c.draw_image(img, r.x, r.y);
+                    if let Some((img, hi)) = Self::icon_img(&self.dock_icons, e.icon()) {
+                        c.draw_image_sharp(img, hi, r.x, r.y);
                     }
                     if e == MenuEntry::App(App::Studio) && self.host(App::Studio).is_some_and(|h| h.recording()) {
                         // Recording: a red dot on the studio's icon.
@@ -5659,8 +5693,8 @@ impl Desktop {
             if on {
                 c.round_rect(r.x, r.y, r.w, r.h, 12, crate::gfx::accent_pale());
             }
-            if let Some(img) = Self::icon_img(&self.title_icons, icons::Icon::App(h.app)) {
-                c.draw_image(img, r.x + 12, r.y + (r.h - img.h as i32) / 2);
+            if let Some((img, hi)) = Self::icon_img(&self.title_icons, icons::Icon::App(h.app)) {
+                c.draw_image_sharp(img, hi, r.x + 12, r.y + (r.h - img.h as i32) / 2);
             }
             let title = crate::photos::ellipsize(&h.title, r.w - 70, Size::Small, true);
             c.text(r.x + 48, r.y + 3, &title, Size::Small, true, INK);
@@ -5723,13 +5757,16 @@ impl Desktop {
             return;
         }
 
-        if self.dock_icons.is_empty() {
+        if self.dock_icons.is_empty() || self.icons_scale != c.scale {
+            self.icons_scale = c.scale;
             self.make_icons();
         }
         // Wallpaper (drawn once), with a big clock.
         let bg = self.settings.background;
-        if !matches!(&self.wallpaper, Some(wp) if wp.bg == bg && wp.w == w && wp.h == h) {
-            self.wallpaper = Some(self.make_layout_wallpaper(bg, w, h));
+        // (At the canvas's own pixels: sharp at every text size.)
+        let (cw, ch) = (c.w as i32, c.h as i32);
+        if !matches!(&self.wallpaper, Some(wp) if wp.bg == bg && wp.w == cw && wp.h == ch) {
+            self.wallpaper = Some(self.make_layout_wallpaper(bg, cw, ch, c.scale));
         }
         let (ink, shadow, hint_ink) = self.wallpaper.as_ref().map_or((INK, false, INK), |wp| (wp.ink.0, wp.ink.1, wp.hint.0));
         // The highlight colour: Solon's blue, or picked out of this background.
@@ -5742,7 +5779,7 @@ impl Desktop {
             }
         }
         if let Some(Wall { px, .. }) = &self.wallpaper {
-            if c.w == w as usize && c.px.len() == px.len() {
+            if c.px.len() == px.len() {
                 c.px.copy_from_slice(px);
             }
         }
@@ -5778,8 +5815,8 @@ impl Desktop {
             // Carry on: the last video, book, document and song, a click away.
             for (r, b) in self.carry_on() {
                 c.round_rect_alpha(b.x, b.y, b.w, b.h, 16, 0xFF_FFFF, 228);
-                if let Some(img) = Self::icon_img(&self.dock_icons, icons::Icon::App(r.app)) {
-                    c.draw_image(img, b.x + 10, b.y + (b.h - img.h as i32) / 2);
+                if let Some((img, hi)) = Self::icon_img(&self.dock_icons, icons::Icon::App(r.app)) {
+                    c.draw_image_sharp(img, hi, b.x + 10, b.y + (b.h - img.h as i32) / 2);
                 }
                 let what = match r.app {
                     App::Videos => "Carry on watching",
@@ -5900,6 +5937,8 @@ impl Desktop {
         self.publish_touch_areas();
         // A screenshot: what's just been drawn (the pointer isn't part of it).
         if let Some(r) = self.shot_req.take() {
+            // (At the canvas's own pixels.)
+            let r = c.device_rect(r);
             let (x0, y0) = (r.x.clamp(0, c.w as i32), r.y.clamp(0, c.h as i32));
             let (x1, y1) = ((r.x + r.w).clamp(0, c.w as i32), (r.y + r.h).clamp(0, c.h as i32));
             let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
@@ -7602,7 +7641,7 @@ fn test_scan_picture(r: &crate::scan::TestRequest) -> Vec<u8> {
     crate::edit::encode_jpeg(&mut img, 90).unwrap_or_default()
 }
 
-fn draw_frame(c: &mut Canvas, win: &Window, title: &str, focused: bool, icon: Option<&crate::image::Image>) {
+fn draw_frame(c: &mut Canvas, win: &Window, title: &str, focused: bool, icon: Option<(&crate::image::Image, Option<&crate::image::Image>)>) {
     let (x, y, w, h) = (win.x, win.y, win.w, win.h);
     let round = if win.restore.is_some() { 0 } else { 12 };
     if round > 0 {
@@ -7619,8 +7658,8 @@ fn draw_frame(c: &mut Canvas, win: &Window, title: &str, focused: bool, icon: Op
     c.fill_rect(x, y + TITLE_H, w, 1, rgb(222, 226, 232));
 
     // App icon and title.
-    if let Some(img) = icon {
-        c.draw_image(img, x + 12, y + (TITLE_H - 22) / 2);
+    if let Some((img, hi)) = icon {
+        c.draw_image_sharp(img, hi, x + 12, y + (TITLE_H - 22) / 2);
     }
     let title = crate::photos::ellipsize(title, w - 3 * TITLE_H - 60, Size::Small, true);
     c.text(x + 44, y + (TITLE_H - 16) / 2, &title, Size::Small, true, if focused { INK } else { rgb(130, 136, 146) });
