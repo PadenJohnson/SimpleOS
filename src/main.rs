@@ -60,6 +60,9 @@ mod mmio;
 #[cfg(target_arch = "aarch64")]
 #[path = "arch/aarch64/mmio.rs"]
 mod mmio;
+#[cfg(target_arch = "aarch64")]
+#[path = "arch/aarch64/ramfb.rs"]
+mod ramfb;
 mod firmware;
 mod intel;
 mod intelgt;
@@ -699,7 +702,7 @@ extern "C" fn kernel_main() -> ! {
     // screen is drawn again if the picture changed size.
     let before = (screen.width, screen.height, screen.base_addr());
     bootscreen::pause();
-    let mut view = apply_view(&mut screen, (w, h), settings.resolution);
+    let mut view = apply_view(&mut screen, (w, h), boot_resolution().unwrap_or(settings.resolution));
     if (screen.width, screen.height, screen.base_addr()) != before {
         bootscreen::show(&screen);
         bootscreen::step(&screen, 86, 90, "Opening your settings...");
@@ -1625,6 +1628,15 @@ fn deep_sleep(desktop: &mut Desktop, acpi: &power::Acpi) -> bool {
     ps2::set_leds(7);
     kprintln!("sleep: devices ready again ({} ms)", (cpu::now_us() - t0) / 1000);
     slept
+}
+
+/// Boot option "res=WxH": show the desktop at that size this time, whatever the settings say
+/// (for tests: QEMU's ARM machine is sized this way past what its firmware offers).
+fn boot_resolution() -> Option<(u32, u32)> {
+    let c = EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok())?;
+    let v = c.split_whitespace().find_map(|w| w.strip_prefix("res="))?;
+    let (a, b) = v.split_once('x')?;
+    Some((a.parse().ok()?, b.parse().ok()?))
 }
 
 /// A word on the kernel command line (boot options, mostly for testing).

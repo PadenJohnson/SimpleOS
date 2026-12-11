@@ -98,6 +98,10 @@ fn vbe_set(i: u16, v: u16) {
 }
 
 pub fn vbe_present() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    if crate::ramfb::present() {
+        return true;
+    }
     VBE.lock().is_some()
 }
 
@@ -121,6 +125,15 @@ pub fn init_driver() {
 
 /// Switch the card to w x h at 32 bits; returns where the picture now is and its row length.
 pub fn vbe_switch(w: u32, h: u32) -> Option<(*mut u8, usize)> {
+    // (QEMU's ARM machine: its ramfb, sized by Theos.)
+    #[cfg(target_arch = "aarch64")]
+    if crate::ramfb::present() {
+        let r = crate::ramfb::switch(w, h)?;
+        if let Some(i) = INFO.lock().as_mut() {
+            i.framebuffer = (w, h);
+        }
+        return Some(r);
+    }
     let g = VBE.lock();
     let v = g.as_ref()?;
     if w as u64 * h as u64 * 4 > v.size || w > 0xFFFF || h > 0xFFFF {
