@@ -30,6 +30,10 @@ x86_64 = "0.15"
 [profile.dev]
 opt-level = 2  # unoptimized pixel loops are far too slow
 panic = "abort"
+# No DWARF debugging information: nothing reads it (crash addresses are found from the symbol
+# table, which stays), and it was half the test kernel's 63 MB, read by the boot loader
+# through QEMU's emulated disk every time a test starts.
+debug = false
 
 [profile.release]
 panic = "abort"
