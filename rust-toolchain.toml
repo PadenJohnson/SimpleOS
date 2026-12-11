@@ -1,5 +1,5 @@
 # The Rust toolchain: nightly (needed for `extern "x86-interrupt"` and for building the
-# standard library's core for Solon's own target, x86_64-solon.json), with its source.
+# standard library's core for Theos's own target, x86_64-theos.json), with its source.
 [toolchain]
 channel = "nightly"
 components = ["rust-src"]
