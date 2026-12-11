@@ -353,6 +353,16 @@ pub fn parse(html: &str) -> Doc {
         let name = name.rsplit(':').next().unwrap_or("").to_string(); // "epub:switch" etc.
 
         if let Some((sname, depth)) = &mut skip {
+            // (A picture inside an SVG drawing is still shown: it's how most e-books wrap
+            // their cover.)
+            if sname.as_str() == "svg" && name == "image" && !closing {
+                if let Some(src) = attr(body, "xlink:href").or_else(|| attr(body, "href")).filter(|s| !s.starts_with("data:")) {
+                    b.flush();
+                    let num = |n: &str| attr(body, n).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok()).map(|v| v as u32).unwrap_or(0);
+                    let (w, h) = (num("width"), num("height"));
+                    b.doc.blocks.push(Block::Image { src, alt: String::new(), w, h });
+                }
+            }
             if name == *sname {
                 if closing {
                     *depth -= 1;
