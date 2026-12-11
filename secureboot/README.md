@@ -1,24 +1,24 @@
 ﻿# Secure Boot
 
-What SimpleOS needs to start on PCs with Secure Boot on: Microsoft-signed shim and its key
-manager (from Fedora), and the SBAT data that Limine carries. Solon starts like this:
+What Theos needs to start on PCs with Secure Boot on: Microsoft-signed shim and its key
+manager (from Fedora), and the SBAT data that Limine carries. Theos starts like this:
 
 1. The PC's firmware starts **shim** (`EFI/BOOT/BOOTX64.EFI`). Shim is signed by Microsoft,
    so every PC that trusts Microsoft's third-party UEFI key starts it.
-2. Shim starts **Limine**, Solon's boot loader (`EFI/BOOT/grubx64.efi`, the name shim looks
+2. Shim starts **Limine**, Theos's boot loader (`EFI/BOOT/grubx64.efi`, the name shim looks
    for). Limine carries an `.sbat` section (`sbat.csv`, added by `mkimg add-sbat`), which shim
    requires.
 3. The first time, shim doesn't know Limine, so it opens its key manager (MokManager,
-   `EFI/BOOT/mmx64.efi`): choose **Enroll hash from disk**, pick `SOLON-SECURE-BOOT.efi` (the
+   `EFI/BOOT/mmx64.efi`): choose **Enroll hash from disk**, pick `THEOS-SECURE-BOOT.efi` (the
    same file as `grubx64.efi`, at the top of the stick), Continue, Yes, Reboot. From then on
-   Solon just starts. The fingerprint only changes when Limine is updated.
+   Theos just starts. The fingerprint only changes when Limine is updated.
 
 Why a fingerprint and not a signing key: when shim approves the next program by a key, it
 requires that program to have the kernel checked by shim too, and halts with "Bootloader
 has not verified loaded image" otherwise. Limine doesn't do that; programs approved by
 fingerprint are exempt. (Tested with Fedora's OVMF Secure Boot firmware with Microsoft's
-keys: `test.ps1 -SecureBoot -BootStick <copy of dist\solon.img>`; on Linux
-`./test.sh --secure-boot --boot-stick <copy of dist/solon.img>`, which falls back to Debian's
+keys: `test.ps1 -SecureBoot -BootStick <copy of dist\theos.img>`; on Linux
+`./test.sh --secure-boot --boot-stick <copy of dist/theos.img>`, which falls back to Debian's
 `ovmf` Secure Boot firmware with Microsoft's keys.)
 
 ## Files
