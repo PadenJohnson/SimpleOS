@@ -28,14 +28,12 @@ start=$SECONDS
 # THEOS_FULL_BUILD=1 git push builds the usual way.
 if [ "${THEOS_FULL_BUILD:-}" != 1 ]; then export CARGO_INCREMENTAL=1; fi
 took() { echo "pre-push:   ($(( SECONDS - start )) s so far)"; }
-# The two kernels at once (the Pi's in a target folder of its own: two cargo runs in one take
-# turns), then the images from them.
+# The two kernels one after the other (the Pi's in a target folder of its own), then the
+# images from them. (Both at once have restarted the Raspberry Pi 4 they were built on.)
 export PI_TARGET_DIR=target/pi
 echo "pre-push: building the PC's and the Raspberry Pi's kernels for ${sha:0:7}..."
-cargo build --release > test-out/build-pc.log 2>&1 & pc=$!
-CARGO_TARGET_DIR=$PI_TARGET_DIR cargo build --release --target aarch64-unknown-none > test-out/build-pi.log 2>&1 & pi=$!
-wait $pc || fail "the PC's kernel didn't build; see test-out/build-pc.log"
-wait $pi || fail "the Raspberry Pi's kernel didn't build; see test-out/build-pi.log"
+cargo build --release > test-out/build-pc.log 2>&1 || fail "the PC's kernel didn't build; see test-out/build-pc.log"
+CARGO_TARGET_DIR=$PI_TARGET_DIR cargo build --release --target aarch64-unknown-none > test-out/build-pi.log 2>&1 || fail "the Raspberry Pi's kernel didn't build; see test-out/build-pi.log"
 took
 echo "pre-push: building the USB images..."
 tools/make-usb.sh > test-out/make-pc.log 2>&1 || fail "tools/make-usb.sh failed; see test-out/make-pc.log"
