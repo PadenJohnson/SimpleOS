@@ -478,15 +478,29 @@ Theos's own files (its settings, albums, places in books) aren't listed.
 
 - E-books in the EPUB format (versions 2 and 3, as Standard Ebooks, Project Gutenberg and most
   shops without copy protection sell them) from a Books folder in Theos storage, USB drives,
-  and the Theos stick, which comes with ten public-domain classics from Standard Ebooks:
-  Pride and Prejudice, The Secret Garden, The Adventures of Sherlock Holmes, Little Women, A
-  Christmas Carol, Anne of Green Gables, The Wonderful Wizard of Oz, Treasure Island, The Wind
-  in the Willows and The Adventures of Tom Sawyer (see `tools/get-demo-books.sh`). Books in
+  and the Theos stick, which comes with nineteen public-domain books, most of them with their
+  pictures so they're fun for children too (new): picture books for small children (The Tale
+  of Peter Rabbit, The Tale of Tom Kitten and The Tale of Jemima Puddle-Duck with Beatrix
+  Potter's own pictures, The Velveteen Rabbit, The Story of the Three Little Pigs, Johnny
+  Crow's Garden, The Real Mother Goose with hundreds of colour pictures, Winnie-the-Pooh with
+  E. H. Shepard's drawings, 'Twas the Night before Christmas), classics in their illustrated
+  editions (The Wonderful Wizard of Oz with W. W. Denslow's pictures, The Wind in the Willows,
+  Treasure Island, A Christmas Carol with John Leech's, The Adventures of Sherlock Holmes,
+  The Secret Garden, Anne of Green Gables) and three long novels without pictures (Pride and
+  Prejudice, Little Women, The Adventures of Tom Sawyer). The illustrated ones are Project
+  Gutenberg's e-books, the others Standard Ebooks' (see `tools/get-demo-books.sh`). Books in
   folders inside Books are found too: `tools/get-demo-books.sh --kids` fetches fifteen
   children's classics for a "Children's books" folder (Alice in Wonderland and Through the
   Looking-Glass with Tenniel's pictures, Peter and Wendy, Winnie-the-Pooh, Beatrix Potter's
   tales, The Jungle Book, Just So Stories, Black Beauty, The Railway Children, Five Children
   and It, A Little Princess, Doctor Dolittle, Pinocchio, Heidi, Ozma of Oz).
+- **Picture books** (new): a picture is kept to about two thirds of the page, so the words
+  that go with it share the page, as in a printed picture book (Peter Rabbit went from 59
+  pages to 34). The shelf shows a book's own first picture where its cover is one Project
+  Gutenberg made up (the title on a pattern), and titles without their subtitles. A Project
+  Gutenberg book opens the first time where the book itself starts, on a page of its own,
+  past the notice about the e-book (still there one page back), and a cover drawn in SVG (as
+  most e-books wrap theirs) is shown.
 - **Set as a printed book** (new): paragraphs are justified, each paragraph's lines chosen
   all at once so the spaces come out even (Knuth and Plass's method, as TeX sets books), with
   words hyphenated where that helps (TeX's American English patterns: "un-dertaker",

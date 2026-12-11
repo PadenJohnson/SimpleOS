@@ -28,7 +28,7 @@ This creates:
 
 | Output | Use it for |
 |---|---|
-| `dist\theos.img` (66 MB) | **Recommended.** Written to a stick with Rufus or balenaEtcher. Boots on UEFI *and* old BIOS PCs, and keeps your photo library on the stick. |
+| `dist\theos.img` (195 MB) | **Recommended.** Written to a stick with Rufus or balenaEtcher. Boots on UEFI *and* old BIOS PCs, and keeps your photo library on the stick. |
 | `dist\theos-usb\` | Files to copy onto a FAT32 stick. UEFI PCs only, no library on the stick. |
 
 ## 2. Make the stick

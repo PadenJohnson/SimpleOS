@@ -2090,7 +2090,7 @@ user's guide is [raspberry-pi.md](raspberry-pi.md). What's different from a PC l
     `uncacheddma` does the same in QEMU; it only works under TCG (`./test.sh --arm --tcg`):
     with KVM, QEMU's devices read guest memory through the host's caches and see stale data.
 11. **The Pi image** (`tools/make-usb.sh --pi`, `mkimg piimg`): the PC stick's layout (GPT, a
-    128 MiB FAT32 boot partition) with the Pi firmware at its top and a hybrid MBR: entry 1 is
+    192 MiB FAT32 boot partition since 2026-12-11, 128 before) with the Pi firmware at its top and a hybrid MBR: entry 1 is
     the boot partition as type 0xEF, which the Pi's boot ROM looks for; entry 2 is 0xEE from
     block 1, so UEFI and Theos read the GPT. Theos adds its storage partition to the GPT
     without touching the MBR, so the Pi still starts afterwards. Self-update (`update.rs`)
