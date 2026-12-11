@@ -1,24 +1,24 @@
-# Graphics cards in Solon: where things stand and the plan
+# Graphics cards in Theos: where things stand and the plan
 
 ## Today
 
-Solon uses every PC's graphics through the picture the firmware (UEFI) sets up at start-up:
-a framebuffer in the card's memory that Solon draws into. That works on every Intel, AMD and
+Theos uses every PC's graphics through the picture the firmware (UEFI) sets up at start-up:
+a framebuffer in the card's memory that Theos draws into. That works on every Intel, AMD and
 NVIDIA card, with no driver, but the card's own features aren't used.
 
-What Solon already does to use the card well:
+What Theos already does to use the card well:
 
 - **Recognises the card** (`src/gpu.rs`): vendor, model family and year from the PCI device
   number, and which card shows the screen. Shown in Settings (Display and About) and in the
   log (`gpu: ...`).
 - **Write-combining** for the screen memory, so writes to the card go out in bursts (the boot
   loader maps it so; the log line `display: framebuffer memory is cached "WC"` confirms it).
-- **Sends only what changed** (`src/screen.rs`): Solon keeps the last picture and writes only
+- **Sends only what changed** (`src/screen.rs`): Theos keeps the last picture and writes only
   the changed part of each changed row to the card. Typing in Writer sends about 6% of what
   copying the whole screen each time would (the log reports it once a minute:
   `display: sent ... pixels (..%)`).
-- **Instant resolution changes**: on virtual machines' cards (QEMU, VirtualBox, Bochs) Solon's
-  own driver switches modes; on other cards lower resolutions are scaled up smoothly by Solon
+- **Instant resolution changes**: on virtual machines' cards (QEMU, VirtualBox, Bochs) Theos's
+  own driver switches modes; on other cards lower resolutions are scaled up smoothly by Theos
   (see `src/display.rs`).
 
 ## Why "a driver for every card" is a long road
@@ -30,7 +30,7 @@ over many years. Some parts can't be written independently at all: every NVIDIA 
 display hardware runs AMD firmware too. None of these cards can be emulated in QEMU, so each
 step has to be tested on a real PC with that card.
 
-So Solon grows support a feature and a card family at a time, starting with what helps most.
+So Theos grows support a feature and a card family at a time, starting with what helps most.
 
 ## The plan
 
@@ -41,11 +41,11 @@ So Solon grows support a feature and a card family at a time, starting with what
 | **Multiple monitors** | Same driver: more pipes and ports | Same, per card | Same, older cards |
 | **Faster drawing** (the card copies and fills) | Blitter: **started** (Sandy and Ivy Bridge, see below) | SDMA engine | Older cards' 2D engine |
 | **Video decoding** (the card's video engine) | H.264 on Ivy Bridge: **started** (see below) | UVD/VCN | NVDEC (firmware-limited) |
-| **Compositing and 3D** (the render engine) | **Started** on Ivy Bridge (see below): scaled and blended rectangles, depth-tested textured triangles; Solon's own shaders stay on the processor (running them on the chip needs a shader compiler) | Same | Same, and firmware-limited |
+| **Compositing and 3D** (the render engine) | **Started** on Ivy Bridge (see below): scaled and blended rectangles, depth-tested textured triangles; Theos's own shaders stay on the processor (running them on the chip needs a shader compiler) | Same | Same, and firmware-limited |
 | **Video on an overlay plane** | **Started** on Ivy Bridge (see below) | - | - |
 
 Each driver step starts read-only: the driver reads the card's current state and logs it (so
-a report from your PC shows what Solon sees, without risk), then takes over mode setting,
+a report from your PC shows what Theos sees, without risk), then takes over mode setting,
 with the firmware's picture kept as the fallback if anything fails.
 
 ## NVIDIA driver (src/nvidia.rs)
@@ -75,13 +75,13 @@ without NVIDIA's signed firmware, so screen modes and several monitors are possi
      couldn't read system memory; the test now turns it on for the duration. It also checks
      BAR1's mode (0xb80f40) and compares the picture read through PRAMIN with the CPU's view
      through BAR1, to tell whether BAR1 maps video memory directly.
-     Result on the RTX 3080: the channel read Solon's command (with bus mastering on), and
+     Result on the RTX 3080: the channel read Theos's command (with bus mastering on), and
      BAR1 maps video memory directly (the picture read through PRAMIN matched the CPU's view).
    - 3c (on request: F12, then L; `src/nvidia/light.rs`, `src/nvidia/bios.rs`): light a
      DisplayPort monitor the firmware left dark, following nouveau step by step:
      1. pick the monitor (a DP output whose monitor answers on AUX and that no head shows), a
         free head and its first window, and a free output resource (SOR), as nouveau does;
-     2. set up the display engine (tu102_disp_init) with Solon's instance memory: an object
+     2. set up the display engine (tu102_disp_init) with Theos's instance memory: an object
         table and a context DMA covering video memory, plus the identity input and output
         LUTs nouveau gives every window and head on these chips. The block of video memory is
         chosen at run time, clear of what the firmware's screen uses, tested through BAR1,
@@ -93,7 +93,7 @@ without NVIDIA's signed firmware, so screen modes and several monitors are possi
      5. send the output, head mode and window ownership to the core channel and UPDATE, then
         answer the engine's three supervisor requests: the pixel clock (VPLL), the VBIOS's
         output scripts, the DisplayPort stream settings;
-     6. draw a test picture 1 MiB into Solon's block (through BAR1, write-combined) and point
+     6. draw a test picture 1 MiB into Theos's block (through BAR1, write-combined) and point
         the window at it, one command at a time, so a stall names its command; then the
         head's output LUT, in a core update of its own.
      First try on the RTX 3080 (build fcd01da): the link trained (4 lanes at 5.4 Gbit/s), the
@@ -105,29 +105,29 @@ without NVIDIA's signed firmware, so screen modes and several monitors are possi
      through BAR1 instead, and the log says where PRAMIN does and doesn't work.
      Second try (build 5cd963f): the firmware locks video memory from 256 MiB to about
      10 GiB (the MMU lock range, 0x1fa82c/0x1fa830) until NVIDIA's own driver unlocks it,
-     so reads there give 0xbad0acXX through BAR1 and PRAMIN alike. Solon's block now sits at
+     so reads there give 0xbad0acXX through BAR1 and PRAMIN alike. Theos's block now sits at
      48 MiB, below the lock, and every word read back right. The window channel took all
      its commands, but the engine rejected the window's UPDATE: "invalid state", code 0x2e.
      The register dump shows the firmware runs its own screen with composition bypass and
-     no input LUT, while Solon had switched blending and the input LUT on. Now the window
+     no input LUT, while Theos had switched blending and the input LUT on. Now the window
      tries the firmware's way first, then NVIDIA's driver's way (nvkms: opaque blending,
      identity input LUT, the colour conversion stages off), then opaque without the LUT,
      clearing each rejection and logging its code; and the window's position goes in an
      update of its own first.
      Third try (build ac00e8e): **it works.** The firmware's way (composition bypass, no
-     input LUT) was taken at once, and the LG showed Solon's test picture: 2560x1440 at
+     input LUT) was taken at once, and the LG showed Theos's test picture: 2560x1440 at
      59.95 Hz on head 1 through output 0, DisplayPort 4 lanes at 5.4 Gbit/s, colours and
      edges right. The first L found the LG asleep (no answer on AUX at all); a plugged-in
      monitor that doesn't answer is now asked again for up to 1.5 seconds.
-     The firmware's monitor isn't touched. The VBIOS's scripts run in Solon's port of
+     The firmware's monitor isn't touched. The VBIOS's scripts run in Theos's port of
      nouveau's script interpreter, which logs every register they write. If a step fails,
-     Solon stops the channels, switches the link off and puts the registers back.
+     Theos stops the channels, switches the link off and puts the registers back.
 4. **Stage 4: more monitors.** Light the other heads and outputs (DisplayPort link training,
    HDMI); the desktop spans them.
    - 4a (done, worked on the RTX 3080): the lit monitor showed the desktop mirrored, scaled
-     to fit with its shape kept (Solon's `Screen` sends only what changed, smoothly scaled),
+     to fit with its shape kept (Theos's `Screen` sends only what changed, smoothly scaled),
      with a pointer of its own.
-   - 4b (done, waiting for a try on the RTX 3080): the second monitor is lit when Solon starts
+   - 4b (done, waiting for a try on the RTX 3080): the second monitor is lit when Theos starts
      (not with "Main screen only", nor with boot option "nolight"; F12 then L still works) and
      the desktop extends across both. The desktop is one canvas around both screens; each
      screen shows its part (`Screen::present_part`), the main one has the dock, the clock,
@@ -160,7 +160,7 @@ Each stage is tried on a real card before it's switched on by default.
 ## Intel driver (src/intel.rs): a second monitor on Sandy and Ivy Bridge
 
 The firmware lights the laptop's panel (or one monitor) on pipe A and leaves the other outputs
-dark. Since 2026-12-02 Solon lights a monitor on the chipset's HDMI ports (in DVI mode: no
+dark. Since 2026-12-02 Theos lights a monitor on the chipset's HDMI ports (in DVI mode: no
 sound yet) or its VGA DAC on pipe B, following i915's `ironlake_crtc_enable`:
 
 1. **Finding it**: the HDMI ports the board has (the "detected" strap in each port register),
@@ -170,7 +170,7 @@ sound yet) or its VGA DAC on pipe B, following i915's `ironlake_crtc_enable`:
    switched on, and while there's one screen the main loop looks at the sockets' status (SDEISR)
    every second and asks VGA for an EDID every 4 seconds: a monitor plugged in later is lit
    straight away.
-2. **Its picture**: Solon's own memory, put into the GPU's address space through the graphics
+2. **Its picture**: Theos's own memory, put into the GPU's address space through the graphics
    translation table (BAR 0's upper half; uncached entries, after the firmware's picture with
    8 MiB to spare) and written by the processor through the aperture (BAR 2), write-combined.
 3. **Lighting**: CPU transcoder B's timings and FDI M/N; the port set up; the FDI PLLs (the
@@ -236,14 +236,14 @@ on real hardware yet (QEMU has no Intel graphics).
 
 Besides the display engine, Intel's graphics have engines that take commands from memory: the
 blitter (copies and fills rectangles), the video engine ("Quick Sync": decodes H.264, MPEG-2,
-VC-1 and JPEG on these chips) and the render engine (3D). Since 2026-12-08 Solon drives them
+VC-1 and JPEG on these chips) and the render engine (3D). Since 2026-12-08 Theos drives them
 on **Sandy Bridge and Ivy Bridge** (2011-2012: the Latitude E6530's HD 4000), the
 way Linux's i915 driver drives them there (its "legacy ring" submission, MIT licence), the
 video engine's commands as Intel's VA-API driver gives them (intel-vaapi-driver, MIT
 licence) and the render engine's state as the X driver sets it (xf86-video-intel, MIT
 licence).
 
-**What the chip does for Solon, in one place.** Everything the engines may be used for is one
+**What the chip does for Theos, in one place.** Everything the engines may be used for is one
 small set, `intelgt::Can`. A start-up test grants its part; an engine that stops (a job that
 didn't finish) takes its parts back for good; and whatever would give the chip work asks
 `intelgt::can(...)` first and does the work itself otherwise. Settings > Display reads the
@@ -253,7 +253,7 @@ same set for its line "The graphics chip", so what it says is what's in use.
 |---|---|---|---|---|
 | `Copy` | blitter | filled and copied rectangles are right pixel for pixel | (what `Screen` rests on) | worked (E6530) |
 | `Screen` | blitter | the firmware's picture is found on a pipe and a strip the blitter copies from it matches the processor's view | the desktop put on the screen at the size it's drawn at | worked (E6530) |
-| `Decode` | video engine | six test pictures are the same as Solon's own decoder's | H.264 videos (each one's first 48 pictures decoded both ways) | test passed (E6530); a film not yet |
+| `Decode` | video engine | six test pictures are the same as Theos's own decoder's | H.264 videos (each one's first 48 pictures decoded both ways) | test passed (E6530); a film not yet |
 | `Rects` | render engine | a copy is exact, a blend and an enlargement right to a step or two | the desktop shown at another size than it's drawn at | test passed (E6530); the enlarged desktop itself not yet seen there |
 | `Triangles` | render engine | a picture in perspective, depth order and brightness are as worked out by hand | the 3D Viewer's models | test passed (E6530); the 3D Viewer not yet opened there |
 
@@ -270,7 +270,7 @@ job, how long a job may take, and which of the above it does). `intelvd.rs` and
 
 1. **Starting them**: each engine's ring stopped and emptied, its registers reached while the
    chip is held awake (forcewake: Ivy Bridge's multi-threaded register if the firmware
-   enabled it, else Sandy Bridge's; held only while Solon reads or writes those registers, so
+   enabled it, else Sandy Bridge's; held only while Theos reads or writes those registers, so
    the graphics can sleep between jobs: held all the time it would keep the whole package out
    of its deep idle states); its
    status page given (where it writes each finished job's number), the ring started. Their
@@ -279,10 +279,10 @@ job, how long a job may take, and which of the above it does). `intelvd.rs` and
    last-level cache the processor and the graphics share, so neither has to flush its caches
    for the other. A job that doesn't finish within its time stops that engine for good: its
    registers (head, tail, ACTHD, IPEHR, INSTDONE, the error and fault registers) go to the
-   log, the engine is reset (GDRST), and Solon does that work itself again.
+   log, the engine is reset (GDRST), and Theos does that work itself again.
 2. **The blitter's test**: two rectangles filled and one copied in memory, every pixel then
    checked; a 4 MiB copy timed (the log gives its MB/s).
-3. **The blitter puts the desktop on the screen**: Solon keeps the last picture it sent, to
+3. **The blitter puts the desktop on the screen**: Theos keeps the last picture it sent, to
    send only what changed. Kept in the engines' memory, the changed rows are copied to the
    screen by the blitter as a few rectangles (rows close together make one), so the
    processor no longer writes the graphics memory itself (write-combined writes across the
@@ -295,18 +295,18 @@ job, how long a job may take, and which of the above it does). `intelvd.rs` and
    processor draws on the screen itself (the pointer, the magnifier) it waits for the
    blitter's last copy.
 4. **The video engine decodes H.264** (Ivy Bridge; Sandy Bridge's commands differ and aren't
-   done): Solon's decoder still reads the parameter sets and slice headers, builds the
+   done): Theos's decoder still reads the parameter sets and slice headers, builds the
    reference lists, marks references and orders the pictures; the engine decodes the
-   macroblocks and filters them into its own surfaces (NV12, Y-tiled), which Solon reads
-   back into its planes. Its test: a short clip made by Solon's own encoder (160x96, two
-   slices a picture, a key frame and five P frames) decoded by the engine and by Solon's
+   macroblocks and filters them into its own surfaces (NV12, Y-tiled), which Theos reads
+   back into its planes. Its test: a short clip made by Theos's own encoder (160x96, two
+   slices a picture, a key frame and five P frames) decoded by the engine and by Theos's
    decoder must give the same pictures, byte for byte, with the chip's swizzling of tiled
    memory as its registers say or else the other way. Then **every video** the engine plays
    is decoded by both for its first 48 pictures: if one picture differs, or the engine fails,
-   Solon's own decoder carries straight on from there (it has decoded everything so far), and
-   the log says which picture and where. Progressive 8-bit 4:2:0 video (what Solon's decoder
+   Theos's own decoder carries straight on from there (it has decoded everything so far), and
+   the log says which picture and where. Progressive 8-bit 4:2:0 video (what Theos's decoder
    plays), up to 4096x4096. Videos runs separately, so it asks for this by a call
-   (`call::H264`); Solon runs the engine and the check for it and hands back the pictures.
+   (`call::H264`); Theos runs the engine and the check for it and hands back the pictures.
 
 5. **A careful first start** (as for the processor's deep idle states): before the engines
    are started the settings note "being tried", and "working" 20 seconds after the desktop is
@@ -314,7 +314,7 @@ job, how long a job may take, and which of the above it does). `intelvd.rs` and
    wrong), is found by the next start, which leaves the engines alone from then on and says
    so in the log. Switching off in the ordinary way during the trial counts for nothing. The
    note is about one revision of the engine code (`intelgt::REV`): changed code gets a careful
-   first start of its own. Needs Solon storage (somewhere to keep the note); without it the
+   first start of its own. Needs Theos storage (somewhere to keep the note); without it the
    engines aren't tried.
 
 What could be checked without the chip was: the decoder's side of the engine's interface
@@ -322,7 +322,7 @@ What could be checked without the chip was: the decoder's side of the engine's i
 a pyramid, temporal direct, weighted prediction, several slices a picture and custom scaling
 matrices, 432 pictures, decoded through a stand-in engine that checks every reference list
 and surface it's given: the same pictures as decoded plainly, and those the same as FFmpeg's;
-the streams with custom matrices showed up an old mistake in Solon's decoder, now fixed), and
+the streams with custom matrices showed up an old mistake in Theos's decoder, now fixed), and
 the blitter's use by the screen (below).
 
 None of this can be tried in QEMU (it has no Intel graphics). Boot option `noengines` leaves
@@ -337,7 +337,7 @@ MiB copied in 1.8 ms (2,340 MB/s); the firmware's picture found on pipe A (GPU a
 7,680 bytes a row, its table entries uncached: 0xcda00001), the strip the blitter copied the
 same as the processor's view, and the desktop put on the screen by the blitter from then on
 (a redraw with the Applications menu open: 2 ms, 1 ms of it sending); the video engine's six
-test pictures the same as Solon's own decoder's, 109 us a picture, tiled memory not swizzled;
+test pictures the same as Theos's own decoder's, 109 us a picture, tiled memory not swizzled;
 all of it started in 253 ms, and the trial passed. Still to be tried there: a real H.264 film
 through the video engine (the stick only had a VP9 one, which that chip's engine can't
 decode), deep sleep with the engines, and Sandy Bridge. The log's `intelgt:`, `intelvd:` and
@@ -389,11 +389,11 @@ opacity multiplies it, the result written.
   given once and named by number; a second pass over the same depth can add highlights.
   **The 3D Viewer draws models with it**: the light at each corner on the processor (all
   cores), the filling in by the chip; a model that pokes behind the eye or far off the
-  picture is drawn by the processor that time. (The Viewer runs separately: it hands Solon
-  the corners, the triangles and its picture with `call::RENDER3D`; Solon checks every
-  number, keeps the engine's memory for it and hands the picture back.) Solon's other 3D (the games' stage, the
+  picture is drawn by the processor that time. (The Viewer runs separately: it hands Theos
+  the corners, the triangles and its picture with `call::RENDER3D`; Theos checks every
+  number, keeps the engine's memory for it and hands the picture back.) Theos's other 3D (the games' stage, the
   Experiments, the 3D Editor) uses shaders written in Rust, run for every pixel: the chip
-  can't run those, and stays unused there until Solon can turn its shaders into the chip's
+  can't run those, and stays unused there until Theos can turn its shaders into the chip's
   own code.
 - **Tests at start-up**: a 64x64 copy that must be exact; half-opaque white over black
   (mid grey, to a step or two); two pixels stretched to a ramp (each sampled column as
@@ -406,7 +406,7 @@ opacity multiplies it, the result written.
 **The overlay plane** (`intel::overlay_*`, used by Videos). Each pipe can lay one more
 picture into its main one: the sprite plane. It takes video as decoders make it (YUV 4:2:2,
 two bytes a pixel), converts it to RGB and enlarges it as the picture goes to the screen.
-Each decoded frame Videos hands Solon (Videos runs separately: `call::VIDEO_FRAME`) is
+Each decoded frame Videos hands Theos (Videos runs separately: `call::VIDEO_FRAME`) is
 copied into the plane's hidden frame (two frames, shown in turn: never half copied) and the
 display engine does the rest, where before the processor
 converted and scaled every pixel and then sent the result. Where the video shows is decided
@@ -446,7 +446,7 @@ the firmware never runs its VBIOS.
    chips on, gf119.c: a register a line) and its monitor's EDID over the socket's I2C lines,
    driven a bit at a time (i2c/bit.c over busnv50.c or busgf119.c).
 The log then says which sockets are this chip's ("these sockets are wired to this chip, which
-Solon can't light yet: HDMI 1, ..."), and F12 then S saves the VBIOS, a register snapshot and
+Theos can't light yet: HDMI 1, ..."), and F12 then S saves the VBIOS, a register snapshot and
 the EDIDs. Checked in QEMU with a table whose `_ROM` is written as the Latitude E6530's
 firmware writes it (boot option `testoptimus`): the image arrives whole and its sockets are
 listed. Nothing on a real chip has run yet.
@@ -461,7 +461,7 @@ aren't set from scripts, and scripts' I2C devices aren't driven (both counted in
 For Fermi chips with the older pins (GF100 to GF108) `optimus::start` then does what
 nouveau's nvbios_post and nv50_devinit_init do: every script in the table, the pins to
 their defaults, each output's own first script. Two guards: every script is first followed
-to its end without running anything, so an opcode or length Solon has wrong stops it before
+to its end without running anything, so an opcode or length Theos has wrong stops it before
 a single write; and it's tried once. It runs when one of the chip's sockets says a monitor
 is plugged in, or when the diagnostics are saved (F12, then S); afterwards the sockets and
 EDIDs are read again and the log says whether the chip now reports itself started (0x2240c
@@ -484,7 +484,7 @@ the engine kept some of the head's values (the colour format, the context DMA, t
 the colour settings) but not the pixel clock, the raster, the picture's size and place or
 the viewport, which still read as they were at power-on.
 
-Both nouveaus do things first that Solon didn't: they give the core channel a notifier and
+Both nouveaus do things first that Theos didn't: they give the core channel a notifier and
 ask the engine what it can do (GET_CAPABILITIES), start both heads' cursor channels, allow
 each head's base channel and start it. So the mode set is now tried with one more of these
 each time it's refused, in turn, all in one boot (capabilities; cursor channels; the base
@@ -512,6 +512,6 @@ notifier. The snapshot now also covers the rest of the display's channel and hea
 
 ## What's needed from you
 
-Run Solon on each PC and look at Settings > About (or the `gpu:` lines in the diagnostics
+Run Theos on each PC and look at Settings > About (or the `gpu:` lines in the diagnostics
 log, F12). The names there tell which family to start with. Then each new driver step is
 tried on that PC before it's switched on for everyone.

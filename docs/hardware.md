@@ -1,13 +1,13 @@
 # Processor and motherboard
 
-Solon's drivers for the processor and the motherboard come a step at a time, starting with
-the first PC Solon was tried on: an AMD Ryzen 7 5800X (Zen 3, 8 cores and 16 threads) on an
+Theos's drivers for the processor and the motherboard come a step at a time, starting with
+the first PC Theos was tried on: an AMD Ryzen 7 5800X (Zen 3, 8 cores and 16 threads) on an
 ASUS ROG STRIX B550-F GAMING WIFI II.
 
 What that board had working already: USB (both of its xHCI controllers), SATA and NVMe. Its
 sound was found but silent on the first try (see stage 5).
 
-Solon has no network on purpose (no internet, nothing to download: see the README), so the
+Theos has no network on purpose (no internet, nothing to download: see the README), so the
 board's Ethernet and Wi-Fi stay unused.
 
 ## Stages
@@ -43,7 +43,7 @@ board's Ethernet and Wi-Fi stay unused.
    voltage is doubled back (the board halves it) and +5 V and +12 V are read through the
    board's dividers (LibreHardwareMonitor's table for this board).
 
-2. **All the cores (started).** Limine's MP request starts the other cores; Solon takes
+2. **All the cores (started).** Limine's MP request starts the other cores; Theos takes
    each over (its own GDT, TSS and double-fault stack, the IDT every core shares, interrupts
    off) and parks it in MONITOR/MWAIT on a job counter. `smp::run(n, f)` spreads `f(0..n)`
    over every core, the caller's included, and returns when all are done. Only
@@ -88,7 +88,7 @@ board's Ethernet and Wi-Fi stay unused.
 3. **The floating-point and vector unit (done).** The kernel was built for Rust's
    `x86_64-unknown-none`, which leaves the unit off and does every float operation in software
    (each one a library call of tens of cycles): MP3, AAC, Vorbis and Opus decoding, fonts and
-   PDF drawing all paid for it. Solon now has its own target (`x86_64-solon.json`, SSE2 on),
+   PDF drawing all paid for it. Theos now has its own target (`x86_64-theos.json`, SSE2 on),
    and the standard library's core is built for it from source. Every core switches the unit
    on before running any compiled code (`kmain` and `ap_entry` are small assembly entries that
    set CR0.MP, clear CR0.EM/TS, set CR4.OSFXSR/OSXMMEXCPT and line the stack up to 16 bytes),
@@ -109,7 +109,7 @@ board's Ethernet and Wi-Fi stay unused.
    set up, and Steamboat Willie's sound was sent to all four of its outputs, but nothing could
    be heard. AMD's controller reads memory without snooping the processor's caches unless told
    to (Linux's hda_intel sets bits 2:0 of PCI register 0x42 to 2 on these), so it most likely
-   played stale, silent memory while the picture ran. Solon now sets that, and writes the sound
+   played stale, silent memory while the picture ran. Theos now sets that, and writes the sound
    ring back from the caches after each write (CLFLUSH) on any controller. Each jack is named by
    its colour and place from the pin's configuration, pin sense says whether something is
    plugged in, and Settings > Sound chooses where sound plays (Automatic follows the jacks
@@ -123,7 +123,7 @@ board's Ethernet and Wi-Fi stay unused.
    in the xHCI driver (`usbaudio.rs`): checked with QEMU's USB sound device.
 
 6. **Smaller things.** Four of the chipset controller's USB 3 ports report a connection but
-   never finish link training (front-panel cabling, probably); Solon gives up on them after a
+   never finish link training (front-panel cabling, probably); Theos gives up on them after a
    warm reset each, which costs boot time. The board's RGB lights (an ASUS Aura USB device).
 
 ## Network cards, for the local network (2026-12-05)
@@ -136,7 +136,7 @@ until the network is switched on in Printers:
   cards (8254x; 82571 to 82574, 82583) are reset first; the ones built into Intel chipsets
   (82567, 82577/8/9, I217, I218, I219) are not, because the firmware has already set up
   their separate PHY chip and a reset would need the chipset's own sequence to bring it
-  back: their rings are simply pointed at Solon's memory. The address is read from the
+  back: their rings are simply pointed at Theos's memory. The address is read from the
   card's first address register, or its EEPROM. Checked in QEMU as 82540EM and 82574L.
   On the E6530 (2026-12-06 log) the 82579LM started and saw the cable at 1000 Mbit/s, but no
   address came from the router, so the PCIe cards now tell the management engine a driver
@@ -150,7 +150,7 @@ until the network is switched on in Printers:
   descriptions, not yet run on a card*: the log line `net: Realtek card started ...` shows
   its status and command registers after starting.
 
-Every network card found is named in the log (`net: ...`), with whether Solon can use it.
+Every network card found is named in the log (`net: ...`), with whether Theos can use it.
 
 **Wi-Fi: Intel Centrino Advanced-N 6205** (`iwl.rs`; 8086:0082/0085, the E6530's), and the
 6200 (aerials B and C only) and Ultimate-N 6300 (8086:422B/422C/4238/4239), as Linux's iwlwifi
@@ -167,7 +167,7 @@ awake". Then: tuning (RXON per channel, hearing everything while looking round),
 access point (the station added with a rate table from 24 Mbit/s down to 6, or to 1 on 2.4
 GHz), associated (RXON_TIMING, then RXON with the association ID), frames out on the
 best-effort queue with the scheduler's byte counts, frames in with their signal strength.
-Decryption stays off in the chip: Solon's own station encrypts and decrypts. The radio
+Decryption stays off in the chip: Theos's own station encrypts and decrypts. The radio
 switch (the E6530's slider, or Fn and the aerial key) is read before starting and named
 when it's off; the firmware's error table is logged if it stops. *Written without the chip,
 from Linux's driver: waiting for the E6530's log.* Its relations that share aerials with
@@ -216,7 +216,7 @@ the folder's index growing). Deleted only: all ten from the file table, with the
 before.
 
 **Free space on Windows drives.** Disks said "0 bytes free" for every NTFS volume. It's now
-counted from $Bitmap (a megabyte at a time, once per drive: Solon never writes there; a
+counted from $Bitmap (a megabyte at a time, once per drive: Theos never writes there; a
 bitmap over 32 MB, a drive past a terabyte or so, isn't read just for this and shows no
 figure). On four volumes made by ntfs-3g the count is to the byte what Linux's `df` says.
 
@@ -230,9 +230,9 @@ card reader couldn't be written to, and the photo search missed files stored in 
 cameras' raw photos.
 
 - **ext2/3/4 written** (`fs/ext4w.rs`): files and folders added, never anything changed or
-  deleted. Only on a volume Linux put away clean, with no journal to replay and nothing Solon
+  deleted. Only on a volume Linux put away clean, with no journal to replay and nothing Theos
   can't keep right (quotas, bigalloc, encryption, case-folding, block sizes over 32 KiB...);
-  it's marked not clean while Solon writes. Bitmaps and free counts in each group and the
+  it's marked not clean while Theos writes. Bitmaps and free counts in each group and the
   superblock; groups never used ("uninit") get their bitmaps made as the kernel would; with
   metadata_csum every checksum (inode, bitmaps, group descriptor, folder blocks and their
   tail, extent blocks, index blocks, superblock), with gdt_csum the old CRC-16. Data in as
@@ -257,11 +257,11 @@ cameras' raw photos.
   uses the same table, and puts decomposed names back together with Unicode's pairs instead
   of a list of common accents. Journaled volumes (nearly all) are written to directly, as
   Linux does, only when the journal is empty, with the volume marked "not unmounted" while
-  Solon writes; the last-mounted signature becomes "SOLN", which makes macOS start the
+  Theos writes; the last-mounted signature becomes "THEO", which makes macOS start the
   journal afresh rather than replay it. Refused: not put away, locked, Mac OS 9 wrapped
   volumes, a catalog or bitmap in more than eight pieces, file numbers used up once.
 - **Files and Backup**: one check, `Usb::can_write`, says which drives take copies (FAT,
-  exFAT, and Linux and Mac drives Solon may write to; not discs, internal disks, phones,
+  exFAT, and Linux and Mac drives Theos may write to; not discs, internal disks, phones,
   NTFS or BitLocker). Before, Backup listed Linux and Mac drives and failed on them. Backup
   writes big files to Linux and Mac drives a piece at a time, as to exFAT.
 - **Cards in card readers written**: the write itself worked, but the SYNCHRONIZE CACHE
@@ -270,7 +270,7 @@ cameras' raw photos.
 - **BitLocker and the security chip**: a drive Windows opens with the TPM asks for the
   recovery key and says why. The TPM gives the key only when the PC started exactly as it
   did for Windows (the measurements of firmware, boot loader and Secure Boot settings in its
-  registers must match); Solon starting instead changes them, so no other system can open
+  registers must match); Theos starting instead changes them, so no other system can open
   it, which is the point (a stolen laptop's disk stays closed). Not a gap that can be filled.
 - **Photos in pieces, and raw photos** (`recover.rs`): a deleted file whose clusters weren't
   one run is followed on exFAT through its FAT chain (when it kept one) and otherwise
@@ -291,7 +291,7 @@ cameras' raw photos.
 **Checked** (on the Pi; `tools/cdtest`, the Debian virtual machine of `tools/raidtest`):
 
 - ext: 1,514 files (12 MB; Japanese and accented names, a 5 MB video, a file with holes,
-  1,500 files in one folder) copied by Solon onto ext2, ext3, ext4, ext4 with 1 KiB blocks,
+  1,500 files in one folder) copied by Theos onto ext2, ext3, ext4, ext4 with 1 KiB blocks,
   64-bit with meta_bg, and inline data: `e2fsck -fn` finds nothing, the volumes are clean,
   every file reads back. Into folders Linux had indexed (3,000 files; half-MD4 unsigned and
   TEA signed) 300 more: leaf blocks split, `e2fsck` clean, Linux's kernel finds every new
@@ -315,13 +315,13 @@ cameras' raw photos.
 - Photos: the nine test cards (FAT32 in three pieces, exFAT in five and three, raw photos
   deleted and on a formatted card) give back every file byte for byte; in QEMU, Disks'
   "Find deleted photos" on the exFAT card saved the photo in five pieces and the video in
-  three into Solon storage, matching their originals.
+  three into Theos storage, matching their originals.
 - Deleted photos on NTFS: an NTFS drive (mkntfs, filled and emptied with ntfs-3g) with 19
   deleted files — seven JPEGs, an MP4, a MOV, a PNG and all nine raw kinds (one in two pieces)
   — gives back every one byte for byte; files still there, and a deleted file whose space a
   new 120 MB file took, are left alone. In QEMU, a partitioned NTFS USB drive (the volume at
   sector 2048): Disks' "Find deleted photos" found the four deleted files from the file table,
-  saved them into Solon storage matching their originals (a Linux VM read them back), and the
+  saved them into Theos storage matching their originals (a Linux VM read them back), and the
   drive was unchanged.
 
 ## Linux, Mac and BitLocker drives; card readers; deleted photos (2026-12-04)
@@ -349,7 +349,7 @@ Four storage things a household runs into (the rest are in storage-plans.md):
   files (.BEK), clear keys. Sectors: XTS-AES 128/256, AES-CBC 128/256 with the encrypted-offset
   IV, and AES-CBC with the Elephant diffuser (as dm-crypt undoes it); 512- and 4096-byte
   sectors; the first sectors read from where BitLocker moved them, the metadata's places as
-  zeros. AES is Solon's own, with tables (about 80 MB/s on the Pi 4, one core). An unlocked
+  zeros. AES is Theos's own, with tables (about 80 MB/s on the Pi 4, one core). An unlocked
   volume reads through its key inside the volume's sector access (`VolumeIo`); writing to it is
   refused. Unlocking happens in Files: a locked volume is a drive whose listing says it needs
   its key, and is replaced by what's inside once unlocked.
@@ -382,7 +382,7 @@ Debian virtual machine of `tools/raidtest` where the host has no tool):
   file, hidden dot files): ext2, ext3, ext4, ext4 with 1 KiB blocks, 64-bit with meta_bg, and
   inline data. Every file read whole and in 70,001-byte pieces and compared: all match (on the
   inline-data image `mke2fs` itself stored the file with holes 1,500,160 bytes long, as its own
-  `debugfs` shows; Solon reads it as stored).
+  `debugfs` shows; Theos reads it as stored).
 - HFS+: `mkfs.hfsplus` (hfsprogs) volumes filled by Linux's hfsplus driver with the same
   files plus a hard link and two files written 4 KiB at a time in turns: plain, HFSX, journaled,
   wrapped (Mac OS 9 style) and with 512-byte blocks (the fragmented files' catalog records list
@@ -402,7 +402,7 @@ Debian virtual machine of `tools/raidtest` where the host has no tool):
   written over by a new photo), a formatted FAT32 card, and one with its first 4 MB wiped: every
   file that was still there came back byte for byte (25 files), nothing that wasn't deleted was
   taken, and an EXIF thumbnail inside a photo wasn't mistaken for a photo. In QEMU, Disks' "Find
-  deleted photos" on the first card saved the 5 into Solon storage, each matching its original,
+  deleted photos" on the first card saved the 5 into Theos storage, each matching its original,
   and the card image was unchanged.
 
 *Waiting for a try* with real drives: a Mac's, a NAS's, a Windows PC with BitLocker, and a
@@ -413,7 +413,7 @@ multi-slot card reader.
 Disks that make up a RAID volume used to be left alone (and only Intel's were recognised).
 Now `raid.rs` puts the volume back together from the description each of its disks keeps,
 whatever mode the controller is in, and the volume is one disk: in Disks, in Files (its
-partitions, like any internal disk's other partitions) and for Solon storage.
+partitions, like any internal disk's other partitions) and for Theos storage.
 
 - **Intel Rapid Storage** (the firmware's "RAID On", and Intel VMD on newer PCs): the
   metadata at the end of each disk ("Intel Raid ISM Cfg Sig.", laid out as Linux's mdadm
@@ -432,19 +432,19 @@ partitions, like any internal disk's other partitions) and for Solon storage.
   that fails on one disk is tried the same way. A volume that can't be read (RAID 0 with a
   disk gone, or too many missing) is still listed in Disks, saying why, and its disks are
   named, with their serial numbers when two are the same model.
-- **Writing**: only healthy Intel RAID 0, 1 and 10 volumes, so that Solon storage can be set
-  up in free space on one. Before the first write to a RAID 1 or 10, Solon marks the volume
+- **Writing**: only healthy Intel RAID 0, 1 and 10 volumes, so that Theos storage can be set
+  up in free space on one. Before the first write to a RAID 1 or 10, Theos marks the volume
   dirty in the metadata on each of its disks (generation one up, new checksum), and clean
   again three seconds after the last write, before turning off or restarting, and before
   sleep. After a power cut in between, Rapid Storage checks the copies against each other, as
-  after its own. Everything else is only read, and Disks says why: RAID 5 (Solon doesn't keep
+  after its own. Everything else is only read, and Disks says why: RAID 5 (Theos doesn't keep
   parity up to date), a volume with a disk missing, being rebuilt or changed by Rapid
   Storage, left dirty by the last system that used it, or keeping a write-intent bitmap; and
   Linux's arrays.
 - **Not read**: Intel volumes sped up with Optane memory; AMD's RAIDXpert (its format isn't
   published, and Linux doesn't read it either); RAID cards with their own processor (Broadcom
   MegaRAID, Dell PERC, which need a driver of their own); Windows' software RAID (Storage
-  Spaces, dynamic disks). Solon doesn't rebuild a volume onto a new disk: Rapid Storage does
+  Spaces, dynamic disks). Theos doesn't rebuild a volume onto a new disk: Rapid Storage does
   that, in the firmware's setup or in Windows.
 
 Checked against arrays made by Linux's mdadm 4.2 (Debian 12 in a virtual machine on the Pi,
@@ -452,11 +452,11 @@ Checked against arrays made by Linux's mdadm 4.2 (Debian 12 in a virtual machine
 two disks) on SATA disks, and RAID 1 on two NVMe drives; and Linux arrays: 0.90 RAID 5 (FAT32),
 1.0 RAID 1 (NTFS), and 1.2 RAID 1 on partitions, RAID 0, RAID 5 (left-symmetric, and
 left-asymmetric with 128 KiB chunks), RAID 6, RAID 10 and linear (two disks of different
-sizes), exFAT unless said. Each holds five files of random data, from 1 KB to 5 MB. Solon read
+sizes), exFAT unless said. Each holds five files of random data, from 1 KB to 5 MB. Theos read
 every file in QEMU, with the disks attached under the serial numbers mdadm saw, and every
 CRC-32 matched. With a disk taken away, Intel RAID 1, 5 and 10 and Linux RAID 1, 5, 6 and 10
 (for RAID 10, one disk gone from each mirrored pair) still read every file, and RAID 0 is
-listed as unreadable. Writing: Solon set up its storage in the free space on an Intel RAID 1 and wrote a
+listed as unreadable. Writing: Theos set up its storage in the free space on an Intel RAID 1 and wrote a
 3 MB file. Linux then found the metadata clean (its generation two up: dirty once, clean once),
 the two copies identical (md's check: 0 mismatches), both exFAT file systems clean, and the
 file's CRC-32 right. With QEMU stopped half a second after the write (a power cut), the
@@ -470,7 +470,7 @@ hardware is here to try; each was checked in QEMU as far as it goes there.
 **Every core on processors without MONITOR/MWAIT** (`smp.rs`, `interrupts.rs`). The other
 cores wait for work in MWAIT, watching a counter. AMD's Bobcat and Jaguar processors (E-350,
 Athlon 5350, A4-5000: families 14h and 16h), VIA's, and most virtual machines don't have
-those instructions, and there Solon ran on one core. Now such a core halts (`sti; hlt; cli`)
+those instructions, and there Theos ran on one core. Now such a core halts (`sti; hlt; cli`)
 and whoever adds work sends the others an interrupt (vector 0xF0, to "all but me" through the
 local APIC). Each waiting core counts itself in `HALTED` first and looks at its word once
 more after that, and the sender only sends when the count isn't zero, so a wake-up can't
@@ -493,7 +493,7 @@ The P-states give the clock: 100 MHz x (FID + 16) halved DID times (FID + 8 on f
 Also VIA's C7 and Nano and Zhaoxin's processors: whole degrees in a register of their own
 (0x1169 or 0x1423, Linux's via-cputemp). QEMU's Phenom, Opteron and Core 2 models start and
 use every core; it has none of the sensors, so the readings wait for a real one. (QEMU's
-"Opteron_G4" and "Opteron_G5" models hang in the firmware before Solon is loaded; a Phenom
+"Opteron_G4" and "Opteron_G5" models hang in the firmware before Theos is loaded; a Phenom
 given family 15h starts, so that is the emulator's.)
 
 **Three more families of sensor chip** (`hwmon.rs`), six in all:
@@ -517,8 +517,8 @@ pretend chip; all five read as their made-up registers say.
 Trail tablets, sticks and mini PCs (Atom Z3735F and its relatives), and the first Intel Macs.
 They look for `EFI/BOOT/BOOTIA32.EFI`, which the stick didn't have; now it does (Limine's
 32-bit loader, which switches to 64-bit mode and starts the same kernel). There is no signed
-shim for it, so Secure Boot must be off on those. Solon asks the firmware for nothing once
-it runs, so nothing else differs. Checked with Debian's 32-bit OVMF (`ovmf-ia32`): Solon
+shim for it, so Secure Boot must be off on those. Theos asks the firmware for nothing once
+it runs, so nothing else differs. Checked with Debian's 32-bit OVMF (`ovmf-ia32`): Theos
 starts, two cores. What such a tablet then needs (its eMMC, its touch screen over I2C, sound
 over I2S) is another matter: eMMC is read, the rest isn't done.
 
@@ -563,10 +563,10 @@ them) and the ITE and Fintek chips.
 
 ## Timer and interrupts on legacy-free PCs (2026-12-01)
 
-Solon's 100 Hz timer came from the PIT (8254) through the 8259 PIC, with the keyboard and
+Theos's 100 Hz timer came from the PIT (8254) through the 8259 PIC, with the keyboard and
 mouse on the PIC too, and the local APIC passing the PIC's interrupts on (LINT0 as ExtINT).
 Newer PCs can lack those or switch them off (the PIT stopped in low-power states, no 8259s,
-"hardware-reduced" ACPI), and Solon then stopped at "The system timer isn't sending
+"hardware-reduced" ACPI), and Theos then stopped at "The system timer isn't sending
 interrupts". Now, where the firmware's MADT lists an I/O APIC (`firmware.rs`, shared with ARM;
 `interrupts.rs`):
 
@@ -581,7 +581,7 @@ interrupts". Now, where the firmware's MADT lists an I/O APIC (`firmware.rs`, sh
   where the MADT's interrupt source overrides say (GSI, polarity, trigger); every other input
   is masked, as the PIC's were. The 8259s are still set to vectors 32-47 (so a stray one is
   caught) and then masked.
-- **If the timer doesn't tick** within half a second of interrupts being switched on, Solon
+- **If the timer doesn't tick** within half a second of interrupts being switched on, Theos
   goes back to the PIT and the 8259 by itself. Boot option `legacytimer` uses them from the
   start; PCs without an I/O APIC or a reference clock always do.
 - **Deep sleep**: on waking, the routes and the timer are set again (the I/O APIC forgets).
@@ -595,13 +595,13 @@ deep sleep with the PIT off: asleep, awake, the mouse working after.
 
 The first laptop tried (2026-11-26) was a Dell Latitude E6530: Intel Core i7-3740QM (Ivy
 Bridge), Intel HD 4000 graphics plus an NVIDIA "NVC1" (Fermi, 10de:0dfc) in Optimus mode,
-16 GB, a T-FORCE 256 GB SATA SSD and a DVD drive. Solon started from its stick there (USB,
+16 GB, a T-FORCE 256 GB SATA SSD and a DVD drive. Theos started from its stick there (USB,
 sound, keyboard, touchpad and the screen worked), but found no internal disk and showed no
 battery.
 
 ## Bluetooth sound (2026-12-03)
 
-Headphones and speakers (A2DP, Solon as the source), in three parts:
+Headphones and speakers (A2DP, Theos as the source), in three parts:
 
 - `sbc.rs`: an SBC encoder (the format every A2DP device must take), as the A2DP
   specification's appendix describes it: 16 blocks of 8 bands a frame, the 80-tap analysis
@@ -611,7 +611,7 @@ Headphones and speakers (A2DP, Solon as the source), in three parts:
   and decoded by FFmpeg comes back with gain 1.000, the codec's 73-sample delay, and 58 and
   59 dB signal to noise (44 dB at bitpool 32); `bttest sbc` makes the files.
 - `bta2dp.rs`: AVDTP on PSM 25: DISCOVER, GET_CAPABILITIES, SET_CONFIGURATION (48 kHz if the
-  device has it, since that's Solon's own rate; else 44.1 kHz, made from 48 kHz by taking
+  device has it, since that's Theos's own rate; else 44.1 kHz, made from 48 kHz by taking
   each new sample between the two nearest old ones), OPEN, a second channel for the sound,
   START and SUSPEND; and the same messages answered when the device leads (one end point, an
   audio source). A device that reconnects, opens the channel and then waits is asked after a
@@ -625,16 +625,16 @@ Headphones and speakers (A2DP, Solon as the source), in three parts:
   pace of the processor's clock, and reports what has been heard by now (150 ms behind what
   was handed over).
 
-`tools/bttest` plays a speaker: pairing ("just works"), Solon leading (48 kHz, bitpool 51),
+`tools/bttest` plays a speaker: pairing ("just works"), Theos leading (48 kHz, bitpool 51),
 the speaker leading after reconnecting (44.1 kHz, its bitpool 40), packets and their headers,
 an adapter with no room, a speaker that waits, a device with no sink. **Not tried on a real
 adapter or speaker**: QEMU has no Bluetooth, and the E6530's adapter has only been seen to
 be found so far. Not done: AVRCP (the headphones' buttons and volume), microphones (HFP),
-better codecs (AAC, aptX), connecting to a known speaker from Solon's side.
+better codecs (AAC, aptX), connecting to a known speaker from Theos's side.
 
 ## Idle cores sleep deeply (2026-12-03)
 
-The E6530's log showed 13.6 W for the processor with Solon just started: its cores halted
+The E6530's log showed 13.6 W for the processor with Theos just started: its cores halted
 (HLT, or MWAIT asking for the lightest state, C1) but went no deeper. Intel processors offer
 deeper idle states through MWAIT's hint: the clock stopped (C3), then the core's power cut
 (C6), and with every core there the whole package powers down. Now, on a real Intel
@@ -649,11 +649,11 @@ are let in again; nothing can slip in between the loop's last look and the sleep
 from C6 takes about a tenth of a millisecond, far below the 10 ms timer.
 
 It's switched on with care, since it can't be tried in QEMU (virtual machines don't offer
-these states, and Solon doesn't use them there): Settings.txt notes `deep_idle=1` ("being
+these states, and Theos doesn't use them there): Settings.txt notes `deep_idle=1` ("being
 tried") before the first use and `2` ("works") a minute later. A start that finds 1 knows
 the last one never got that far, writes 3 and leaves the cores halting as before. Turning
-the computer off or restarting it from Solon's menu within that minute puts the mark back to
-0 (try again). Without Solon storage (nowhere to keep the mark) it isn't tried. Boot option
+the computer off or restarting it from Theos's menu within that minute puts the mark back to
+0 (try again). Without Theos storage (nowhere to keep the mark) it isn't tried. Boot option
 `nodeepidle` leaves it off. To see what it saves, the log now says once a minute what the
 processor drew over that minute (`cpu: ... package 4.2 W`). Not done: AMD processors (their
 deeper states are entered through an I/O port the firmware describes, not MWAIT hints).
@@ -662,8 +662,8 @@ deeper states are entered through an I/O port the firmware describes, not MWAIT 
 ## The processor's speed, and a timer that doesn't tick (2026-12-09)
 
 **Speed** (`src/cpuspeed.rs`). The firmware starts every core at one speed (usually the rated
-one: never slower, never boosted) and Solon used to leave it there. Now, on processors whose
-time-stamp counter keeps one rate whatever the speed (Solon keeps time by it), by kind:
+one: never slower, never boosted) and Theos used to leave it there. Now, on processors whose
+time-stamp counter keeps one rate whatever the speed (Theos keeps time by it), by kind:
 
 - **Intel hardware P-states** (HWP: Skylake, 2015, and newer; CPUID 6 EAX bit 7): switched on
   (IA32_PM_ENABLE), each core given its whole range (IA32_HWP_CAPABILITIES' lowest and highest
@@ -713,7 +713,7 @@ about to sleep, now asks the desktop how long nothing will need looking at, sets
 once for then, and sleeps: one tick while anything is going on that wants every tick without
 showing it (sound playing or recording, speech, the network, work in the background, a
 video, a recording); three ticks with keyboards, mice or touchpads that have to be asked
-(USB, I2C, Bluetooth: nothing interrupts Solon for them); else ten; with the screen asleep
+(USB, I2C, Bluetooth: nothing interrupts Theos for them); else ten; with the screen asleep
 twenty-five (five with a keyboard that's asked). For a second after any key or movement,
 and three tenths after anything was drawn, it's one tick regardless, so nothing that's
 moving is ever looked after late. A PS/2 key or touchpad interrupt ends the sleep at once.
@@ -729,14 +729,14 @@ Now a network that's joined, has its address and has nothing under way (no conne
 no printer still being asked, the Printers app closed) counts as one more device that has to
 be asked (three ticks). The log says each minute
 (`timer: woke the processor ... times`). Truly long sleeps wait for interrupts from USB
-controllers (message-signalled interrupts), which Solon doesn't use yet.
+controllers (message-signalled interrupts), which Theos doesn't use yet.
 
 **Measured on the E6530 on 2026-12-09 (build f737c49; Wi-Fi joined, a USB mouse, four minutes
 left alone on mains power)**: 2,123 timer wake-ups a minute where there were 6,000; the speed
 chosen was the lowest 95% of the time (1,217 MHz while awake); the first core was awake 2.9%
 of the time and in its deepest sleep (C6) 96.3%; the whole package was in C6 73.4% of the
 time and in C2 22.8%; and the package drew 5.1 W. The graphics chip's standby is allowed by
-that laptop's firmware (RC6 and its deeper kind), and since Solon lets go of the chip between
+that laptop's firmware (RC6 and its deeper kind), and since Theos lets go of the chip between
 jobs the package does reach its deep sleep. (That log's line about the graphics' standby
 always found the chip awake, because reading it woke the chip: it now reads the chip's
 counter of time spent in standby, without waking it.) While a film played with the timer
@@ -787,7 +787,7 @@ volume with an EFI folder) nor ones labelled System Reserved or Recovery. The lo
 (`disk: ...: NTFS "Windows" (237 GB) can be read from`). They show up in Files, Import and
 the apps; they are never a copy or backup target, Disks' erase doesn't list them, and the
 one way to a writable device (`usb::writable`) refuses them. The internal disks themselves
-moved to `disk::INTERNAL`, shared by Solon storage (which waits for it) and these readers
+moved to `disk::INTERNAL`, shared by Theos storage (which waits for it) and these readers
 (which report an error if it's in use that moment). In QEMU a disk with an EFI partition
 and an NTFS one showed the NTFS volume in Files, and the image was byte for byte the same
 afterwards.
@@ -802,9 +802,9 @@ Not yet tried on a drive written by Windows itself.
 
 ## The internal disk
 
-Solon drove SATA controllers in AHCI mode only (PCI class 01:06). Laptops ship with their
+Theos drove SATA controllers in AHCI mode only (PCI class 01:06). Laptops ship with their
 controller set to one of three modes in the firmware ("SATA Operation" on Dells), and only
-AHCI looked like a disk to Solon:
+AHCI looked like a disk to Theos:
 
 - **RAID On** (class 01:04). Intel's Rapid Storage and AMD's RAID are AHCI underneath (the
   registers behind BAR 5), so `ahci.rs` drives them once the AHCI version register reads
@@ -849,7 +849,7 @@ reads and writes get 30 seconds too, and a failed flush is logged for every kind
   next one, and the bridge in front of a moved drive has its window opened to it. Deep sleep
   saves and restores every domain's devices (the VMD's own first). Boot option `testvmd`
   moves QEMU's NVMe drives into a pretend VMD domain (reached through the main bus): the drive
-  is found "behind the VMD", Solon storage on it is read and written, and it comes back after
+  is found "behind the VMD", Theos storage on it is read and written, and it comes back after
   deep sleep. The VMD's own registers haven't been tried on a real laptop yet.
 
 ## The battery
@@ -860,7 +860,7 @@ AML, and those mostly talk to the embedded controller (EC), a small processor on
 ports. On the E6530 the EC sits at 0x930/0x934, not the usual 0x62/0x66, and its battery
 methods read EC registers through an `EmbeddedControl` operation region.
 
-So Solon runs the firmware's AML, as Windows and Linux do (`aml.rs`, `battery.rs`), with the
+So Theos runs the firmware's AML, as Windows and Linux do (`aml.rs`, `battery.rs`), with the
 interpreter from the [acpi](https://github.com/rust-osdev/acpi) crate (vendored in
 `vendor/acpi`):
 
@@ -872,13 +872,13 @@ interpreter from the [acpi](https://github.com/rust-osdev/acpi) crate (vendored 
    5 minutes), and the taskbar and Settings show the result.
 3. The interpreter never runs on the first core (it may wait on slow hardware). A panic
    inside it is caught (the panic handler jumps back to where `aml.rs` called it, with the
-   registers saved there) and Solon carries on without the battery icon; boot option
+   registers saved there) and Theos carries on without the battery icon; boot option
    "batterycrashtest" checks that, and "nobattery" leaves the firmware's code alone.
 
 `tools/acpitest` runs `battery.rs` on the Pi or a PC against other laptops' tables (from the
 [linuxhw/ACPI](https://github.com/linuxhw/ACPI) collection of dumps people shared), with a
 pretend EC. The crate's first try on 90 laptops of 18 makes: 35 worked. The problems found
-were fixed in the vendored copy (listed in `vendor/acpi/README.solon.md`): EC regions never
+were fixed in the vendored copy (listed in `vendor/acpi/README.theos.md`): EC regions never
 reached their handler; `Not` and four other operations always failed; `Acquire` gave no
 value; a method without `Return` threw its caller off; `ToString`, `Mid` and `Alias` failed
 on real tables; and several panics. Now 86 of the 90 get through (the other four wait on
@@ -889,12 +889,12 @@ hardware the pretend one doesn't imitate, such as AMD's SMU mailbox), and a test
 ## The NVIDIA chip
 
 With Optimus the NVIDIA chip is powered off until something asks for it, and its registers
-then read all ones; Solon logged nonsense from them (a "Blackwell" with 4294967295 MiB). It
+then read all ones; Theos logged nonsense from them (a "Blackwell" with 4294967295 MiB). It
 now sees the all-ones and leaves the chip alone.
 
 # USB controllers
 
-Solon drove USB 3 (xHCI) controllers fully and USB 2 (EHCI) ones for drives, printers,
+Theos drove USB 3 (xHCI) controllers fully and USB 2 (EHCI) ones for drives, printers,
 phones and hubs, but keyboards and mice only on USB 3: EHCI had no interrupt transfers, and
 USB 1 controllers weren't driven at all. So on the E6530 a mouse in a USB-2-only port did
 nothing, and on PCs from before about 2010 (no USB 3, and slow devices on USB 1 controllers)
@@ -906,7 +906,7 @@ only a PS/2 keyboard worked. Since 2026-11-30 every kind is driven, all polled:
   its structures now live below 4 GiB and data goes through a buffer there.
 - **UHCI** (`uhci.rs`), Intel and VIA: a frame list visiting one queue head per interrupt
   endpoint, then one for control and bulk transfers (TD chains, depth first, data toggles
-  kept by Solon). The firmware's legacy keyboard emulation is switched off (PCI register
+  kept by Theos). The firmware's legacy keyboard emulation is switched off (PCI register
   0xC0), as Linux does.
 - **OHCI** (`ohci.rs`), AMD, NVIDIA, SiS, ALi, Apple: control, bulk and periodic ED lists;
   each data stage is one TD of up to 8 KiB. Taken from the firmware with an ownership change
@@ -923,7 +923,7 @@ each keyboard and mouse came in on ("usb: mouse on USB 1 controller 8086:7020 wo
 
 ## More kinds of input (2026-11-30)
 
-Solon read USB keyboards and mice only in the fixed "boot" format, so anything else (a tablet,
+Theos read USB keyboards and mice only in the fixed "boot" format, so anything else (a tablet,
 a touch screen, a keyboard's media-key interface, a gamepad) was "no driver". `hid.rs` now
 reads a device's report descriptor (usage pages, report IDs, variable and array fields,
 logical ranges, the application collection each field is in) and turns reports into input:
@@ -933,10 +933,10 @@ switch as the button; the first contact only), media keys (consumer page: volume
 play/pause, next, previous, stop) and gamepads and joysticks (buttons, sticks past 60% of
 their travel, hat switches) as keys. Xbox 360-style controllers (vendor class FF/5D/01) send
 a fixed 20-byte report, read the same way. Xbox One controllers need a start-up message on an
-interrupt OUT endpoint, which Solon's controllers don't do yet.
+interrupt OUT endpoint, which Theos's controllers don't do yet.
 
 Laptops' own (PS/2) keyboards send media keys as E0 and a second byte that is also a letter's
-(E0 30 is Volume Up, 30 is B), and Solon ignored the E0: Volume Up typed "b". The PS/2 driver
+(E0 30 is Volume Up, 30 is B), and Theos ignored the E0: Volume Up typed "b". The PS/2 driver
 now turns those into media keys and drops the other extra keys.
 
 Checked with `tools/hidtest` (descriptors of each kind, with the input each report must give)
@@ -954,7 +954,7 @@ glass, RGB24, 300 dpi, JPEG; the answer's Location names the job), `GET /eSCL/Sc
 (the job's state and ImagesToTransfer) and `GET <job>/NextDocument` (the JPEG; 503 while not
 ready, 404 when there are no more). This is what Linux's sane-airscan and ipp-usb do.
 
-Solon asks each IPP-over-USB printer for its capabilities when it's plugged in; one that
+Theos asks each IPP-over-USB printer for its capabilities when it's plugged in; one that
 answers gets a "Scan a photo" button in Printers. The scan is a small state machine stepped
 from the desktop's loop: status once a second (quick answers), then the picture once the
 scanner says it's ready (scanners that don't list their jobs get asked after 3 seconds), so
@@ -1039,7 +1039,7 @@ length for SCSI drives (6, 10 or 12 bytes by its group) or padded to 12 for ATAP
 next drive plugged in takes its place. Checked in QEMU (`usb-storage` on a `media=cdrom` drive,
 plugged in after start, on xHCI and EHCI): ISO 9660 and DVD-Video discs read (photos
 byte for byte), Eject, unplug and plug in again. (OVMF crashes at start with QEMU's
-`usb-bot` + `scsi-cd`, before Solon runs, so the drive is plugged in later.) Not yet tried
+`usb-bot` + `scsi-cd`, before Theos runs, so the drive is plugged in later.) Not yet tried
 on a real USB drive.
 
 ## Laptops: lid, sleep, brightness, touchpads, Bluetooth (2026-12-01)
@@ -1115,7 +1115,7 @@ seconds.
 ## From the E6530 (2026-12-03)
 
 Its log (build e4f2b14) showed the touchpad answering E7 73 03 0a, EC 88 08 1d: not Pinnacle
-but **Rushmore** (Linux's alps_v3_rushmore_data, the Latitude E6230/E6430/E6530's), which Solon
+but **Rushmore** (Linux's alps_v3_rushmore_data, the Latitude E6230/E6430/E6530's), which Theos
 left a mouse. Rushmore is now started as Linux's alps_hw_init_rushmore_v3 does: registers from
 0xC2C0 (the pointing stick's passthrough and presence at 0xC2C8, set up as for Pinnacle), 0xC2CB
 = 0, 0xC2C6 bit 1 cleared, 0xC2C9 = 0x64, absolute mode in 0xC2C4 bit 1; its packets are
@@ -1126,15 +1126,15 @@ three HDMI ports are now asked over GMBUS (only a monitor that answers is lit). 
 microphone inputs were all called "Microphone jack": a jack whose location is "internal" is now
 the built-in microphone, one on a separate chassis the docking station's, and each pin's
 configuration is logged. The webcam (0c45:643f) is behind the rate-matching hub on EHCI, where
-Solon had no isochronous transfers; since 2026-12-03 it has (see USB cameras below).
+Theos had no isochronous transfers; since 2026-12-03 it has (see USB cameras below).
 
 **The next log (build 177c563, the same day).** The webcam works: Camera streamed MJPEG at
 1280x720 through the EHCI hub and saved a photo, so EHCI's isochronous transfers are proven on
-real hardware. Solon started in 2636 ms (22978 ms after the power button; the rest is Dell's
+real hardware. Theos started in 2636 ms (22978 ms after the power button; the rest is Dell's
 firmware and the boot menu), of which USB took 1690 ms. The touchpad still refused its own
-mode, and the cause was Solon's: command mode sends each hexadecimal digit as a mouse command,
+mode, and the cause was Theos's: command mode sends each hexadecimal digit as a mouse command,
 and the table of those had B to F wrong (they are set-resolution 0 to 3 and scaling 1:1, as in
-Linux's alps_v3_nibble_commands; Solon had a status request at B and the rest one place late).
+Linux's alps_v3_nibble_commands; Theos had a status request at B and the rest one place late).
 Pinnacle's registers (0x0004, 0x0159...) use none of those digits, Rushmore's (0xC2C4...) do,
 so only Rushmore failed. Fixed; a refusal now logs the step it stopped at. Also: a pad
 answering E7 73 02 64 with EC's third byte 8A is ALPS version 4, a different protocol, and is
@@ -1161,7 +1161,7 @@ the NVIDIA NVS 5200M, which the firmware leaves untouched. So two things were do
   doesn't answer with an EDID (a cable or switch box without the data lines) is still found,
   and lit at 1024 x 768 after three looks in a row. What the sockets say is logged when it
   changes and written again whenever the diagnostics are saved (F12, then S), so a log saved
-  with the monitor plugged in shows what Solon saw at that moment.
+  with the monitor plugged in shows what Theos saw at that moment.
 - **The NVIDIA chip**: a first stage that only looks (`nvidia/optimus.rs`, see
   [graphics.md](graphics.md)): why its registers don't answer and whether switching its
   register window and power state on makes them, whether the firmware started it, and its
@@ -1175,7 +1175,7 @@ the NVIDIA NVS 5200M, which the firmware leaves untouched. So two things were do
 the desktop spread onto it: the first time the Intel second-monitor driver ran on real
 hardware. No log came back with the stick (nothing had been saved with F12, S), so the
 NVIDIA chip's side is still unseen. Since then the log saves itself: as LASTLOG.TXT when
-Solon is turned off or restarted from its menu, and once after a second graphics chip has
+Theos is turned off or restarted from its menu, and once after a second graphics chip has
 been looked at. And the next stage is in place for when the chip's VBIOS arrives: starting
 it from its scripts ([graphics.md](graphics.md), stage 2).
 
@@ -1204,7 +1204,7 @@ monitor. *Written from nouveau without the chip: waiting for the next log.*
 to the core channel went as written (video memory kept what was written, the object table,
 the channel started), then: "the display engine refused a command: channel 0, method 0x0000,
 value 0xffff8001". No command sent has that value: it's the top half of a kernel address
-(the laptop has 16 GiB, and Solon's heap is above 4 GiB), and the register snapshot saved
+(the laptop has 16 GiB, and Theos's heap is above 4 GiB), and the register snapshot saved
 with the log shows the engine 32 bytes into a buffer and refusing method 4 next. So the
 engine wasn't reading the command buffer: given a buffer at 0x1_01a4_e000 in the computer's
 memory, it read some other page, one holding addresses. (nouveau gives 40 bits of address
@@ -1411,22 +1411,22 @@ Lit on pipe B through FDI and the chipset's transcoder B, from the HDMI port (DV
 ## Deep sleep (S3) and the Intel driver (2026-12-01)
 
 **Deep sleep** (`sleep.rs`, `power.rs`, `smp.rs`): the firmware's `\_S3_` gives the sleep types;
-the FACS waking vector points at four pages below 1 MB (free in the boot memory map; Solon's
+the FACS waking vector points at four pages below 1 MB (free in the boot memory map; Theos's
 heap doesn't use them). Going to sleep: media stopped, USB controllers and HD Audio stopped
 (they'd write into memory), the panel's Intel registers kept, `\_PTS(3)`, the worker cores
 parked (they finish what they're doing; deep sleep is skipped if one doesn't within 3 s),
 every PCI device's configuration header saved, CR0/CR3/CR4/EFER/XCR0, GDT, IDT, segment and
 task registers, PAT and MTRRs saved, `wbinvd`, SLP_TYP|SLP_EN. Waking: the firmware jumps to
 the trampoline in real mode; it loads a small GDT, enters protected mode, then long mode with a
-page table that is Solon's top level plus the first 2 MiB mapped where they are, and jumps to
+page table that is Theos's top level plus the first 2 MiB mapped where they are, and jumps to
 `resume_entry`, which restores the control registers first (SSE/AVX before any compiled code),
-Solon's stack, GDT, IDT, CS, the task register (its descriptor's busy bit cleared), PAT and
+Theos's stack, GDT, IDT, CS, the task register (its descriptor's busy bit cleared), PAT and
 MTRRs, and the time-stamp counter's offset (it restarts from 0), then returns from `suspend`.
 After that: the local APIC (LINT0 ExtINT, LINT1 NMI), PIC and PIT; PCI headers written back
 (each device woken to D0 first, the command register last); ACPI mode and the button enables;
 the worker cores started with INIT and two STARTUPs at the same trampoline, each with a fresh
 stack, GDT and TSS; `\_WAK(3)`; then the devices as at start: internal disks (AHCI, IDE, NVMe)
-re-probed and swapped in, a new USB stack (Solon's stick found again and the library pointed
+re-probed and swapped in, a new USB stack (Theos's stick found again and the library pointed
 at its new id), HD Audio, the PS/2 controller (with interrupts off, so the handler doesn't take
 the mouse's replies; 8 counts/mm and 1:1 scaling set explicitly, as the mouse comes back at
 its defaults), and the screen: QEMU's Bochs graphics get their mode back (and are unblanked:
@@ -1437,13 +1437,13 @@ panel is lit by the driver, and the whole picture is sent again.
 it at start is kept and written back after deep sleep, with scan code translation on and both
 ports' clocks running, and the keyboard is told to scan again (F4), as Linux's i8042 driver
 does on resume: QEMU's firmware (and likely others) leave translation off after S3, and the
-keyboard's codes then came in scan code set 2, which Solon doesn't read (the mouse still
+keyboard's codes then came in scan code set 2, which Theos doesn't read (the mouse still
 worked).
 **Lid wake**: before `\_PTS` the lid device's `_DSW(1, 3, 3)` (or the older `_PSW(1)`) arms it,
 and the GPE its `_PRW` names gets its enable bit set in the GPE0 block just before SLP_EN
 (other GPEs are cleared, so nothing else wakes it); `_WAK` time disarms it again.
 **When waking fails**: the settings get `deep_pending` and the log is saved as SLEEPLOG.TXT
-before sleeping; it's cleared once the screen is back. If Solon starts with it still set, the
+before sleeping; it's cleared once the screen is back. If Theos starts with it still set, the
 last deep sleep never returned: deep sleep is switched off (light sleep from then on) with a
 notice. The PS/2 keyboard's lights mark how far it got, for a screen that stays dark:
 Scroll Lock alone while getting ready (sleep itself switches the keyboard off), Caps Lock
@@ -1456,7 +1456,7 @@ the library read from SATA and from NVMe afterwards; HD Audio set up again; the 
 `_PTS`/`_WAK` (with the battery test table) and battery readings on the restarted cores;
 the lid closing and arming its wake GPE (`laptop.aml` has a `_PRW` and `_PSW`); a sleep
 that never returned (QEMU stopped while suspended, then booted again from the same stick):
-the notice and light sleep; both firmwares (OVMF and SeaBIOS) with four cores and Solon's
+the notice and light sleep; both firmwares (OVMF and SeaBIOS) with four cores and Theos's
 memory above 4 GiB. The trampoline starts with a far jump that sets its own segment, so
 firmware entering at 0:vector instead of the spec's vector>>4:vector&15 works too. A Dell
 Latitude E6530 (Ivy Bridge, BIOS A22) needed switching off after a deep sleep, while light
@@ -1483,7 +1483,7 @@ that make up the panel's picture are kept; afterwards:
   pattern 2 until symbol lock; the transmitter's pattern field is bits 9:8 on Ivy Bridge and
   29:28 on Sandy Bridge), the PCH transcoder, the port, panel power, watermarks, the plane and
   the backlight.
-Then the pipe's frame counter must move; if it doesn't, the log goes to the stick and Solon
+Then the pipe's frame counter must move; if it doesn't, the log goes to the stick and Theos
 restarts. None of this has run on real hardware yet (QEMU has no Intel graphics); on Intel,
 deep sleep is used only once chosen in Settings.
 
@@ -1501,36 +1501,36 @@ something into a buffer made beforehand: the kernel and what the boot loader lef
 tables, the first core's stack: about 96 MiB in QEMU), and the heap's and the low pool's
 blocks in use. The allocator lists its free blocks (`Tlsf::for_each_free`) and pages wholly
 inside one are left out; the buffer itself is left out; a run of pages of zeros is only
-noted. Nothing is allocated between saving the state and the end of the copy. Then Solon
+noted. Nothing is allocated between saving the state and the end of the copy. Then Theos
 wakes its devices exactly as after deep sleep, writes the buffer to its file, and switches
 off (ACPI S5: a plain power-off, nothing asked of the firmware).
 
-**The file** is `Hibernate.sys` at the top of Solon storage, made *before* the copy with
+**The file** is `Hibernate.sys` at the top of Theos storage, made *before* the copy with
 room for everything in use and 48 MiB more, and written afterwards where it already lies
 (`ExFat::overwrite_part`: data sectors only). So the disk's bookkeeping on the disk is
-exactly what the saved memory believes it is, and nothing else is written to Solon storage
+exactly what the saved memory believes it is, and nothing else is written to Theos storage
 after the copy (the session's log goes to the stick before it). Its first page: a mark, the
 build, where to jump back in and with which page table, the runs of pages (page number,
 count, zeros or data), a check sum of the data (XXH64), and what must still be the same:
 the direct map's offset, where the firmware keeps its ACPI tables, the screen's address and
-shape, the two pools' places, and Solon storage's free room and a check sum of the names
+shape, the two pools' places, and Theos storage's free room and a check sum of the names
 and sizes at its top.
 
-**Coming back.** A start gets as far as Solon storage (just before the settings are read),
+**Coming back.** A start gets as far as Theos storage (just before the settings are read),
 finds the file with its mark, and checks all of the above; every page must also still be
-memory the firmware gives Solon. It reads the pages into one stretch of spare memory: a
+memory the firmware gives Theos. It reads the pages into one stretch of spare memory: a
 page whose place is inside the stretch goes straight there; any other goes into a spare
 page of the stretch with a note (from, to). The first page is then written back without
 its mark, so the file is used once whatever happens next. USB is stopped, the other cores
 reset (INIT: they run nothing until started again), every device's bus mastering switched
-off, and Solon jumps to 40 instructions in a page of their own, with their own stack, notes
+off, and Theos jumps to 40 instructions in a page of their own, with their own stack, notes
 and page table (all of memory mapped where it is, in the lower half of addresses, which
-Solon doesn't otherwise use): they copy each noted page to its place, take the saved
-Solon's half of the address space into their table, and jump to `sleep::resume_entry`, where
+Theos doesn't otherwise use): they copy each noted page to its place, take the saved
+Theos's half of the address space into their table, and jump to `sleep::resume_entry`, where
 deep sleep's wake-up arrives. Everything from there is the deep-sleep wake path: registers,
 interrupts, PCI devices, the cores started again, the devices set up again; the saved
 `checkpoint` returns the second time and Hibernate's code knows it's back. If anything
-doesn't match, Solon starts afresh, says why in a notice, and removes the file.
+doesn't match, Theos starts afresh, says why in a notice, and removes the file.
 
 Measured in QEMU (TCG, 1 GiB, two cores, a SATA disk, Writer open with an unsaved line):
 101 MiB put aside in 2.3 s and written in 1.7 s more; coming back, 115 MiB read in 6.8 s,
@@ -1539,7 +1539,7 @@ image> --cmdline open=Writer ...` twice with the same image: the first run click
 button and Hibernate (QEMU exits), the second must log `hibernate: back`.
 
 **First try on a real PC (Latitude E6530, 2026-12-09, build 4cc14bb).** Writer open, then
-Hibernate: it switched off, and switched on again it came back: the saved Solon carried on,
+Hibernate: it switched off, and switched on again it came back: the saved Theos carried on,
 set its devices up again (USB, the disks, sound, the touchpad), and took F12 and S from the
 keyboard to save its log. But the screen flashed and stayed dark. The log said why: `intel:
 panel back after deep sleep`. Coming back had run deep sleep's steps for lighting the
@@ -1551,7 +1551,7 @@ putting back only the brightness (its registers, and the firmware's level throug
 `backlight::set`). Also after coming back: the blitter's way to the screen is checked
 afresh as at start (`intelgt::screen_target`; the processor draws if it doesn't hold), the
 network card is started again (its power was cut), and a person's PIN is asked for as after
-sleep. The same Solon also failed nowhere else that the log shows; whether the picture now
+sleep. The same Theos also failed nowhere else that the log shows; whether the picture now
 comes back is for the next try.
 
 Not done: ARM; a computer with too little free memory to hold the copy (it says so); doing
@@ -1561,7 +1561,7 @@ every coming-back start afresh instead, with the notice saying so).
 
 ## One app failing without the rest (2026-12-09)
 
-`guard.rs`. Solon stays one program in one address space (no processes, no copying between
+`guard.rs`. Theos stays one program in one address space (no processes, no copying between
 them): what changed is that a failure has somewhere to go back to.
 
 - **The line.** `guard::run(name, work)` saves the registers a call keeps, the stack pointer
@@ -1598,7 +1598,7 @@ has since become a program of its own, below; try `guard` with another app's nam
 
 ## The app engine: apps that run separately, alongside (2026-12-09)
 
-`user.rs`, `appabi.rs`, `arch/aarch64/user.rs`, and `apps/`. Solon is a hybrid: the kernel
+`user.rs`, `appabi.rs`, `arch/aarch64/user.rs`, and `apps/`. Theos is a hybrid: the kernel
 is still one program (the drivers, the file systems, the desktop and the built-in apps
 calling each other directly), and above it an engine runs apps that are programs of their
 own. `guard` gives a built-in app somewhere to fail back to but can't promise it gets there;
@@ -1617,7 +1617,7 @@ in the kernel.
   that can't be run), the memory it asks for from 256 MiB up (as much as its program is
   allowed: 64 MiB for the Calculator, 1 GiB for the games), a 1 MiB stack, a stack for each
   core's share of its spread-out work, each stack ending where nothing is mapped so running
-  out of it is a fault like any other; and Solon's fonts, read-only (below). The kernel's
+  out of it is a fault like any other; and Theos's fonts, read-only (below). The kernel's
   half is there too, marked as the kernel's alone. On a PC that's a top-level table whose
   upper half is a copy of the kernel's; the kernel's half was given every top-level entry
   it will ever have at start (253 empty tables made, about 1 MiB), so the copy can never
@@ -1646,7 +1646,7 @@ in the kernel.
   gives it: `Memory::pieces` looks it up in the app's own stretches of memory and uses the
   kernel's view of them, so a pointer into the kernel, or into nothing, is a refused call.
 - *What its program may do*, written down with it (`Program`): its memory, the files in
-  Solon storage's top folder it may read and write (the games: `Games.txt`, where the best
+  Theos storage's top folder it may read and write (the games: `Games.txt`, where the best
   scores have always been; the Calculator: none), the files of its own it keeps for each
   person, and its rights (below).
 
@@ -1679,13 +1679,13 @@ the kernel's in its space that holds one instruction, `int 0x81`, which saves it
 registers as a call does. An app that hasn't come back for an event for 20 seconds has
 stopped answering; to stop it wherever it is, a PC sends the cores running its code an
 interrupt of their own (`VEC_STOP`), and an ARM core sees the request at its own timer's
-next tick (each ARM core has a timer, which only the first counts Solon's ticks by). A core
+next tick (each ARM core has a timer, which only the first counts Theos's ticks by). A core
 starts each turn and each part with old requests cleared, so a stop meant for one app can't
 reach the next. Faults: every PC exception handler asks `user::fault` first, ARM's vectors
 for "a lower level" go to `from_app`; if the fault was the app's, the turn ends saying
 what it was (`it used memory that isn't its own (at 0x8, from its instruction at ...)`).
 
-**All the cores for one app.** `PARALLEL` hands Solon a function and a count of parts; the
+**All the cores for one app.** `PARALLEL` hands Theos a function and a count of parts; the
 kernel spreads them over every core with its own `smp::run`, each part entering the app's
 address space at its privilege on a stack of that core's own, coming back with
 `PART_DONE` (a part may also ask for memory, log, or read the ticks; anything else stops
@@ -1697,10 +1697,10 @@ cores in an app exactly as they do in the kernel.
 
 **Drawing.** An app draws its picture itself, with the kernel's own drawing code built
 into it (`gfx.rs`, `font.rs`, `raster.rs`, `math/`), at full speed in its own memory, and
-hands it over finished (`PIXELS`: Solon copies it, so the app can start the next). The
+hands it over finished (`PIXELS`: Theos copies it, so the app can start the next). The
 fonts aren't copied into each app: the kernel shows its own pages of them (3.9 MB of
 TrueType) to every app read-only at a fixed address, with a page listing where each is,
-and `font.rs` built for an app (`solon_app` set) reads them there. The look chosen in
+and `font.rs` built for an app (`theos_app` set) reads them there. The look chosen in
 Settings (the highlight colour, bold text) comes with `LOOK` at start.
 
 **Frames, input, sound, files.** An app asks for its next frame (`FRAMES`: one tick from
@@ -1715,7 +1715,7 @@ doing and where its clock is. Its sound goes through Settings > Sound's changes 
 everyone's. Files: those its program lists, read and written whole through the first core;
 with the files right, anything the person's files hold (below).
 
-**The apps' side** (`apps/`). `apps/sdk` (`solon-app`) is the library: the calls, the start
+**The apps' side** (`apps/`). `apps/sdk` (`theos-app`) is the library: the calls, the start
 and the panic handler (a panic says why and ends the app, from a part too), a heap behind
 a lock (the kernel's `tlsf.rs` over memory asked for a megabyte or more at a time, with
 room for the allocator's rounding up), `parallel`, the kernel's drawing, fonts and maths,
@@ -1746,17 +1746,17 @@ made Mines go wrong ten ways in a row on ARM, six of them on the PC, opened agai
 each: reading where nothing is, writing into the kernel, interrupts off, endless recursion,
 a picture at a kernel address, memory without end, a panic, a loop that never ends (stopped
 after 20 seconds on whatever core it was), a part of its spread-out work that never ends
-(the same), and a part that faults. Each time only Mines closed, with the notice; Solon's
+(the same), and a part that faults. Each time only Mines closed, with the notice; Theos's
 heap read the same after each closing as after the one before (19,014 KiB on ARM, 20,330 KiB
 on the PC). The Calculator by mouse and keyboard on both.
 
 **The Recording Studio** (`apps/studio`) moved too, and with it the engine learned what
 only one program may do: `Program::rights`. The studio's are the screen (after each of the
 desktop's turns that changed something, the changed parts of the main screen are copied
-into a picture Solon keeps for it, with a map of what changed, and it's told with
+into a picture Theos keeps for it, with a map of what changed, and it's told with
 `event::SCREEN`; `call::SCREEN` brings its own copy up to date with just those parts; the
 windows, the pointer and clicks come with it), the sound coming in (the computer's own,
-as `hda::tap_take` keeps it, and the microphones), the camera (Solon decodes its pictures),
+as `hda::tap_take` keeps it, and the microphones), the camera (Theos decodes its pictures),
 hotkeys (Ctrl+Alt+R and Ctrl+Alt+P from anywhere start it hidden if it isn't running), and
 saving big files into Videos > Recordings a piece at a time through the first core. Any
 other program asking gets `NONE`. It tells the desktop it's busy or recording (`STATUS`),
@@ -1767,7 +1767,7 @@ the first core; the coder's bands go to every core through `PARALLEL`. Tried on 
 seconds at 1024 x 768 with the camera, 575 pictures (566 coded, 9 sent again while the coder
 caught up, 5 ms each), the MP4 playing back cleanly in FFmpeg (H.264 and FLAC, 19.2 s);
 Ctrl+Alt+R with the studio closed while the Calculator was being used, recorded and saved;
-three ways to fail, each only closing it, Solon's heap the same after each. On the PC
+three ways to fail, each only closing it, Theos's heap the same after each. On the PC
 build in the emulator it records and saves too (the emulated processor codes too slowly to
 keep up, so most pictures are sent again, as before the move).
 
@@ -1778,11 +1778,11 @@ simulations from `src/`; Mail, the Camera and the Voice Recorder moved here), wi
 desktop used to do for it done through calls. With them the engine serves what an ordinary
 app wants from the desktop:
 
-- *The person's files* (`right::FILES`, `call::FS`). Lists, reads and writes in Solon
+- *The person's files* (`right::FILES`, `call::FS`). Lists, reads and writes in Theos
   storage, and reads of USB drives, phones and discs, all through the first core. Requests
   and answers are bytes in a little format of their own (`appabi::wire`: an operation, then
   numbers and names), and every folder or file the kernel shows the app is a number in a
-  table it keeps for that app (where it is: Solon storage, or which drive and volume; and
+  table it keeps for that app (where it is: Theos storage, or which drive and volume; and
   the file system's own entry). The app asks by number, so it never sees a disk address or
   a cluster, and a number the kernel didn't give it is refused. Big files are read and
   written a piece at a time (the 64 KB answer room grows when one doesn't fit). The kernel's
@@ -1790,7 +1790,7 @@ app wants from the desktop:
   with the same names, so Mail's and the Recorder's code is unchanged.
 - *What only the desktop can do*: keep a photo in Photos where Photos sees it at once
   (`SAVE_PHOTO`, the Camera), show a notice, open another app, point at an app's icon, the
-  Applications button or the power button (the Guide's "Show me"), read aloud with Solon's
+  Applications button or the power button (the Guide's "Show me"), read aloud with Theos's
   voice, Settings' text, and a person's own files.
 - *The first core woken*: a call only the first core may serve, made on another core, sends
   the first core an interrupt of its own (`VEC_WAKE` on a PC, software interrupt 1 on ARM),
@@ -1825,11 +1825,11 @@ and layouts) stays in `src/` and is built into both. The engine learned what the
   the "carry on" cards), *storage or a drive coming or going* (`event::CHANGED`: the lists
   are made again), *the sentence being read aloud* (`speak::NOW`, so the pages turn along)
   and whether reading came to its end (`speak::FINISHED`, kept for the app rather than lost
-  to the next question), the books on the stick Solon started from (`wire::op::BOOT_LIST`,
+  to the next question), the books on the stick Theos started from (`wire::op::BOOT_LIST`,
   read through the same handles), where each book was left (`Books.txt`, the person's own,
   kept as the pages turn), and the words added to the spelling dictionary (`Dictionary.txt`,
   merged with another window's).
-- *Pictures*: the apps' library now has Solon's own image decoders and codecs (`image.rs`,
+- *Pictures*: the apps' library now has Theos's own image decoders and codecs (`image.rs`,
   `imgfmt/`, `media/`, `video/`, built in as the drawing code is), so a picture in a
   document, a book or an article is decoded in the app, never in the kernel.
 
@@ -1845,7 +1845,7 @@ their covers, a book opened and its place kept in `Books.txt` as the pages turne
 looked up in the encyclopedia, its WebP photos decoded in the app. A double-click on a
 document opened it ten times out of ten (before events carried their time it sometimes
 didn't: the second click waited while the app drew the first). Boot option `failtest`'s
-ten ways closed only Writer each time, Solon's heap the same after each (18,575 KiB). On the PC build
+ten ways closed only Writer each time, Theos's heap the same after each (18,575 KiB). On the PC build
 in the emulator: the newsletter, the text file typed into and saved, the shelf and "cat"
 looked up, likewise.
 
@@ -1924,8 +1924,8 @@ needed:
 - *What only the desktop does with a photo*: as the desktop's background or the person's
   picture (`SET_WALLPAPER`, `SET_PICTURE`: the kernel reads the file by the app's handle),
   printing photos at the printer's own resolution as it always has (`PRINT_PHOTOS`, the
-  print right), and the photos the boot loader loaded with Solon, which Photos shows when
-  there's no Solon storage (`LOADED_PHOTOS`, read like any file).
+  print right), and the photos the boot loader loaded with Theos, which Photos shows when
+  there's no Theos storage (`LOADED_PHOTOS`, read like any file).
 - *Being opened on a set of photos* (from Import, Files, the search: `ToOpen::Photos`), and
   the pointer's moves over its window with no button held (`event::MOVE` with `c` 0) for the
   editor's brush.
@@ -1948,19 +1948,19 @@ decodes them in its own turns, plays their sound as Videos' player and keeps eac
 places (`Videos.txt`). What stayed in the kernel is what needs the display engine or the
 graphics chip, offered as calls:
 
-- *The picture shown by Solon* (`VIDEO_FRAME`): the app hands over each decoded picture
+- *The picture shown by Theos* (`VIDEO_FRAME`): the app hands over each decoded picture
   (its YUV planes, and where it goes in the window) and paints that place in the overlay's
   key colour. On an Intel chip whose overlay plane works, the display engine converts and
-  enlarges it there, as it did for the built-in player; anywhere else Solon converts it on
+  enlarges it there, as it did for the built-in player; anywhere else Theos converts it on
   every core (`videoplane.rs`), keeps it for redraws and puts it only where the key colour
   is left, so the name and the controls drawn over it stay on top. When only the picture
   changed, only the Videos window is drawn again and sent, as before. `VIDEO_OFF` when there
-  isn't one any more (a rotated video, or one Solon can't take, is drawn by the app).
+  isn't one any more (a rotated video, or one Theos can't take, is drawn by the app).
 - *Full screen* (`FULLSCREEN`): the window takes the main screen, and the pointer, the
   wheel and the keys go to it there.
 - *H.264 through the graphics chip's video engine* (`H264`: opened with the stream's
-  parameter sets, packets in, pictures out in display order), where Solon has the Ivy
-  Bridge engine; the engine is still checked against Solon's own decoder for each video's
+  parameter sets, packets in, pictures out in display order), where Theos has the Ivy
+  Bridge engine; the engine is still checked against Theos's own decoder for each video's
   first 48 pictures. Elsewhere the app decodes it itself, as the built-in player did.
 - The play key plays and pauses it, it's told to pause before the computer sleeps, and the
   computer stays awake while it plays, as with Music.
@@ -1979,9 +1979,9 @@ in each window, their source moved out as it was (the kernel's `g3d` built in). 
 its 3D on every core in its own memory, ray traces there, reads and saves its models
 through the file service. What they needed:
 
-- *The render engine* (`RENDER3D`): where Solon uses the Intel chip's render engine, the
-  Viewer works out each corner as before, on all its cores, and hands Solon the corners,
-  the triangles, the model's colour or checks and its picture; Solon checks every number
+- *The render engine* (`RENDER3D`): where Theos uses the Intel chip's render engine, the
+  Viewer works out each corner as before, on all its cores, and hands Theos the corners,
+  the triangles, the model's colour or checks and its picture; Theos checks every number
   (sizes, nine floats a corner, every triangle's corners among them, so the engine can't be
   pointed outside what it was given), keeps the engine's memory for that app while the size
   stays the same, has the engine draw the model and its highlights over the picture and
@@ -1994,10 +1994,10 @@ through the file service. What they needed:
 - *Edit*: the Viewer hands its model to the Editor as Music hands a song to the Sound
   Editor (`OPEN_IN`), and its solids by number (no file: `ToOpen::Item`).
 - When the Editor saves a model or a picture, the apps showing the library look again, as
-  before (the file service notes a save in Solon storage); the Viewer keeps the model it
+  before (the file service notes a save in Theos storage); the Viewer keeps the model it
   was showing chosen.
 - How much memory it may still have (`GROW` with 0): the ray traced pictures are as big as
-  that allows, as they were as big as Solon's heap allowed.
+  that allows, as they were as big as Theos's heap allowed.
 
 Tried on ARM with a library holding an STL vase and an OBJ house: the Viewer turned its
 ring (9,216 triangles at 589 x 510 in 25 ms a picture on four cores) and the vase (11,616
@@ -2021,12 +2021,12 @@ changes?" in. Settings, Files, Disks, Import, Printers and Backup stay in the ke
 design: they are the system's own tools, working on the drives, the network and the other
 apps' files. Nothing lets an app be more than one window, or load a program from a drive. On real hardware it's untried
 on both kinds of computer: the lines to look for are `user: <app> started` and `user: <app>
-closed: ... ms in all, ... ms of it Solon answering its calls`.
+closed: ... ms in all, ... ms of it Theos answering its calls`.
 
 
 # 64-bit ARM and the Raspberry Pi 4 (2026-12-01)
 
-Solon builds for 64-bit ARM too (`cargo build --release --target aarch64-unknown-none`: Rust's
+Theos builds for 64-bit ARM too (`cargo build --release --target aarch64-unknown-none`: Rust's
 own bare-metal target, NEON on, strictly aligned accesses), first for the Raspberry Pi 4 started
 by its UEFI firmware ([github.com/pftf/RPi4](https://github.com/pftf/RPi4)), then Limine. The
 user's guide is [raspberry-pi.md](raspberry-pi.md). What's different from a PC lives in
@@ -2052,7 +2052,7 @@ user's guide is [raspberry-pi.md](raspberry-pi.md). What's different from a PC l
    version 2) and the cores, the MCFG memory-mapped PCI configuration space, the SPCR the serial
    port (an ARM PL011, or the Pi's mini UART), the FADT whether PSCI goes through HVC or SMC.
    The log kept in memory until then goes out on the serial port once it's found.
-4. **Interrupts and the timer** (`arch/aarch64/interrupts.rs`): Solon's vector table (VBAR_EL1;
+4. **Interrupts and the timer** (`arch/aarch64/interrupts.rs`): Theos's vector table (VBAR_EL1;
    every exception saves all registers, the vector registers too), the GIC-400's distributor and
    CPU interface, the virtual timer (PPI 27) at 100 Hz, `wfi` for idling. Synchronous
    exceptions end in the crash screen with the exception syndrome decoded.
@@ -2077,7 +2077,7 @@ user's guide is [raspberry-pi.md](raspberry-pi.md). What's different from a PC l
    controller's registers (0xFD500000), bus 1's through a window at +0x8000 that an index
    register at +0x9000 points at the device (as Linux's `pcie-brcmstb`). In its default "ACPI +
    XHCI" mode the firmware describes the controller only as an ACPI device (`XHC0`, in a table
-   named `RPI4XHCI`); Solon recognises that table (or `RPI4PCIE`) and scans the bus itself. The
+   named `RPI4XHCI`); Theos recognises that table (or `RPI4PCIE`) and scans the bus itself. The
    memory window is at 0x6_0000_0000 for the processor and 0xF8000000 for PCI, so BARs are
    moved by the difference. DMA addresses are the physical ones (the inbound window maps the
    first 3 GB as they are, and the firmware limits memory to 3 GB). The xHCI driver already used
@@ -2092,7 +2092,7 @@ user's guide is [raspberry-pi.md](raspberry-pi.md). What's different from a PC l
 11. **The Pi image** (`tools/make-usb.sh --pi`, `mkimg piimg`): the PC stick's layout (GPT, a
     128 MiB FAT32 boot partition) with the Pi firmware at its top and a hybrid MBR: entry 1 is
     the boot partition as type 0xEF, which the Pi's boot ROM looks for; entry 2 is 0xEE from
-    block 1, so UEFI and Solon read the GPT. Solon adds its storage partition to the GPT
+    block 1, so UEFI and Theos read the GPT. Theos adds its storage partition to the GPT
     without touching the MBR, so the Pi still starts afterwards. Self-update (`update.rs`)
     checks the kernel file's ELF machine, so a PC stick never updates a Pi or the other way;
     `tools/update-stick.sh` does the same.

@@ -1,6 +1,6 @@
-# What SimpleOS does
+# What Theos does
 
-Everything SimpleOS (Solon) can do today, app by app. The [README](../README.md) has the short
+Everything Theos can do today, app by app. The [README](../README.md) has the short
 version and screenshots; [graphics.md](graphics.md) and [hardware.md](hardware.md) follow the
 drivers being written for real PCs.
 
@@ -35,7 +35,7 @@ hardware, but haven't been confirmed on a real PC yet.
 - **Scrolling glides** (new): the mouse wheel moves a list smoothly to its place instead of
   jumping (a spring: another turn of the wheel before it gets there carries on from where it
   is, a little faster), in every app with a scroll bar.
-- **Highlight colour** (new, Settings > Appearance): Solon's blue, or one picked out of the
+- **Highlight colour** (new, Settings > Appearance): Theos's blue, or one picked out of the
   background: its most colourful main colour, made as vivid and light as a highlight should
   be and dark enough for white text on it to read as well as on the blue. Buttons, switches,
   the dock's Applications button, what's chosen in the menu and the apps all take it.
@@ -46,7 +46,7 @@ hardware, but haven't been confirmed on a real PC yet.
   warm, warmer or warmest (the screen's white as the light of a 4500 K, 3400 K or 2700 K lamp:
   white becomes (255, 200, 132) at Warmer). Turning it on or off fades over a couple of
   seconds; the pointer warms with everything else; screenshots keep their true colours.
-- Starting up: a sunrise over calm water with "SimpleOS", a progress bar and, in plain words,
+- Starting up: a sunrise over calm water with "Theos", a progress bar and, in plain words,
   what's happening ("Looking for disks, USB drives and the keyboard and mouse..."). Once the
   processor's other cores are awake one of them keeps the bar moving smoothly (it creeps on
   through long steps), so the PC never looks stuck.
@@ -87,7 +87,7 @@ hardware, but haven't been confirmed on a real PC yet.
   with live previews, before/after, crop with print shapes, rotate and straighten, undo; save
   as a copy, or replace with the original kept for Revert.
 - **Straighten a page** (new, in Crop): a page, a recipe, a painting, a sign or a screen
-  photographed at an angle, seen square on. Solon finds the page's corners itself (what's
+  photographed at an angle, seen square on. Theos finds the page's corners itself (what's
   lighter than the table it lies on) and puts a dot on each; drag any that are off, then
   Flatten. The page comes out its true shape (worked out from how its sides converge, as a
   camera saw it: a letter-size page photographed at an angle came out within 0.6% of its
@@ -121,7 +121,7 @@ hardware, but haven't been confirmed on a real PC yet.
   see it.
 - **Fix** (new), the editor's sixth tab:
   - **Remove spots**: paint over a spot, a wire, a sign or a stranger (the brush's circle
-    follows the pointer; [ and ] make it smaller and bigger). Solon looks at every place
+    follows the pointer; [ and ] make it smaller and bigger). Theos looks at every place
     nearby at once for the one whose surroundings match what's round the spot, covers the
     spot with it and blends it in, so the light and colour meet with no edge (it grows a
     little over the thing's edge if the painting stopped short of it). For a big thing
@@ -152,13 +152,13 @@ hardware, but haven't been confirmed on a real PC yet.
   upright. Edited photos save as JPEG, or PNG when they have see-through parts. Not yet: AVIF
   and JPEG XL.
 - Thumbnails are decoded on every processor core at once.
-- **Favorites and albums** (photos in Solon storage): a heart in the viewer marks a favorite
+- **Favorites and albums** (photos in Theos storage): a heart in the viewer marks a favorite
   (a small heart shows on its thumbnail; the Favorites tab shows them all), and "Add to album"
   puts a photo in one or more named albums (a new one from a name typed there). The Albums tab
   shows each album with its first photo; Remove album takes away the album, not its photos.
 - **Search**: a box above the photos finds them by their name or their folder's as you type
   (imports are in dated, named folders, so "2024" or "vacation" works).
-- **Duplicates** (new, photos in Solon storage): once every photo has been read, a
+- **Duplicates** (new, photos in Theos storage): once every photo has been read, a
   Duplicates button shows the same photo stored twice (by its bytes) and photos that look
   alike: one made smaller, saved again as a lower-quality JPEG or as a PNG, a little
   brightened (by a 64-bit fingerprint of how it looks, worked out from its thumbnail). Each
@@ -181,10 +181,10 @@ set** (zooming in and in towards a spot in Seahorse Valley, and out again).
 
 ## Documents
 
-A folder in the Applications menu. Each app starts with a list of the files it opens, in Solon
+A folder in the Applications menu. Each app starts with a list of the files it opens, in Theos
 storage and on USB drives: the most recently changed first, each with what kind of file it is,
 where it is, when it was last changed ("Today, 3:07 PM", "Yesterday", "Nov 28") and its size.
-Solon's own files (its settings, albums, places in books) aren't listed.
+Theos's own files (its settings, albums, places in books) aren't listed.
 
 - **Writer**: a word processor that opens and saves Word (.docx) files: fonts and sizes, bold,
   italic, underline, colours, highlighting, headings, alignment, bullets and numbering (also
@@ -219,7 +219,7 @@ Solon's own files (its settings, albums, places in books) aren't listed.
     fields in the file).
   Symbols the text fonts don't have (∑ ∫ √ ≤ ≥ ≠ ∞ and arrows) come from a maths font now,
   on screen and in PDFs, in every app.
-- **Spreadsheets**: opens and saves Excel (.xlsx) and CSV files from Solon storage or USB
+- **Spreadsheets**: opens and saves Excel (.xlsx) and CSV files from Theos storage or USB
   drives. Formulas recalculated as you type, 267 functions: sums and counts (SUM,
   AVERAGE, SUMIF, SUMIFS, COUNTIFS, SUMPRODUCT, SUBTOTAL), looking things up (VLOOKUP, XLOOKUP, INDEX,
   MATCH), dates (YEAR, WEEKDAY, EDATE, DATEDIF, and new: WEEKNUM, ISOWEEKNUM, YEARFRAC,
@@ -271,7 +271,7 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   CONFIDENCE, PERCENTILE, QUARTILE, ERF and GAMMALN with their older names: each function
   checked against Excel's examples or SciPy's and numpy-financial's answers.
   **Goal Seek**: click a cell with a formula, then Goal Seek, type what it should come
-  to and which cell may change ("make the payment 200 by changing the rate"): Solon finds the
+  to and which cell may change ("make the payment 200 by changing the rate"): Theos finds the
   number (a loan of 8,000 over 48 months at 200 a month: 9.24% a year) and puts it in; Undo
   takes it back.
 - **PDF**: view any PDF, add text, draw, highlight, sign with the mouse, turn/move/delete
@@ -287,20 +287,20 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   titles. Mistakes get a red wavy line; right-click one (or press F7, Shift+F10 or the Menu
   key) for suggestions (typos and sound-alike spellings: "recieve" -> receive, "partee" ->
   party, "fone" -> phone), Add to dictionary or Ignore. F7 also jumps to the next mistake.
-  English (US) or English (UK) in Settings, or off. Added words are kept in Solon storage
+  English (US) or English (UK) in Settings, or off. Added words are kept in Theos storage
   (Dictionary.txt) and backed up. The dictionary is SCOWL's (about 92,000 words, names and
   abbreviations).
 
 ## Videos
 
-- Every video in Solon storage, on USB drives and on phones, with a picture of each; plays
+- Every video in Theos storage, on USB drives and on phones, with a picture of each; plays
   phone, camera, computer, DVD/TV and web videos with sound: click the picture to pause or play
   (a big sign shows which; double-click for full screen), drag along the bar to jump, arrow
   keys for 10 seconds, volume.
 - Carries on where you stopped: a video left part way (past the first 15 seconds, before the
   last 30) starts from there next time, with a note saying so (Home starts it from the
   beginning), and its picture in the list has a red line showing how far you got. The places
-  are kept in Solon storage (Videos.txt).
+  are kept in Theos storage (Videos.txt).
 - Smooth playback: the pictures are decoded on a processor core of their own, a few ahead of
   time, so the mouse and the sound never wait for them; only the picture is drawn again and
   sent to the screen, converted and scaled on every other core. Sound and picture keep to the
@@ -315,10 +315,10 @@ Solon's own files (its settings, albums, places in books) aren't listed.
 - Sound: AAC, MP3, MP2, AC-3 and E-AC-3 (Dolby Digital and Dolby Digital Plus), DTS, AMR and
   AMR-WB (old phones' 3GP videos), Vorbis, Opus and PCM; surround is mixed to stereo. DTS-HD
   and 7.1 E-AC-3 play their main 5.1 part.
-- All with Solon's own decoders, checked against FFmpeg frame by frame and sample by sample
+- All with Theos's own decoders, checked against FFmpeg frame by frame and sample by sample
   (tools/mediatest). Not yet: WMV/VC-1, AV1, RealVideo.
 - **VP9 on several cores** (new): a VP9 picture is made of columns ("tiles": four at 720p and
-  1080p as most files are made), and Solon now decodes each column on a core of its own,
+  1080p as most files are made), and Theos now decodes each column on a core of its own,
   with the smoothing of a finished row going on beside the next row's decoding. The
   pictures are the same as before, bit for bit (and as FFmpeg's). It came from a film that
   didn't keep up on a Latitude E6530: Steamboat Willie at 1296x1080 needs 24 pictures a
@@ -330,19 +330,19 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   matrices where the standard says its default ones: a badly wrong picture (12.7 dB against
   FFmpeg). Now exact, as the others.
 - H.264 decoded by the graphics chip's video engine (new; Intel Ivy Bridge, "Quick Sync"; its
-  start-up test passes on a Latitude E6530, a whole film there is still to be tried): only once it decoded a test clip exactly as Solon's own decoder does,
+  start-up test passes on a Latitude E6530, a whole film there is still to be tried): only once it decoded a test clip exactly as Theos's own decoder does,
   and each video's first 48 pictures are decoded both ways and compared; if one differs,
-  Solon's own decoder carries straight on.
+  Theos's own decoder carries straight on.
 - A classic to try it with: Steamboat Willie (1928), public domain in the US since 2024 (still
   under copyright in some countries, such as Germany; Mickey Mouse is a Disney trademark).
   `tools/get-steamboat-willie.sh` downloads the 1080p VP9 version from Wikimedia Commons and
-  can copy it into a stick's Solon storage (Videos folder). Solon's decoder plays it frame for
+  can copy it into a stick's Theos storage (Videos folder). Theos's decoder plays it frame for
   frame the same as FFmpeg.
 
 ## Music
 
-- Every song in Solon storage, on USB drives and on phones, plus seven demo songs on a new
-  Solon stick (they stay with the PC after installing): The Entertainer, The Stars and Stripes
+- Every song in Theos storage, on USB drives and on phones, plus seven demo songs on a new
+  Theos stick (they stay with the PC after installing): The Entertainer, The Stars and Stripes
   Forever, Canon in D, Morning Mood, In the Hall of the Mountain King, Rachmaninoff playing the
   Minute Waltz (1923) and Gershwin playing Rhapsody in Blue (1924), all public domain; see
   `tools/make-demo-music.sh` for where they come from.
@@ -371,7 +371,7 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   middle and the treble of what's playing, in step with it.
 - Plays MP3 (and MP2), AAC/M4A, Apple Lossless (ALAC: the M4As iTunes and Music rip CDs into,
   16 to 32-bit, up to 8 channels; also in Apple's .caf files and Matroska), FLAC (up to
-  24-bit and 192 kHz), Ogg Vorbis, Opus, WAV, AIFF, CAF, AMR, AC-3 and DTS, all with Solon's
+  24-bit and 192 kHz), Ogg Vorbis, Opus, WAV, AIFF, CAF, AMR, AC-3 and DTS, all with Theos's
   own decoders, checked against FFmpeg sample by sample (the lossless ones come out exactly
   the same). Sound at other rates is changed to 48 kHz with a 64-tap windowed-sinc filter. Not
   yet: Windows Media (WMA) and HE-AAC's high band.
@@ -387,7 +387,7 @@ Solon's own files (its settings, albums, places in books) aren't listed.
 - With kids mode on, the Applications menu shows only those; Settings, Files, Disks, Import,
   Backup and Printers can't be opened, the desktop's and the taskbar's right-click menus
   don't open, and the power menu offers only Sleep.
-- Family files are safe: Solon storage won't delete, rename, move or save over anything that
+- Family files are safe: Theos storage won't delete, rename, move or save over anything that
   was there (photos can't be edited in place, documents can't be saved over); kids can save
   new drawings and documents, and save their own again.
 - Screen time (on the same page, while kids mode is on): a break every 30 minutes to 2 hours
@@ -397,7 +397,7 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   the computer sleeps a minute later, and again if it's woken in the night). "Grown-ups: skip
   the break" and "Grown-ups: not tonight" ask for the PIN.
 - A padlock in the taskbar is the way out: a click asks for the PIN (a wrong one is refused).
-  Forgot it? On another computer, change the `kids=` line in Settings.txt in Solon storage
+  Forgot it? On another computer, change the `kids=` line in Settings.txt in Theos storage
   to `kids=0`.
 
 ## People (new)
@@ -406,7 +406,7 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   with their initial) and, if they like, a four-digit PIN. Start with "Your name and
   picture", then "Add a person"; someone added can be a child, whose desktop starts in kids
   mode with the grown-up PIN of the person adding them.
-- With two or more people, Solon asks **"Who's using the computer?"** when it starts: big
+- With two or more people, Theos asks **"Who's using the computer?"** when it starts: big
   pictures to click (or arrow keys and Enter, or the number of the place); a person with a
   PIN types it on the keypad. "Switch person" in the power menu asks again (the open windows
   close; Cancel goes back).
@@ -415,7 +415,7 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   time; and (new) their own notes, contacts, calendar and reminders, favourite photos, what
   they had open lately (the desktop's Carry on cards), their places in books and videos, and
   their playlists. Shared by everyone: the photos, albums, music, videos and documents in
-  Solon storage, the alarms, game scores and spelling words, and the computer's own settings
+  Theos storage, the alarms, game scores and spelling words, and the computer's own settings
   (screens, sound output, sleep, the local network).
 - **A photo as your picture** (new): open it in Photos and press My picture; a square from
   its middle (a little above, in a tall photo, where faces are) is your picture from then on,
@@ -424,9 +424,9 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   (or someone else can be picked); one person alone with a PIN is asked at start too.
 - A PIN keeps the family out of each other's desktops; it isn't a lock on the files (anyone
   holding the stick can read those). Forgot it? On another computer, change the person's
-  line in People.txt in Solon storage (the third number to 10000).
-- Kept in Solon storage beside the first person's files, under the same names with the
-  person's number ("Notes-2.txt", "People-2.png"), hidden in Files like Solon's own.
+  line in People.txt in Theos storage (the third number to 10000).
+- Kept in Theos storage beside the first person's files, under the same names with the
+  person's number ("Notes-2.txt", "People-2.png"), hidden in Files like Theos's own.
 
 ## Show me how
 
@@ -442,19 +442,19 @@ Solon's own files (its settings, albums, places in books) aren't listed.
 
 ## Reading aloud
 
-- **A natural voice** (new): Solon reads with a neural voice, the kind open text-to-speech
-  projects train from a real person's recordings. A new Solon stick carries one (Piper's
+- **A natural voice** (new): Theos reads with a neural voice, the kind open text-to-speech
+  projects train from a real person's recordings. A new Theos stick carries one (Piper's
   "Kathleen", US English, trained on a CC0 recording set), and any Piper voice put in a
-  Voices folder in Solon storage (its .onnx and .onnx.json files) is used instead. Solon runs
+  Voices folder in Theos storage (its .onnx and .onnx.json files) is used instead. Theos runs
   the voice itself, on the processor's cores, with no internet and no graphics chip: each
   sentence is made while the one before it plays. Its pronunciation comes from a dictionary
   of 124,099 words (every word of the CMU Pronouncing Dictionary's list, as espeak-ng says
-  it, the way Piper's voices were trained), with Solon's rules for words it hasn't got. An
+  it, the way Piper's voices were trained), with Theos's rules for words it hasn't got. An
   offline speech recogniser misheard 9% of the words of 40 standard test sentences, against
   48% for the built-in voice. The voice is found ten seconds after start and read in the
   background; a reading asked for before then waits for it. Settings > Sound > Natural voice
   shows which one and turns it off. It needs a processor with two cores or more.
-- **The built-in voice**, when there's no natural one: made inside Solon as the talking
+- **The built-in voice**, when there's no natural one: made inside Theos as the talking
   computers of the 1980s made theirs (no voice recordings at all): English spelling turned
   into sounds by the US Navy's letter-to-sound rules
   (1976) and a list of common words they get wrong; numbers, years, money, times, ordinals,
@@ -477,8 +477,8 @@ Solon's own files (its settings, albums, places in books) aren't listed.
 ## Books
 
 - E-books in the EPUB format (versions 2 and 3, as Standard Ebooks, Project Gutenberg and most
-  shops without copy protection sell them) from a Books folder in Solon storage, USB drives,
-  and the Solon stick, which comes with ten public-domain classics from Standard Ebooks:
+  shops without copy protection sell them) from a Books folder in Theos storage, USB drives,
+  and the Theos stick, which comes with ten public-domain classics from Standard Ebooks:
   Pride and Prejudice, The Secret Garden, The Adventures of Sherlock Holmes, Little Women, A
   Christmas Carol, Anne of Green Gables, The Wonderful Wizard of Oz, Treasure Island, The Wind
   in the Willows and The Adventures of Tom Sawyer (see `tools/get-demo-books.sh`). Books in
@@ -501,7 +501,7 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   A- and A+ change the size of the text (kept for next time; the page keeps your place), and
   links in the book (notes, the table of contents) work. Headings, italics, centred lines,
   quotes, lists and pictures are shown as the book sets them.
-- Each book opens where you left it (Books.txt in Solon storage).
+- Each book opens where you left it (Books.txt in Theos storage).
 - **Read aloud** reads from the top of the page you're on; the pages turn as it reads, and it
   goes on into the next chapter (see Reading aloud below).
 
@@ -510,32 +510,32 @@ Solon's own files (its settings, albums, places in books) aren't listed.
 - Wikipedia without the internet: the ZIM files Kiwix makes (library.kiwix.org), from the
   50,000 best-known articles in 300 MB to all of English Wikipedia with pictures in about
   100 GB, and Wiktionary, Project Gutenberg, WikiHow and the rest made the same way. Files
-  are found in an Encyclopedia (or Books) folder in Solon storage, on USB drives and on the
-  Solon stick; with none, the app says where to get one.
+  are found in an Encyclopedia (or Books) folder in Theos storage, on USB drives and on the
+  Theos stick; with none, the app says where to get one.
 - Type in the box (or just start typing) to find an article by its title; redirects show
   where they lead. Links go to other articles, Back (or Backspace) returns to where you were
   on the page before, and Home shows the file's first page; "Surprise me" opens an article
   picked at random (a good way to learn something new). Pictures, section headings,
   lists and the boxes of facts are shown; references and navigation boxes are left out.
 - Big files open as quickly as small ones: the file is read in pieces as needed, with
-  Solon's own xz decoder for files made before 2021 and zstd for newer ones. Read aloud reads
+  Theos's own xz decoder for files made before 2021 and zstd for newer ones. Read aloud reads
   the article from what's on screen, scrolling along. Checked with
   all of English Wikipedia's 6.9 million articles in 14 GB (the "all mini" file: each
   article's introduction) and the 50,000 best-known articles with pictures in 7 GB; on an
-  exFAT drive Solon reads only the part of the file it needs, however far in. For children:
+  exFAT drive Theos reads only the part of the file it needs, however far in. For children:
   Vikidia (an encyclopedia written for 8 to 13 year olds, 74 MB) and the Simple English
   Wikipedia (short sentences, everyday words, with pictures: 2.9 GB) open the same way.
 
 ## Mail
 
-- **Read your email, offline** (new). SimpleOS never goes online by design, so there's no
+- **Read your email, offline** (new). Theos never goes online by design, so there's no
   inbox to fetch — instead Mail opens the email *files* you bring on a USB stick, the way
   Books opens e-books. Every email program can save mail as a file: in Gmail, Outlook, Apple
   Mail or Thunderbird, save a message (a `.eml` file) or export a whole mailbox (a `.mbox`
-  file), and put it on a USB drive or in a folder called Mail in Solon storage.
+  file), and put it on a USB drive or in a folder called Mail in Theos storage.
 - The mailbox files show up in a list. Open one to see its messages, newest first (who it's
   from, the subject and the date); open a message to read it: From, To and the date, the
-  message itself, and its attachments, each with a **Save** button that copies it into Solon
+  message itself, and its attachments, each with a **Save** button that copies it into Theos
   storage where it belongs (pictures into Photos, songs into Music, videos into Videos,
   anything else into Documents, each in a "Saved from email" folder). Works with the mouse or the keyboard (arrow keys to move,
   Enter to open, Esc to go back).
@@ -555,12 +555,12 @@ Solon's own files (its settings, albums, places in books) aren't listed.
   like a USB drive, a second or so after it goes in, and Eject opens the tray. A notice says what the disc is good for.
 - Data discs (ISO 9660 with Joliet's or Rock Ridge's long names), as Windows, Macs and Linux
   burn them, and .iso images written to a USB stick: open the photos, videos, songs and
-  documents on them, or copy them into Solon storage.
+  documents on them, or copy them into Theos storage.
 - DVDs made at home (camcorders, DVD recorders, burning programs): each film plays whole in
   Videos ("Title 1"), though DVD-Video keeps it in 1 GB pieces. Films sold on DVD are nearly
-  all copy-protected (CSS), and Solon says so rather than play them.
+  all copy-protected (CSS), and Theos says so rather than play them.
 - Audio CDs: the tracks are songs in Music, named from the disc's CD-Text when it has some.
-  "Copy CD to Music" saves the whole CD into Solon storage (Music/<album>) as FLAC: about
+  "Copy CD to Music" saves the whole CD into Theos storage (Music/<album>) as FLAC: about
   half the size of the CD's own sound, with every sample the same, and with titles, artist,
   album and track numbers. Once copied, the songs are listed once, from your music.
 - Discs in the UDF format only (no ISO 9660 beside it): some DVDs, the discs Windows burns
@@ -575,7 +575,7 @@ out" (new: brought to the loudness streaming services play songs at, -14 LUFS, m
 broadcasters measure it, the peaks kept just under full; it says how loud it was) or Silence.
 Undo and redo (Ctrl+Z, Ctrl+Y), play from the cursor or just the chosen part, zoom with the
 mouse wheel and move around in the overview below. "Save a copy" writes FLAC (lossless) or WAV
-into the Music folder in Solon storage; the original is never changed. Open it from the
+into the Music folder in Theos storage; the original is never changed. Open it from the
 Applications menu (it lists your songs with their artists and lengths to choose from) or with
 "Open in Sound Editor" in Music.
 
@@ -595,7 +595,7 @@ preview with Play/Pause, and a timeline with Video, Titles and two Music tracks.
 undo/redo; crossfade or dip-to-black between clips; slow zoom and pan on photos; titles in the
 middle, at the bottom or on black; volume and fades. The project saves itself. "Export video"
 makes an MP4 (H.264 picture, FLAC sound, 480p / 720p / 1080p) in the Videos folder, written by
-Solon's own encoders.
+Theos's own encoders.
 
 ## Recording Studio (new)
 
@@ -623,7 +623,7 @@ Record the screen, the camera and your voice into a video, laid out the way OBS 
   **Ctrl+Alt+R** (or Windows+Alt+R) starts and stops it from anywhere, even with the studio
   closed; **Ctrl+Alt+P** pauses. While it records, the studio's dock icon has a red dot.
 - The pictures are made and coded alongside the desktop (the studio is a program of its own
-  on Solon's app engine, which runs it on a core of its own), so the desktop doesn't wait: the
+  on Theos's app engine, which runs it on a core of its own), so the desktop doesn't wait: the
   picture is cut into bands of rows, one per core, each its own slice, and a block of the
   screen that hasn't changed since the last picture is skipped without being converted (a
   still desktop costs 4.7 ms a picture at 1600 x 900 on a Raspberry Pi 4's four cores, a whole
@@ -645,10 +645,10 @@ A folder in the Applications menu. Best times, wins and the pinball high score a
 little sound effects play through the sound card. Cards move by dragging or with a single
 click.
 
-All six games are drawn in three dimensions now (new), by Solon's own 3D graphics core. In
+All six games are drawn in three dimensions now (new), by Theos's own 3D graphics core. In
 the pinball, the card games, Mines and Sudoku that means solid things on a table under a lamp, seen from where the
 player sits, with shadows; and what's thrown about in them (the tiles a mine blows off the
-board, the cards when a game is won) tumbles and lands as solid things do, moved by Solon's
+board, the cards when a game is won) tumbles and lands as solid things do, moved by Theos's
 own physics engine. The rules and the keys are as they were. A board at rest has its edges
 smoothed (the picture is drawn four times a fraction of a pixel apart and averaged).
 
@@ -659,7 +659,7 @@ smoothed (the picture is drawn four times a fraction of a pixel apart and averag
   lunch rush, a dot-matrix score display and a ball saver. Flippers on Shift or by clicking
   either half of the table. The table's artwork is painted on another core while "Setting up
   the table" shows, so the pointer and everything else stay lively meanwhile. The ball, the
-  flippers and everything it hits are now bodies in Solon's own physics engine (new), the
+  flippers and everything it hits are now bodies in Theos's own physics engine (new), the
   one the Experiments and the 3D Editor use. And the table is now a machine in three
   dimensions (new), seen from where the player stands: a cabinet with a red and white
   checkered trim and a chrome bar at the front, the playfield's artwork lying flat with its
@@ -684,11 +684,11 @@ smoothed (the picture is drawn four times a fraction of a pixel apart and averag
 - **Starbase Breach**: an original first-person shooter: three station decks with keycard
   doors, secret walls, three weapons, four kinds of robots and the Warden; easy/normal/hard;
   automap; decks unlock as you clear them. The decks are now built in three dimensions
-  (new) and drawn by Solon's 3D graphics core instead of ray cast in columns: every wall,
+  (new) and drawn by Theos's 3D graphics core instead of ray cast in columns: every wall,
   floor and ceiling panel a textured surface, doors that slide into the wall, and the
   robots, pick-ups, barrels and lamps put together from solid shapes (a drone is a ball
   with a ring and a red eye; a Hulk walks on two legs) and lit by the lamp you carry. A
-  robot destroyed flies apart, its pieces tumbling across the floor (Solon's own physics
+  robot destroyed flies apart, its pieces tumbling across the floor (Theos's own physics
   engine) and lying where they land. The picture is half the window's size each way,
   doubled (it was a third or less). Doors open by themselves for whoever walks up to
   them (new; Space or E still opens them, and a keycard door without its card says which
@@ -712,7 +712,7 @@ smoothed (the picture is drawn four times a fraction of a pixel apart and averag
 ## Calendar, Clock, Contacts, Notes, Paint and Calculator
 
 - **Calendar**: month view with today marked, holidays, and events (times, every
-  week/month/year for birthdays) kept in Solon storage; today's appear under the desktop clock,
+  week/month/year for birthdays) kept in Theos storage; today's appear under the desktop clock,
   and clicking the dock clock opens the Calendar. Birthdays from Contacts show on their day.
   With a town chosen (Settings > Date & time), the new and full moons and the quarters show on
   their days, and the day picked shows its sunrise, sunset and moon ("Waning crescent, 2%
@@ -730,7 +730,7 @@ smoothed (the picture is drawn four times a fraction of a pixel apart and averag
   **Timer**: 1, 3, 5, 10, 15, 30 or 60 minutes with one click, or a minute more or less; start,
   pause, reset; a ring empties as it counts down, and it rings the same way when it's done (its
   time shows on its tab while you look at the others). **Stopwatch**: start, stop, laps, reset.
-  Space starts and stops. Alarms are kept in Solon storage ("Clock.txt"). With a town chosen,
+  Space starts and stops. Alarms are kept in Theos storage ("Clock.txt"). With a town chosen,
   today's sunrise, sunset and moon show beside the time.
 - **Contacts**: an address book. Everyone in alphabetical order with round initials; type to
   find someone (by name, phone or email). Mobile and home phones, email, address, birthday
@@ -743,7 +743,7 @@ smoothed (the picture is drawn four times a fraction of a pixel apart and averag
   colours, word wrap, New note, Pin (keeps a note at the top), Checklist (the line gets a box
   to tick: click it and the line is ticked, greyed and struck through; Enter starts the next
   item), Delete (asked first, unless it's empty), Read aloud. Notes save themselves a moment
-  after you stop typing ("Notes.txt" in Solon storage).
+  after you stop typing ("Notes.txt" in Theos storage).
 - **Undo for what you delete**: a note, a person in Contacts, a calendar event or an alarm
   that's just been deleted can be brought back with the Undo button on the notice that says
   so, for ten seconds (as files sent to the Recycle bin can).
@@ -765,7 +765,7 @@ smoothed (the picture is drawn four times a fraction of a pixel apart and averag
   by what they're for or known as ("word" finds Writer, "excel" Spreadsheets, "alarm" Clock,
   "wikipedia" the Encyclopedia), apps inside the folders too; Backspace takes letters away, Esc
   shows everything again, Enter opens the first. **It finds your things too**: under the apps
-  found, "Your things" lists the documents, photos, songs, videos and books in Solon storage
+  found, "Your things" lists the documents, photos, songs, videos and books in Theos storage
   whose names have the words (songs by title, artist and album as well), the people in
   Contacts (by name, number or address), your notes (by anything written in them), and an
   offer to look the words up in the Encyclopedia. The arrow keys go down into the list; Enter
@@ -793,9 +793,9 @@ smoothed (the picture is drawn four times a fraction of a pixel apart and averag
 - **Calculator**: big buttons, x and / before + and -, percent, square root, squares, 1/x, a
   history of sums, and the keyboard.
 - **3D Viewer** (new): turn a solid thing round and look at it. A cube, a ball and a ring
-  are built in; models in Solon storage are listed beside them: STL files (what 3D printers
+  are built in; models in Theos storage are listed beside them: STL files (what 3D printers
   take, text or binary) and Wavefront OBJ files. Drag to turn, the wheel to come nearer, six
-  colours, a checkered pattern, turning by itself. It is drawn by Solon's own 3D graphics
+  colours, a checkered pattern, turning by itself. It is drawn by Theos's own 3D graphics
   core, which follows Vulkan's rules pixel for pixel and uses every processor core (no
   graphics driver needed); the line under the picture says how long each one took. See
   [3d-graphics.md](3d-graphics.md) for what that core is and isn't. Edit hands the model to
@@ -826,11 +826,11 @@ smoothed (the picture is drawn four times a fraction of a pixel apart and averag
   views, and **Rendered** (new, as Blender's is): the scene ray traced under a sky, on a
   floor, refined while nothing is touched, with all the editing still working; Save
   picture puts what it shows into Photos. A view left alone has its edges and lines
-  smoothed. Undo and redo (48 steps). Open brings in OBJ and STL files from Solon storage; Save writes
+  smoothed. Undo and redo (48 steps). Open brings in OBJ and STL files from Theos storage; Save writes
   the scene to Models/ as OBJ (Blender and nearly every 3D program open it, with names,
   colours and what each thing is made of), 3D print as STL. **Drop** (new, above the view):
   let go of things and they fall, tumble, knock into each other and come to rest as solid
-  things do (Solon's own physics engine, in three dimensions). What's chosen falls and the
+  things do (Theos's own physics engine, in three dimensions). What's chosen falls and the
   rest stands still for it to land on; with nothing chosen everything falls. The ground is
   the grid (or under the lowest thing, if that's lower). A ball rolls, a box lands flat or
   tips off an edge, a cylinder stands on its end or rolls on its side; each thing counts
@@ -841,7 +841,7 @@ smoothed (the picture is drawn four times a fraction of a pixel apart and averag
 
 Things made of mathematics to watch and play with, in the Drawing & 3D folder. Chosen from
 the list down the left; each has its own buttons along the top. New: each is a little world
-in 3D, drawn by Solon's own 3D graphics core (the one the 3D Viewer and the games use), lit
+in 3D, drawn by Theos's own 3D graphics core (the one the 3D Viewer and the games use), lit
 by a lamp, with shadows on the floor, and the pointer's line of sight followed into it, so
 you grab, stir and pour things where they are:
 
@@ -917,7 +917,7 @@ you grab, stir and pour things where they are:
   into sand (wet sand is darker and stands twice as steep, as a sandcastle does) and then
   runs and fills hollows; Stone builds, Dig takes away. What goes over the sides falls out.
   Sand pours in by itself until you turn it off.
-- **Blocks and balls** (on Solon's own physics engine, in 3D: solid bodies): a tower of
+- **Blocks and balls** (on Theos's own physics engine, in 3D: solid bodies): a tower of
   wooden blocks laid crosswise, three to a layer, to pull apart or knock down with a ball, a
   pyramid of 55 cubes, a curving row of dominoes, a bridge of planks hinged together at both
   sides that sags under falling crates, Newton's cradle with its balls hung on V strings, and
@@ -930,7 +930,7 @@ you grab, stir and pour things where they are:
 
 ## Storage, files and backup
 
-- **Storage**: a "Solon Library" partition on the SimpleOS USB stick itself or in free space
+- **Storage**: a "Theos Library" partition on the Theos USB stick itself or in free space
   on an internal NVMe/SATA disk. Windows and other partitions are never touched.
 - **Internal disks** in every mode a SATA controller can be set to in the firmware: AHCI,
   "RAID On" (Intel Rapid Storage and AMD RAID, which many laptops ship with) and the older
@@ -941,46 +941,46 @@ you grab, stir and pour things where they are:
   Intel Rapid Storage's RAID 0, 1, 5 and 10, two volumes on the same disks too, on SATA or
   NVMe drives, and Linux's software RAID (linear, RAID 0, 1, 4, 5, 6 and 10). A volume with a
   disk missing still reads from the copy or the parity that's left, and Disks shows each of
-  its disks, which one is missing, and a warning. Solon storage can be set up on a healthy
+  its disks, which one is missing, and a warning. Theos storage can be set up on a healthy
   Intel RAID 0, 1 or 10 volume (marked "dirty" while it's being written, as Rapid Storage
   does, so it's checked after a power cut); other volumes are only read. *Checked against
   arrays made by Linux's mdadm; waiting for a try on a real PC.*
-- **Files**: browse Solon storage and USB drives; new folder, rename, move; Delete goes to a
+- **Files**: browse Theos storage and USB drives; new folder, rename, move; Delete goes to a
   Recycle bin (restore, delete forever, empty), and the notice that says so has a big Undo
   button for ten seconds that puts it straight back; copy folders and files from USB drives
-  into Solon and from Solon onto USB drives and cards (FAT, exFAT, and Linux and Mac drives).
+  into Theos and from Theos onto USB drives and cards (FAT, exFAT, and Linux and Mac drives).
   Each file shows when it was last changed and its
   size, with an icon for what it is (photo, song, video, Word, Excel, PDF, e-book).
-- **ZIP files** (new): Files unpacks them and makes them. Pick a ZIP in Solon storage and
+- **ZIP files** (new): Files unpacks them and makes them. Pick a ZIP in Theos storage and
   press Unpack (or double-click it): its files go into a new folder beside it, named after
   it, folders inside it and all. A ZIP on a USB drive, a card or a disc unpacks into a
-  folder of Solon storage you choose; the drive isn't written. Pick any file or folder and
+  folder of Theos storage you choose; the drive isn't written. Pick any file or folder and
   press Make ZIP for an archive beside it ("Trip.zip"); what's packed already (photos, songs,
   films) goes in as it is, the rest is packed smaller. Both show a notice while they work
   and say at the end how many files there were. Careful with what an archive can do: a
   name inside it that points out of its folder ("..", a drive letter) is left out, a
   member that isn't what its check sum says is left out and counted, files locked with a
-  password are left out and counted (Solon can't unlock those), and it won't start if
-  Solon storage hasn't room for everything unpacked. Names with accents come out right,
+  password are left out and counted (Theos can't unlock those), and it won't start if
+  Theos storage hasn't room for everything unpacked. Names with accents come out right,
   from new ZIPs (UTF-8) and old ones (the DOS character set). Limits: a single file inside
   a ZIP, and a ZIP being made, must fit in a third of the memory that's free (1 GiB at
-  most); archives Solon makes hold up to 65,535 files and 4 GiB. *Checked against archives
+  most); archives Theos makes hold up to 65,535 files and 4 GiB. *Checked against archives
   made by Python's zipfile (packed and stored members, an empty folder, 66,000 members,
   written to a pipe, a comment at the end) and the other way round with Python and `unzip
   -t`; in the emulator the unpacked files were read back off the disk and compared.*
   The toolbar now takes a second row in a narrow window (Delete used to be cut off).
 - **Disks**: every disk inside the PC and plugged in, with its partitions, sizes and free
-  space; set up Solon storage; a storage health check with a safe repair; erase and format a
-  USB drive (never an internal disk or the SimpleOS stick); find deleted photos on a card or
+  space; set up Theos storage; a storage health check with a safe repair; erase and format a
+  USB drive (never an internal disk or the Theos stick); find deleted photos on a card or
   USB stick; check that a USB stick or card is really as big as it says.
-- **Backup**: one button copies everything in Solon storage to a USB drive, into a "Solon
+- **Backup**: one button copies everything in Theos storage to a USB drive, into a "Theos
   Backup" folder that opens on any computer. Only new and changed files are copied; changed
   files are added beside the old copy with the date in the name, so older versions stay.
   Every copy is read back and checked, and nothing already on the drive is changed or deleted.
-  Restore copies a chosen backup back into Solon without replacing anything (a changed file
+  Restore copies a chosen backup back into Theos without replacing anything (a changed file
   comes back as "Name (restored)"). The desktop reminds you when the last backup is over 30
   days old, and when a backup drive is plugged in. The drive can be one formatted on Windows
-  (FAT or exFAT), Linux or a Mac (new; not Windows' NTFS, which Solon only reads). While it
+  (FAT or exFAT), Linux or a Mac (new; not Windows' NTFS, which Theos only reads). While it
   copies it says about how long is left (new: from its speed over the last 20 seconds or so,
   so a big video or a folder of small files doesn't throw it).
 
@@ -988,14 +988,14 @@ you grab, stir and pour things where they are:
 
 - Bluetooth keyboards and mice (classic Bluetooth) through the laptop's adapter or a USB
   dongle: Settings > Bluetooth searches, pairs (showing the number to type on a keyboard) and
-  remembers them (Bluetooth.txt in Solon storage); they reconnect by themselves when switched
+  remembers them (Bluetooth.txt in Theos storage); they reconnect by themselves when switched
   on. Remove forgets one.
 - **Bluetooth Low Energy** keyboards and mice (new: many newer ones are only that): found by
   the same search, paired (a mouse at once, a keyboard by typing the number shown), and they
   reconnect by themselves when switched on.
 - **Adapters that need firmware first** (new): Intel's (8260, 8265, 9260, 9560, AX200, AX201,
   AX210, AX211) and Realtek's (RTL8723, 8761, 8821, 8822, 8852) get their firmware from the
-  Solon stick's "firmware" folder (from linux-firmware) when Solon starts.
+  Theos stick's "firmware" folder (from linux-firmware) when Theos starts.
 - Not yet: Bluetooth sound devices. Settings says when an adapter can't start.
 
 ## USB, phones and printers
@@ -1012,14 +1012,14 @@ you grab, stir and pour things where they are:
   and their microphones don't work yet.
 - **Cooler, longer on battery** (new): on Intel processors, cores with nothing to do go
   into their deep sleep states (their power cut, not just paused), which is where most of
-  an idle laptop's power went. Solon tries it carefully the first time and remembers
+  an idle laptop's power went. Theos tries it carefully the first time and remembers
   whether it worked.
 - **The processor's speed follows the work** (new; on a Latitude E6530 the boost now comes in,
   3.5 GHz where it ran at 2.7; the others not yet tried on a real PC): until
   now the processor ran at whatever one speed the firmware started it at. Now it slows down
   when there's little to do and uses its boost when there's a lot: on Intel processors from
-  2015 on and AMD ones from 2020 on the processor picks for itself once Solon switches that
-  on; on older ones (a 2012 laptop's among them) Solon picks, a hundred times a second, and a
+  2015 on and AMD ones from 2020 on the processor picks for itself once Theos switches that
+  on; on older ones (a 2012 laptop's among them) Theos picks, a hundred times a second, and a
   key or a click asks for full speed at once. On the battery it leans towards saving.
   Settings > This PC says which.
 - **More by the graphics chip** (new; Intel Ivy Bridge; on a Latitude E6530 the render
@@ -1030,11 +1030,11 @@ you grab, stir and pour things where they are:
   lower resolution) and draws the 3D Viewer's models; videos go on the display's overlay
   plane, which converts and enlarges them itself while the desktop's controls and menus
   stay on top. Each only after a test at start-up; otherwise everything is as before.
-  Settings > Display has a line, "The graphics chip", that says what it's doing for Solon
+  Settings > Display has a line, "The graphics chip", that says what it's doing for Theos
   right now (new): putting the desktop on the screen, decoding H.264 videos, enlarging the
   desktop, drawing 3D models, showing videos on its overlay plane. If a part ever stops
-  answering, it drops out of that line and Solon does that work itself again.
-- **The timer no longer ticks when nothing happens** (new): Solon used to be woken a hundred
+  answering, it drops out of that line and Theos does that work itself again.
+- **The timer no longer ticks when nothing happens** (new): Theos used to be woken a hundred
   times a second to look whether anything needed doing. Now, when the desktop is quiet, it
   sets its timer for when it next needs to look (a tenth of a second ahead, a quarter with the
   screen asleep) and sleeps till then; a key or the touchpad still wakes it at once. In the
@@ -1044,12 +1044,12 @@ you grab, stir and pour things where they are:
   wake-ups a minute, the first core in its deepest sleep 96% of the time, the whole
   processor drawing 5.1 W.
 - **Disk health** (new): the disks inside the computer keep their own health reports, and
-  Solon reads them: Disks shows each one's health, temperature, hours of use and (for SSDs)
+  Theos reads them: Disks shows each one's health, temperature, hours of use and (for SSDs)
   how much of its life is used. A disk that says it is failing, or has places it can no
   longer read, gets a clear notice a little after start, with the advice to open Backup.
 - **Windows drives** (new): drives and partitions in Windows' own format (NTFS) can be read:
   an external drive made for Windows, or the Windows disk inside the PC, shows up in Files,
-  Import and the apps like any other drive, with its photos, music and documents. Solon never
+  Import and the apps like any other drive, with its photos, music and documents. Theos never
   writes to one (so it isn't offered for backups or "Copy to USB"). Files that Windows
   compressed are unpacked as they're read; Windows' own system folders and encrypted files
   aren't shown. Older disks' logical drives (D:, E: inside an "extended" partition) are found
@@ -1064,7 +1064,7 @@ you grab, stir and pour things where they are:
   to a Linux or Mac USB drive the way they do to any other; as everywhere, nothing that's on
   the drive is changed or deleted. Names keep their accents and any language (stored the way
   a Mac stores them), new files belong to whoever owns the drive's folders, and a big folder
-  (thousands of files) takes more as Linux's own index would. Solon writes only to a drive
+  (thousands of files) takes more as Linux's own index would. Theos writes only to a drive
   that was put away properly (Linux's "clean", a Mac's journal empty) and marks it "in use"
   while it writes, so if the power goes out part way, Linux or the Mac checks it before using
   it. Not written to: a drive left in use or locked, Linux drives using quotas and alike, and
@@ -1081,14 +1081,14 @@ you grab, stir and pour things where they are:
   USB drive opens it by itself, and so does a drive whose protection is suspended. Then it's
   read like any NTFS or FAT drive; nothing is ever written. Every kind Windows has made since
   Vista: XTS-AES, AES-CBC and the old "diffuser". A PC's own disk that Windows opens with its
-  security chip (TPM) needs the recovery key too, and Solon says so: the chip opens the drive
+  security chip (TPM) needs the recovery key too, and Theos says so: the chip opens the drive
   only for that PC's own Windows, started its usual way. That's what keeps a stolen laptop's
   files safe, so no other system can use it (Linux can't either). *Checked against the
   volumes Linux's cryptsetup is tested with, made on Windows.*
 - **Card readers** (new): a USB card reader with several slots (SD, CompactFlash, Memory
   Stick...) shows each card as a drive of its own, and a card put in or taken out while
-  Solon runs appears or goes away within a couple of seconds. Files can add copies to a card
-  in a card reader (Solon now waits as long as Linux does for a card to finish writing, where
+  Theos runs appears or goes away within a couple of seconds. Files can add copies to a card
+  in a card reader (Theos now waits as long as Linux does for a card to finish writing, where
   before it gave up after two seconds).
 - **Find deleted photos** (new): Disks' "Find deleted photos" looks on a camera's card or a
   USB stick for photos and videos that were deleted, or were left behind when the card was
@@ -1107,7 +1107,7 @@ you grab, stir and pour things where they are:
   deleted files written over since, are left alone.*
 - **Check real size** (new): Disks' "Check real size" tells a genuine USB stick or memory
   card from a fake one: the kind sold as 256 GB that really holds 8, and silently loses
-  whatever is saved past that. Instead of filling the drive for hours, Solon writes small test
+  whatever is saved past that. Instead of filling the drive for hours, Theos writes small test
   marks in a few hundred places spread over the drive's **empty space**, reads them back, and
   puts back what was there: about a minute, the files on the drive aren't touched, and the
   drive ends up exactly as it was. It finds drives that throw away what's written past their
@@ -1130,7 +1130,7 @@ you grab, stir and pour things where they are:
   picture), taken out and it's gone; Files can add copies to it and Disks can erase it,
   unless its write-protect switch is on. SD, SDHC and SDXC cards, four data lines at up to
   50 MHz. The eMMC chip that cheap laptops, tablets and mini PCs keep their storage on is an
-  internal disk, where Solon storage can be set up. Not yet: Realtek's own PCIe card readers
+  internal disk, where Theos storage can be set up. Not yet: Realtek's own PCIe card readers
   (RTS5227, RTS522A and alike, in many laptops since about 2014), which aren't SDHCI.
 - **More input**: drawing tablets and USB touch screens (they point where you touch),
   keyboards' volume, mute and play keys (USB keyboards and laptops' own keyboards alike: the
@@ -1142,7 +1142,7 @@ you grab, stir and pour things where they are:
 - **Phones**: Android phones (MTP, "File transfer"), iPhones and cameras (PTP) show up in Files
   and Import. Browse and copy anything off them; Import's "Import new photos & videos" copies
   everything not imported before (big videos are copied a piece at a time). Phones are only
-  read. When a phone is connected, Solon offers to continue working on its newest document
+  read. When a phone is connected, Theos offers to continue working on its newest document
   (Word, Excel, CSV, PDF, text or Markdown, in its Documents or Download folders). Tested with a
   built-in pretend phone (boot option `testphone`); *waiting for a try* with a real phone.
 - **Printing** to USB printers in five languages, chosen per printer: driverless IPP over USB
@@ -1150,7 +1150,7 @@ you grab, stir and pour things where they are:
   (HP and compatibles), PCL 6 and PostScript (Brother, Kyocera, Lexmark, Ricoh, Xerox, Samsung,
   Konica Minolta, Canon imageCLASS lasers). Letter, A4, 4x6 and 5x7; fit or fill; 1, 4 or 9
   photos per page; colour or black & white; copies. The Printers app shows each printer, how
-  Solon talks to it, its status and how much ink or toner each cartridge has left (driverless
+  Theos talks to it, its status and how much ink or toner each cartridge has left (driverless
   printers; low ones in red), prints a test page, and explains printers that only speak
   a closed format (HP host-based, Canon CAPT, Samsung GDI, older Epson and Canon inkjets).
   Checked with test printers and decoders (tools/printtest); *waiting for a try* on a real
@@ -1164,7 +1164,7 @@ you grab, stir and pour things where they are:
   ones' port 9100); a printer and its scanner are one device with Print and Scan tabs. The
   strip at the top says where things stand ("On, by cable (192.168.1.37) · 2 printers and
   scanners found") and has Look again. **This is not internet access and can't become it**:
-  Solon never learns the way out of the house (it doesn't ask the router for it), refuses
+  Theos never learns the way out of the house (it doesn't ask the router for it), refuses
   any address that isn't on its own link, sends with a hop limit of one, listens for
   nothing, has no name lookups and no IPv6, and leaves the network card untouched until
   the switch is on. Wired cards: Intel's and Realtek's. See [network.md](network.md).
@@ -1174,12 +1174,12 @@ you grab, stir and pour things where they are:
   the cable recorded. Waiting for a try with a real printer and a real PC's card.*
 - **A second monitor on a laptop's NVIDIA chip** (new): on laptops whose HDMI socket is
   wired to the NVIDIA chip (Dell's Latitude E6430/E6530 with the NVS 5200M, and other
-  Fermi chips of 2010 to 2012), Solon starts the chip from its VBIOS and lights the monitor
+  Fermi chips of 2010 to 2012), Theos starts the chip from its VBIOS and lights the monitor
   at 1920 x 1080: a test picture, then the desktop spread onto it. *Waiting for a try.*
 - **Wi-Fi** (new), for the network printers: the Wi-Fi button in Printers lists the
   networks heard (signal, padlock, and why when one can't be joined); pick the house's,
   type its password, Join; it's joined by itself next time. WPA2 (and open networks), all
-  of it in Solon: the key from the password, the four-way and group key handshakes, AES
+  of it in Theos: the key from the password, the four-way and group key handshakes, AES
   (CCMP) encryption of every frame. The radio: Intel's Centrino Advanced-N 6205, 6200 and
   Ultimate-N 6300, with Intel's firmware from the stick's `firmware` folder; other Wi-Fi is
   named, with the cable suggested. Same rules as the cable: nothing beyond the link, ever.
@@ -1230,7 +1230,7 @@ you grab, stir and pour things where they are:
   devices; "Show every output" for the rest) and chooses where sound plays: Automatic (a USB
   sound device, else headphones or speakers you plug in, else a monitor's speakers), one of
   them, or every jack at once, each with a Test button; and how loud.
-- **How it sounds** (new, Settings > Sound), for everything Solon plays: Bass and Treble (Less,
+- **How it sounds** (new, Settings > Sound), for everything Theos plays: Bass and Treble (Less,
   Normal, More, Most); **Clearer voices**, which lifts the part of the sound speech is made of
   and takes away the boom that muddies it, for films and the radio; **Even out loud and
   quiet**, which turns quiet parts up and loud parts down slowly, as a TV's night mode does
@@ -1239,7 +1239,7 @@ you grab, stir and pour things where they are:
 
 ## Screens and graphics
 
-- Works on every Intel, AMD and NVIDIA card through the firmware's screen; Solon names the card
+- Works on every Intel, AMD and NVIDIA card through the firmware's screen; Theos names the card
   (Settings > About), uses write-combining and sends only the changed parts of the screen.
   What changed is found once a turn, as tiles of 16 by 16 (`math::diff`), and shared: a
   second monitor showing the same looks only there, and the Recording Studio takes only those
@@ -1247,11 +1247,11 @@ you grab, stir and pour things where they are:
 - Screen resolution from a drop-down list, changed at once without a restart: in virtual
   machines the graphics switch modes; on other PCs lower resolutions are drawn at their size
   and scaled smoothly to fill the screen, as a monitor does. Only one bigger than the screen's
-  start-up mode needs a restart, after which Solon asks "Keep this resolution?" and goes back
+  start-up mode needs a restart, after which Theos asks "Keep this resolution?" and goes back
   by itself after 15 seconds.
 - The NVIDIA driver (GeForce RTX 20 series and newer) reads the card, its display engine and
   which connectors have monitors, and on RTX 30 series cards lights a second DisplayPort
-  monitor when Solon starts. The desktop spreads across both: the pointer and windows move
+  monitor when Theos starts. The desktop spreads across both: the pointer and windows move
   between them, windows maximize on the screen they're on, and each screen has its own
   wallpaper. Settings > Display > Screens: Extend (the default), Mirror or Main screen only;
   which screen is the main one; where the second one stands and how they line up. See
@@ -1282,7 +1282,7 @@ you grab, stir and pour things where they are:
   try*. See [hardware.md](hardware.md).
 - **More processors and motherboards** (*waiting for a try*): every core is used on
   processors without MONITOR/MWAIT too (AMD's E-350, Athlon 5350 and their relatives, VIA's,
-  and virtual machines), where Solon ran on one; the temperature and clock of AMD processors
+  and virtual machines), where Theos ran on one; the temperature and clock of AMD processors
   from before Ryzen (Phenom II, Athlon II, FX, the A-series) and the temperature of VIA and
   Zhaoxin ones; and three more families of sensor chip: Nuvoton NCT6683D/6686D/6687D (most
   MSI boards since about 2019), NCT6775F/NCT6776F (boards of 2010-2012) and Winbond
@@ -1296,7 +1296,7 @@ you grab, stir and pour things where they are:
   over the last couple of minutes, so a burst of work doesn't swing it by hours), the battery's health (what it
   holds now against what it held new), its charge cycles and its model.
 - Notices when the charger is plugged in or pulled out, and when the battery runs low (10%)
-  and very low (5%). At 3% Solon turns the computer off safely a minute later, unless the
+  and very low (5%). At 3% Theos turns the computer off safely a minute later, unless the
   charger comes.
 - **Sleep**: closing the lid, the power button, Sleep in the power menu, a Sleep key, or no
   use for a while (Settings > Display: 30 minutes unless changed; Never is a choice). Opening
@@ -1304,32 +1304,32 @@ you grab, stir and pour things where they are:
   opens the power menu instead.
 - **Deep sleep** (ACPI S3): everything but the memory switches off, so a battery lasts days
   asleep; waking takes a couple of seconds, with USB, disks, sound and the keyboard and mouse
-  set up again. It needs Solon to light the screen again afterwards: on Intel graphics from
-  2011 to 2020 (Sandy Bridge to Comet Lake laptops with an LVDS or eDP panel) Solon's own
+  set up again. It needs Theos to light the screen again afterwards: on Intel graphics from
+  2011 to 2020 (Sandy Bridge to Comet Lake laptops with an LVDS or eDP panel) Theos's own
   driver does, and it's chosen in Settings > Display while it's new (if the screen doesn't
-  come back, Solon restarts and saves its log to the stick). Elsewhere sleep is light: the
+  come back, Theos restarts and saves its log to the stick). Elsewhere sleep is light: the
   screen and its backlight off, disks spun down, the computer still on. Opening the lid wakes
-  it from deep sleep too: Solon asks the firmware to make the lid a wake-up source before
-  sleeping. If a deep sleep never comes back (the computer had to be switched off), Solon
+  it from deep sleep too: Theos asks the firmware to make the lid a wake-up source before
+  sleeping. If a deep sleep never comes back (the computer had to be switched off), Theos
   notices the next time it starts, says so, and sleeps lightly from then on; its log from
   just before sleeping is in SLEEPLOG.TXT on the stick, and the keyboard lights tell how far
   waking got (see the real PC guide).
-- **Hibernate** (new; PCs with Solon storage; works in the test emulator; on a Latitude
-  E6530 Solon came back with everything as it was, keyboard and all, but the screen stayed
+- **Hibernate** (new; PCs with Theos storage; works in the test emulator; on a Latitude
+  E6530 Theos came back with everything as it was, keyboard and all, but the screen stayed
   dark, which is mended and still to be seen there): in the power menu, between Sleep and
   Restart. Everything in memory is saved to
-  Solon storage and the computer switches itself off completely: no battery is used, and a
-  flat battery or a pulled plug loses nothing. The next time it's switched on, Solon starts
+  Theos storage and the computer switches itself off completely: no battery is used, and a
+  flat battery or a pulled plug loses nothing. The next time it's switched on, Theos starts
   as usual until it finds what it saved, puts it back, and you're where you left off, with
   every window as it was and a document you hadn't saved still open ("Back where you left
   off"). It saves only what's in use (a desktop with a document open: about 100 MB, in a
-  few seconds), and needs that much free in Solon storage and in memory. It comes back only
-  if nothing has changed underneath it: the same computer and screen, the same Solon (an
-  update in between starts afresh), and Solon storage exactly as it was left (a stick that
+  few seconds), and needs that much free in Theos storage and in memory. It comes back only
+  if nothing has changed underneath it: the same computer and screen, the same Theos (an
+  update in between starts afresh), and Theos storage exactly as it was left (a stick that
   was used elsewhere in between starts afresh too); then it says why it started afresh. What
   was saved is used once: a start that goes wrong is never tried twice. Boot option
   `nohibernate` leaves it alone.
-- **Intel graphics**: Solon's own driver knows the chip (2011 onward), what each output shows
+- **Intel graphics**: Theos's own driver knows the chip (2011 onward), what each output shows
   and the monitors' names (EDID over the chip's I2C), shown in Settings > Display. On Sandy
   and Ivy Bridge (2011-2012: Dell Latitude E6x20 and E6x30, ThinkPad T420 and T430 and
   alike) it lights a monitor plugged into the HDMI or VGA socket, or a docking station's DVI,
@@ -1340,15 +1340,15 @@ you grab, stir and pour things where they are:
   1024 x 768. A VGA monitor works on a Dell Latitude E6530; HDMI and the other generations
   are *waiting for a try*.
 - **Laptops with a second, NVIDIA chip**: on some (Dell Latitude E6x30, ThinkPad T and W
-  models) the HDMI and DisplayPort sockets are wired to that chip only. Solon now reads which
+  models) the HDMI and DisplayPort sockets are wired to that chip only. Theos now reads which
   sockets are its (from the chip's VBIOS, which the laptop's firmware keeps) and what's
   plugged into them, and says so in the log; it can start such a chip from its VBIOS's
   scripts (Fermi chips; *waiting for a try*); lighting the sockets is being built. VGA on
   those laptops is the Intel chip's and is lit.
-- The session's log is left on the Solon stick as LASTLOG.TXT when Solon is turned off or
-  restarted from its menu (F12, then S still saves SOLONLOG.TXT at any moment).
+- The session's log is left on the Theos stick as LASTLOG.TXT when Theos is turned off or
+  restarted from its menu (F12, then S still saves THEOSLOG.TXT at any moment).
 - **Brightness**: the brightness keys (with a notice) and Settings > Display. On Intel
-  graphics Solon sets the backlight itself, as Linux's Intel driver does; elsewhere through
+  graphics Theos sets the backlight itself, as Linux's Intel driver does; elsewhere through
   the firmware's methods.
 - **Touch screens** (new: USB ones and laptops' I2C ones, every finger): a tap clicks, a long
   press (most of a second) right-clicks; one finger swiped in a list or page scrolls it
@@ -1382,12 +1382,12 @@ you grab, stir and pour things where they are:
 - The battery is read the way Windows and Linux read it, by running the laptop firmware's own
   ACPI code for it (an AML interpreter, on a core of its own), so it works on laptops of any
   make; checked against 90 laptops' firmware tables. See [hardware.md](hardware.md).
-- A laptop's second graphics chip ("Optimus"), switched off while Solon draws with the
+- A laptop's second graphics chip ("Optimus"), switched off while Theos draws with the
   built-in one, is left alone.
 
 ## Settings
 
-In sections with a sidebar, saved in Solon storage:
+In sections with a sidebar, saved in Theos storage:
 
 - **Appearance**: background, the highlight colour (see above), and text and icon size (Normal / Large / Extra large, the whole
   desktop scaled, which also helps on 4K screens; **sharp at every size** (new): the
@@ -1411,7 +1411,7 @@ In sections with a sidebar, saved in Solon storage:
   country's it shows is said there); nothing leaves the computer.
 - **Display**: resolution, the monitor's name and refresh rate, Night light (see above), the
   screens (see above), and the screensaver. **Refresh rate** (new): Automatic, or any rate
-  the monitor Solon lights itself offers at its size and its socket carries (from everything
+  the monitor Theos lights itself offers at its size and its socket carries (from everything
   its EDID lists: detailed timings, CTA modes, standard ones; a 1440p gaming monitor's 60,
   100, 120 and 144 Hz, say). On Intel graphics it changes at once (the monitor lit again
   with the new timing, the desktop's picture as it was); on NVIDIA when it's next lit. The
@@ -1434,10 +1434,10 @@ In sections with a sidebar, saved in Solon storage:
   on. Settings lists the layouts in its page to pick from. Ctrl shortcuts go by the key's Latin letter whatever it types, so Ctrl+C is the same
   key on a Russian layout. On PS/2, USB and Bluetooth keyboards alike; the on-screen
   keyboard types what its own keys say. The layouts are the ones every Linux desktop uses
-  (xkeyboard-config), turned into Solon's tables by `tools/make-keymaps.py`. *Checked by
+  (xkeyboard-config), turned into Theos's tables by `tools/make-keymaps.py`. *Checked by
   typing through a dozen of them (22 checks in `tools/edittest`) and in the emulator on a
   USB and a PS/2 keyboard; not yet on a real keyboard of each country.* Not yet: layouts
-  for scripts Solon's font doesn't have (Hebrew, Arabic, Asian ones), and the desktop's own
+  for scripts Theos's font doesn't have (Hebrew, Arabic, Asian ones), and the desktop's own
   words are English only.
 - **Mouse**: the pointer's size (Normal, Large, Extra large: drawn smooth from an outline,
   not blown up), its colour (white, or black for light pages and pictures), and "Shake to
@@ -1465,30 +1465,30 @@ In sections with a sidebar, saved in Solon storage:
 - PCs with a 64-bit processor and 32-bit UEFI firmware (Bay Trail and Cherry Trail tablets
   and mini PCs, the first Intel Macs) start from the same stick (*waiting for a try*; Secure
   Boot must be off on those).
-- **Raspberry Pi 4 and Pi 400** (*waiting for a try*): the same Solon built for 64-bit ARM, on
-  its own image (`solon-pi.img.xz`) with the Pi's UEFI firmware. All four cores, the screen,
+- **Raspberry Pi 4 and Pi 400** (*waiting for a try*): the same Theos built for 64-bit ARM, on
+  its own image (`theos-pi.img.xz`) with the Pi's UEFI firmware. All four cores, the screen,
   USB keyboards, mice, drives and sound devices through the Pi's USB 3 controller, turning off
-  and restarting, Solon storage on the stick; no SD card, HDMI sound or deep sleep yet. See
+  and restarting, Theos storage on the stick; no SD card, HDMI sound or deep sleep yet. See
   [raspberry-pi.md](raspberry-pi.md).
-- **Installing**: while Solon runs from its USB stick, Disks offers "Install Solon here" on the
+- **Installing**: while Theos runs from its USB stick, Disks offers "Install Theos here" on the
   internal disk (with a one-time notice at startup). It erases that disk after two warnings,
-  copies Solon's boot area from the stick (so it starts on UEFI and old BIOS PCs) and copies
-  everything in the stick's Solon storage. Remove the stick and restart.
-- **Updating**: an installed Solon updates itself from a USB drive (Disks, "Update from USB"):
-  a newly written Solon stick, or the `solon-usb` files copied onto any USB drive. Only the
-  system is replaced; photos, documents and settings stay. Solon says whether the USB copy is
-  newer, and a power cut during the update leaves the old or the new version. A PC's Solon is
+  copies Theos's boot area from the stick (so it starts on UEFI and old BIOS PCs) and copies
+  everything in the stick's Theos storage. Remove the stick and restart.
+- **Updating**: an installed Theos updates itself from a USB drive (Disks, "Update from USB"):
+  a newly written Theos stick, or the `theos-usb` files copied onto any USB drive. Only the
+  system is replaced; photos, documents and settings stay. Theos says whether the USB copy is
+  newer, and a power cut during the update leaves the old or the new version. A PC's Theos is
   never put on a Raspberry Pi, or the other way round.
 
 ## Diagnostics
 
-- F12 shows the log; S saves it (and what the NVIDIA driver read) to the Solon stick.
+- F12 shows the log; S saves it (and what the NVIDIA driver read) to the Theos stick.
 - A crash screen with what went wrong and the build, for reporting problems.
-- **One app failing no longer stops everything** (new). Solon is one program, which is what
+- **One app failing no longer stops everything** (new). Theos is one program, which is what
   keeps it small and quick, and the price used to be that a mistake in any app brought up
   the crash screen, and an app stuck in a loop froze the desktop for good. Now each app's
   turn (drawing itself, a click, a key, its share of every tick) is done behind a line
-  Solon can come back to: if the app trips (a mistake it notices, or one the processor
+  Theos can come back to: if the app trips (a mistake it notices, or one the processor
   does: reading where there's no memory, dividing by nothing) or doesn't answer for 20
   seconds, only that app is closed, with a notice ("Calculator stopped working and was
   closed. Everything else is as it was."); its window goes and it starts fresh when opened
@@ -1500,13 +1500,13 @@ In sections with a sidebar, saved in Solon storage:
   `failtest`).* What it can't do: an app that fails while holding one of the few locks
   everything shares still takes the system with it, and a document that wasn't saved in the
   app that failed is lost.
-- **Apps as programs of their own** (new). Solon is now a hybrid: still one program for
+- **Apps as programs of their own** (new). Theos is now a hybrid: still one program for
   everything that has to work together (the drivers, the files, the desktop), with a layer
   above it where an app runs separately, the way apps do on Windows, macOS and Linux. Such
-  an app has its own memory and nothing else: it can't read or write anything of Solon's or
+  an app has its own memory and nothing else: it can't read or write anything of Theos's or
   of another app's, can't touch a device, and can't keep the processor (the timer takes it
-  back). What it wants (something drawn, the next click or key, more memory) it asks Solon
-  for, and Solon checks every request. So whatever goes wrong in it, the worst that happens
+  back). What it wants (something drawn, the next click or key, more memory) it asks Theos
+  for, and Theos checks every request. So whatever goes wrong in it, the worst that happens
   is the notice that it was closed, and every bit of memory it had is back the moment it
   is: nothing is left behind, which the line-drawing above can't promise. The Calculator
   was the first app moved there; its history starts empty each time it opens.
@@ -1514,19 +1514,19 @@ In sections with a sidebar, saved in Solon storage:
   run on, the way apps run on the other systems: each app gets a processor core of its own
   while it works, so a game drawing its 3D table never slows the pointer, the sound or the
   rest of the desktop, and it can share its work out over every core, as the built-in apps
-  do. It draws with Solon's own drawing code and fonts (the fonts aren't copied into each
-  app: it reads Solon's), gets frames to animate by, every key and click, sound while its
+  do. It draws with Theos's own drawing code and fonts (the fonts aren't copied into each
+  app: it reads Theos's), gets frames to animate by, every key and click, sound while its
   window is in front, and the files its program is allowed (the games: their best scores).
   All six games now run on it: Neon Grill, Starbase Breach, Solitaire, FreeCell, Mines and
   Sudoku look and play as before, and two games open are two programs that can't touch
   each other. *Tried in the emulator on the PC and ARM builds: every game opened and
   played, a best score read from storage and a new one saved, and Mines made to go wrong ten ways on purpose
   (the same eight as the Calculator, and two in work it had shared out over the cores);
-  each time only that game closed, and Solon's memory in use came back to the same figure
+  each time only that game closed, and Theos's memory in use came back to the same figure
   every time. Neon Grill takes 24 ms a picture on the Raspberry Pi 4's four cores, against
   18 ms when it was built in. Not yet tried on a real computer.*
 - **The Recording Studio on it too** (new). The studio is now a program on the engine as
-  well, and the only one Solon lets see the screen, hear the computer's sound and the
+  well, and the only one Theos lets see the screen, hear the computer's sound and the
   microphones, see the camera and save into Videos > Recordings: nothing else can, which
   matters most for a thing that sees everything you do. It works as before (scenes,
   sources, the preview, the sound, Ctrl+Alt+R with it closed, the red dot), and its
@@ -1538,8 +1538,8 @@ In sections with a sidebar, saved in Solon storage:
   only it closed each time. Not yet tried on a real computer.*
 - **Five everyday apps on it too** (new): Experiments, Show me how, Mail, the Camera and
   the Voice Recorder are programs on the engine now, working as before. Mail reads your
-  email files from Solon storage and USB drives, the Camera keeps photos in Photos, the
-  Voice Recorder keeps recordings in Music: through Solon, which hands each only what its
+  email files from Theos storage and USB drives, the Camera keeps photos in Photos, the
+  Voice Recorder keeps recordings in Music: through Theos, which hands each only what its
   program may have (the files for those three, the camera for the Camera, the microphone
   for the Recorder; Experiments and Show me how get none of them). *Tried in the emulator
   on the Raspberry Pi 4 build: ink stirred in Experiments, a mailbox read from a USB stick,
@@ -1549,7 +1549,7 @@ In sections with a sidebar, saved in Solon storage:
   Spreadsheets, Books and the Encyclopedia are programs on the engine now, working as
   before: they open what you double-click in Files or find in the search, print on your
   printers, keep where you were in each book, and show their pictures (decoded in the app,
-  never in Solon itself, so a broken file can only upset that app). *Tried in the emulator
+  never in Theos itself, so a broken file can only upset that app). *Tried in the emulator
   on the Raspberry Pi 4 build: a Word newsletter opened and printed on the test printer, a
   PDF, a text file changed and saved, a spreadsheet opened from Files, a book read and its
   place kept, an article looked up; Writer made to go wrong ten ways, only it closed each
@@ -1574,27 +1574,27 @@ In sections with a sidebar, saved in Solon storage:
   in Files, edits and saves (keeping the original), prints, sets the desktop picture and
   your picture, and sends copies to the Recycle bin with Undo; Photo Frame keeps the
   screensaver's choices and starts the photos. A broken photo can only upset Photos now:
-  it's decoded there, not in Solon itself. *Tried in the emulator on the Raspberry Pi 4
+  it's decoded there, not in Theos itself. *Tried in the emulator on the Raspberry Pi 4
   build. Not yet tried on a real computer.*
 - **Videos on it too** (new), working as before: it plays with its sound, full screen,
   answers the play key, keeps the computer awake while playing and carries on where you
-  stopped. Its pictures still go through the graphics chip where Solon can use it (the
-  display engine's overlay plane, and the video engine for H.264), as Solon's own services.
+  stopped. Its pictures still go through the graphics chip where Theos can use it (the
+  display engine's overlay plane, and the video engine for H.264), as Theos's own services.
   Double-clicking a video in Files now plays it in Videos, and a song in Music. *Tried in
   the emulator on the Raspberry Pi 4 build: three videos played, full screen and back, a
   place kept after a restart, a video opened from Files. Not yet tried on a real
   computer.*
 - **The 3D Viewer and the 3D Editor on it too** (new), working as before, which makes it
-  every app: the Viewer still has the graphics chip draw its models where Solon can use the
+  every app: the Viewer still has the graphics chip draw its models where Theos can use the
   chip's render engine, the Editor still takes all three mouse buttons and lets G, R and S
   follow the pointer, Edit still hands the Viewer's model to the Editor, and a model the
   Editor saves shows up in the Viewer straight away. *Tried in the emulator on the
   Raspberry Pi 4 build: a model shown, turned and ray traced, edited, moved with G, the view
   turned, rendered and saved. Not yet tried on a real computer.* Settings, Files, Disks,
-  Import, Printers and Backup stay part of Solon itself: they are the system's own tools.
+  Import, Printers and Backup stay part of Theos itself: they are the system's own tools.
 
 ## Planned
 
 Faster decoding of 1080p and 4K video (all cores); HDMI monitors and their sound; more native
 graphics drivers; on the Raspberry Pi, SD cards, HDMI sound and the Pi 5. More apps, in the
-order they're planned: [app-plans.md](app-plans.md). No internet, ever: SimpleOS stays offline on purpose (the local network reaches the house's printers and nothing further: [network.md](network.md)); Wi-Fi drivers for more chips (Intel's newer ones, Realtek's, MediaTek's).
+order they're planned: [app-plans.md](app-plans.md). No internet, ever: Theos stays offline on purpose (the local network reaches the house's printers and nothing further: [network.md](network.md)); Wi-Fi drivers for more chips (Intel's newer ones, Realtek's, MediaTek's).

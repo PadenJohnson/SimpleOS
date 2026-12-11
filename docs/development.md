@@ -1,7 +1,7 @@
-# Developing SimpleOS
+# Developing Theos
 
-SimpleOS (Solon) is a single Rust crate built for its own bare-metal target,
-[`x86_64-solon.json`](../x86_64-solon.json), and booted by
+Theos is a single Rust crate built for its own bare-metal target,
+[`x86_64-theos.json`](../x86_64-theos.json), and booted by
 [Limine](https://github.com/limine-bootloader/limine). Everything runs in the kernel: drivers,
 the desktop and the apps.
 
@@ -16,6 +16,31 @@ well where the processor has it (`cpu::enable_simd`); interrupt handlers save th
 they use. The standard library's `core` is built for it from source (`build-std` in
 `.cargo/config.toml`, which is why `rust-toolchain.toml` asks for `rust-src`).
 
+## The name (2026-12-11)
+
+Theos was SimpleOS (the project, the boot screen and the README) and Solon (the kernel and
+everything inside the code) until 11 December 2026, when both became Theos: the crate, the
+targets (`x86_64-theos.json`, `apps/x86_64-theos-app.json`), the log's `theos:` lines, the
+images (`dist/theos.img`, `theos-usb`), the sticks' labels (THEOSBOOT, THEOS), the log on
+the stick (THEOSLOG.TXT), the backup folder ("Theos Backup"), the cache folders the tools use
+(`~/.cache/theos-*`) and the repository (github.com/PadenJohnson/Theos; GitHub sends the old
+address on to it). What was already out there goes on working, so a few things keep or
+still accept the old name:
+
+- Sticks labelled SOLONBOOT and SOLON are found and updated (`tools/update-stick.sh`; Theos
+  itself finds its storage by the partition's type, not its label) and their labels left as
+  they are; their SOLONLOG.TXT is kept with the new log.
+- A drive with a "Solon Backup" folder and no "Theos Backup" is backed up to and restored
+  from that folder.
+- A resolution being tried, noted in `limine.conf` as `# solon-trial`, is still found.
+- The library's GPT partition type still ends in the bytes "SOLONL", and the kernel's build
+  tag is still `SOLON-KERNEL:` (computers set up before look for it in an update).
+- Limine's SBAT entry (`secureboot/sbat.csv`) is unchanged: a change would change Limine's
+  hash, and every PC with Secure Boot on would have to approve it again in shim's blue
+  screen.
+- The ACPI test tables (`tools/acpitest/tests/`) are compiled AML whose OEM ID is "SOLON",
+  and the test writes the same into its own tables.
+
 ## What you need
 
 - Rust: the nightly toolchain (with its source, for `build-std`) is picked automatically
@@ -25,7 +50,7 @@ they use. The standard library's `core` is built for it from source (`build-std`
     emulates the PC in software, so booting takes about 25 seconds.
   - Windows: QEMU for Windows; the PowerShell scripts (`run.ps1`, `test.ps1`) find it.
   - For the ARM build (`./test.sh --arm`): `qemu-system-arm` and `qemu-efi-aarch64` (AAVMF).
-    On a Raspberry Pi 4 or 5 running Linux, QEMU uses KVM and Solon boots in seconds.
+    On a Raspberry Pi 4 or 5 running Linux, QEMU uses KVM and Theos boots in seconds.
 - The Limine binaries, once per clone:
 
   ```sh
@@ -39,11 +64,11 @@ they use. The standard library's `core` is built for it from source (`build-std`
 | `./run.sh` / `.\run.ps1` | Build and run in a QEMU window with the sample photos |
 | `./test.sh` / `.\test.ps1` | Build and boot headless; drives the mouse and keyboard, takes screenshots, checks the log |
 | `tools/make-usb.sh` / `.\tools\make-usb.ps1` | Build the real-PC USB files and disk image into `dist/` |
-| `tools/make-usb.sh --pi` / `.\tools\make-usb.ps1 -Pi` | The same for a Raspberry Pi 4: `dist/solon-pi-usb/` and `dist/solon-pi.img` |
+| `tools/make-usb.sh --pi` / `.\tools\make-usb.ps1 -Pi` | The same for a Raspberry Pi 4: `dist/theos-pi-usb/` and `dist/theos-pi.img` |
 | `tools/get-pi-firmware.sh` | Download the Raspberry Pi 4's UEFI firmware once (`make-usb --pi` uses it) |
 | `tools/publish-usb.sh` | Upload `dist/` to the GitHub release `latest` (run by the pre-push hook) |
-| `tools/update-stick.sh` | Put the new Solon on a plugged-in Solon stick (run by the pre-push hook) |
-| `tools/get-steamboat-willie.sh` | Download a public-domain test video and copy it onto a Solon stick |
+| `tools/update-stick.sh` | Put the new Theos on a plugged-in Theos stick (run by the pre-push hook) |
+| `tools/get-steamboat-willie.sh` | Download a public-domain test video and copy it onto a Theos stick |
 | `tools/make-demo-music.sh` | Make the seven public-domain demo songs (one in each format Music plays) that `make-usb` puts on the stick; needs curl and FFmpeg |
 | `.\tools\make-samples.ps1` | Regenerate the sample photos |
 
@@ -58,18 +83,18 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 | `tools/cdtest` | Audio CDs (a pretend disc, sample by sample, CD-Text); `cdtest udf <image> [folder]` reads a UDF disc image (from `genisoimage -udf`, `mkudffs`) and compares every file with the folder it was made from; `cdtest ntfs <image> [folder]` does the same for an NTFS volume (from `mkntfs -F`, filled through a loop mount); `cdtest drivecheck` runs Disks' "Check real size" (`src/drivecheck.rs`) on thirty pretend drives (genuine, fakes that lose or wrap round, with a write cache, worn, write-protected) and checks each verdict and that every drive is left as it was |
 | `tools/pdftest`, `tools/doctest`, `tools/printtest` | PDF reading and writing, Word/Excel files (the spreadsheet engine: 367 checks, with the trend-line, matrix, loan and probability functions and Goal Seek against Excel's own examples, SciPy and numpy-financial; the functions added for everyday work against Excel's help; filling series; charts, sizes, borders and frozen panes kept in .xlsx files; the formula help covering exactly the functions the engine knows), printer languages |
 | `tools/make-keymaps.py` | Makes `src/keymaps.rs` (the 40 keyboard layouts and what each accent makes with each letter) from xkeyboard-config's layouts with `xkbcomp` and X11's `keysymdef.h`. New layouts go at the end of its list: Settings keeps the chosen one by its place |
-| `tools/edittest` | Keyboard layouts typed through (22 checks: a dozen layouts, AltGr, accents that wait, two layouts switched, Ctrl shortcuts by the Latin letter), ZIP archives (16 checks: made and unpacked again, old DOS names, locked and damaged members, names that climb out), and Writer and Spreadsheets themselves (235 checks): every control on screen, in every tab and with every menu and dialog open, at four window sizes (820x520 to 1920x1000), wholly inside the window, not on another, at least 24 pixels and with room for its words; then every tool used by clicking its own button (found by name) or pressing its keys, the result looked for in the document, Word and Excel files saved and read back, a PDF read by Solon's own PDF reader; pictures of each step go in the folder given. `edittest layout <folder>` draws one window at 1.5 and 2 times both ways (enlarged as the screen does it now, and drawn from its layout: `docs/drawing.md`'s pictures) |
+| `tools/edittest` | Keyboard layouts typed through (22 checks: a dozen layouts, AltGr, accents that wait, two layouts switched, Ctrl shortcuts by the Latin letter), ZIP archives (16 checks: made and unpacked again, old DOS names, locked and damaged members, names that climb out), and Writer and Spreadsheets themselves (235 checks): every control on screen, in every tab and with every menu and dialog open, at four window sizes (820x520 to 1920x1000), wholly inside the window, not on another, at least 24 pixels and with room for its words; then every tool used by clicking its own button (found by name) or pressing its keys, the result looked for in the document, Word and Excel files saved and read back, a PDF read by Theos's own PDF reader; pictures of each step go in the folder given. `edittest layout <folder>` draws one window at 1.5 and 2 times both ways (enlarged as the screen does it now, and drawn from its layout: `docs/drawing.md`'s pictures) |
 | `tools/g3dtest` | The 3D graphics core against Vulkan's rasterization rules, pixel by pixel (triangles, lines, points), its ray tracing, materials, path tracer (lamps aimed at and the two ways to a light weighed, against sums worked out by hand) and picture developing against what can be worked out by hand, simplifying meshes, and the 3D Editor's mesh operations and files; with a file name, a picture and how long it takes; `traced out.ppm` path traces a scene and says how many rays a second |
-| `tools/nvtest` | A laptop's second NVIDIA chip: its VBIOS scripts walked and run, and an HDMI monitor lit, against a pretend chip and display engine (needs the chip's VBIOS, which Solon saves on its stick); the EDID reader's timings and refresh rates (24 checks with `light`; `nvtest edid <file>` lists a saved EDID's timings) |
+| `tools/nvtest` | A laptop's second NVIDIA chip: its VBIOS scripts walked and run, and an HDMI monitor lit, against a pretend chip and display engine (needs the chip's VBIOS, which Theos saves on its stick); the EDID reader's timings and refresh rates (24 checks with `light`; `nvtest edid <file>` lists a saved EDID's timings) |
 | `tools/heaptest` | The heap's allocator for big blocks (`src/tlsf.rs`): 1.5 million random allocations, frees and resizes checked block by block and the whole heap walked every 25,000 steps; then timed against the list allocator it replaced, on a heap in pieces |
 | `tools/mathtest` | The mathematics core (`src/math`), 251 checks (`mathtest solid`: only the 40 on solid bodies; `mathtest experiments`: only the experiments' 21; `mathtest shapes`: only the coordinate systems and the shapes by distance, 11; `mathtest shallow`: only the water as columns, 9: still water, a dam let go against Ritter's solution, a tank's sloshing, a tipped tank, water kept with spray flying, speed, still water over a bumpy floor, a solitary wave's run-up against Synolakis): the coordinate systems (vectors of both precisions as written by hand, 2D transforms there and back, a page's points to pixels, layout pixels to device pixels with edges meeting, the 3D camera and clip space); shapes at fractions of a pixel against 256 points a pixel, their areas wherever they lie, soft shadows against a true Gaussian blur, and how quick both are; the physics engine in the plane (a fall, a bounce, a pendulum, friction on a slope, a tower and a pyramid standing, an elastic collision, Newton's cradle, dominoes, 200 shapes poured; capsules, a flipper, a one-way gate, what's reported as hit) and in space (hulls built from points, masses against counting points, falls, slopes, a ball rolling without slipping at five sevenths of the slope's pull, a tumbling brick against Euler's equations, stacks, collisions, dominoes, 150 shapes poured); the laws both must keep (momentum and turning's momentum when nothing outside pushes, energy never gained, the same thing happening when a scene is moved, turned, listed backwards or measured in millimetres); typing slips forgiven; a chart's axis in round steps (10,000 random ranges covered, from zero as Excel does); roots and the distributions; AES against FIPS-197 (and the processor's instructions where the computer has them); a photo's lean; TeX's hyphenation and Knuth and Plass's line breaking; holidays in seventeen countries; sunrise, sunset and the moon against PyEphem; the random numbers' evenness (a die, numbers below n, shuffles); CRC-32, CRC-32C, CRC-16, FNV-1a, XXH64 and SHA-256 against their check values (and timed); look-alike photos' hashes (made smaller, re-saved, brighter, grainier, trimmed) and their groups; linear algebra (inverses, a singular matrix, random systems, a polynomial by least squares, Excel's own SLOPE and LINEST examples); smoothing (a finger's jitter and a quick stroke, the margin, a battery's swings, a copy's time left); pixels mixed side by side and four at a time exactly as one at a time; what changed between two pictures found tile by tile exactly as pixel by pixel (single pixels at tile and picture edges), its rectangles covering just those tiles, fingerprints that change with any one bit of any pixel (and 200,000 random tiles all different), every tile's fingerprint in one pass the same as one by one, and how quick each is on a 1080p screen; sRGB there and back, OKLab against Ottosson's figures, sRGB's white found to be D65 and every light's temperature and tint found again, the light in a picture, a picture's main colours, contrast and a colour brought into range; a Gaussian made of three boxes (its spread, its light kept, its shape; small blurs exact), bytes as floats, no dark fringe round a shape on nothing, a blurred edge's profile; resizing (the same size exactly, fine stripes averaged away, enlarging against the true picture), sampling between pixels, homographies, turning and back sharper than linear, a page's corners found and its true shape from a camera's photo, the largest quadrilateral; Béziers flattened within tolerance, strokes' ends and joins by their area, mitre limits, dashes, smooth lines through points; easing curves and a spring; sound's filters as their formulas, BS.1770's loudness check, the limiter and leveller, rate change, hiss taken out, slower and faster at the same pitch, higher and lower at the same pace, clicks mended and clean music left alone; neighbours found in cells, a rope, a cloth and jelly held together by their links (and a cloth torn), a solid jelly keeping its volume, friction on a slope as Coulomb's law says, water let go settling unsqueezed, leopard's spots and zebra's stripes growing (and spots on a ball, the ball's own Laplacian to 0.5%), the icosphere, Mandelbrot points told apart and four-at-once agreeing with one at a time, the Earth's year and a century of its energy (and tipped 30 degrees, its tilt kept), three bodies round the figure of eight; the FFT (of a line and of a grid) and cosine series against sums term by term, holes of any shape filled and Poisson's equation solved inside them, the 8x8 cosine transform and noise taken out (12 dB nearer clean, an edge kept sharp), holes filled from patches (a repeating pattern back exactly, a straight edge carried across), a spot covered and blended in, dust found and filled while a lamp post and a wire are kept, a faded print brought back, multigrid's speed on three sizes of grid, the fluid (nothing squeezed, no ink made, mirrored it flows the mirror image, a blob kept sharp), the pond's waves against water's dispersion formula and their energy; the quick sines and cosines, the scrambled Sobol numbers' evenness, spherical harmonics, the four-at-once numbers, spreading work over threads. `mathtest ink|inkdark|pondpic out.ppm [w h seconds [dish]]` and `mathtest scene <name> out.ppm` draw the Experiments' scenes in 3D; `mathtest fluid|pond [w h steps threads]` times the solvers |
-| `tools/nettest` | The local network (`src/net`) against a pretend house: addresses, finding printers, TCP through a cable that loses frames, and that nothing can be sent or heard beyond the link. `house.py` is a real router and IPP printer-scanner in a virtual machine for Solon's emulator to plug into |
-| `tools/wifitest` | The Wi-Fi station (`src/wifi`): the standards' test vectors for its cryptography, beacons and frames (19 checks); `wifitest house 9200` joins a real WPA2 router, hostapd on Linux's simulated radio in `house.py wifi`, and prints over it (26 checks). Start the house first with `QEMU_AARCH64=... python3 tools/nettest/house.py wifi 900`, stop it with `touch ~/.cache/solon-net/stop` |
+| `tools/nettest` | The local network (`src/net`) against a pretend house: addresses, finding printers, TCP through a cable that loses frames, and that nothing can be sent or heard beyond the link. `house.py` is a real router and IPP printer-scanner in a virtual machine for Theos's emulator to plug into |
+| `tools/wifitest` | The Wi-Fi station (`src/wifi`): the standards' test vectors for its cryptography, beacons and frames (19 checks); `wifitest house 9200` joins a real WPA2 router, hostapd on Linux's simulated radio in `house.py wifi`, and prints over it (26 checks). Start the house first with `QEMU_AARCH64=... python3 tools/nettest/house.py wifi 900`, stop it with `touch ~/.cache/theos-net/stop` |
 | `tools/spell` | Builds the spelling dictionary from SCOWL's word lists |
 
 ## The mathematics core
 
-`src/math` holds the numerical pieces more than one part of Solon uses, written and checked
+`src/math` holds the numerical pieces more than one part of Theos uses, written and checked
 once (`tools/mathtest`) and kept free of the kernel, so every host tool that checks a part
 builds them too (a tool that includes `src/g3d` or `src/speech` also includes `src/math`
 as `mod math` at its top): four numbers at once in the vector registers (`f4`: NEON on ARM,
@@ -286,7 +311,7 @@ clearer voices (+6 dB at 2.8 kHz, -4 dB below 200 Hz), the leveller, the limiter
 when all is normal. `selftest=sound` checks it and the mathematics with the processor's own
 vector instructions.
 
-For graphics (2026-12-06, later still) the core gained, and Solon uses:
+For graphics (2026-12-06, later still) the core gained, and Theos uses:
 
 - `colour`: sRGB and linear light (the photo editor's tables and the 3D core's conversions
   now come from here), OKLab (Ottosson's figures for red to five places), the Planckian locus
@@ -298,7 +323,7 @@ For graphics (2026-12-06, later still) the core gained, and Solon uses:
   inverse of warmer), Auto white balance (in QEMU, a page under a 3800 K lamp read as 3817 K
   and came out white), Night light (`screen.rs` scales each channel on the way to the screen;
   white is (255, 200, 132) at 3400 K) and the highlight colour picked from the background
-  (`gfx::accent`, which the desktop and the apps that used their own copy of Solon's blue now
+  (`gfx::accent`, which the desktop and the apps that used their own copy of Theos's blue now
   share).
 - `blur`: a Gaussian of any size for the same cost per pixel (three box blurs, Kovesi's
   widths: within 6.4% of a true Gaussian's shape along a line; under 3 pixels the Gaussian's
@@ -348,7 +373,7 @@ Then six more (2026-12-07), each replacing copies or giving the system something
   Calendar's sun and moon (in QEMU: London on 7 December 2026, sunrise 7:52 AM and sunset
   3:52 PM, the almanac's 7:53 and 3:52; the new moon on the 9th and the full moon on the
   24th marked).
-- `rand`: one random-number generator for Solon's own randomness (SplitMix64; the system's
+- `rand`: one random-number generator for Theos's own randomness (SplitMix64; the system's
   stream one atomic add, so every core draws at once), numbers below n unbiased (Lemire's
   multiply instead of a remainder) and fair shuffles. It replaced five: the games', Music's
   and the slideshow's shuffles, the spreadsheet's RAND and RANDBETWEEN, the Encyclopedia's
@@ -816,7 +841,7 @@ Spreadsheets:
   are thinned to every n-th. A trend line is `math::linalg::line`'s least-squares line,
   with "y = 155x + 1125 R² = 0.8833" (checked by hand). Kept in .xlsx files as DrawingML
   (`xl/drawings`, `xl/charts`, linked through each part's own .rels), which openpyxl reads
-  back with the same kind, series, trend line, title and place; charts Solon doesn't draw
+  back with the same kind, series, trend line, title and place; charts Theos doesn't draw
   come in as the nearest kind. A printed sheet's page breaks move to before a chart that
   fits on a page, so it prints whole.
 - **Filling** (`src/doc/fill.rs`): the fill handle and Series down/across carry the first
@@ -836,7 +861,7 @@ Spreadsheets:
   (x, ln y)), working days with holidays, ISO weeks, YEARFRAC's bases, SUBTOTAL leaving out
   other subtotals, depreciation (DB's rate rounded to three places, as Excel's), loan sums,
   ROW and COLUMN of the cell the formula is in. Each against the examples in Excel's own
-  help (where a figure there disagreed with Solon's, it was worked again in Python: Solon
+  help (where a figure there disagreed with Theos's, it was worked again in Python: Theos
   was right each time, the help's figure rounded or misremembered). A table of help
   (`src/doc/fnhelp.rs`: what each takes and does, and its kind) feeds the offers while a
   formula is typed and the list of functions; doctest checks it covers exactly the names
@@ -933,7 +958,7 @@ frame took 32 ms in the one and 6 ms in the other):
   written; else the pixels are warmed as before); the pointer by the pipe's pointer plane
   (`intel::cursor_*`: a 256 by 256 picture from the same shapes, trusted only once the engine
   says it's showing it; boot option `cursor=software` keeps it drawn); and the second monitor
-  Solon lights shown from two pictures in turn (`Screen::set_flip`, `intel::second_flip`: each
+  Theos lights shown from two pictures in turn (`Screen::set_flip`, `intel::second_flip`: each
   frame drawn into the one not shown, the rows changed a frame ago sent to it too, shown from
   the next refresh: no tearing). Boot option `testflip` tries the two pictures in ordinary
   memory on the first screen: the same pixels as one picture in every screenshot compared.
@@ -972,7 +997,7 @@ How the desktop's surfaces are drawn (`src/gfx.rs`, `src/icons.rs`, `src/desktop
 
 ## Apps that run separately (`apps/`)
 
-Most of Solon's apps are part of the kernel. An app can instead be a program of its own,
+Most of Theos's apps are part of the kernel. An app can instead be a program of its own,
 which the kernel's app engine runs in its own address space at the processor's lowest
 privilege, alongside the desktop on a free core (`src/user.rs`; how it works is in
 [hardware.md](hardware.md), "The app engine"). Such an app can't take anything else down
@@ -997,25 +1022,25 @@ Editor, Photos, Videos, the 3D Viewer, the 3D Editor, the document apps (Writer,
   `apps/`: `cargo build --release` (PC apps), or with `--target aarch64-unknown-none`.
   A change to anything an app is built from (the kernel's drawing or maths files too)
   rebuilds the apps and then the kernel.
-- **Writing one.** `#![no_std]`, `#![no_main]`, implement `solon_app::App` (`draw`, and as
+- **Writing one.** `#![no_std]`, `#![no_main]`, implement `theos_app::App` (`draw`, and as
   needed `press` (with which button), `drag`, `release`, `key` (every key down and up),
-  `wheel`, `frame`, `focus`), and end with `solon_app::main!(|| your app)`; the crate's
+  `wheel`, `frame`, `focus`), and end with `theos_app::main!(|| your app)`; the crate's
   `build.rs` is `apps/calculator`'s. `alloc` works, from any core. Draw with
-  `solon_app::gfx` (the kernel's own `Canvas`, fonts included): the loop hands the finished
-  picture over. Ask for frames with `solon_app::frame_in(ticks)` (1 while animating),
-  spread work with `solon_app::parallel` (or the kernel's names, `smp::run` and
+  `theos_app::gfx` (the kernel's own `Canvas`, fonts included): the loop hands the finished
+  picture over. Ask for frames with `theos_app::frame_in(ticks)` (1 while animating),
+  spread work with `theos_app::parallel` (or the kernel's names, `smp::run` and
   `math::par::run`), keep files with `read_file` / `write_file` (only those its `Program`
   lists), play sound through the `hda` stand-in. A built-in app's source builds as it is
   when what it uses from the kernel has a stand-in: re-export them from the app's root
-  (`pub use solon_app::{cpu, gfx, hda, ...}`), as `apps/games/src/main.rs` does. In the
+  (`pub use theos_app::{cpu, gfx, hda, ...}`), as `apps/games/src/main.rs` does. In the
   kernel: its `Program` in `user::programs` (memory, files), a `user::Hosted` in the
   desktop where the app's own state was (`draw`, `on_press`, `on_drag`, `on_release`,
   `on_key`, `on_wheel`), and `Desktop::hosted` / `tick_hosted` know it.
 - **What only some programs may do** (`Program::rights` in `user.rs`: the screen, sound
   coming in, the camera, hotkeys, saving videos, the person's files) is asked for with the
   calls in `appabi::call` from `SCREEN_ON` on; `Process::with_rights` refuses them to any other
-  program. The library wraps them as `solon_app::{screen, camera, save}`, the input half
-  of `hda`, and `solon_app::{library, usb, fs}`: stand-ins with the kernel's names
+  program. The library wraps them as `theos_app::{screen, camera, save}`, the input half
+  of `hda`, and `theos_app::{library, usb, fs}`: stand-ins with the kernel's names
   (`Storage::list`, `read_file`, `save_file`, `Usb::sources`, `DirEntry` ...) that ask the
   kernel by `call::FS`, so code written for the kernel's file system builds unchanged. A
   `DirEntry` an app holds is a handle (its `first_cluster` is the number the kernel gave it,
@@ -1026,9 +1051,9 @@ Editor, Photos, Videos, the 3D Viewer, the 3D Editor, the document apps (Writer,
   right): `call::PRINTERS`, `PRINT_PAGE`, `PRINT`, as `apps/docs` uses them. An app that
   opens files implements `App::open` (`Open::Library`/`Usb` with handles, `Named`,
   `LookUp`: the desktop sends them with `Hosted::open`) and `App::changed` (storage or a
-  drive came or went). For a double-click, compare `solon_app::event_ticks()` (when the
+  drive came or went). For a double-click, compare `theos_app::event_ticks()` (when the
   click happened), not the ticks now. `App::closing` runs when the window closes (keep what
-  needs keeping: the program ends straight after, and Solon ends it two seconds later
+  needs keeping: the program ends straight after, and Theos ends it two seconds later
   whatever it's doing); `ring(text)` rings as an alarm does; `offer_undo(text)` shows the
   notice with Undo, and `App::undo` puts back what was deleted; `App::wheel_at` has where
   the pointer is. `status_all(busy, recording, awake)`: awake while something plays (no
@@ -1036,17 +1061,17 @@ Editor, Photos, Videos, the 3D Viewer, the 3D Editor, the document apps (Writer,
   file, folder)` opens a file the app has in another app. `App::hover` gets the pointer's
   moves with no button held (only Photos and Videos are sent them). A program may change only the
   settings its `Program::settings` lists (`call::CHANGE_SETTINGS`). A video player hands
-  each decoded picture to Solon with `video_frame(frame, place)` and paints the place in
-  `abi::VIDEO_KEY` (Solon puts the picture there: on the overlay plane, or converted on
+  each decoded picture to Theos with `video_frame(frame, place)` and paints the place in
+  `abi::VIDEO_KEY` (Theos puts the picture there: on the overlay plane, or converted on
   every core, only where the key colour is left), `video_off()` when it stops, and
   `fullscreen(on)` for the main screen to itself; H.264 through the graphics chip is
   `call::H264` (`apps/media` registers it as the player's decoder with
   `media::dec::set_h264_elsewhere`). Triangles through the graphics chip's render engine:
-  `solon_app::render3d::{can, draw, free}`. An app that wants every move and button as
+  `theos_app::render3d::{can, draw, free}`. An app that wants every move and button as
   they are (Blender's middle button, a move with none held) asks with
   `status_bits(status::MOUSE)` and gets `App::mouse` instead of `press`, `drag`, `release`
   and `hover`; with `status::CAPTURED` every move comes to it wherever the pointer is.
-  `solon_app::heap_use()` says how big its heap may get. An app that draws only through its
+  `theos_app::heap_use()` says how big its heap may get. An app that draws only through its
   canvas's calls (never its pixels or its size directly) says so with `App::native`: at
   Settings > Size's larger sizes it then gets a canvas at the screen's own pixels with the
   layout's scale (`event::SIZE`'s `c`, `Canvas::with_scale`), still laid out in the same
@@ -1072,14 +1097,14 @@ Editor, Photos, Videos, the 3D Viewer, the 3D Editor, the document apps (Writer,
 
 - `--events ...`: input after boot, e.g. `key:esc move:-560,-300 click shot:after type:Hello`
   (screenshots land in `test-out/`).
-- `--wait-for "solon: desktop ready"`: go on as soon as a line appears in the serial log.
-  Right after it the log says how long starting took, e.g. `solon: started in 545 ms (7475 ms
-  after the computer was switched on)`: the first figure is from Solon's first instruction to
+- `--wait-for "theos: desktop ready"`: go on as soon as a line appears in the serial log.
+  Right after it the log says how long starting took, e.g. `theos: started in 545 ms (7475 ms
+  after the computer was switched on)`: the first figure is from Theos's first instruction to
   the desktop, the second counts from the power button (the firmware and the boot menu come
-  first). It's also in SOLONLOG.TXT on a real PC's stick.
+  first). It's also in THEOSLOG.TXT on a real PC's stick.
 - `--usb ...`: keyboard, mouse, read-only or writable USB drives, hot-plugging.
 - `--internal nvme:<image>` / `sata:<image>` / `ide:<image>`: internal disks (`mkimg library`
-  makes one with Solon storage on it); `sata=<serial>:<image>` / `nvme=<serial>:<image>` give
+  makes one with Theos storage on it); `sata=<serial>:<image>` / `nvme=<serial>:<image>` give
   the disk a serial number (Intel's RAID tells its disks apart by them; `tools/raidtest` uses
   this); `cd:<file.iso>` / `ide-cd:<file.iso>`: a CD/DVD drive with a disc in it (`mkimg iso`
   makes one from a folder).
@@ -1088,13 +1113,13 @@ Editor, Photos, Videos, the 3D Viewer, the 3D Editor, the document apps (Writer,
 - `--usb audio`: a USB sound device whose output is saved to `test-out/usb-sound.wav`.
 - `--music DIR`: songs for the boot drive's `music` folder (like the demo songs; the
   development boot folder isn't a GPT disk, so to see them in Music boot a USB image with
-  `--boot-stick`, or put songs in Solon storage with `mkimg library`).
+  `--boot-stick`, or put songs in Theos storage with `mkimg library`).
 - `--resolution WxH`, `--smp N`, `--cpu MODEL`.
 - `--acpi-table <file.aml>`: an extra ACPI table: `tools/acpitest/tests/qemu/battery.aml` (a
   battery that runs down) or `laptop.aml` (a lid that closes at 70 s, firmware brightness);
   they need `--smp 4` (the firmware's code runs on a second core).
 - `--events shake`: the mouse shaken from side to side as quickly as a person does (the log
-  says "solon: the mouse was shaken" when Solon makes the pointer big to find it).
+  says "theos: the mouse was shaken" when Theos makes the pointer big to find it).
 - `--events power`: press the power button; `wake`: wake from deep sleep (QEMU offers S3
   with OVMF); `status`: print QEMU's run state ("suspended" while in deep sleep).
 - `--cmdline "..."`: boot options, below.
@@ -1104,11 +1129,11 @@ Editor, Photos, Videos, the 3D Viewer, the 3D Editor, the document apps (Writer,
   timer, the HPET or the 8259 interrupt controllers, as "legacy-free" PCs are.
 - `OVMF_CODE=.../OVMF32_CODE_4M.fd OVMF_VARS=.../OVMF32_VARS_4M.fd`: 32-bit UEFI firmware
   (Debian's `ovmf-ia32` package; `apt-get download ovmf-ia32` and `dpkg -x` do without
-  installing it), which starts Solon through `EFI/BOOT/BOOTIA32.EFI`.
+  installing it), which starts Theos through `EFI/BOOT/BOOTIA32.EFI`.
 - `--cpu phenom` (or `core2duo`, `Opteron_G3`, ...): an older processor. The default one has
   no MONITOR/MWAIT (waiting cores halt and are woken by interrupt); `--cpu max` has.
 - `--arm`: the 64-bit ARM build in QEMU's `virt` machine (USB keyboard and mouse, a plain
-  framebuffer, the boot folder on a virtio disk; `--boot-stick dist/solon-pi.img` boots the Pi
+  framebuffer, the boot folder on a virtio disk; `--boot-stick dist/theos-pi.img` boots the Pi
   image); `--tcg` emulates the processor even where KVM is there, which `--cmdline
   uncacheddma` (the Pi 4's uncached DMA buffers) needs.
 
@@ -1131,7 +1156,7 @@ Boot options (`--cmdline`):
 | `testtouch` | Pretend touch-screen touches: a tap on the Applications button, a tap on Settings, then (4 seconds later) a swipe up in it, which scrolls it |
 | `nodeepidle` | Idle cores only halt (no deep idle states; see hardware.md) |
 | `nospeedcontrol` | The processor's speed left where the firmware set it (`src/cpuspeed.rs`) |
-| `notickless` | A steady 100 Hz timer tick, counted, instead of the timer set for when Solon next needs to look |
+| `notickless` | A steady 100 Hz timer tick, counted, instead of the timer set for when Theos next needs to look |
 | `testhealth` | Every internal disk says it is failing: Disks shows it in red and the desktop gives its warning 20 seconds after start |
 | `testtouchpad` | A pretend ALPS touchpad's packets at start (QEMU's mouse stays a mouse): one finger moves the pointer about 400 pixels right, two fingers scroll down, the pointing stick nudges it on |
 | `novbe` | Leave QEMU's graphics alone, so resolution changes are scaled as on a real PC |
@@ -1147,15 +1172,15 @@ Boot options (`--cmdline`):
 | `nonvidia`, `nolight` | Don't start the NVIDIA driver; don't light a second monitor |
 | `testoptimus` | Ask the firmware for a second graphics chip's VBIOS (`_ROM`) with no such chip there (QEMU, with an extra ACPI table that has one) |
 | `crashtest`, `straytest`, `msrtest` | Check the crash screen, stray interrupts and missing registers |
-| `failtest=<how>:<app>` | Make an app fail when it next draws itself, to see only it closed (`guard.rs`): `how` is `panic`, `fault` (a read where there's no memory) or `hang` (never returns: closed after 20 seconds); the app by name with underscores (`failtest=hang:Clock open=Clock`). An app that runs separately (the Calculator and the games: `user.rs`) goes wrong itself, in its own program, and has seven more ways: `kernel` (writes into Solon's memory), `forbidden` (interrupts off and halt), `stack` (calls itself for ever), `nonsense` (a picture at an address of Solon's, a call there isn't), `greedy` (asks for memory without end), `parthang` (a part of work spread over the cores that never ends) and `partfault` (a part that reads where nothing is). Several ways with commas between are done one after another, the app opened again after each: `failtest=fault,kernel,forbidden,stack,nonsense,greedy,panic,hang,parthang,partfault:Mines open=Mines` |
+| `failtest=<how>:<app>` | Make an app fail when it next draws itself, to see only it closed (`guard.rs`): `how` is `panic`, `fault` (a read where there's no memory) or `hang` (never returns: closed after 20 seconds); the app by name with underscores (`failtest=hang:Clock open=Clock`). An app that runs separately (the Calculator and the games: `user.rs`) goes wrong itself, in its own program, and has seven more ways: `kernel` (writes into Theos's memory), `forbidden` (interrupts off and halt), `stack` (calls itself for ever), `nonsense` (a picture at an address of Theos's, a call there isn't), `greedy` (asks for memory without end), `parthang` (a part of work spread over the cores that never ends) and `partfault` (a part that reads where nothing is). Several ways with commas between are done one after another, the app opened again after each: `failtest=fault,kernel,forbidden,stack,nonsense,greedy,panic,hang,parthang,partfault:Mines open=Mines` |
 | `nohibernate` | Don't offer Hibernate, and don't come back from a memory saved by it (start afresh; its file is kept) |
 | `screentimetest` | Kids mode's screen time counts seconds instead of minutes (a break after 30 s, lasting 30 s) |
-| `selftest=files` (with `selftest-delay=<seconds>`, `unlock=<secret>`) | Every file on every drive but Solon's stick read, with its size and CRC-32 in the log (as `selftest=raid`), that many seconds after start (for drives and cards plugged in later), BitLocker volumes unlocked first with the recovery key or password given |
-| `selftest=copyto` (with `selftest-delay=<seconds>`) | On every USB drive and card Solon may add files to (FAT, exFAT, ext2/3/4, HFS+; give them as `--usb rwdisk:<image>`, or a card with `reader:` and `insert:`), a folder "Solon copy test" with four files added the way Files' Copy to adds them and, except on FAT, a 3.2 MB file a megabyte at a time as Backup adds big files; each read back and compared ("selftest: copyto PASSED"). Drives Solon only reads log why. Afterwards check the images with `e2fsck -fn`, `fsck.hfsplus -fn`, `fsck.exfat -n` |
-| `selftest=drivecheck` | The real size of every USB drive and card but Solon's stick checked, as Disks' "Check real size" does, in one go at start-up ("selftest: drivecheck <name>: <verdict>"). `tools/fakedrive.py <image> --keeps 160M` (or `--wraps 128M`) serves an image to QEMU the way a fake stick would: give it as `--usb rwdisk:nbd://127.0.0.1:10809`; when QEMU ends it says whether the part that's really there is as it was |
-| `network` | The local network switched on, as "Find network printers" in Printers does. With `./test.sh --net user` Solon gets an address from QEMU's own little network; with `--net socket,connect=127.0.0.1:9100` it's cabled to `tools/nettest/house.py run` (a router and a network printer-scanner in a virtual machine); `--nic e1000e` for the other Intel card |
-| `selftest=raid`, `selftest=raidwrite` | Every file on the internal disks' other partitions (RAID volumes' too) read, with its size and CRC-32 in the log ("selftest: raid file ..."), for `tools/raidtest/run.py` to compare; `raidwrite` then sets up Solon storage on a RAID volume Solon may write to, writes a 3 MB file and reads it back ("selftest: raidwrite PASSED") |
-| `testflip` | The first screen drawn into two pictures shown in turn (in ordinary memory, "shown" by copying), to check every change reaches both (as the second monitor Solon lights on Intel graphics now works) |
+| `selftest=files` (with `selftest-delay=<seconds>`, `unlock=<secret>`) | Every file on every drive but Theos's stick read, with its size and CRC-32 in the log (as `selftest=raid`), that many seconds after start (for drives and cards plugged in later), BitLocker volumes unlocked first with the recovery key or password given |
+| `selftest=copyto` (with `selftest-delay=<seconds>`) | On every USB drive and card Theos may add files to (FAT, exFAT, ext2/3/4, HFS+; give them as `--usb rwdisk:<image>`, or a card with `reader:` and `insert:`), a folder "Theos copy test" with four files added the way Files' Copy to adds them and, except on FAT, a 3.2 MB file a megabyte at a time as Backup adds big files; each read back and compared ("selftest: copyto PASSED"). Drives Theos only reads log why. Afterwards check the images with `e2fsck -fn`, `fsck.hfsplus -fn`, `fsck.exfat -n` |
+| `selftest=drivecheck` | The real size of every USB drive and card but Theos's stick checked, as Disks' "Check real size" does, in one go at start-up ("selftest: drivecheck <name>: <verdict>"). `tools/fakedrive.py <image> --keeps 160M` (or `--wraps 128M`) serves an image to QEMU the way a fake stick would: give it as `--usb rwdisk:nbd://127.0.0.1:10809`; when QEMU ends it says whether the part that's really there is as it was |
+| `network` | The local network switched on, as "Find network printers" in Printers does. With `./test.sh --net user` Theos gets an address from QEMU's own little network; with `--net socket,connect=127.0.0.1:9100` it's cabled to `tools/nettest/house.py run` (a router and a network printer-scanner in a virtual machine); `--nic e1000e` for the other Intel card |
+| `selftest=raid`, `selftest=raidwrite` | Every file on the internal disks' other partitions (RAID volumes' too) read, with its size and CRC-32 in the log ("selftest: raid file ..."), for `tools/raidtest/run.py` to compare; `raidwrite` then sets up Theos storage on a RAID volume Theos may write to, writes a 3 MB file and reads it back ("selftest: raidwrite PASSED") |
+| `testflip` | The first screen drawn into two pictures shown in turn (in ordinary memory, "shown" by copying), to check every change reaches both (as the second monitor Theos lights on Intel graphics now works) |
 | `cursor=software` | The pointer drawn in the picture, never by the graphics chip's pointer plane |
 | `oldscale` | Settings > Size's Large and Extra large drawn small and enlarged on the way to the screen, as before, instead of at the screen's own pixels (`Canvas::scale`): for comparing |
 | `noengines`, `tryengines` | Leave the Intel graphics chip's blitter, video engine and render engine alone (`src/intelgt.rs`: nothing in `intelgt::Can` is granted); try them again although an earlier trial failed |
@@ -1172,7 +1197,7 @@ Boot options (`--cmdline`):
 The studio is a program of its own (`apps/studio`); its log lines come as `Recording
 Studio: studio: ...`. The quickest is the ARM build under KVM on a Pi (near the Pi's own speed; the PC build in
 QEMU on a Pi is too slow to code pictures as they come): build `target/pi` release, copy
-`target/pi/aarch64-unknown-none/release/solon` over `target/aarch64-unknown-none/debug/solon`,
+`target/pi/aarch64-unknown-none/release/theos` over `target/aarch64-unknown-none/debug/theos`,
 then `./test.sh --arm --no-build --smp 4 --resolution 1024x768 --no-boot-photos --cmdline
 "testcamera open=Recording_Studio" --internal nvme:<library image>`. The studio opens full
 size; at 1024 x 768 "Start recording" is at (793, 612) and the scenes' list starts at
@@ -1182,7 +1207,7 @@ click it at (102, 146)) and press `key:ctrl+alt+r` to record the computer's soun
 studio closed. The log says what was recorded ("studio: 465 pictures (391 coded, 73 again
 ...)"); `mkimg exfat-get <image> "Recording ....mp4" out.mp4` takes the file out for ffprobe
 and ffmpeg. `tools/videotest` checks the live encoder (bands, skipped blocks, pictures sent
-again) against Solon's own decoder.
+again) against Theos's own decoder.
 
 ## The pre-push hook
 
@@ -1191,14 +1216,14 @@ Pushing `main` runs `.githooks/pre-push` (turn it on once per clone with
 USB images (the PC's and the Raspberry Pi's), boot-tests the PC's with UEFI and with an old BIOS
 and the Pi's in QEMU's ARM machine (when `qemu-system-aarch64` is on PATH or in
 `$QEMU_AARCH64`), and publishes them as the GitHub release
-[`latest`](https://github.com/PadenJohnson/SimpleOS/releases/tag/latest), so the download always
-matches the code. Then, if a Solon USB stick is plugged in, `tools/update-stick.sh` puts the same
-Solon on it (the PC's or the Pi's, whichever the stick has): only `boot/kernel` on its SOLONBOOT partition is replaced (copied in, checked, then
-renamed over the old one; on an older stick whose 64 MiB SOLONBOOT has no room for two kernels,
+[`latest`](https://github.com/PadenJohnson/Theos/releases/tag/latest), so the download always
+matches the code. Then, if a Theos USB stick is plugged in, `tools/update-stick.sh` puts the same
+Theos on it (the PC's or the Pi's, whichever the stick has): only `boot/kernel` on its THEOSBOOT partition is replaced (copied in, checked, then
+renamed over the old one; on an older stick whose 64 MiB THEOSBOOT has no room for two kernels,
 written over the old one and checked; the stick's kernel has no symbol table, `mkimg strip`,
-so it's 1.6 MB smaller, while the build's own copy keeps it for `mkimg sym`), the user's SOLON partition isn't touched, the log the stick carries
-(SOLONLOG.TXT and the diagnostics saved with F12 then S) is copied to
-`~/.cache/solon-stick-logs` first, and both partitions are unmounted at the end so the stick can
+so it's 1.6 MB smaller, while the build's own copy keeps it for `mkimg sym`), the user's THEOS partition isn't touched, the log the stick carries
+(THEOSLOG.TXT and the diagnostics saved with F12 then S) is copied to
+`~/.cache/theos-stick-logs` first, and both partitions are unmounted at the end so the stick can
 be pulled straight out. No stick: nothing happens. The script also works on its own.
 
 What makes it quicker (since 2026-12-03): the two kernels build at the same time (the Pi's in
@@ -1211,7 +1236,7 @@ longer watches `.git/index` (which `git status` rewrites), which made kernels bu
 when nothing had changed. The release kernels build incrementally (`CARGO_INCREMENTAL=1`):
 after a small change one takes about 40 seconds instead of nearly 5 minutes (measured on the
 Raspberry Pi 4 the hook runs on), at the cost of code split into more pieces, which may run a
-few percent slower; `SOLON_FULL_BUILD=1 git push` builds the usual way. Building release
+few percent slower; `THEOS_FULL_BUILD=1 git push` builds the usual way. Building release
 kernels by hand, set `CARGO_INCREMENTAL=1` too, or the next push starts from scratch. Each step
 logs to `test-out/` and the hook says how long it has taken so far.
 

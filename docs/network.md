@@ -6,12 +6,12 @@
 
 ## The question
 
-Could SimpleOS use wireless devices, a Wi-Fi printer above all, without becoming an
+Could Theos use wireless devices, a Wi-Fi printer above all, without becoming an
 operating system that's on the internet?
 
 Yes, because those are two different things. A network printer needs the computer to
 exchange packets with it across the cable or the radio the two share. The internet is
-everything on the far side of the router. SimpleOS now does the first and is built so that
+everything on the far side of the router. Theos now does the first and is built so that
 it cannot do the second.
 
 ## What keeps it local
@@ -20,7 +20,7 @@ Not a setting, and not a filter in front of something that could otherwise reach
 parts that reaching out needs aren't there.
 
 - **No way out is ever learnt.** The computer's address comes from the network's DHCP
-  server. Such a server also offers the router's address and name servers; SimpleOS doesn't
+  server. Such a server also offers the router's address and name servers; Theos doesn't
   ask for them and doesn't read them if they're sent. There is no routing table at all,
   only one question: *is this address on my own link?*
 - **Nothing is sent further than the link.** Every packet passes one test (`Lan::near`): the
@@ -33,12 +33,12 @@ parts that reaching out needs aren't there.
   dropped before anything looks inside.
 - **No names from outside.** Printers are found by asking the link itself. There is no DNS
   client.
-- **Nothing listens.** Connections are only opened from SimpleOS, to a printer or scanner it
+- **Nothing listens.** Connections are only opened from Theos, to a printer or scanner it
   found. A connection attempt from another machine gets no answer at all, and neither does
   a ping.
 - **No IPv6**, whose addresses are world-wide by design. IPv4 only.
 - **It says nothing about itself.** No computer name is given to the DHCP server, and
-  SimpleOS announces no services; it only asks who prints and scans.
+  Theos announces no services; it only asks who prints and scans.
 - **Off until you turn it on.** "Find network printers" in Printers switches it on (and off
   again). Until then the network card isn't even started.
 
@@ -64,7 +64,7 @@ printer and its scanner are shown as one device, as a USB printer-scanner is.
 nothing handing addresses out (a cable straight from the computer to a printer) it takes
 one from the link-local range after checking nobody has it, as the printer does too.
 
-**TCP** is the part SimpleOS needs: connections it opens, data in order with nothing lost
+**TCP** is the part Theos needs: connections it opens, data in order with nothing lost
 (sent again when not confirmed in time, or when the other side says three times that
 something is missing), respect for the room the other side has, a gentle start.
 
@@ -79,7 +79,7 @@ something is missing), respect for the room the other side has, a gentle start.
 Network cards: Intel's wired ones (82540EM "e1000", 82574L and the rest of the "e1000e"
 family, and the ones built into Intel chipsets: 82567, 82577/8/9, I217, I218, I219), and
 Realtek's RTL8111/8168/8169/810x and RTL8125. A card that isn't one of these is named in
-the log (`net: ...`) with "no driver in Solon yet".
+the log (`net: ...`) with "no driver in Theos yet".
 
 ## Wi-Fi
 
@@ -102,7 +102,7 @@ send broadcasts with TKIP, and WEP.
 Centrino Advanced-N 6205, the Wi-Fi in Dell's Latitude E6530 the tests run on and in many
 laptops from 2011 to 2013, and the 6200 and Ultimate-N 6300 before it. The chip runs
 Intel's firmware (linux-firmware's `iwlwifi-6000g2a-6.ucode`, or `iwlwifi-6000-4.ucode` for
-the older two), which the Solon stick carries in its `firmware` folder
+the older two), which the Theos stick carries in its `firmware` folder
 (`tools/get-bt-firmware.sh` fetches it with the Bluetooth firmware). At each start the
 driver loads the firmware's first image, which measures the radio, keeps the results, then
 loads the image that runs it and hands it the results; after that it tunes the radio and
@@ -110,7 +110,7 @@ carries frames. Its relations that share their aerials with Bluetooth (6230, 103
 2230) need more than this, and other makers' chips need drivers of their own.
 
 **In Printers**, the Wi-Fi button lists the networks heard (with their signal, a padlock
-when they need a password, and why when Solon can't join one); pick the house's network,
+when they need a password, and why when Theos can't join one); pick the house's network,
 type its password (Show shows it), Join. A network joined is joined by itself the next time
 the local network goes on. What's kept, in `WiFi.txt` in the library, is each network's
 name and the key worked out from its password, not the password itself. A laptop with a
@@ -137,12 +137,12 @@ sent at all.
 
 `tools/nettest/house.py` is a real house in a virtual machine: Debian as the router
 (dnsmasq) and as a network printer (CUPS' ippeveprinter, the IPP Everywhere reference
-printer, announced by Avahi) that also scans, on a cable SimpleOS's emulator plugs into.
-There SimpleOS got its address, found "Spare room printer" by itself, showed what it can
+printer, announced by Avahi) that also scans, on a cable Theos's emulator plugs into.
+There Theos got its address, found "Spare room printer" by itself, showed what it can
 do, printed a test page (the printer's copy is a whole Letter page at 300 dpi, the same as
 a USB printer gets) and scanned a page into Photos (byte for byte the one served). The
 same with no DHCP server, on link-local addresses. Everything on the cable was recorded
-there: every packet from SimpleOS had a hop limit of 1 or (to the group address) 255, none
+there: every packet from Theos had a hop limit of 1 or (to the group address) 255, none
 went to or came from an address off the link, and none was IPv6.
 
 `tools/wifitest` runs the Wi-Fi station's source on a computer: 19 checks of its parts

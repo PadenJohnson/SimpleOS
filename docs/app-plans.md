@@ -1,7 +1,7 @@
 # Apps still to come
 
 Compared with the apps Windows, macOS, ChromeOS and Linux desktops come with, these are what
-SimpleOS doesn't have yet, judged by what it's for: an offline family computer, easy at any age.
+Theos doesn't have yet, judged by what it's for: an offline family computer, easy at any age.
 Clock, Contacts and Notes came first (December 2026), then Screenshot, the Voice Recorder and
 the Camera; the rest are below in the order they're planned. Each says whether it's worth doing, what it would be, and what it needs.
 
@@ -9,7 +9,7 @@ the Camera; the rest are below in the order they're planned. Each says whether i
 
 | App | Worth it? | What it would be | What it needs |
 |---|---|---|---|
-| **Spider Solitaire and Mahjong** | Yes: the two most-played solitaire games after Klondike. | Spider with one, two or four suits; Mahjong solitaire (matching pairs of free tiles) with the classic turtle layout, hints and shuffle. | Spider reuses Solitaire's cards. Mahjong's tiles are drawn by Solon (dots, bamboo, numbers, winds and dragons as pictures: the fonts have no Chinese characters). |
+| **Spider Solitaire and Mahjong** | Yes: the two most-played solitaire games after Klondike. | Spider with one, two or four suits; Mahjong solitaire (matching pairs of free tiles) with the classic turtle layout, hints and shuffle. | Spider reuses Solitaire's cards. Mahjong's tiles are drawn by Theos (dots, bamboo, numbers, winds and dragons as pictures: the fonts have no Chinese characters). |
 | **Calculator: converter and scientific** | Yes, for cooking and for homework. | A converter tab (cups, tablespoons and millilitres; ounces, pounds and grams; Fahrenheit and Celsius; inches, feet, miles, centimetres and kilometres), and scientific keys (powers, roots, sine and cosine, pi, brackets). | Small: the Calculator already has big buttons and a history. |
 | **Contacts: bring in, take out, print** | Yes: nobody wants to type a phone's address book again. | "Add from a USB drive or phone": the .vcf file a phone or email program exports (Contacts already reads the format); save the address book to a USB drive; print address labels (Avery 5160 and alike) and envelopes. | Small: vCard reading is done; printing is done. |
 
@@ -20,8 +20,8 @@ window in front, as a PNG in Photos > Screenshots, with a notice saying where.
 
 | App | Worth it? | What it would be | What it needs |
 |---|---|---|---|
-| **Jigsaw from your photos** | Yes: the most "SimpleOS" game there could be. | Pick a photo; 12, 24, 48 or 96 pieces with real jigsaw shapes; drag them, they snap into place; the picture on the box to look at. | Medium: cutting the shapes, dragging, snapping. Photos and their decoders are all there. |
-| **Zip files in Files** | Yes: photos and books often come zipped. | Open a .zip like a folder; copy photos, songs and documents out of it into Solon. Making a zip to give someone comes later. | Small to medium: Solon already unzips (Word and Excel files are zips); Files needs to show one as a folder. |
+| **Jigsaw from your photos** | Yes: the most "Theos" game there could be. | Pick a photo; 12, 24, 48 or 96 pieces with real jigsaw shapes; drag them, they snap into place; the picture on the box to look at. | Medium: cutting the shapes, dragging, snapping. Photos and their decoders are all there. |
+| **Zip files in Files** | Yes: photos and books often come zipped. | Open a .zip like a folder; copy photos, songs and documents out of it into Theos. Making a zip to give someone comes later. | Small to medium: Theos already unzips (Word and Excel files are zips); Files needs to show one as a folder. |
 | **Dictionary** | Yes: looking words up while reading or writing. | The Encyclopedia opens Wiktionary's offline dictionary (the same ZIM kind of file it reads now), and "Look up" in Books and Writer opens the word. | Small: the ZIM reader is done; the demo data would offer the dictionary file. |
 
 ## Done: new hardware first
@@ -39,6 +39,6 @@ microphones) and USB cameras they needed: see features.md.
 ## Left out on purpose
 
 A web browser, email, maps with live traffic, weather, news, video calls, messaging, an app
-store and cloud storage all need the internet, and SimpleOS stays offline by design. A command
-line isn't for the people SimpleOS is for. A world clock waits until the clock knows about time
+store and cloud storage all need the internet, and Theos stays offline by design. A command
+line isn't for the people Theos is for. A world clock waits until the clock knows about time
 zones.

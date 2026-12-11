@@ -1,4 +1,4 @@
-# How Solon draws: coordinates, vector layouts, and shapes by distance
+# How Theos draws: coordinates, vector layouts, and shapes by distance
 
 *Started 2026-12-10. Source: [`src/math/geom.rs`](../src/math/geom.rs) (the coordinate
 systems), [`src/math/sdf.rs`](../src/math/sdf.rs) (shapes by distance), `gfx::Canvas::shape`,
@@ -7,7 +7,7 @@ shapes`, and `tools/edittest layout <folder>` for the pictures below.*
 
 ## One coordinate system
 
-Solon draws in many spaces: the screen, a window's layout, a PDF page, a font's glyphs, the
+Theos draws in many spaces: the screen, a window's layout, a PDF page, a font's glyphs, the
 3D world, Vulkan's clip space, textures, the physics' plane. Each had its conventions written
 down where it was used, if at all, and its own copy of the arithmetic: 3D vectors were
 added, dotted and crossed in six places (the 3D core, both physics engines, the cloth and
@@ -40,7 +40,7 @@ down for it.
 
 ## Vector layouts
 
-**What Solon does today.** A window's code places everything in whole pixels. At Settings >
+**What Theos does today.** A window's code places everything in whole pixels. At Settings >
 Size's Large and Extra large, the desktop is drawn at its normal size and the finished
 picture is enlarged on its way to the screen, by 1.5 or 2, with nearest-neighbour sampling.
 At 1.5 times that doubles every other pixel: letters' strokes come out uneven, curves become
@@ -150,6 +150,6 @@ captured from photos); the 3D core's path tracer already draws by rays.
 **The recommendation**, and the order to do it in: layouts in layout pixels; boxes, circles,
 lines, outlines, shadows and glows as distances; words and outlines as vectors; photos
 resampled; all of it drawn at the screen's own pixels, in bands on every core, and on the
-render engine where Solon has one. The desktop at the screen's own pixels is done (above),
+render engine where Theos has one. The desktop at the screen's own pixels is done (above),
 the shell and the system tools first, apps as they say they can; next, the rest of the
 apps' own pixel code, and photos and thumbnails decoded at the size they show.

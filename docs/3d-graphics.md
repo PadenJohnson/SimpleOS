@@ -1,4 +1,4 @@
-# 3D graphics: Solon's own core, shaped like Vulkan
+# 3D graphics: Theos's own core, shaped like Vulkan
 
 *Started 2026-12-03. Source: [`src/g3d`](../src/g3d); tests: [`tools/g3dtest`](../tools/g3dtest);
 used by the 3D Viewer and the 3D Editor, which run separately on the app engine
@@ -6,10 +6,10 @@ used by the 3D Viewer and the 3D Editor, which run separately on the app engine
 
 ## The question, and the answer
 
-The question was whether Solon should get a graphics language of its own that can be turned
+The question was whether Theos should get a graphics language of its own that can be turned
 into the common ones: Vulkan, DirectX, Proton.
 
-A language of Solon's own would be the wrong thing to build: nothing is written for it, and
+A language of Theos's own would be the wrong thing to build: nothing is written for it, and
 every program, shader and tool would need translating both ways for ever. The other way
 round is what works, and it is how the rest of the world already fits together:
 
@@ -22,13 +22,13 @@ round is what works, and it is how the rest of the world already fits together:
   those translators. It needs a Vulkan underneath, and a system that can load and run
   Windows programs.
 
-So the best option is for Solon's graphics core to *be* Vulkan's model, rule for rule.
+So the best option is for Theos's graphics core to *be* Vulkan's model, rule for rule.
 Then everything above translates onto it with tools that exist, and nothing has to be
 invented twice. That is what `g3d` is.
 
-What it honestly isn't, and what stands between Solon and a Windows game:
+What it honestly isn't, and what stands between Theos and a Windows game:
 
-1. **Programs.** Everything in Solon is one program today; nothing is loaded and run from
+1. **Programs.** Everything in Theos is one program today; nothing is loaded and run from
    a file. Vulkan applications, let alone Wine, need that first.
 2. **A graphics chip doing the work.** `g3d` draws with the processor. It works on every
    PC, driver or none, and it is fast enough for models and simple scenes, not for games.
@@ -63,7 +63,7 @@ The rules that decide which pixels come out are Vulkan's, exactly:
   formula (its tutorial's triangle is clockwise here too);
 - interpolated values are **perspective-correct**; depth is linear in screen space.
 
-Shaders are Rust for now, compiled into Solon like everything else. `Lit` is the one that
+Shaders are Rust for now, compiled into Theos like everything else. `Lit` is the one that
 comes with it: a far-away light, some light from everywhere, a highlight, an optional
 texture.
 
@@ -274,12 +274,12 @@ triangles at 1280 x 720 takes 42 ms a picture on one core and 22 ms on four.
 box and a lamp on it (18,400 triangles; their trees of boxes take 23 ms to build): at
 640 x 360 a sample takes 158 ms on the Pi's four cores, 4.3 million rays a second.
 
-In Solon the 3D Viewer shows under its picture how long each one took, and the log has a
+In Theos the 3D Viewer shows under its picture how long each one took, and the log has a
 line a model (`3d: ... ms a picture on N core(s)`). QEMU on the Pi emulates the PC's
 processor some forty times slower than a real one; its figures (about half a second a
 picture) say nothing about a PC.
 
-Ray tracing in Solon itself was tried at full speed with the ARM build, which runs under
+Ray tracing in Theos itself was tried at full speed with the ARM build, which runs under
 KVM on the same Raspberry Pi (four cores): the 3D Viewer's ring reaches 256 samples at
 589 x 510 in about two minutes, and the 3D Editor's Rendered view of four things (a red
 plastic cube, a gold ball that mirrors it, a blue glass ring and a lamp; 3,084 triangles)
@@ -395,7 +395,7 @@ turn is cut to the nearest quarter and the eighth either side is a short polynom
 (Cephes's): within 2e-7, 6.7 ns against libm's 43 for a sine and a cosine, 6.4 times
 quicker (`math::trig::sincos_turns`). And Sobol's second dimension, worked out a bit at a
 time through all 32 bits of the scrambled index, is now four look-ups in tables made when
-Solon is built: the numbers went from 12% of the tracer's time to 4%.
+Theos is built: the numbers went from 12% of the tracer's time to 4%.
 
 **Big models made light** (quadric error metrics, Garland and Heckbert, `g3d/simplify.rs`).
 Each corner keeps the planes of its triangles as one 4 x 4 matrix; joining an edge's ends
