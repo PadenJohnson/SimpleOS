@@ -1,8 +1,9 @@
 //! `edittest layout <folder>`: one small window laid out once, in layout pixels, drawn three
 //! ways at Settings > Size's Large (1.5 times) and Extra large (2 times): at its normal size and
-//! enlarged as the screen enlarges the desktop today (nearest neighbour: every other pixel
-//! doubled at 1.5 times), and drawn from its layout at the screen's own pixels (`gfx::Scaled`:
-//! shapes by their distance, words from their outlines at the size they'll show). Writes
+//! enlarged as the screen enlarged the whole desktop before (nearest neighbour: every other
+//! pixel doubled at 1.5 times), and drawn from its layout at the screen's own pixels (the
+//! canvas's `scale`, as the desktop draws now: edges on whole pixels, corners by their
+//! distance, words from their outlines at the size they'll show). Writes
 //! `layout.png` (the windows side by side) and `layout-zoom.png` (a corner and a word, each
 //! pixel shown 6 times wide).
 
@@ -107,29 +108,10 @@ pub fn run(out: &str) {
     let word = |c: &Canvas| zoom(c, 300, 175, 72, 28, k);
     let zsheet = side_by_side(&[&corner(&e3), &corner(&v3), &word(&e3), &word(&v3)]);
     png(&format!("{}/layout-zoom.png", out), zsheet.w, zsheet.h, &zsheet.px);
-    // How different the normal-size vector drawing is from the plain one (it should look the
-    // same: shapes on whole pixels come out alike, words identical).
+    // At normal size the layout drawn at a scale of one is the plain drawing, pixel for pixel.
     let diff = one.px.iter().zip(&same.px).filter(|(a, b)| a != b).count();
     let most = one.px.iter().zip(&same.px).map(|(&a, &b)| (0..3).map(|k| ((a >> (8 * k)) & 255).abs_diff((b >> (8 * k)) & 255)).max().unwrap()).max().unwrap();
-    println!("layout: normal size, the layout drawn by distance vs the plain calls: {} of {} pixels differ, by at most {} of 255", diff, one.px.len(), most);
-    // The shadows alone: how much darkness each casts, plain and by distance.
-    let shade = |draw: &dyn Fn(&mut Canvas)| -> (f64, u32) {
-        let mut c = Canvas::new(W as usize, H as usize);
-        c.fill_rect(0, 0, W, H, CARD);
-        draw(&mut c);
-        let dark: Vec<u32> = c.px.iter().map(|&p| 255 - (p & 255)).collect();
-        (dark.iter().map(|&d| d as f64).sum::<f64>(), dark.iter().copied().max().unwrap_or(0))
-    };
-    // (On a white page, the window drawn over its shadow as on the screen.)
-    let (old, old_max) = shade(&|c| {
-        c.elevation(20, 20, 260, 150, 12, 3);
-        c.round_rect(20, 20, 260, 150, 12, CARD);
-    });
-    let (new, new_max) = shade(&|c| {
-        let mut s = Scaled { c, u: Units::NORMAL };
-        s.elevation(20, 20, 260, 150, 12, 3);
-        s.round_rect(20, 20, 260, 150, 12, CARD);
-    });
-    println!("layout: a window's shadow, plain {:.0} (darkest {}), by distance {:.0} (darkest {}): {:+.1}%", old, old_max, new, new_max, (new / old - 1.0) * 100.0);
+    println!("layout: normal size, the layout drawn through the scale vs the plain calls: {} of {} pixels differ, by at most {} of 255", diff, one.px.len(), most);
+    assert!(diff == 0, "a scale of one must change nothing");
     println!("layout: wrote {}/layout.png ({}x{}: normal | 1.5x enlarged | 1.5x drawn | 2x enlarged | 2x drawn) and layout-zoom.png", out, sheet.w, sheet.h);
 }
