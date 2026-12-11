@@ -49,7 +49,8 @@
 #   --boot-stick IMG    boot like a real PC from this image as the only USB stick (writable, in place)
 #   --legacy-bios       boot with SeaBIOS instead of UEFI
 #   --cmdline TEXT      kernel command line (development boot only), e.g. "testprinter=pcl"
-#   --resolution WxH    screen mode (development boot only), e.g. "1920x1080"
+#   --resolution WxH    screen mode (development boot only), e.g. "1920x1080" (with --arm, any
+#                       size too: Theos sizes QEMU's ramfb itself, so screenshots run under KVM)
 #   --memory SIZE       the PC's memory, e.g. "6G" (default 1G; above 4G the heap lies past
 #                       4 GiB, where 32-bit USB controllers need buffers below)
 #   --out DIR           where the log, screenshots and QEMU's files go (default test-out), so
@@ -164,6 +165,12 @@ if [ $no_build = 0 ]; then
 fi
 
 # 2. Boot folder
+# (ARM: the firmware's ramfb offers only 640x480, 800x600 and 1024x768; any other size is
+# asked for with boot option "res=", and Theos sizes the ramfb itself, under KVM too.)
+if [ $arm = 1 ] && [ -n "$resolution" ] && ! [[ "$resolution" =~ ^(640x480|800x600|1024x768)$ ]]; then
+  cmdline="${cmdline:+$cmdline }res=$resolution"
+  resolution=1024x768
+fi
 if [ -z "$boot_stick" ]; then
   esp_args=(--cmdline "$cmdline" --resolution "$resolution")
   [ $arm = 1 ] && esp_args+=(--arm)
@@ -193,7 +200,7 @@ if [ $arm = 1 ]; then
   # ARM: QEMU's "virt" machine (one serial port), a plain framebuffer that stays after UEFI
   # (ramfb), and KVM when this is an ARM computer that offers it.
   args[1]=virt
-  args+=(-device ramfb)   # its firmware offers 640x480, 800x600 and 1024x768 (--resolution)
+  args+=(-device ramfb)   # its firmware offers 640x480, 800x600 and 1024x768; Theos any size (res=)
   if [ $tcg = 0 ] && [ "$(uname -m)" = aarch64 ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
     args+=(-accel kvm); [ -n "$cpu" ] || cpu=host
   else
