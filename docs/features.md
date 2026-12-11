@@ -867,6 +867,15 @@ you grab, stir and pour things where they are:
   push it about; Tap pours more in from a tap; "Tip the tank" rocks it, and you see the
   tank tip as the water sloshes; Again starts over. Each drop keeps the others round it no
   closer than water's own, so it can't be squeezed.
+- **Waves in a tank** (new): the same glass tank, the water worked out another way: not as
+  drops but as its surface, 160 thin columns each with a depth and a flow, under real
+  gravity (the drops' is a tenth of it, so they fall as in slow motion). Let go from one
+  side it rushes across the dry floor, piles up the far wall and comes back as a wall of
+  water; Tap pours a stream in; "Tip the tank" sloshes it; drag through it to push it.
+  Where it runs up a wall or a front breaks, loose drops of spray fly off and fall back
+  in. Far less work than the drops (about half a millisecond a step against 14 on the same
+  computer), at the price that water can't fold over itself: the two side by side show
+  what each way of doing water is good at.
 - **Cloth, rope, jelly**: a flag on a pole in a garden, the wind pressing on every bit of
   it as on a sail, so it flaps and streams out as a real one does, to grab and pull about
   (with "Tears" on, pull hard and it rips); ropes with weights hanging from a beam, started
