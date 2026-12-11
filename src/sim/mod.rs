@@ -3,14 +3,17 @@
 //! stirred in water in a dish (`ink.rs`, on `math::fluid`), a garden pond (`pond.rs`, on
 //! `math::wave`, its water drawn by following the light), water in a glass tank as drops
 //! (`liquid.rs`, on `math::pbf`) and as its surface (`waves.rs`, on `math::shallow`; the
-//! tank they share is `tank.rs`), a flag, ropes and jellies (`cloth.rs`, on `math::pbd`),
-//! animals' coats growing on a ball (`patterns.rs`, on `math::rd`), the Mandelbrot set as a
-//! landscape (`mandel.rs`, on `math::fractal`), planets (`planets.rs`, on `math::orbit`), a
-//! sandbox (`sand.rs`) and blocks and balls (`blocks.rs`, on `math::rigid3`). Each is
+//! tank they share is `tank.rs`), a beach with its sea worked out the way games do it or by
+//! the shallow-water equations over its sand (`beach.rs`), a flag, ropes and jellies
+//! (`cloth.rs`, on `math::pbd`), animals' coats growing on a ball (`patterns.rs`, on
+//! `math::rd`), the Mandelbrot set as a landscape (`mandel.rs`, on `math::fractal`), planets
+//! (`planets.rs`, on `math::orbit`), a sandbox (`sand.rs`) and blocks and balls
+//! (`blocks.rs`, on `math::rigid3`). Each is
 //! stepped a thirtieth of a second at a time and drawn into a picture of any size. Free of
 //! the kernel (the Experiments app and the screensavers show them; `tools/mathtest` draws
 //! them on the host).
 
+pub mod beach;
 pub mod blocks;
 pub mod cloth;
 pub mod ink;

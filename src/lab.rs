@@ -31,6 +31,7 @@ pub enum Tab {
     Pond,
     Liquid,
     Waves,
+    Beach,
     Cloth,
     Patterns,
     Mandel,
@@ -40,11 +41,12 @@ pub enum Tab {
 }
 
 /// The list down the left: each experiment and its name there.
-const TABS: [(Tab, &str); 10] = [
+const TABS: [(Tab, &str); 11] = [
     (Tab::Ink, "Ink in water"),
     (Tab::Pond, "A pond"),
     (Tab::Liquid, "Pouring water"),
     (Tab::Waves, "Waves in a tank"),
+    (Tab::Beach, "A beach"),
     (Tab::Cloth, "Cloth, rope, jelly"),
     (Tab::Patterns, "Spots and stripes"),
     (Tab::Mandel, "Mandelbrot set"),
@@ -59,6 +61,7 @@ impl Tab {
         Some(match self {
             Tab::Liquid => Box::new(crate::sim::liquid::LiquidScene::new(w, h)),
             Tab::Waves => Box::new(crate::sim::waves::WaveScene::new(w, h)),
+            Tab::Beach => Box::new(crate::sim::beach::BeachScene::new(w, h)),
             Tab::Cloth => Box::new(crate::sim::cloth::ClothScene::new(w, h, seed)),
             Tab::Patterns => Box::new(crate::sim::patterns::PatternScene::new(w, h, seed)),
             Tab::Mandel => Box::new(crate::sim::mandel::MandelScene::new()),
@@ -135,9 +138,11 @@ impl Lab {
         Rect::new(r.x + SIDE_W, r.y + BAR_H, (r.w - SIDE_W).max(1), (r.h - BAR_H).max(1))
     }
 
-    /// The list's row for experiment `i`.
+    /// The list's row for experiment `i` (closer together when the window is too short for
+    /// them all at their full height).
     fn side_row(r: Rect, i: usize) -> Rect {
-        Rect::new(r.x + 10, r.y + 14 + i as i32 * (ROW_H + 4), SIDE_W - 20, ROW_H)
+        let pitch = (ROW_H + 4).min(((r.h - 28) / TABS.len() as i32).max(30));
+        Rect::new(r.x + 10, r.y + 14 + i as i32 * pitch, SIDE_W - 20, pitch - 4)
     }
 
     /// The bar's buttons for the tab showing.

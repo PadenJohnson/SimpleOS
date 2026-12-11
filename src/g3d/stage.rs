@@ -429,9 +429,15 @@ impl Stage {
     /// Where the camera is, what it looks at, which way is up for it, and how wide it sees
     /// (the whole angle top to bottom, radians).
     pub fn camera(&mut self, eye: V3, at: V3, up: V3, fovy: f32) {
-        let aspect = self.w as f32 / self.h.max(1) as f32;
         let dist = math::length(math::sub(at, eye)).max(1e-3);
-        let proj = Mat4::perspective(fovy, aspect, dist * 0.05, dist * 12.0);
+        self.camera_range(eye, at, up, fovy, dist * 0.05, dist * 12.0);
+    }
+
+    /// The same, with the nearest and furthest distances drawn given (a landscape out to its
+    /// horizon, and the ground at the viewer's feet).
+    pub fn camera_range(&mut self, eye: V3, at: V3, up: V3, fovy: f32, near: f32, far: f32) {
+        let aspect = self.w as f32 / self.h.max(1) as f32;
+        let proj = Mat4::perspective(fovy, aspect, near, far);
         self.view_proj = proj.mul(&Mat4::look_at(eye, at, up));
         self.eye = eye;
         self.forward = math::normalize(math::sub(at, eye));
