@@ -1,4 +1,4 @@
-# Build for the bare machine: Solon's own target (x86_64-solon.json), a static kernel for the
+# Build for the bare machine: Theos's own target (x86_64-theos.json), a static kernel for the
 # high address Limine loads it at, with the processor's floating-point and vector unit (SSE2)
 # in use. The Rust standard library's core is built from source for it (build-std), which
 # needs the rust-src component (rust-toolchain.toml asks for it).
@@ -7,7 +7,7 @@
 # with --target set to the computer they run on.
 
 [build]
-target = "x86_64-solon.json"
+target = "x86_64-theos.json"
 
 [unstable]
 json-target-spec = true
