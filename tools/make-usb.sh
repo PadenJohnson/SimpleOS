@@ -34,10 +34,11 @@ demo_files() {
   else
     echo "   (demo songs left out: tools/make-demo-music.sh needs curl and FFmpeg)"
   fi
-  # The demo books for the Books app (Standard Ebooks' public-domain editions, CC0).
+  # The demo books for the Books app (public-domain picture books and classics, most with
+  # their pictures, from Project Gutenberg and Standard Ebooks).
   if command -v curl >/dev/null && quiet tools/get-demo-books.sh; then
     mkdir -p "$1/books"
-    cp "$HOME/.cache/theos-books/"*.epub "$HOME/.cache/theos-books/CREDITS.txt" "$1/books/"
+    cp "$HOME/.cache/theos-books-illustrated/"*.epub "$HOME/.cache/theos-books-illustrated/CREDITS.txt" "$1/books/"
   else
     echo "   (demo books left out: tools/get-demo-books.sh needs curl, once)"
   fi

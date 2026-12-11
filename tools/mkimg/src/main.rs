@@ -1013,13 +1013,13 @@ fn tree_from(dirpath: &Path) -> Vec<Node> {
 }
 
 /// Bootable Theos USB image: GPT with one FAT32 EFI system partition holding `espdir`
-/// (128 MiB unless asked for more: the kernel, room for a new one while updating, and the
-/// demo songs).
+/// (192 MiB unless asked for more: the kernel, room for a new one while updating, the demo
+/// songs and the demo books with their pictures).
 fn usb_image(out: &Path, espdir: &Path, esp_sectors: usize) {
     fs::write(out, usb_image_bytes(espdir, esp_sectors)).unwrap();
 }
 
-const ESP_SECTORS: usize = 128 * 1024 * 1024 / SECTOR;
+const ESP_SECTORS: usize = 192 * 1024 * 1024 / SECTOR;
 
 fn usb_image_bytes(espdir: &Path, esp_sectors: usize) -> Vec<u8> {
     let tree = tree_from(espdir);
@@ -1222,7 +1222,7 @@ fn main() {
         }
         // (An optional fifth: the boot partition's size in MiB, 128 if not given.)
         Some("usbimg") if args.len() == 4 || args.len() == 5 => {
-            let mib: usize = args.get(4).map_or(128, |s| s.parse().expect("the boot partition's size in MiB"));
+            let mib: usize = args.get(4).map_or(ESP_SECTORS * SECTOR / (1024 * 1024), |s| s.parse().expect("the boot partition's size in MiB"));
             usb_image(Path::new(&args[2]), Path::new(&args[3]), mib * 1024 * 1024 / SECTOR);
             println!("wrote {}", args[2]);
             return;

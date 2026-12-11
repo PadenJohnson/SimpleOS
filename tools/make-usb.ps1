@@ -116,7 +116,7 @@ if ((Get-Command bash -ErrorAction SilentlyContinue) -and (Get-Command ffmpeg -E
 } else {
     Write-Host "   (demo songs left out: tools/make-demo-music.sh needs bash, curl and FFmpeg)"
 }
-# The demo books for the Books app (Standard Ebooks' public-domain editions, CC0).
+# The demo books for the Books app (public-domain picture books and classics, most with their pictures).
 if (Get-Command bash -ErrorAction SilentlyContinue) {
     bash tools/get-demo-books.sh "$stage/books"
     if ($LASTEXITCODE -ne 0) { throw "getting the demo books failed" }
