@@ -117,7 +117,7 @@ unsafe impl Send for WrappedObject {}
 unsafe impl Sync for WrappedObject {}
 
 impl WrappedObject {
-    /// Solon: which object this is (the same for every reference to it).
+    /// Theos: which object this is (the same for every reference to it).
     pub fn id(&self) -> usize {
         Arc::as_ptr(&self.0) as *const u8 as usize
     }

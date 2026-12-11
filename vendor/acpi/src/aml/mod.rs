@@ -331,7 +331,7 @@ where
                         .evaluate_if_present(AmlName::from_str("_STA").unwrap().resolve(path)?, vec![])
                     {
                         Ok(Some(result)) => match result.clone().unwrap_reference().as_integer() {
-                            // Solon: a `_STA` that isn't a plain integer counts as present,
+                            // Theos: a `_STA` that isn't a plain integer counts as present,
                             // rather than stopping (it used to panic).
                             Ok(result) => {
                                 let status = DeviceStatus(result);
@@ -680,7 +680,7 @@ where
                         }
                     }
                     Opcode::Notify => {
-                        // Solon: handed to the handler (which device, and the value).
+                        // Theos: handed to the handler (which device, and the value).
                         extract_args!(op => [Argument::Object(object), Argument::Object(value)]);
                         let value = value.clone().unwrap_transparent_reference().as_integer()?;
                         self.handler.handle_notify(&object.clone().unwrap_transparent_reference(), value);
@@ -793,7 +793,7 @@ where
                          * To make these consistent, we always remove the block here, making sure
                          * we've finished it as a sanity check.
                          */
-                        // Solon: more initializers than the package's declared size is allowed
+                        // Theos: more initializers than the package's declared size is allowed
                         // (ACPICA ignores the extras), so don't insist the block is used up.
                         if context.current_block.kind != BlockKind::Package {
                             return Err(AmlError::InternalError("Package finished outside its block".to_string()));
@@ -986,7 +986,7 @@ where
                             self.handler.acquire(mutex, timeout)
                         };
 
-                        // Solon: Acquire has a value - zero when it got the mutex, ones when it
+                        // Theos: Acquire has a value - zero when it got the mutex, ones when it
                         // timed out (`Local0 = Acquire (MUTX, 1000)`); it gave none.
                         let timed_out = match acquired {
                             Ok(()) => false,
@@ -1050,7 +1050,7 @@ where
                     Opcode::Return => {
                         extract_args!(op => [Argument::Object(object)]);
                         let object = object.clone().unwrap_transparent_reference();
-                        // Solon: `Return (FIELD)` gives the field's value, not the field.
+                        // Theos: `Return (FIELD)` gives the field's value, not the field.
                         let object = if let Object::FieldUnit(ref field) = *object { self.do_field_read(field)? } else { object };
 
                         if let Some(last) = context_stack.pop() {
@@ -1162,7 +1162,7 @@ where
 
                             if let Some(prev_context) = context_stack.pop() {
                                 context = prev_context;
-                                // Solon: a method that ends without `Return` still gives its
+                                // Theos: a method that ends without `Return` still gives its
                                 // caller a value (zero), as Windows does; otherwise in
                                 // `X = Method ()` the store took whatever came next in the
                                 // caller as its operand.
@@ -1293,7 +1293,7 @@ where
                     let source = context.namestring()?;
                     let alias = context.namestring()?;
 
-                    // Solon: find the source with the namespace search rules (a single name
+                    // Theos: find the source with the namespace search rules (a single name
                     // may live in any enclosing scope), and skip an alias whose source doesn't
                     // exist rather than failing the whole table, as ACPICA does.
                     let mut namespace = self.namespace.lock();
@@ -1953,7 +1953,7 @@ where
                     warn!("Ignoring extended attributes and length in ExtendedAccessField");
                 }
                 CONNECT_FIELD => {
-                    // Solon: ConnectField := 0x02 (NameString | BufferData). It names the GPIO
+                    // Theos: ConnectField := 0x02 (NameString | BufferData). It names the GPIO
                     // or serial-bus connection the following fields use; such regions have no
                     // handler here, so skip it rather than stopping.
                     if context.peek()? == 0x11 {
@@ -1997,7 +1997,7 @@ where
             Opcode::Add => left.wrapping_add(right),
             Opcode::Subtract => left.wrapping_sub(right),
             Opcode::Multiply => left.wrapping_mul(right),
-            // Solon: shifting by the width or more gives 0 (wrapping_shl would shift by the
+            // Theos: shifting by the width or more gives 0 (wrapping_shl would shift by the
             // amount modulo 64), and results are cut to the table's integer size.
             Opcode::ShiftLeft => left.checked_shl(right.min(64) as u32).unwrap_or(0),
             Opcode::ShiftRight => left.checked_shr(right.min(64) as u32).unwrap_or(0),
@@ -2036,7 +2036,7 @@ where
         Ok(())
     }
 
-    /// Solon: all ones in the table's integer size.
+    /// Theos: all ones in the table's integer size.
     fn integer_mask(&self) -> u64 {
         match self.integer_size {
             IntegerSize::FourBytes => 0xFFFF_FFFF,
@@ -2044,7 +2044,7 @@ where
         }
     }
 
-    // Solon: Not, FindSetLeftBit and FindSetRightBit have a target (`Not (Operand, Target)`),
+    // Theos: Not, FindSetLeftBit and FindSetRightBit have a target (`Not (Operand, Target)`),
     // which was missing (every use failed), and Not is the bitwise complement, not a logical not.
     fn do_unary_maths(&self, context: &mut MethodContext, op: OpInFlight) -> Result<(), AmlError> {
         extract_args!(op => [Argument::Object(operand), Argument::Object(target)]);
@@ -2191,7 +2191,7 @@ where
             if length < usize::MAX {
                 buffer = &buffer[0..usize::min(length, buffer.len())];
             }
-            // Solon: take the bytes as they are, as ACPICA does (an embedded controller may
+            // Theos: take the bytes as they are, as ACPICA does (an embedded controller may
             // hand back 0xFF for an empty name), instead of failing on what isn't UTF-8.
             Object::String(buffer.iter().map(|&b| b as char).collect())
         }
@@ -2250,7 +2250,7 @@ where
         let index = index.clone().unwrap_transparent_reference().as_integer()? as usize;
         let length = length.clone().unwrap_transparent_reference().as_integer()? as usize;
 
-        // Solon: look through references (a Mid of a named string failed), and keep the end
+        // Theos: look through references (a Mid of a named string failed), and keep the end
         // inside the source (index + length past the end panicked), by bytes.
         let source = source.clone().unwrap_reference();
         let result = match *source {
@@ -2344,7 +2344,7 @@ where
     }
 
     fn do_from_bcd(&self, context: &mut MethodContext, op: OpInFlight) -> Result<(), AmlError> {
-        // Solon: these have a target too (`ToBCD (Value, Target)`).
+        // Theos: these have a target too (`ToBCD (Value, Target)`).
         extract_args!(op => [Argument::Object(value), Argument::Object(target)]);
         let mut value = value.clone().unwrap_transparent_reference().to_integer(self.integer_size)?;
 
@@ -2363,7 +2363,7 @@ where
     }
 
     fn do_to_bcd(&self, context: &mut MethodContext, op: OpInFlight) -> Result<(), AmlError> {
-        // Solon: these have a target too (`ToBCD (Value, Target)`).
+        // Theos: these have a target too (`ToBCD (Value, Target)`).
         extract_args!(op => [Argument::Object(value), Argument::Object(target)]);
         let mut value = value.clone().unwrap_transparent_reference().to_integer(self.integer_size)?;
 
@@ -2872,7 +2872,7 @@ where
             | RegionSpace::GenericSerialBus
             | RegionSpace::Pcc
             | RegionSpace::Oem(_) => {
-                // Solon: hand the access to the installed handler, with the field's offset
+                // Theos: hand the access to the installed handler, with the field's offset
                 // folded into the region's base (for an embedded controller, the byte address).
                 if let Some(handler) = self.region_handlers.lock().get(&region.space) {
                     let at = OpRegion::new(region.space, region.base + offset as u64, region.length, region.parent_device_path.clone());
@@ -2948,7 +2948,7 @@ where
             | RegionSpace::GenericSerialBus
             | RegionSpace::Pcc
             | RegionSpace::Oem(_) => {
-                // Solon: as for reads.
+                // Theos: as for reads.
                 if let Some(handler) = self.region_handlers.lock().get(&region.space) {
                     let at = OpRegion::new(region.space, region.base + offset as u64, region.length, region.parent_device_path.clone());
                     match length {
@@ -3274,7 +3274,7 @@ impl MethodContext {
     }
 
     fn start_new_block(&mut self, kind: BlockKind, length: usize) {
-        // Solon: a length running past the enclosing block (broken tables) is cut short there
+        // Theos: a length running past the enclosing block (broken tables) is cut short there
         // instead of panicking.
         let end = (self.current_block.pc + length).min(self.current_block.stream().len());
         let block = Block {

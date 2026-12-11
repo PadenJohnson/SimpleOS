@@ -1,5 +1,5 @@
 # Vendored from github.com/rust-osdev/acpi at 65c203d2 (7.0.0-pre2 and later fixes), with
-# Solon's patches marked "Solon:" (embedded controller access, Alias search). See README.solon.md.
+# Theos's patches marked "Theos:" (embedded controller access, Alias search). See README.theos.md.
 [package]
 name = "acpi"
 version = "7.0.0-pre2"

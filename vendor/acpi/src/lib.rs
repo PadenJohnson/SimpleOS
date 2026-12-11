@@ -44,7 +44,7 @@
 
 #![no_std]
 #![cfg_attr(feature = "alloc", feature(allocator_ext))]
-// Solon: bit_field's set_bit, until the standard library's own has a different name.
+// Theos: bit_field's set_bit, until the standard library's own has a different name.
 #![allow(unstable_name_collisions)]
 
 #[cfg_attr(test, macro_use)]
@@ -464,7 +464,7 @@ pub trait Handler: Clone {
     #[cfg(feature = "aml")]
     fn handle_debug(&self, _object: &aml::object::Object) {}
 
-    /// Solon: `Notify (Device, Value)` ran. `object` is the device's object; compare
+    /// Theos: `Notify (Device, Value)` ran. `object` is the device's object; compare
     /// `WrappedObject::id` with the namespace's to tell which device it is.
     #[cfg(feature = "aml")]
     fn handle_notify(&self, _object: &aml::object::WrappedObject, _value: u64) {}

@@ -1,12 +1,12 @@
-# The acpi crate, as Solon uses it
+# The acpi crate, as Theos uses it
 
 This is [rust-osdev/acpi](https://github.com/rust-osdev/acpi) at commit 65c203d2
 (7.0.0-pre2 and the fixes after it, 2026-11-23), MIT/Apache-2.0 (LICENCE-MIT, LICENCE-APACHE).
-Solon uses its table parsing and AML interpreter to run the firmware's battery code
+Theos uses its table parsing and AML interpreter to run the firmware's battery code
 (`src/aml.rs`, `src/battery.rs`). The crate's tests and tools aren't copied.
 
 Running it over 90 laptops' ACPI tables with `tools/acpitest` turned up the problems below;
-each change is marked `Solon:` in the source. They are worth sending upstream.
+each change is marked `Theos:` in the source. They are worth sending upstream.
 
 - **Embedded controller access.** An `EmbeddedControl` operation region (and the other
   spaces served by a handler) went nowhere: the installed `RegionHandler` was never called
@@ -40,5 +40,5 @@ each change is marked `Solon:` in the source. They are worth sending upstream.
 - `#![allow(unstable_name_collisions)]`: newer nightly compilers warn about `bit_field`'s
   `set_bit` on every build.
 
-Solon also guards against what's left: the interpreter runs on a worker core, and a panic
+Theos also guards against what's left: the interpreter runs on a worker core, and a panic
 inside it returns to `aml.rs` (`guard`) instead of reaching the crash screen.
