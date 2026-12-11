@@ -1,4 +1,4 @@
-# Run Solon in a QEMU window (Windows): build the kernel, assemble a UEFI boot folder with the
+# Run Theos in a QEMU window (Windows): build the kernel, assemble a UEFI boot folder with the
 # sample photos, and start it.
 # Usage:  powershell -ExecutionPolicy Bypass -File .\run.ps1
 # Options: -Profile release | -Photos C:\my\pictures | -Qemu "C:\path\qemu-system-x86_64.exe" | -Bios "C:\path\OVMF.fd"
