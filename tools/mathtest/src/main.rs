@@ -2126,6 +2126,59 @@ fn shallow_checks() {
     println!("      a dam let go in a 4 m tank, 10 s: up to {} drops in flight, the highest {:.2} m up; water in all the same to {:.1e}; {:.0} µs a frame ({} short steps a frame on average), one core", most, highest, worst, us, steps / frames);
     check("shallow: with spray flying, the water in the columns and in the air together stays the same (to a part in 10,000), and drops do fly", worst < 1e-4 && most > 20 && highest > 1.0, (worst, most, highest));
     check("shallow: a frame's worth of the tank in under a millisecond on one core", us < 1000.0, us);
+    // A floor with bumps and a dry hump: the lake on it stays at rest (the floor's push and
+    // the water's exactly in balance), to the last few digits.
+    let mut c = Channel::new(200, 10.0);
+    for i in 0..200 {
+        let x = (i as f32 + 0.5) * c.dx;
+        // (The hump's top well clear of the water: at the lake's own level it would hold
+        // puddles a fraction of a millimetre deep, cut off, that settle into its dips.)
+        c.bed[i] = 0.3 * (x * 1.7).sin() + if (x - 6.0).abs() < 0.8 { 1.5 } else { 0.0 } + 0.05 * (x * 9.0).sin();
+    }
+    c.fill_to(0.9);
+    for _ in 0..300 {
+        c.step(1.0 / 30.0);
+    }
+    let rest = (0..200).filter(|&i| c.h[i] > 0.0).map(|i| (c.h[i] + c.bed[i] - 0.9).abs()).fold(0.0f32, f32::max).max(c.q.iter().map(|q| q.abs()).fold(0.0f32, f32::max));
+    check("shallow: water at rest over a bumpy floor (and round a dry hump) stays at rest", rest < 1e-5, rest);
+    // A solitary wave running up a plane beach (1 in 19.85), against Synolakis's run-up law
+    // (1987): R/d = 2.831·√(cot β)·(H/d)^(5/4), which his experiments bore out for waves that
+    // don't break.
+    let (d, slope, hd) = (1.0f32, 1.0 / 19.85, 0.0185f32);
+    let len = 60.0f32;
+    let mut c = Channel::new(2400, len);
+    let toe = 30.0f32;
+    for i in 0..2400 {
+        let x = (i as f32 + 0.5) * c.dx;
+        c.bed[i] = if x < toe { -d } else { -d + (x - toe) * slope };
+    }
+    c.fill_to(0.0);
+    let hh = hd * d;
+    let gamma = (3.0 * hh / (4.0 * d * d * d)).sqrt();
+    let x1 = toe - (1.0 / gamma) * (20.0f32).acosh().min(8.0);
+    for i in 0..2400 {
+        let x = (i as f32 + 0.5) * c.dx;
+        if x < toe {
+            let eta = hh / ((gamma * (x - x1)).cosh().powi(2));
+            c.h[i] = d + eta;
+            c.q[i] = eta * (g * d).sqrt() * (1.0 + 0.5 * eta / d);
+        }
+    }
+    let shore = toe + d / slope;
+    let mut highest = f32::MIN;
+    let mut t = 0.0;
+    while t < 25.0 {
+        c.step(1.0 / 60.0);
+        t += 1.0 / 60.0;
+        // (The furthest wet column's water top: as high as the water climbs.)
+        if let Some(i) = (0..2400).rev().find(|&i| c.h[i] > 1e-3) {
+            highest = highest.max(c.h[i] + c.bed[i]);
+        }
+    }
+    let want = 2.831 * (1.0 / slope).sqrt() * hd.powf(1.25) * d;
+    let _ = shore;
+    println!("      a solitary wave H/d = {} up a 1:19.85 beach climbs {:.4} m (Synolakis's law: {:.4} m)", hd, highest, want);
+    check("shallow: a solitary wave runs up a plane beach as high as Synolakis's run-up law says (to 10%)", (highest / want - 1.0).abs() < 0.10, (highest, want));
 }
 
 fn similar_checks() {
@@ -4547,6 +4600,7 @@ fn main() {
             let mut s: Box<dyn sim::Scene> = match name {
                 "liquid" => Box::new(sim::liquid::LiquidScene::new(w, h)),
                 "waves" | "wavestip" | "wavestap" => Box::new(sim::waves::WaveScene::new(w, h)),
+                "beach" | "beachswell" | "beachnoon" | "beachsunset" | "beachnight" | "beachswellsunset" => Box::new(sim::beach::BeachScene::new(w, h)),
                 "cloth" | "rope" | "jelly" => Box::new(sim::cloth::ClothScene::new(w, h, 3)),
                 "patterns" | "zebra" | "coral" | "maze" | "giraffe" => Box::new(sim::patterns::PatternScene::new(w, h, 3)),
                 "mandel" | "deep" => Box::new(sim::mandel::MandelScene::new()),
@@ -4556,6 +4610,22 @@ fn main() {
                 _ => Box::new(sim::sand::SandScene::new(w, h, 3)),
             };
             match name {
+                "beachswell" => s.button(1),
+                "beachnoon" => s.button(2),
+                "beachsunset" => {
+                    s.button(2);
+                    s.button(2);
+                }
+                "beachnight" => {
+                    s.button(2);
+                    s.button(2);
+                    s.button(2);
+                }
+                "beachswellsunset" => {
+                    s.button(1);
+                    s.button(2);
+                    s.button(2);
+                }
                 "wavestap" => s.button(1),
                 "wavestip" => s.button(2),
                 "rope" => s.button(1),
