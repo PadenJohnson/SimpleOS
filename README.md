@@ -150,6 +150,8 @@ measured, not estimated.
   rings spread, the long waves leading, the water mirroring the sky and bending the light to
   the pebbles as real water does; let a few thousand drops of water go in a glass tank and
   tip it, or the same tank with the water worked out as its surface, waves under real gravity
+  (new); stand on a beach as the waves break and run up the sand, with the sea worked out
+  either as games draw it or as the shallow-water equations say, at four times of day
   (new); pull a flag about in the wind (and tear it), swing ropes, throw solid jelly that
   keeps its volume; grow a leopard's spots and a zebra's stripes on a ball; fly over the
   Mandelbrot set as a landscape; throw planets into orbits tipped as the real ones are; pour
