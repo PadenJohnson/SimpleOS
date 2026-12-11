@@ -99,7 +99,7 @@ measured, not estimated.
 | | |
 |---|---|
 | **Runs in 256 MB of RAM** | The whole graphical desktop — photos, video, 3D, the lot — boots to a ready desktop in 256 MB (it uses whatever more the computer has for your photos and videos). Below 256 MB it says so and stops; at 768 MB and up there's plenty of room. |
-| **One file, 26 MB** | The kernel, every driver, the desktop, 37 apps, every photo, video and sound decoder, the fonts and the spelling dictionary — a single file, nothing to install. |
+| **One file, 29 MB** | The kernel, every driver, the desktop, 37 apps, every photo, video and sound decoder, the fonts and the spelling dictionary — a single file, nothing to install. |
 | **A 113 MB download** | The whole system as a USB image, with seven songs, nineteen books (most with their pictures) and a natural voice already on it. |
 | **At the desktop in 2.6 seconds** | From Theos's first instruction to a working desktop on a 2012 laptop (Dell Latitude E6530), 1.7 s of it waiting for USB devices to answer. With no real devices to wait for, a Raspberry Pi 4's processor does it in 0.55 s (in a virtual machine). Every start logs its own time. |
 | **Every core** | Work that can be shared is: a job in 16 parts took 80 ms on one core and 10 ms on the eight threads of a 2012 Core i7 laptop. A playing video decodes on a core of its own, so the pointer and the sound never wait for it. |
@@ -285,6 +285,12 @@ Everything, app by app: [docs/features.md](docs/features.md).
 On a **Raspberry Pi 4**, download **`theos-pi.img.xz`** instead and write it to a USB stick the
 same way (or with Raspberry Pi Imager): see [docs/raspberry-pi.md](docs/raspberry-pi.md).
 
+For the family there's a separate download, the **Theos Family Pack**
+(`theos-family-pack.zip`, 1 GB, in [its own release](https://github.com/PadenJohnson/Theos/releases/tag/family-pack)):
+25 cartoons and short films (Steamboat Willie, Felix the Cat, Popeye, Superman...), 29 songs
+and pieces of music, 26 photos and 25 picture books, all in the public domain. Copy its
+folders onto a USB stick and plug it in: Videos, Music and Books show what's on it.
+
 Your photos and documents are kept on the stick itself, in a partition of its own. To keep
 Theos on the computer for good, open **Disks** and choose **Install Theos here**. The full
 walk-through, with what to do if a PC won't start from the stick, is in
@@ -368,6 +374,10 @@ Theos is built on:
   under which it may be shared freely) and three from
   [Standard Ebooks](https://standardebooks.org) (CC0); the list is in
   `tools/get-demo-books.sh` and in CREDITS.txt next to the books.
+- The Family Pack: films, music and photos from [Wikimedia Commons](https://commons.wikimedia.org)
+  (public domain or CC0; each file's own page is in CREDITS.txt beside it), carols sung by
+  [LibriVox](https://librivox.org)'s volunteers, and children's books from Project Gutenberg;
+  the lists are in `tools/make-family-pack.py`.
 - The natural voice: [Piper](https://github.com/rhasspy/piper)'s VITS voices (MIT), its
   "Kathleen" voice trained on a CC0 data set; pronunciations from the
   [CMU Pronouncing Dictionary](https://github.com/cmusphinx/cmudict)'s word list as
