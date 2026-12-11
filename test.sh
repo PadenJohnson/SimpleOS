@@ -6,7 +6,7 @@
 # Usage: ./test.sh [options]
 # Options take the same names as test.ps1, written either way: --seconds 12 or -Seconds 12.
 # List options take several values in a row (until the next option) and can be repeated:
-#   ./test.sh --events key:esc move:-560,-300 click shot:after --expect "solon: desktop ready"
+#   ./test.sh --events key:esc move:-560,-300 click shot:after --expect "theos: desktop ready"
 #
 #   --arm               the 64-bit ARM build (as on a Raspberry Pi) in QEMU's "virt" machine:
 #                       qemu-system-aarch64 with AAVMF (Debian: sudo apt install qemu-system-arm
@@ -18,8 +18,8 @@
 #   --seconds N         wait this long after starting QEMU before sending input (default 8;
 #                       QEMU emulates x86 in software on ARM, so a Pi may need more)
 #   --wait-for TEXT     instead of always waiting --seconds, go on as soon as this line is in the
-#                       serial log (--seconds is then the limit), e.g. --wait-for "solon: desktop ready"
-#   --expect TEXT...    log lines that must appear (default: "solon: kernel entered" "solon: desktop ready")
+#                       serial log (--seconds is then the limit), e.g. --wait-for "theos: desktop ready"
+#   --expect TEXT...    log lines that must appear (default: "theos: kernel entered" "theos: desktop ready")
 #   --qemu PATH         QEMU binary (default: qemu-system-x86_64 on PATH)
 #   --events E...       input to send after boot, in order: "key:esc", "key:ctrl+s", "type:Hello",
 #                       "move:-560,-300" (relative mouse move), "click", "rclick" (right button),
@@ -76,7 +76,7 @@
 #   --nic MODEL         which card: "e1000" (the default) or "e1000e"
 #   --acpi-table FILE   add an ACPI table (compiled AML, e.g. tools/acpitest/tests/qemu/battery.aml:
 #                       a laptop battery that runs down, for the battery icon)
-#   --expect-exit       the test ends with Solon turning the machine off or restarting
+#   --expect-exit       the test ends with Theos turning the machine off or restarting
 #   --secure-boot       Secure Boot on with Microsoft's keys. Uses test-out/sb/OVMF_CODE.secboot.fd and
 #                       OVMF_VARS.secboot.fd if present, otherwise Debian's OVMF_CODE_4M.secboot.fd and
 #                       OVMF_VARS_4M.ms.fd. Enrolled keys are kept in test-out/sb/vars.fd between runs.
@@ -142,7 +142,7 @@ while [ $# -gt 0 ]; do
     *) die "unknown option -$opt (see ./test.sh --help)" ;;
   esac
 done
-[ $expect_set = 1 ] || expect=("solon: kernel entered" "solon: desktop ready")
+[ $expect_set = 1 ] || expect=("theos: kernel entered" "theos: desktop ready")
 if [ $arm = 1 ]; then
   [ $qemu_set = 1 ] || qemu=qemu-system-aarch64
   command -v "$qemu" >/dev/null || die "QEMU not found ($qemu). Debian: sudo apt install qemu-system-arm"
@@ -273,7 +273,7 @@ if [ $sound = 1 ]; then
   fi
 fi
 if [ -n "$boot_stick" ] && [ $stick_on_usb2 = 1 ]; then
-  # The stick on a USB 2 (EHCI) controller, which Solon doesn't drive (like some laptops' ports).
+  # The stick on a USB 2 (EHCI) controller, which Theos doesn't drive (like some laptops' ports).
   args+=(-device usb-ehci,id=ehci
          -drive "if=none,id=bootstick,format=raw,file=$(q "$boot_stick")"
          -device usb-storage,bus=ehci.0,drive=bootstick,bootindex=0)
@@ -292,7 +292,7 @@ for d in "${internal[@]}"; do
     cd|ide-cd) args+=(-drive "if=none,id=int$i,format=raw,media=cdrom,readonly=on,file=$(q "$file")") ;;
     *) args+=(-drive "if=none,id=int$i,format=raw,file=$(q "$file")") ;;
   esac
-  if [ "$kind" = nvme ]; then args+=(-device "nvme,serial=${serial:-SOLONTEST$i},drive=int$i")
+  if [ "$kind" = nvme ]; then args+=(-device "nvme,serial=${serial:-THEOSTEST$i},drive=int$i")
   elif [ "$kind" = sd ]; then args+=(-device "sdhci-pci,id=sdhci$i" -device "sd-card,drive=int$i")
   elif [ "$kind" = ide ] || [ "$kind" = ide-cd ]; then
     [ $pata = 1 ] || args+=(-device piix3-ide,id=pata)
@@ -341,7 +341,7 @@ if [ ${#usb[@]} -gt 0 ]; then
         args+=(-audiodev wav,id=usbsnd,path=$tout/usb-sound.wav -device "usb-audio,bus=$bus,audiodev=usbsnd") ;;
       disk)
         # Writable copy: the firmware (OVMF) crashes on read-only USB disks at boot.
-        # Comparing the copy afterwards proves Solon never wrote to the drive.
+        # Comparing the copy afterwards proves Theos never wrote to the drive.
         copy=$tout/usb-disk$n.img
         cp "$rest" "$copy" || exit 1
         disk_checks+=("$rest" "$copy")
@@ -349,7 +349,7 @@ if [ ${#usb[@]} -gt 0 ]; then
                -device "usb-storage,bus=$bus,drive=disk$n,id=dev-disk$n")
         n=$((n + 1)) ;;
       rwdisk)
-        # Used in place and writable (for tests where Solon writes to the drive).
+        # Used in place and writable (for tests where Theos writes to the drive).
         args+=(-drive "if=none,id=disk$n,format=raw,file=$(q "$rest")"
                -device "usb-storage,bus=$bus,drive=disk$n,id=dev-disk$n")
         n=$((n + 1)) ;;
@@ -516,7 +516,7 @@ try:
         else: print(f"unknown event: {e}", file=sys.stderr)
     ms(500)
     if expect_exit:
-        # Solon should have switched the machine off (QEMU exits) or restarted it.
+        # Theos should have switched the machine off (QEMU exits) or restarted it.
         time.sleep(3)
         print("QEMU " + ("still running" if alive() else "exited (machine turned off)"))
     else:
