@@ -2025,6 +2025,109 @@ fn sdf_speed() {
     check("sdf: quick enough to draw at the screen's own resolution (a window's box with exact edges within 2.5 times a plain fill, its shadow under 7 ms, on one core)", ms_box < 2.5 * ms_fill.max(0.4) && ms_sh < 7.0, (ms_box, ms_fill, ms_sh));
 }
 
+fn shallow_checks() {
+    use math::shallow::{Channel, Spray};
+    let g = 9.81f32;
+    // Still water stays still, to the last digit.
+    let mut c = Channel::new(160, 4.0);
+    c.fill(|_| 0.8);
+    for _ in 0..300 {
+        c.step(1.0 / 30.0);
+    }
+    let still = c.h.iter().map(|h| (h - 0.8).abs()).fold(0.0f32, f32::max).max(c.q.iter().map(|q| q.abs()).fold(0.0f32, f32::max));
+    check("shallow: still water stays still", still < 1e-6, still);
+    // A dam let go onto a dry floor, against Ritter's solution (1892), before either end
+    // feels it: the depth where the dam stood stays 4/9 of the lake's, the flow there
+    // 8/27·h·√(g·h); the profile between is a parabola.
+    let (h0, x0, t_end) = (1.0f32, 10.0f32, 1.0f32);
+    let mut c = Channel::new(800, 20.0);
+    c.fill(|x| if x < x0 { h0 } else { 0.0 });
+    let v0 = c.volume();
+    let mut t = 0.0;
+    while t < t_end - 1e-6 {
+        c.step(1.0 / 120.0);
+        t += 1.0 / 120.0;
+    }
+    let c0 = (g * h0).sqrt();
+    let ritter = |x: f32| -> f32 {
+        let s = (x - x0) / t_end;
+        if s <= -c0 { h0 } else if s >= 2.0 * c0 { 0.0 } else { (2.0 * c0 - s).powi(2) / (9.0 * g) }
+    };
+    let at_dam = c.depth_at(x0);
+    let flow = c.q[c.column(x0 - 0.0125)].max(c.q[c.column(x0 + 0.0125)]);
+    let want_flow = 8.0 / 27.0 * h0 * c0;
+    let (mut err, mut norm) = (0.0f32, 0.0f32);
+    for i in 0..c.h.len() {
+        let x = (i as f32 + 0.5) * c.dx;
+        err += (c.h[i] - ritter(x)).abs();
+        norm += ritter(x).min(h0 - ritter(x)).abs().max(0.0);
+    }
+    let profile = err * c.dx / (h0 * 3.0 * c0 * t_end);
+    // The front: where the water is still a centimetre deep (Ritter's tip is thin as paper).
+    let front = (0..c.h.len()).rev().find(|&i| c.h[i] > 0.01).map(|i| (i as f32 + 0.5) * c.dx).unwrap_or(0.0);
+    let want_front = x0 + (2.0 * c0 - 3.0 * (g * 0.01f32).sqrt()) * t_end;
+    let _ = norm;
+    println!("      a dam 1 m deep let go, after 1 s: {:.4} m deep where it stood (Ritter: {:.4}), {:.3} m²/s flowing there ({:.3}); the profile within {:.2}% of the lake's depth on average; a centimetre deep {:.2} m out ({:.2})", at_dam, 4.0 / 9.0 * h0, flow, want_flow, profile * 100.0, front - x0, want_front - x0);
+    check("shallow: a dam let go onto a dry floor as Ritter's solution: 4/9 of the depth where it stood (to 2%), the flow there (to 3%), the whole profile (to 1% of the depth on average), its front (to 4%)", (at_dam / (4.0 / 9.0 * h0) - 1.0).abs() < 0.02 && (flow / want_flow - 1.0).abs() < 0.03 && profile < 0.01 && ((front - x0) / (want_front - x0) - 1.0).abs() < 0.04, (at_dam, flow, profile, front));
+    check("shallow: no water made or lost (to a part in 100,000)", (c.volume() / v0 - 1.0).abs() < 1e-5, c.volume() / v0);
+    // A tank's first sloshing: back and forth in 2L/√(g·h).
+    let (len, depth) = (4.0f32, 0.5f32);
+    let mut c = Channel::new(160, len);
+    c.fill(|x| depth + 0.01 * (std::f32::consts::PI * x / len).cos());
+    let (mut last, mut crossings, mut t) = (c.h[0] - depth, Vec::new(), 0.0f32);
+    while t < 12.0 {
+        c.step(1.0 / 240.0);
+        t += 1.0 / 240.0;
+        let now = c.h[0] - depth;
+        if last < 0.0 && now >= 0.0 {
+            crossings.push(t - (1.0 / 240.0) * now / (now - last));
+        }
+        last = now;
+    }
+    let period = (crossings[crossings.len() - 1] - crossings[0]) / (crossings.len() - 1) as f32;
+    let want = 2.0 * len / (g * depth).sqrt();
+    // What's left of the wave after three times across and back (the scheme's own damping).
+    let left = c.h.iter().map(|h| (h - depth).abs()).fold(0.0f32, f32::max) / 0.01;
+    println!("      a 4 m tank half a metre deep sloshes every {:.3} s (2L/√(gh) = {:.3}); after 12 s {:.0}% of the wave is left", period, want, left * 100.0);
+    check("shallow: a tank sloshes at 2L/√(g·h) (to 1%), and the wave isn't worn away (over half left after three times across and back)", (period / want - 1.0).abs() < 0.01 && left > 0.5, (period, want, left));
+    // A tipped tank: the water comes to rest level (its surface square to gravity).
+    let tilt = 0.2f32;
+    let mut c = Channel::new(160, 4.0);
+    c.fill(|_| 0.6);
+    c.gravity = [g * tilt.sin(), g * tilt.cos()];
+    c.drag = 0.8;
+    for _ in 0..30 * 40 {
+        c.step(1.0 / 30.0);
+    }
+    let slope = (c.h[130] - c.h[30]) / (100.0 * c.dx);
+    let moving = c.q.iter().map(|q| q.abs()).fold(0.0f32, f32::max);
+    println!("      tipped {:.1} rad, the water settles sloping {:.4} along the tank (tan = {:.4}), still to {:.1e} m²/s", tilt, slope, tilt.tan(), moving);
+    check("shallow: in a tipped tank the water comes to rest level (its slope the tilt's tangent to 1%)", (slope / tilt.tan() - 1.0).abs() < 0.01 && moving < 0.01, (slope, moving));
+    // Spray: a dam let go in a tank, drops thrown up the far wall and falling back: the water
+    // in the columns and in flight is always the same.
+    let mut c = Channel::new(160, 4.0);
+    c.fill(|x| if x < 1.28 { 1.55 } else { 0.0 });
+    c.drag = 0.05;
+    c.rough = 0.01;
+    let mut spray = Spray::new(0.0012, 500, 7);
+    let v0 = c.volume();
+    let (mut worst, mut most, mut steps, mut highest) = (0.0f32, 0usize, 0usize, 0.0f32);
+    let t0 = Instant::now();
+    let frames = 30 * 10;
+    for _ in 0..frames {
+        steps += c.step(1.0 / 30.0);
+        spray.throw(&mut c, 1.0 / 30.0);
+        spray.step(&mut c, 1.0 / 30.0);
+        worst = worst.max(((c.volume() + spray.volume()) / v0 - 1.0).abs());
+        most = most.max(spray.drops.len());
+        highest = spray.drops.iter().map(|d| d.p[1]).fold(highest, f32::max);
+    }
+    let us = t0.elapsed().as_secs_f64() * 1e6 / frames as f64;
+    println!("      a dam let go in a 4 m tank, 10 s: up to {} drops in flight, the highest {:.2} m up; water in all the same to {:.1e}; {:.0} µs a frame ({} short steps a frame on average), one core", most, highest, worst, us, steps / frames);
+    check("shallow: with spray flying, the water in the columns and in the air together stays the same (to a part in 10,000), and drops do fly", worst < 1e-4 && most > 20 && highest > 1.0, (worst, most, highest));
+    check("shallow: a frame's worth of the tank in under a millisecond on one core", us < 1000.0, us);
+}
+
 fn similar_checks() {
     use math::similar::{distance, groups, phash, ALIKE};
     let mut r = math::rand::Rng::new(2026);
@@ -4229,6 +4332,13 @@ fn main() {
     // `mathtest tilt in.ppm...`: how far each photo leans (math::hough), at the editor's size.
     let args: Vec<String> = std::env::args().collect();
     // `mathtest shapes`: only the coordinate systems and the shapes drawn by their distance.
+    // `mathtest shallow`: only the water as columns.
+    if args.get(1).map(|s| s.as_str()) == Some("shallow") {
+        shallow_checks();
+        let (bad, n) = unsafe { (BAD, CHECKS) };
+        println!("{} checks, {} failed", n, bad);
+        std::process::exit(if bad == 0 { 0 } else { 1 });
+    }
     if args.get(1).map(|s| s.as_str()) == Some("shapespeed") {
         for _ in 0..10 {
             sdf_speed();
@@ -4427,7 +4537,7 @@ fn main() {
             }
             return;
         }
-        // mathtest scene liquid|cloth|rope|jelly|patterns|zebra|mandel|planets|eight|sand out.ppm
+        // mathtest scene liquid|waves|wavestip|wavestap|cloth|rope|jelly|patterns|zebra|mandel|planets|eight|sand out.ppm
         // [w h seconds]: a scene after that long, timed.
         Some("scene") if args.len() >= 4 => {
             par::set_runner(pool::run, 4);
@@ -4436,6 +4546,7 @@ fn main() {
             let name = args[2].as_str();
             let mut s: Box<dyn sim::Scene> = match name {
                 "liquid" => Box::new(sim::liquid::LiquidScene::new(w, h)),
+                "waves" | "wavestip" | "wavestap" => Box::new(sim::waves::WaveScene::new(w, h)),
                 "cloth" | "rope" | "jelly" => Box::new(sim::cloth::ClothScene::new(w, h, 3)),
                 "patterns" | "zebra" | "coral" | "maze" | "giraffe" => Box::new(sim::patterns::PatternScene::new(w, h, 3)),
                 "mandel" | "deep" => Box::new(sim::mandel::MandelScene::new()),
@@ -4445,6 +4556,8 @@ fn main() {
                 _ => Box::new(sim::sand::SandScene::new(w, h, 3)),
             };
             match name {
+                "wavestap" => s.button(1),
+                "wavestip" => s.button(2),
                 "rope" => s.button(1),
                 "jelly" => s.button(2),
                 "zebra" => s.button(1),
@@ -4611,6 +4724,7 @@ fn main() {
     curve_checks();
     geom_checks();
     sdf_checks();
+    shallow_checks();
     motion_checks();
     px_checks();
     diff_checks();
