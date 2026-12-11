@@ -1114,7 +1114,10 @@ Editor, Photos, Videos, the 3D Viewer, the 3D Editor, the document apps (Writer,
 - `--music DIR`: songs for the boot drive's `music` folder (like the demo songs; the
   development boot folder isn't a GPT disk, so to see them in Music boot a USB image with
   `--boot-stick`, or put songs in Theos storage with `mkimg library`).
-- `--resolution WxH`, `--smp N`, `--cpu MODEL`.
+- `--resolution WxH`, `--smp N`, `--cpu MODEL`. With `--arm`, any size (1600x900 for the
+  README's screenshots): the firmware offers only 640x480, 800x600 and 1024x768, so test.sh
+  boots at 1024x768 with boot option `res=WxH`, and Theos sizes QEMU's ramfb itself
+  (`arch/aarch64/ramfb.rs`, through fw_cfg) as it switches the Bochs VBE card on a PC.
 - `--acpi-table <file.aml>`: an extra ACPI table: `tools/acpitest/tests/qemu/battery.aml` (a
   battery that runs down) or `laptop.aml` (a lid that closes at 70 s, firmware brightness);
   they need `--smp 4` (the firmware's code runs on a second core).
@@ -1208,6 +1211,40 @@ studio closed. The log says what was recorded ("studio: 465 pictures (391 coded,
 ...)"); `mkimg exfat-get <image> "Recording ....mp4" out.mp4` takes the file out for ffprobe
 and ffmpeg. `tools/videotest` checks the live encoder (bands, skipped blocks, pictures sent
 again) against Theos's own decoder.
+
+### Faster builds and tests (2026-12-11)
+
+Why the PC build is slow to test here and the Pi's isn't: this computer is a Raspberry Pi 4.
+QEMU runs Theos's ARM build under KVM, the Pi's own processor running Theos's code directly
+(the desktop is up a second after Theos starts, 8 s after QEMU does), but it has to translate
+every instruction of the PC build one by one (TCG): 30 s to the desktop, and pictures and
+decoding about a hundred times slower. So whatever doesn't need a PC's hardware is best
+tested with `--arm`, now at any screen size. Measured on the Pi 4:
+
+- **Screenshots under KVM**: with the ramfb sized by Theos (above), the Books shelf at
+  1600x900 with its 19 covers took 66 s from start to picture; on the emulated PC the same
+  picture took about 20 minutes (the covers are decoded one by one).
+- **The separate apps** (`apps/Cargo.toml`): built without link-time optimisation, in 16
+  pieces, incrementally. A change to a file they share rebuilt all eight in 417 s with
+  whole-program LTO (one core per app), 34 s now; they're 7% bigger (10.1 MB against 9.5) and
+  as quick (the beach 124 ms a picture against 119 to 129, ink 46 against 44, in the app on
+  the Pi under KVM). Thin LTO took 136 s and came out no smaller.
+- **The apps' library no longer rebuilds for every kernel change**: its build script said
+  "run again when anything in src changes", so every change anywhere rebuilt all eight;
+  Cargo follows the kernel files each app builds in by itself. A change to `html.rs` now
+  rebuilds Documents and the tools (9 s), one to the Experiments only the tools (2.5 s).
+- **The kernel's release build**: rustc's parallel front end (`-Zthreads=4`, in
+  `.cargo/config.toml` for Theos's own targets): after a one-file change 122 s instead of 165.
+- **The test kernel without DWARF** (`debug = false` in the dev profile: nothing read it;
+  crash addresses come from the symbol table, which stays): 33 MB instead of 63, which the
+  boot loader reads through QEMU's emulated disk at every start. The emulated PC reaches the
+  desktop 30.5 s after it's switched on instead of 37; a one-file change rebuilds it in 52 s.
+- **Tried and left**: QEMU's multi-threaded translation for the emulated PC (`-accel
+  tcg,thread=multi` with 4 cores) started it no sooner (37 to 40 s either way: most of that
+  is the firmware and the boot loader, one core's work).
+- **The push hook**: the two kernels built one after the other (both at once has restarted
+  the Pi), and the release's files packed faster: `xz -3` instead of `-6` (80 s instead of 145
+  for the 195 MB image, which comes out 1.5% bigger) and `zip -1` (17 s instead of 39).
 
 ## The pre-push hook
 

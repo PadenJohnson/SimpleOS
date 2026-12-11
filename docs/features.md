@@ -378,6 +378,23 @@ Theos's own files (its settings, albums, places in books) aren't listed.
 - Starting a video or the Sound Editor pauses the music, and the other way round; game sounds
   stay quiet while music plays.
 
+## The Family Pack (new)
+
+- A download of its own beside the USB images (the release "family-pack"): 25 cartoons and
+  short films (Steamboat Willie and Mickey's other early cartoons, the Silly Symphonies'
+  Skeleton Dance and seasons, Oswald, Felix the Cat, Gertie the Dinosaur, three of the 1940s
+  Superman cartoons, Popeye Meets Sindbad, A Trip to the Moon, Buster Keaton's One Week,
+  Charlie Chaplin's The Rink), 29 songs and pieces of music (nursery songs, carols, the
+  Teddy Bears' Picnic, Brahms's Lullaby, the Can-Can, Vivaldi's Spring, Sousa marches...), 26
+  photos (Earthrise, the Moon, Saturn, galaxies, the northern lights, and animals from a red
+  panda to a sloth) and 25 children's books with their pictures (more of Beatrix Potter's
+  tales, The Aesop for Children, Raggedy Ann, fairy tales, Alice and Peter Pan with Arthur
+  Rackham's pictures...). All in the public domain in the US (or given to it, CC0), with
+  where each one comes from in its folder. Copy its folders onto a USB stick: Videos, Music
+  and Books play and show what's on it, and Photos' Import brings the photos in; or copy them
+  into Theos storage with Files. Left out on purpose: cartoons of the time with racist
+  caricatures, or smoking and drinking gags. Made by `tools/make-family-pack.py`.
+
 ## Kids mode
 
 - Settings > Kids: a grown-up chooses a four-digit PIN (typed twice, on a big keypad) and
