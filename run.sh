@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run Solon in a QEMU window (Linux, macOS, Raspberry Pi): build the kernel, assemble a UEFI
+# Run Theos in a QEMU window (Linux, macOS, Raspberry Pi): build the kernel, assemble a UEFI
 # boot folder with the sample photos, and start it.
 set -euo pipefail
 cd "$(dirname "$0")"
