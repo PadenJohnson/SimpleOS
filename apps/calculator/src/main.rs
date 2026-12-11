@@ -17,6 +17,11 @@ use gfx::{Canvas, Rect};
 struct Calculator(calculator::Calculator);
 
 impl solon_app::App for Calculator {
+    /// (Drawn only through its canvas: sharp at every text size.)
+    fn native(&self) -> bool {
+        true
+    }
+
     fn draw(&mut self, c: &mut Canvas, r: Rect) {
         self.0.draw(c, r)
     }

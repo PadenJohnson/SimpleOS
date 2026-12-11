@@ -455,6 +455,12 @@ impl Window {
 }
 
 impl solon_app::App for Window {
+    /// Drawn only through their canvas's calls (sharp at every text size), except Experiments
+    /// and the Camera, which write their pictures' pixels themselves.
+    fn native(&self) -> bool {
+        !matches!(self.tool, Tool::Lab(_) | Tool::Camera(_))
+    }
+
     fn draw(&mut self, c: &mut Canvas, r: Rect) {
         match &mut self.tool {
             Tool::Lab(l) => l.draw(c, r),

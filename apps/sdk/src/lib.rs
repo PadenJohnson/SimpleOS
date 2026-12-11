@@ -944,13 +944,17 @@ pub fn status(busy: bool, recording: bool) {
 
 /// The same, and `awake`: something is playing (no screensaver, no sleeping when idle).
 pub fn status_all(busy: bool, recording: bool, awake: bool) {
-    sys(call::STATUS, busy as u64 * abi::status::BUSY | recording as u64 * abi::status::RECORDING | awake as u64 * abi::status::AWAKE, 0, 0);
+    status_bits(busy as u64 * abi::status::BUSY | recording as u64 * abi::status::RECORDING | awake as u64 * abi::status::AWAKE);
 }
+
+/// The app draws at the screen's own pixels (`App::native`): kept in every state it tells.
+static NATIVE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Its state as `abi::status`'s bits (with `MOUSE`: every move and button as they are, to
 /// `App::mouse`; `CAPTURED`: every move, wherever the pointer is).
 pub fn status_bits(bits: u64) {
-    sys(call::STATUS, bits, 0, 0);
+    let native = if NATIVE.load(Relaxed) { abi::status::NATIVE } else { 0 };
+    sys(call::STATUS, bits | native, 0, 0);
 }
 
 /// The graphics chip's render engine, through Solon (`call::RENDER3D`).
@@ -1169,6 +1173,11 @@ pub trait App {
     fn hover(&mut self, _x: i32, _y: i32, _r: gfx::Rect) -> bool {
         false
     }
+    /// It draws only through its canvas's calls in layout pixels (never its pixels or size
+    /// directly), so at a larger text size it can be drawn at the screen's own pixels, sharp.
+    fn native(&self) -> bool {
+        false
+    }
     /// Every move and button as they are, once asked for (`status_bits` with
     /// `abi::status::MOUSE`): where, the buttons held now and before (1 left, 2 right, 4
     /// middle). Instead of `press`, `drag`, `release` and `hover`.
@@ -1348,6 +1357,12 @@ pub fn start<A: App>(arg: u64, per_us: u64, threads: u64, make: impl FnOnce() ->
 pub fn run(mut app: impl App) -> ! {
     let mut c = gfx::Canvas::new(1, 1);
     let mut r = gfx::Rect::new(0, 0, 0, 0);
+    // (An app that draws only through its canvas's calls can be drawn at the screen's own
+    // pixels: Solon is told so, and sends the scale with the size.)
+    if app.native() {
+        NATIVE.store(true, Relaxed);
+        status_bits(0);
+    }
     // The scroll bar being dragged: where in it it was grabbed.
     let mut grab: Option<i32> = None;
     loop {
@@ -1380,7 +1395,10 @@ pub fn run(mut app: impl App) -> ! {
         let redraw = match e.kind {
             event::SIZE => {
                 r = gfx::Rect::new(0, 0, e.a, e.b);
-                c = gfx::Canvas::new(e.a.max(1) as usize, e.b.max(1) as usize);
+                // (At a larger text size, laid out in `r` and drawn at the screen's pixels.)
+                let sc = e.c.max(2) as usize;
+                let (w, h) = (e.a.max(1) as usize, e.b.max(1) as usize);
+                c = if sc == 2 { gfx::Canvas::new(w, h) } else { gfx::Canvas::with_scale((w * sc + 1) / 2, (h * sc + 1) / 2, sc as u32) };
                 true
             }
             event::PRESS => app.press(e.a, e.b, r, e.c == 2),
