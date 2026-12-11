@@ -149,7 +149,8 @@ measured, not estimated.
   real ink on paper (blue over yellow is green); drop pebbles in a garden pond and watch the
   rings spread, the long waves leading, the water mirroring the sky and bending the light to
   the pebbles as real water does; let a few thousand drops of water go in a glass tank and
-  tip it; pull a flag about in the wind (and tear it), swing ropes, throw solid jelly that
+  tip it, or the same tank with the water worked out as its surface, waves under real gravity
+  (new); pull a flag about in the wind (and tear it), swing ropes, throw solid jelly that
   keeps its volume; grow a leopard's spots and a zebra's stripes on a ball; fly over the
   Mandelbrot set as a landscape; throw planets into orbits tipped as the real ones are; pour
   sand and water into a sandbox; and, on Solon's own physics engine, pull apart a tower of
