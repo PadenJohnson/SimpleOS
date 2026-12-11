@@ -142,25 +142,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
-name = "solon"
-version = "0.1.0"
-dependencies = [
- "acpi",
- "jpeg-encoder",
- "libm",
- "limine",
- "log",
- "miniz_oxide",
- "noto-sans-mono-bitmap",
- "spin",
- "ttf-parser",
- "x86_64",
- "zune-core",
- "zune-jpeg",
- "zune-png",
-]
-
-[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -183,6 +164,25 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "theos"
+version = "0.1.0"
+dependencies = [
+ "acpi",
+ "jpeg-encoder",
+ "libm",
+ "limine",
+ "log",
+ "miniz_oxide",
+ "noto-sans-mono-bitmap",
+ "spin",
+ "ttf-parser",
+ "x86_64",
+ "zune-core",
+ "zune-jpeg",
+ "zune-png",
+]
 
 [[package]]
 name = "ttf-parser"
