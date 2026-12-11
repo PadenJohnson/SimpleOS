@@ -205,7 +205,8 @@ measured, not estimated.
   (or from sunset to sunrise in your town, worked out offline, like the Clock's and the Calendar's sunrise, sunset and moon),
   and the highlight colour can come from your background picture.
 - **Easy at any age.** A bigger pointer that grows when you shake the mouse, one click to open
-  things and slower double-clicks, bold text, stronger or dark colours (with photos left in
+  things and slower double-clicks, bold text, larger text and icons drawn sharp at the
+  screen's own pixels (new), stronger or dark colours (with photos left in
   their own) and a magnifier, a Bring all windows back button, Undo after deleting, and Show
   me how: short guides with pictures that point at the real buttons.
 - **Read to you.** Books, encyclopedia articles and documents read aloud in a natural voice
