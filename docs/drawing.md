@@ -66,14 +66,40 @@ At normal size the layout drawn this way looks the same as the plain calls (the 
 identical; the shadow is a true Gaussian blur now, 6% lighter in all, as dark at its
 darkest).
 
-**What it would take for the whole desktop** (not done yet): the desktop's canvas at the
-screen's own size; the shell (dock, title bars, menus, notices, the Applications menu)
-drawn through `Scaled`; the pointer's place turned into layout pixels for everything that
-asks where a click was (the layout doesn't change, so nothing else about input does). Apps
-would take it up one at a time, by their program saying they can: about 40 files write
-pixels straight into a picture (photos, the 3D views, Paint, the games' artwork) and need
-those parts told the device size; an app that hasn't said so is drawn at layout size and
-enlarged as now, so nothing breaks on the way.
+**The desktop at the screen's own pixels** (2026-12-10). At Large and Extra large the
+desktop's canvas is now the screen's own size and keeps the layout's scale
+(`Canvas::scale`). Every drawing call is still given layout pixels and maps them itself:
+
+- rectangles by their edges (things laid out edge to edge still meet), a thin one (three
+  layout pixels or fewer: a line, a border) the same thickness wherever it lies;
+- rounded rectangles, circles and rings by their distance; lines, triangles, shadows and the
+  frosted glass at the scaled size, the same steps as before;
+- words from their outlines at the size they show (rounded down, so they never run wider
+  than laid out);
+- icons painted at the screen's pixels (`icons::image_at`), the desktop picture made at
+  them;
+- pictures laid out in layout pixels (photos, thumbnails, an app's window that hasn't said
+  it can do better) enlarged into place, nearest neighbour, as the whole desktop was before.
+
+![Settings at Large on a 1920 x 1200 screen, a corner of it each pixel shown twice: drawn small and enlarged as before (left), drawn at the screen's own pixels (right)](drawing-desktop.png)
+
+*Settings at Large on a 1920 x 1200 screen (each pixel shown twice): drawn at 1280 x 800 and
+enlarged, as before (left); drawn at the screen's own pixels (right).*
+
+Nothing about the layout or the pointer changed: the desktop, its windows and its apps work
+in layout pixels as before; only the screen's parts, the areas sent to it, the magnifier,
+the Recording Studio's picture, the video's place and the screenshot are mapped onto the
+canvas's pixels. At normal size the scale is one and every call does exactly what it did
+(`tools/edittest layout` checks a window drawn both ways is the same, pixel for pixel).
+Boot option `oldscale` draws small and enlarges, as before, for comparing.
+
+**Apps that run separately** take it up one at a time. One that draws only through its
+canvas (`App::native`) is sent the scale with its size, draws at the screen's pixels in the
+same layout pixels, and its picture is placed as it is: the Calculator, the Clock, Calendar,
+Notes, Contacts, Mail, Show me how, the Voice Recorder and Photo Frame do. The others (the
+document and media apps, the games, the 3D apps, Experiments, the Camera, the Recording
+Studio) write some of their pictures' pixels themselves; until those parts are told the
+size they draw at, their windows are enlarged as before, inside a sharp frame.
 
 ## Shapes by distance: what comes after vectors
 
@@ -124,5 +150,6 @@ captured from photos); the 3D core's path tracer already draws by rays.
 **The recommendation**, and the order to do it in: layouts in layout pixels; boxes, circles,
 lines, outlines, shadows and glows as distances; words and outlines as vectors; photos
 resampled; all of it drawn at the screen's own pixels, in bands on every core, and on the
-render engine where Solon has one. Then the desktop at native resolution as above, the shell
-first, apps as they say they can.
+render engine where Solon has one. The desktop at the screen's own pixels is done (above),
+the shell and the system tools first, apps as they say they can; next, the rest of the
+apps' own pixel code, and photos and thumbnails decoded at the size they show.

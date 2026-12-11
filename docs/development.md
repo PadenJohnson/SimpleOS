@@ -982,7 +982,11 @@ Editor, Photos, Videos, the 3D Viewer, the 3D Editor, the document apps (Writer,
   they are (Blender's middle button, a move with none held) asks with
   `status_bits(status::MOUSE)` and gets `App::mouse` instead of `press`, `drag`, `release`
   and `hover`; with `status::CAPTURED` every move comes to it wherever the pointer is.
-  `solon_app::heap_use()` says how big its heap may get. The desktop reads again a file an app saved when it keeps a copy
+  `solon_app::heap_use()` says how big its heap may get. An app that draws only through its
+  canvas's calls (never its pixels or its size directly) says so with `App::native`: at
+  Settings > Size's larger sizes it then gets a canvas at the screen's own pixels with the
+  layout's scale (`event::SIZE`'s `c`, `Canvas::with_scale`), still laid out in the same
+  layout pixels, and its picture is placed as it is rather than enlarged. The desktop reads again a file an app saved when it keeps a copy
   (`Desktop::everyday_written`). The library has the kernel's image decoders and
   codecs (`image`, `imgfmt`, `media`, `video`), so pictures in a file are decoded in the
   app.
@@ -1089,6 +1093,7 @@ Boot options (`--cmdline`):
 | `selftest=raid`, `selftest=raidwrite` | Every file on the internal disks' other partitions (RAID volumes' too) read, with its size and CRC-32 in the log ("selftest: raid file ..."), for `tools/raidtest/run.py` to compare; `raidwrite` then sets up Solon storage on a RAID volume Solon may write to, writes a 3 MB file and reads it back ("selftest: raidwrite PASSED") |
 | `testflip` | The first screen drawn into two pictures shown in turn (in ordinary memory, "shown" by copying), to check every change reaches both (as the second monitor Solon lights on Intel graphics now works) |
 | `cursor=software` | The pointer drawn in the picture, never by the graphics chip's pointer plane |
+| `oldscale` | Settings > Size's Large and Extra large drawn small and enlarged on the way to the screen, as before, instead of at the screen's own pixels (`Canvas::scale`): for comparing |
 | `noengines`, `tryengines` | Leave the Intel graphics chip's blitter, video engine and render engine alone (`src/intelgt.rs`: nothing in `intelgt::Can` is granted); try them again although an earlier trial failed |
 | `fakeengines` | QEMU: the processor plays the Intel blitter (its commands carried out as the chip would), so the desktop is put on the screen through the blitter's path: kept in the engines' memory, sent as rectangles |
 | `selftest=graphics` | Graphics: OKLab and D65, a blur's spread, resizing, a mitred L through the rasteriser, a PDF's three kinds of join, a page found and flattened, glow, background blur, auto white balance, a highlight colour (logs "selftest: graphics PASSED (...)") |

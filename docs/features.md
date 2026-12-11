@@ -1367,7 +1367,12 @@ you grab, stir and pour things where they are:
 In sections with a sidebar, saved in Solon storage:
 
 - **Appearance**: background, the highlight colour (see above), and text and icon size (Normal / Large / Extra large, the whole
-  desktop scaled, which also helps on 4K screens); Bold text (every word on the screen in
+  desktop scaled, which also helps on 4K screens; **sharp at every size** (new): the
+  desktop, its menus, windows' frames, Settings, Files and the other system tools, the
+  Calculator, Clock, Calendar, Notes, Contacts, Mail, Show me how, the Voice Recorder and
+  Photo Frame are drawn at the screen's own pixels, their words, icons and rounded corners
+  as crisp at 1.5 and 2 times as at normal size, and the desktop picture too; the other
+  apps are still enlarged as before, for now); Bold text (every word on the screen in
   bold). Seeing: Colours (Normal; Stronger, which makes grey words nearly black and pages
   white while keeping colours and the edges of buttons; or Dark, light words on dark grey,
   for eyes that find white glaring: a filter on the whole picture, so every app follows,
