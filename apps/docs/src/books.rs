@@ -1,9 +1,12 @@
 //! The Books app: e-books (EPUB) on a shelf, and a page-by-page reader. Books come from the
-//! "books" folder of Theos's stick (ten public-domain classics ship there), a Books folder in
+//! "books" folder of Theos's stick (nineteen public-domain books ship there, most with their
+//! pictures: picture books for small children and illustrated classics), a Books folder in
 //! Theos storage, and USB drives. The reader shows one page at a time in Noto Serif: click
 //! the right side or press the right arrow for the next page, the left for the one before;
 //! Contents jumps to a chapter, A- and A+ change the size, and each book opens where it was
-//! left (Books.txt in Theos storage).
+//! left (Books.txt in Theos storage), or the first time where the book itself starts (past a
+//! Project Gutenberg e-book's notice). A picture is kept to about two thirds of the page, so
+//! the words that go with it can share the page, as in a picture book.
 
 use alloc::format;
 use alloc::string::String;
@@ -70,6 +73,11 @@ struct Reading {
     /// After a relayout: show the page holding this point of the chapter (per mille).
     goto_permille: Option<u32>,
     goto_anchor: Option<String>,
+    /// Opened for the first time: show where the book itself starts (past a Project
+    /// Gutenberg e-book's notice), if it says.
+    to_story: bool,
+    /// The part with that notice's last line in it (where a new page starts after it).
+    notice: Option<usize>,
     /// Reading aloud: where each line of the text being read starts in it, and its place on
     /// the chapter (to turn the pages along); and "start reading once laid out" (the next
     /// chapter, when one ends while reading).
@@ -88,6 +96,76 @@ pub struct BooksApp {
     scroll: i32,
     /// The USB volumes the shelf was made with.
     drives: Vec<(u32, usize)>,
+}
+
+/// A title without its subtitle, for the shelf and the reader's bar: "A Christmas Carol in
+/// Prose; Being a Ghost Story of Christmas" is "A Christmas Carol in Prose".
+fn short_title(title: &str) -> String {
+    let cut = ["; ", ": ", " / "].iter().filter_map(|s| title.find(s)).filter(|&k| k >= 3).min();
+    String::from(cut.map_or(title, |k| &title[..k]).trim())
+}
+
+/// The picture for a book on the shelf: its cover; but where the cover is one Project
+/// Gutenberg made up (its title on a pattern, for books that had no cover: named
+/// "<number>-cover.png"), the book's first real picture, which shows far better what's
+/// inside: a picture book's first page, an old book's frontispiece.
+fn shelf_picture(b: &Book) -> Option<Image> {
+    let made_up = |path: &str| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        name.strip_suffix("-cover.png").and_then(|s| s.rsplit('_').next()).is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+    };
+    let cover = b.cover.as_deref();
+    if let Some(c) = cover.filter(|c| !made_up(c)) {
+        return b.file(c).and_then(|d| crate::image::decode(d).ok());
+    }
+    // (In the first few parts, the first picture at least 200 pixels each way: smaller ones
+    // are decorations. Sizes are read from the files' headers; only the one chosen is
+    // decoded: a book of rhymes has hundreds of little pictures.)
+    let mut looked = 0;
+    for (path, _) in b.chapters.iter().take(6) {
+        let Some(d) = b.file(path) else { continue };
+        let html = String::from_utf8_lossy(d);
+        let dir = epub::dir_of(path);
+        let mut rest: &str = &html;
+        while let Some(i) = rest.find("<img") {
+            rest = &rest[i + 4..];
+            let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
+            let Some(at) = tag.find("src=\"") else { continue };
+            let Some(len) = tag[at + 5..].find('"') else { continue };
+            let src = epub::join(dir, &tag[at + 5..at + 5 + len]);
+            looked += 1;
+            if looked > 200 {
+                break;
+            }
+            let Some(data) = b.file(&src).filter(|_| Some(src.as_str()) != cover) else { continue };
+            if crate::image::peek_size(data).is_some_and(|(w, h)| w >= 200 && h >= 200) {
+                if let Ok(img) = crate::image::decode(data) {
+                    return Some(img);
+                }
+            }
+        }
+    }
+    cover.and_then(|c| b.file(c)).and_then(|d| crate::image::decode(d).ok())
+}
+
+/// Whether a part of a Project Gutenberg e-book has nothing after its "*** START OF ... ***"
+/// line but markup (a rule, the part's end): the book itself starts in the next part.
+fn nothing_after_notice(html: &[u8]) -> bool {
+    let Some(at) = html.windows(12).position(|w| w == b"*** START OF") else { return false };
+    let rest = &html[at + 12..];
+    let Some(close) = rest.windows(3).position(|w| w == b"***") else { return false };
+    let mut words = 0;
+    let mut in_tag = false;
+    for &c in &rest[close + 3..] {
+        match c {
+            b'<' => in_tag = true,
+            b'>' => in_tag = false,
+            _ if !in_tag && c.is_ascii_alphanumeric() => words += 1,
+            _ => {}
+        }
+    }
+    let pictures = rest[close + 3..].windows(4).any(|w| w == b"<img");
+    words < 3 && !pictures
 }
 
 fn is_book(name: &str) -> bool {
@@ -212,10 +290,10 @@ impl BooksApp {
         };
         match Book::open(&bytes) {
             Ok(b) => {
-                e.title = b.title.clone();
+                e.title = short_title(&b.title);
                 e.author = b.author.clone();
                 e.chapters = b.chapters.len();
-                e.cover = b.cover.as_ref().and_then(|c| b.file(c)).and_then(|d| crate::image::decode(d).ok()).map(|i| i.shrink_to_fit(132, 196));
+                e.cover = shelf_picture(&b).map(|i| i.shrink_to_fit(132, 196));
             }
             Err(p) => e.problem = Some(p),
         }
@@ -287,12 +365,16 @@ impl BooksApp {
             pictures.push((path, img));
             size
         };
-        let st = Style { px, serif: true, width: w, max_image_h: ph - 20, ink: INK, justify: true };
+        // (A picture no taller than about two thirds of the page, so the words that go with it
+        // can be on the same page: picture books are made that way.)
+        let st = Style { px, serif: true, width: w, max_image_h: (ph * 7 / 10).max(200), ink: INK, justify: true };
         rd.laid = crate::reader::layout(&doc, &st, &mut size_of);
-        rd.pages = rd.laid.pages(ph);
+        let story_y = (rd.notice == Some(rd.chapter)).then(|| rd.laid.story_start()).flatten();
+        rd.pages = rd.laid.pages(ph, story_y);
         rd.made_for = (w, px, ph);
         rd.scaled.clear();
-        let y = match rd.goto_anchor.take().and_then(|a| rd.laid.anchor(&a)) {
+        let story = core::mem::take(&mut rd.to_story).then_some(story_y).flatten();
+        let y = match rd.goto_anchor.take().and_then(|a| rd.laid.anchor(&a)).or(story) {
             Some(y) => y,
             None => (keep as i64 * rd.laid.height as i64 / 1000) as i32,
         };
@@ -417,7 +499,7 @@ impl BooksApp {
         btn(c, Self::contents_btn(r), "Contents", true);
         btn(c, Self::smaller_btn(r), "A-", size > 0);
         btn(c, Self::bigger_btn(r), "A+", size + 1 < SIZES.len());
-        let title = ellipsize(&rd.book.title, Self::aloud_btn(r).x - Self::back_btn(r).x - 140, Size::Small, true);
+        let title = ellipsize(&short_title(&rd.book.title), Self::aloud_btn(r).x - Self::back_btn(r).x - 140, Size::Small, true);
         c.text_centered(r.x + r.w / 2 - 30, r.y + 17, &title, Size::Small, true, DIM);
 
         let (x0, _) = Self::column(r, px);
@@ -509,7 +591,13 @@ impl BooksApp {
                 return BooksAction::Redraw;
             }
         };
-        let (chapter, pm) = self.places.iter().find(|(key, _, _)| *key == e.key()).map(|(_, c, p)| (*c, *p)).unwrap_or((0, 0));
+        let place = self.places.iter().find(|(key, _, _)| *key == e.key()).map(|(_, c, p)| (*c, *p));
+        // Never opened: a Project Gutenberg book opens where the book starts, past the notice
+        // about the e-book (in one of its first parts), as a printed book's first page would.
+        let notice = (0..book.chapters.len().min(4)).find(|&k| book.file(&book.chapters[k].0).is_some_and(|d| d.windows(12).any(|w| w == b"*** START OF")));
+        // (Where the notice ends its part, the book starts with the next.)
+        let story = place.is_none().then_some(notice).flatten().map(|k| if book.file(&book.chapters[k].0).is_some_and(nothing_after_notice) { (k + 1).min(book.chapters.len() - 1) } else { k });
+        let (chapter, pm) = place.unwrap_or((story.unwrap_or(0), 0));
         let chapter = chapter.min(book.chapters.len() - 1);
         kprintln!("books: reading \"{}\" ({} parts), from part {}", book.title, book.chapters.len(), chapter + 1);
         self.reading = Some(Reading {
@@ -526,6 +614,8 @@ impl BooksApp {
             contents_scroll: 0,
             goto_permille: Some(pm),
             goto_anchor: None,
+            to_story: story.is_some() && story == notice,
+            notice,
             aloud: None,
             read_on: false,
         });

@@ -93,6 +93,17 @@ impl Laid {
         (text, at)
     }
 
+    /// Where the book itself starts in a Project Gutenberg e-book: the line after "*** START OF
+    /// THE PROJECT GUTENBERG EBOOK ... ***" (the notice before it says what the e-book is and
+    /// that it's free to share). None without that line, or with nothing after it.
+    pub fn story_start(&self) -> Option<i32> {
+        let text = |l: &Line| -> String { l.pieces.iter().filter_map(|p| if let Piece::Text { text, .. } = p { Some(text.as_str()) } else { None }).collect() };
+        let first = self.lines.iter().position(|l| text(l).contains("*** START OF"))?;
+        // (The line may wrap: it ends at the "***" after the title.)
+        let last = (first..(first + 6).min(self.lines.len())).find(|&k| text(&self.lines[k]).trim_end().ends_with("***"))?;
+        self.lines.get(last + 1).map(|l| l.y)
+    }
+
     /// Where an anchor is, by id.
     pub fn anchor(&self, id: &str) -> Option<i32> {
         self.anchors.iter().find(|(a, _)| a == id).map(|(_, y)| *y)
@@ -108,14 +119,16 @@ impl Laid {
     }
 
     /// Page breaks for pages `page_h` tall: (top, bottom) of each, at line boundaries, never
-    /// leaving a heading last on a page.
-    pub fn pages(&self, page_h: i32) -> Vec<(i32, i32)> {
+    /// leaving a heading last on a page; and a new page at `break_at`, if given (where a book
+    /// itself starts, after a notice about the e-book).
+    pub fn pages(&self, page_h: i32, break_at: Option<i32>) -> Vec<(i32, i32)> {
         let mut out = Vec::new();
         let mut top = 0;
         let mut k = 0;
         while k < self.lines.len() {
             let mut end = k;
-            while end < self.lines.len() && self.lines[end].y + self.lines[end].h - top <= page_h {
+            let stop = |l: &Line| break_at.is_some_and(|b| top < b && l.y >= b);
+            while end < self.lines.len() && self.lines[end].y + self.lines[end].h - top <= page_h && !(end > k && stop(&self.lines[end])) {
                 end += 1;
             }
             if end == k {
