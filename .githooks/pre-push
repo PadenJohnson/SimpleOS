@@ -3,7 +3,7 @@
 # 4's), boot-test them (UEFI and old BIOS; the Pi's in QEMU's ARM machine when
 # qemu-system-aarch64 is there, on PATH or as $QEMU_AARCH64) and publish them as the GitHub
 # release "latest", so the downloads always match the code; then
-# update a Solon USB stick if one is plugged in (tools/update-stick.sh: only its kernel, the
+# update a Theos USB stick if one is plugged in (tools/update-stick.sh: only its kernel, the
 # user's files untouched, unmounted afterwards). Turned on per clone with:  git config core.hooksPath .githooks
 # Skip once with:  SKIP_USB_IMAGE=1 git push
 set -uo pipefail
@@ -25,8 +25,8 @@ mkdir -p test-out
 start=$SECONDS
 # Incremental release builds: after a small change a kernel builds in about 40 s instead of
 # nearly 5 minutes (the code is split into more pieces, so it may run a few percent slower).
-# SOLON_FULL_BUILD=1 git push builds the usual way.
-if [ "${SOLON_FULL_BUILD:-}" != 1 ]; then export CARGO_INCREMENTAL=1; fi
+# THEOS_FULL_BUILD=1 git push builds the usual way.
+if [ "${THEOS_FULL_BUILD:-}" != 1 ]; then export CARGO_INCREMENTAL=1; fi
 took() { echo "pre-push:   ($(( SECONDS - start )) s so far)"; }
 # The two kernels at once (the Pi's in a target folder of its own: two cargo runs in one take
 # turns), then the images from them.
@@ -46,15 +46,15 @@ echo "pre-push: boot tests of the images (UEFI, BIOS and the Raspberry Pi's, at 
 boot() { # name, image, extra test.sh options
   local name=$1 img=$2; shift 2
   cp "$img" "test-out/stick-$name.img"
-  ./test.sh --no-build --out "test-out/boot-$name" --memory 768M --seconds 240 --wait-for "solon: desktop ready" \
+  ./test.sh --no-build --out "test-out/boot-$name" --memory 768M --seconds 240 --wait-for "theos: desktop ready" \
     --boot-stick "test-out/stick-$name.img" "$@" > "test-out/usb-$name.log" 2>&1
 }
-boot uefi dist/solon.img & t1=$!
-boot bios dist/solon.img --legacy-bios & t2=$!
+boot uefi dist/theos.img & t1=$!
+boot bios dist/theos.img --legacy-bios & t2=$!
 qa=${QEMU_AARCH64:-qemu-system-aarch64}
 t3=""
 if command -v "$qa" >/dev/null; then
-  boot pi dist/solon-pi.img --arm --qemu "$qa" & t3=$!
+  boot pi dist/theos-pi.img --arm --qemu "$qa" & t3=$!
 else
   echo "pre-push: no qemu-system-aarch64 (install qemu-system-arm, or set QEMU_AARCH64): the Raspberry Pi image wasn't boot-tested" >&2
 fi
@@ -67,14 +67,14 @@ rm -f test-out/stick-*.img
 took
 # Compressing them for the release once they've booted. (Alongside the boot tests, xz on every
 # core starved the emulated PC enough that the old BIOS's reads from the USB stick timed out:
-# "Disk error 0xc" before Solon started, while the same image booted on its own.)
+# "Disk error 0xc" before Theos started, while the same image booted on its own.)
 echo "pre-push: compressing the images for the release..."
 tools/publish-usb.sh pack "$sha" > test-out/pack.log 2>&1 || echo "pre-push: packing failed (see test-out/pack.log); upload packs again" >&2
 took
 tools/publish-usb.sh upload "$sha" || fail "publishing the image failed"
 # The release's tag can only point at the commit once the push has landed: do that afterwards.
 setsid nohup tools/publish-usb.sh retag "$sha" > dist/retag.log 2>&1 < /dev/null &
-# A Solon stick plugged in for testing gets the same Solon (a failure here doesn't stop the push).
+# A Theos stick plugged in for testing gets the same Theos (a failure here doesn't stop the push).
 tools/update-stick.sh || echo "pre-push: the stick wasn't updated (see above); the push goes ahead" >&2
 took
 exit 0
