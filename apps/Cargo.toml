@@ -13,8 +13,13 @@ resolver = "2"
 [profile.release]
 panic = "abort"
 opt-level = "s"
-lto = true
-codegen-units = 1
+# No link-time optimisation, 16 code units, incremental: a change to a file the apps share
+# rebuilds all eight in about half a minute instead of seven (whole-program LTO ran on one
+# core per app); they come out 7% bigger (10.1 MB against 9.5). Thin LTO took 2 minutes and
+# saved nothing.
+lto = false
+codegen-units = 16
+incremental = true
 strip = true
 # As the kernel: a number out of range stops the app (which is only the app), not silently
 # carries on wrong.
