@@ -61,7 +61,7 @@ extends the desktop), with the choices in Settings for anyone who wants them.
     <td><img src="docs/screenshots/soundedit.jpg" alt="The Sound Editor showing the waveform of Rachmaninoff's 1923 Minute Waltz with a part chosen"><br><b>Sound Editor</b>: trim, fade and even out a song, saved as a copy</td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/books.jpg" alt="The Books shelf with ten classics, from A Christmas Carol to Treasure Island"><br><b>Books</b>: a shelf of e-books that remembers your place, with ten classics to start</td>
+    <td><img src="docs/screenshots/books.jpg" alt="The Books shelf with picture books and illustrated classics: Peter Rabbit, Mother Goose, the Wizard of Oz, Winnie-the-Pooh and more"><br><b>Books</b>: a shelf of e-books that remembers your place, with ten classics to start</td>
     <td><img src="docs/screenshots/encyclopedia.jpg" alt="The Encyclopedia showing an article about the Moon, with a photo of it and links to other articles"><br><b>Encyclopedia</b>: Wikipedia and children's encyclopedias, with pictures, no internet needed</td>
   </tr>
   <tr>
@@ -100,7 +100,7 @@ measured, not estimated.
 |---|---|
 | **Runs in 256 MB of RAM** | The whole graphical desktop — photos, video, 3D, the lot — boots to a ready desktop in 256 MB (it uses whatever more the computer has for your photos and videos). Below 256 MB it says so and stops; at 768 MB and up there's plenty of room. |
 | **One file, 26 MB** | The kernel, every driver, the desktop, 37 apps, every photo, video and sound decoder, the fonts and the spelling dictionary — a single file, nothing to install. |
-| **A 71 MB download** | The whole system as a USB image, with seven songs, ten books and a natural voice already on it. |
+| **A 110 MB download** | The whole system as a USB image, with seven songs, nineteen books (most with their pictures) and a natural voice already on it. |
 | **At the desktop in 2.6 seconds** | From Theos's first instruction to a working desktop on a 2012 laptop (Dell Latitude E6530), 1.7 s of it waiting for USB devices to answer. With no real devices to wait for, a Raspberry Pi 4's processor does it in 0.55 s (in a virtual machine). Every start logs its own time. |
 | **Every core** | Work that can be shared is: a job in 16 parts took 80 ms on one core and 10 ms on the eight threads of a 2012 Core i7 laptop. A playing video decodes on a core of its own, so the pointer and the sound never wait for it. |
 | **All of the memory, none wasted** | The whole of the computer's memory is one pool (13 GB of the 16 on that laptop), with small blocks handed out in a few instructions. |
@@ -220,7 +220,8 @@ measured, not estimated.
 - **Kids mode.** A grown-up PIN, only the apps you choose, family files that can't be deleted
   or changed, breaks and a bedtime, Paint stamps, and children's books and encyclopedias.
 - **Books to read.** A shelf and a page-turning reader for EPUB e-books that remembers your
-  place, with ten classics on a new stick, from Pride and Prejudice to The Wind in the Willows.
+  place, with nineteen books on a new stick, most with their pictures: Peter Rabbit, Mother
+  Goose, Winnie-the-Pooh, the Wizard of Oz with Denslow's pictures, Treasure Island and more.
   New: pages set as a printed book is, justified with even spaces and hyphens where they help.
 - **Wikipedia, offline.** The Encyclopedia reads Kiwix's ZIM files, from the 50,000 best-known
   articles to all of Wikipedia with pictures, with title search and working links.
@@ -273,7 +274,7 @@ Everything, app by app: [docs/features.md](docs/features.md).
 
 ## Get started
 
-1. Download **`theos.img.xz`** (about 71 MB) from the [latest release](https://github.com/PadenJohnson/Theos/releases/tag/latest).
+1. Download **`theos.img.xz`** (about 110 MB) from the [latest release](https://github.com/PadenJohnson/Theos/releases/tag/latest).
    It's rebuilt and boot-tested automatically every time the code changes.
 2. Write it to a USB stick with [Rufus](https://rufus.ie) (DD image mode) or
    [balenaEtcher](https://etcher.balena.io). This erases the stick; any size works, and 8 GB or
@@ -362,9 +363,11 @@ Theos is built on:
   Air Force Band, Musopen, James Brigham (CC0), and Victor recordings by Sergei Rachmaninoff
   (1923) and Paul Whiteman's orchestra with George Gershwin (1924); the list is in
   `tools/make-demo-music.sh` and in CREDITS.txt next to the songs.
-- Ten e-books from [Standard Ebooks](https://standardebooks.org), released by them into the
-  public domain (CC0); the list is in `tools/get-demo-books.sh` and in CREDITS.txt next to the
-  books.
+- Nineteen e-books in the public domain: sixteen with their pictures from
+  [Project Gutenberg](https://www.gutenberg.org) (each with the Project Gutenberg License,
+  under which it may be shared freely) and three from
+  [Standard Ebooks](https://standardebooks.org) (CC0); the list is in
+  `tools/get-demo-books.sh` and in CREDITS.txt next to the books.
 - The natural voice: [Piper](https://github.com/rhasspy/piper)'s VITS voices (MIT), its
   "Kathleen" voice trained on a CC0 data set; pronunciations from the
   [CMU Pronouncing Dictionary](https://github.com/cmusphinx/cmudict)'s word list as
