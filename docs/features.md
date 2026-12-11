@@ -876,6 +876,20 @@ you grab, stir and pour things where they are:
   in. Far less work than the drops (about half a millisecond a step against 14 on the same
   computer), at the price that water can't fold over itself: the two side by side show
   what each way of doing water is good at.
+- **A beach** (new): sand sloping up out of the sea and waves rolling in, seen standing on
+  the beach, to show two ways of doing a sea and how the light changes it. "Water: swell"
+  is the open sea as most games draw it, waves of several lengths added up: quick and
+  lively, but it doesn't know the beach is there, so the waves don't slow or break and at
+  the sand's edge the water only rises and falls. "Water: surf" is the same columns of
+  depth and flow as Waves in a tank, forty strips of them across the shore over the
+  beach's own floor: the waves slow as the water shallows, crowd together, steepen and
+  break into foam (first on a sandbar offshore), then run up the sand and drain back,
+  leaving it darker where it's wet. "Light" goes through morning, noon, sunset and night,
+  under the moon and stars; the water follows the light as the pond's does: the sky
+  mirrored more the further off you look, the sun's (or the moon's) glitter in a path
+  across the waves, the sand seen through the shallows as turquoise and deep water blue.
+  Drag to look along the beach. (The drops aren't a third choice: a beach's worth of sea
+  as drops would be millions of them.)
 - **Cloth, rope, jelly**: a flag on a pole in a garden, the wind pressing on every bit of
   it as on a sail, so it flaps and streams out as a real one does, to grab and pull about
   (with "Tears" on, pull hard and it rips); ropes with weights hanging from a beam, started
