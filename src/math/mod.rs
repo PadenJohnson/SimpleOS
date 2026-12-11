@@ -89,6 +89,9 @@
 //! - `scale`: round numbers for a chart's axis (steps of 1, 2 or 5 times a power of ten),
 //!   from zero as spreadsheets do it, the decimals their labels need, how many labels fit.
 //!
+//! - `shallow`: water as its surface: columns of depth and flow (the shallow-water equations,
+//!   Kurganov and Petrova's scheme), waves, sloshing, a dam let go and bores under real
+//!   gravity for a few hundred numbers a step, and loose drops for the splashes.
 //! - `geom`: Solon's coordinate systems in one place (the screen, layouts, pages, glyphs, the
 //!   3D world, clip space, textures: which way each axis points and what its unit is), the
 //!   vectors of either precision, 2D transforms, boxes, 4 x 4 matrices, layout and paper units.
@@ -140,6 +143,7 @@ pub mod scale;
 pub mod sdf;
 pub mod seq;
 pub mod sh;
+pub mod shallow;
 pub mod similar;
 pub mod smooth;
 pub mod solve;

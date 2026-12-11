@@ -30,6 +30,7 @@ pub enum Tab {
     Ink,
     Pond,
     Liquid,
+    Waves,
     Cloth,
     Patterns,
     Mandel,
@@ -39,10 +40,11 @@ pub enum Tab {
 }
 
 /// The list down the left: each experiment and its name there.
-const TABS: [(Tab, &str); 9] = [
+const TABS: [(Tab, &str); 10] = [
     (Tab::Ink, "Ink in water"),
     (Tab::Pond, "A pond"),
     (Tab::Liquid, "Pouring water"),
+    (Tab::Waves, "Waves in a tank"),
     (Tab::Cloth, "Cloth, rope, jelly"),
     (Tab::Patterns, "Spots and stripes"),
     (Tab::Mandel, "Mandelbrot set"),
@@ -56,6 +58,7 @@ impl Tab {
     fn scene(self, w: usize, h: usize, seed: u32) -> Option<Box<dyn Scene>> {
         Some(match self {
             Tab::Liquid => Box::new(crate::sim::liquid::LiquidScene::new(w, h)),
+            Tab::Waves => Box::new(crate::sim::waves::WaveScene::new(w, h)),
             Tab::Cloth => Box::new(crate::sim::cloth::ClothScene::new(w, h, seed)),
             Tab::Patterns => Box::new(crate::sim::patterns::PatternScene::new(w, h, seed)),
             Tab::Mandel => Box::new(crate::sim::mandel::MandelScene::new()),
