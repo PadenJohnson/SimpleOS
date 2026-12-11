@@ -1,6 +1,6 @@
 # fonts: Noto Sans, Noto Serif and Noto Sans Math
 
-The fonts Solon draws all its text with, built into the kernel: Noto Sans (the desktop and
+The fonts Theos draws all its text with, built into the kernel: Noto Sans (the desktop and
 apps) and Noto Serif (documents), each in regular, bold, italic and bold italic, and a part
 of Noto Sans Math for the symbols those two don't have (∑ ∫ √ ≤ ≥ ≠ ∞, arrows, ⌈ ⌉ and
 the like): wherever text asks for one of them, it's drawn from this font. By Google, under
