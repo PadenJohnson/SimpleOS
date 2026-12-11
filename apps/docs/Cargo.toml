@@ -2,10 +2,10 @@
 name = "docs"
 version = "0.1.0"
 edition = "2021"
-description = "Solon's document and reading apps as a program of their own (Writer, PDF, Text Editor, Paint, Spreadsheets, Books, Encyclopedia), run for one of them in each window"
+description = "Theos's document and reading apps as a program of their own (Writer, PDF, Text Editor, Paint, Spreadsheets, Books, Encyclopedia), run for one of them in each window"
 
 [dependencies]
-solon-app = { path = "../sdk" }
+theos-app = { path = "../sdk" }
 libm = "0.2"
 spin = "0.9"
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }

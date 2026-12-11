@@ -252,7 +252,7 @@ fn char_w() -> i32 {
 }
 
 fn col_px(sh: &Sheet, c: u32) -> i32 {
-    // Excel's widths are in its Calibri's digits; Solon's text is a little wider.
+    // Excel's widths are in its Calibri's digits; Theos's text is a little wider.
     (sh.width(c) * 1.3 * char_w() as f32) as i32 + 8
 }
 

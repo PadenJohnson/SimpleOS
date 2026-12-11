@@ -1,4 +1,4 @@
-//! Starbase Breach's view in three dimensions, drawn by Solon's 3D graphics core.
+//! Starbase Breach's view in three dimensions, drawn by Theos's 3D graphics core.
 //!
 //! The decks are still squares on a grid (the game moves, sees and fights on the grid as it
 //! always did), but what's shown is built of them as solid things: every wall face, floor

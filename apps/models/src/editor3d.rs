@@ -1,4 +1,4 @@
-//! 3D Editor: make and change solid things, the way Blender does it, drawn with Solon's own
+//! 3D Editor: make and change solid things, the way Blender does it, drawn with Theos's own
 //! 3D graphics core (`g3d`).
 //!
 //! - **Object mode**: things are added (plane, cube, ball, cylinder, cone, ring), chosen
@@ -24,7 +24,7 @@
 //!   lights the others). A quick small picture follows every change; left alone it's
 //!   refined, a slice each time the window is drawn. Everything else works as it does in
 //!   the other views.
-//! - **Files**: models in Solon storage (OBJ and STL) are brought in from Open; Save writes
+//! - **Files**: models in Theos storage (OBJ and STL) are brought in from Open; Save writes
 //!   the scene as an OBJ file (Blender, and nearly everything else, opens it) and 3D print
 //!   as an STL file, both in the Models folder.
 //!
@@ -1962,7 +1962,7 @@ impl Editor3d {
                 c.text(rect.x + 12, rect.y + 8, &crate::photos::ellipsize(label, rect.w - 24, Size::Small, false), Size::Small, *item == PopItem::NewScene, INK);
             }
             if self.popup == Some(Popup::Open) && self.files.is_empty() {
-                c.text(first.0.x + 12, first.0.y + 44, "No STL or OBJ files in Solon storage", Size::Small, false, DIM);
+                c.text(first.0.x + 12, first.0.y + 44, "No STL or OBJ files in Theos storage", Size::Small, false, DIM);
             }
         }
     }
@@ -2244,7 +2244,7 @@ impl Editor3d {
             return;
         }
         if storage.library.is_none() {
-            self.say(String::from("There's no Solon storage to save in"));
+            self.say(String::from("There's no Theos storage to save in"));
             return;
         }
         let img = crate::image::Image { w: self.frame.w, h: self.frame.h, px: self.traced.clone(), opaque: true };
@@ -2737,10 +2737,10 @@ impl Editor3d {
         self.dirty = true;
     }
 
-    /// Write the scene to Models/ in Solon storage: an OBJ file, or for 3D printing an STL.
+    /// Write the scene to Models/ in Theos storage: an OBJ file, or for 3D printing an STL.
     fn save(&mut self, stl: bool, storage: &mut Storage, usb: &mut Usb) {
         if storage.library.is_none() {
-            self.say(String::from("There's no Solon storage to save in"));
+            self.say(String::from("There's no Theos storage to save in"));
             return;
         }
         let things: Vec<poly::ToSave> = self.objects.iter().filter(|o| !(stl && o.hidden)).map(|o| poly::ToSave { name: &o.name, poly: &o.poly, model: o.model(), colour: o.colour, smooth: o.smooth, finish: FINISH_NAMES[o.finish.min(FINISH_NAMES.len() - 1)] }).collect();
@@ -2763,7 +2763,7 @@ impl Editor3d {
             Ok(())
         })();
         match result {
-            Ok(()) => self.say(format!("Saved as Models/{} in Solon storage ({} KB)", name, data.len().div_ceil(1024))),
+            Ok(()) => self.say(format!("Saved as Models/{} in Theos storage ({} KB)", name, data.len().div_ceil(1024))),
             Err(e) => self.say(format!("Couldn't save: {}", e.message())),
         }
     }

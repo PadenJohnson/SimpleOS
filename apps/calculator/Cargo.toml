@@ -2,8 +2,8 @@
 name = "calculator"
 version = "0.1.0"
 edition = "2021"
-description = "Solon's Calculator as a program of its own "
+description = "Theos's Calculator as a program of its own "
 
 [dependencies]
-solon-app = { path = "../sdk" }
+theos-app = { path = "../sdk" }
 libm = "0.2"

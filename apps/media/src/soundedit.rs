@@ -1,11 +1,11 @@
-//! The Sound Editor: a song (any sound file Solon plays) shown as its waveform, to cut, copy,
+//! The Sound Editor: a song (any sound file Theos plays) shown as its waveform, to cut, copy,
 //! paste and delete parts of, keep only a part of, fade in or out, make louder or quieter,
 //! even out (to the loudness streaming services play at, measured as broadcasters do) or
 //! silence; to mend (hiss taken out, an old record's clicks filled in); and to make slower,
 //! faster, higher or lower (one without the other). With undo and redo. The mending and
 //! changing are the mathematics core's (`math::audio`, `spectral`, `restore`, `stretch`).
 //! It plays from the cursor (or just the selection) and saves a copy as FLAC (lossless) or
-//! WAV in Solon storage's Music folder, never over the original.
+//! WAV in Theos storage's Music folder, never over the original.
 //!
 //! The whole song is decoded first, at 48 kHz stereo (about 11 MB a minute), a little each
 //! tick so the window stays responsive.
@@ -587,7 +587,7 @@ impl SoundEditor {
             return;
         }
         if io.storage.library.is_none() {
-            self.message = Some((String::from("There's no Solon storage to save in"), now + 4 * HZ));
+            self.message = Some((String::from("There's no Theos storage to save in"), now + 4 * HZ));
             return;
         }
         let data = if flac { self.flac_file() } else { self.wav_file() };
@@ -609,7 +609,7 @@ impl SoundEditor {
         match result {
             Ok(name) => {
                 kprintln!("soundedit: saved Music/{} ({} bytes)", name, data.len());
-                self.message = Some((format!("Saved as Music/{} in Solon storage", name), now + 5 * HZ));
+                self.message = Some((format!("Saved as Music/{} in Theos storage", name), now + 5 * HZ));
                 self.changed = false;
             }
             Err(e) => self.message = Some((format!("Couldn't save: {}", e.message()), now + 5 * HZ)),
@@ -646,7 +646,7 @@ impl SoundEditor {
         }
         // The tags, as a Vorbis comment block.
         let mut vc = Vec::new();
-        let vendor = b"Solon Sound Editor";
+        let vendor = b"Theos Sound Editor";
         vc.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
         vc.extend_from_slice(vendor);
         let mut comments = vec![format!("TITLE={} (edited)", self.title)];
@@ -1030,7 +1030,7 @@ impl SoundEditor {
         let area = Rect::new(r.x, r.y + Self::CHOOSE_TOP, r.w, r.h - Self::CHOOSE_TOP);
         if n == 0 {
             c.text_centered(r.x + r.w / 2, area.y + 60, "No songs yet", Size::Medium, true, INK);
-            c.text_centered(r.x + r.w / 2, area.y + 92, "Songs in Solon storage, on USB drives and phones, and recordings from the Voice Recorder show up here.", Size::Small, false, DIM);
+            c.text_centered(r.x + r.w / 2, area.y + 92, "Songs in Theos storage, on USB drives and phones, and recordings from the Voice Recorder show up here.", Size::Small, false, DIM);
             return;
         }
         c.set_clip(area);

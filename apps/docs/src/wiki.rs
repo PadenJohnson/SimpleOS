@@ -1,6 +1,6 @@
 //! The Encyclopedia app: Wikipedia (or any site Kiwix packs) read from a ZIM file, without the
-//! internet. Files come from the "books" folder of Solon's stick, an Encyclopedia or Books
-//! folder in Solon storage, and USB drives. Type in the box to find an article by its title;
+//! internet. Files come from the "books" folder of Theos's stick, an Encyclopedia or Books
+//! folder in Theos storage, and USB drives. Type in the box to find an article by its title;
 //! links go to other articles, Back returns, Home shows the first page.
 
 use alloc::format;
@@ -288,7 +288,7 @@ impl WikiApp {
     /// Follow a link on the page.
     fn follow(&mut self, href: &str, storage: &mut Storage, usb: &mut Usb) -> bool {
         if href.contains("://") || href.starts_with("mailto:") || href.starts_with("//") {
-            self.note = Some(String::from("That link is to a website: Solon stays offline"));
+            self.note = Some(String::from("That link is to a website: Theos stays offline"));
             return true;
         }
         let (path, frag) = match href.split_once('#') {
@@ -539,7 +539,7 @@ impl WikiApp {
                 "     each, about 300 MB); the whole of Wikipedia is about 100 GB, or 50 GB with no pictures.",
                 "2.  Save the .zim file onto a USB drive (exFAT or NTFS for files over 4 GB).",
                 "3.  Plug the drive in here, or copy the file into a folder called Encyclopedia in",
-                "     Solon storage with Files.",
+                "     Theos storage with Files.",
                 "",
                 "Wiktionary, Project Gutenberg, WikiHow and many more come the same way.",
             ] {

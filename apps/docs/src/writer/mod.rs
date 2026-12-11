@@ -1913,7 +1913,7 @@ impl DocEditor for WriterEd {
     }
 
     fn picked(&mut self, _purpose: u8, name: &str, bytes: Vec<u8>) -> EdAction {
-        let Ok(img) = crate::image::decode(&bytes) else { return EdAction::Message(format!("\"{}\" isn't a picture Solon can read.", name)) };
+        let Ok(img) = crate::image::decode(&bytes) else { return EdAction::Message(format!("\"{}\" isn't a picture Theos can read.", name)) };
         // About 96 pixels to the inch, but never wider than the text or taller than 7 inches.
         let cw = self.doc.page_w - self.doc.margin[0] - self.doc.margin[2];
         let mut w = (img.w as i32 * 3 / 4).max(16);
@@ -2477,7 +2477,7 @@ impl WriterEd {
         match pic {
             Some(p) => c.draw_image(&p, x, y),
             None => {
-                // A kind of picture Solon can't show (kept in the file all the same).
+                // A kind of picture Theos can't show (kept in the file all the same).
                 c.fill_rect(x, y, w, h, rgb(236, 238, 242));
                 c.outline_rect(x, y, w, h, rgb(190, 196, 206));
                 c.text_centered(x + w / 2, y + h / 2 - 8, "Picture", Size::Small, false, DIM);

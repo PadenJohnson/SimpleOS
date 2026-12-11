@@ -1,16 +1,16 @@
-//! What a separate Solon app is built with.
+//! What a separate Theos app is built with.
 //!
-//! An app is a program of its own, run by Solon's app engine (`src/user.rs`) in its own
+//! An app is a program of its own, run by Theos's app engine (`src/user.rs`) in its own
 //! address space, at the processor's lowest privilege, on whichever core is free. It can't
-//! reach anything of Solon's; what it wants it asks for by a call (`src/appabi.rs`, part
+//! reach anything of Theos's; what it wants it asks for by a call (`src/appabi.rs`, part
 //! of this crate as `abi`). This crate is those calls, and on top of them:
 //!
 //! - where a program starts, what a panic does (says why, then ends the app), and memory
-//!   (`alloc` works: the heap is Solon's own allocator, `tlsf.rs`, over memory asked for a
+//!   (`alloc` works: the heap is Theos's own allocator, `tlsf.rs`, over memory asked for a
 //!   megabyte at a time, behind a lock since parts of shared work allocate too);
-//! - Solon's own drawing, fonts and maths (`gfx`, `font`, `raster`, `math`: the kernel's
+//! - Theos's own drawing, fonts and maths (`gfx`, `font`, `raster`, `math`: the kernel's
 //!   files, built here), so an app draws exactly as the built-in apps do, at full speed in
-//!   its own memory. The fonts aren't copied: they're read where Solon shows them;
+//!   its own memory. The fonts aren't copied: they're read where Theos shows them;
 //! - stand-ins for what the built-in apps take from the kernel (`cpu`'s clock,
 //!   `interrupts`' ticks, `smp`'s shared work, `hda`'s sound, `keys`' keyboard layouts and
 //!   clipboard), so a built-in app's source builds here as it is;
@@ -25,7 +25,7 @@ extern crate alloc;
 use core::alloc::{GlobalAlloc, Layout};
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-/// A line for Solon's log, as the kernel's code writes one.
+/// A line for Theos's log, as the kernel's code writes one.
 #[macro_export]
 macro_rules! kprintln {
     ($($t:tt)*) => {
@@ -39,7 +39,7 @@ pub mod abi;
 #[path = "../../../src/tlsf.rs"]
 mod tlsf;
 
-// Solon's own drawing, fonts and maths.
+// Theos's own drawing, fonts and maths.
 #[allow(dead_code, unused_imports)]
 #[path = "../../../src/gfx.rs"]
 pub mod gfx;
@@ -53,7 +53,7 @@ pub mod raster;
 #[path = "../../../src/math/mod.rs"]
 pub mod math;
 // Pictures, sound and video read and written as the kernel does: every image format
-// Solon opens (the decoders WebP and HEIC need come from `media`), and the codecs.
+// Theos opens (the decoders WebP and HEIC need come from `media`), and the codecs.
 #[allow(dead_code, unused_imports)]
 #[path = "../../../src/image.rs"]
 pub mod image;
@@ -83,7 +83,7 @@ pub use files::{fs, library, read_own, save_photo, setting, settings_text, usb, 
 
 use abi::{call, event, Event};
 
-// ---- calls into Solon ----------------------------------------------------------------------
+// ---- calls into Theos ----------------------------------------------------------------------
 
 /// A call: its number and four values; two answers.
 #[cfg(target_arch = "x86_64")]
@@ -108,7 +108,7 @@ pub fn sys(n: u64, a: u64, b: u64, c: u64) -> (u64, u64) {
     sys4(n, a, b, c, 0)
 }
 
-/// A line for Solon's log.
+/// A line for Theos's log.
 pub fn log(s: &str) {
     sys(call::LOG, s.as_ptr() as u64, s.len() as u64, 0);
 }
@@ -125,7 +125,7 @@ pub fn exit(why: &str) -> ! {
 }
 
 /// What the app was started for (which game), the counter's ticks a microsecond, and how
-/// many cores Solon shares work over.
+/// many cores Theos shares work over.
 static ARG: AtomicU64 = AtomicU64::new(0);
 static PER_US: AtomicU64 = AtomicU64::new(1);
 static THREADS: AtomicU64 = AtomicU64::new(1);
@@ -135,7 +135,7 @@ pub fn arg() -> u64 {
     ARG.load(Relaxed)
 }
 
-/// A file in Solon storage (one its program may use): its contents, None if there's none.
+/// A file in Theos storage (one its program may use): its contents, None if there's none.
 pub fn read_file(name: &str) -> Option<alloc::vec::Vec<u8>> {
     let mut buf: alloc::vec::Vec<u8> = alloc::vec![0; 4096];
     loop {
@@ -151,17 +151,17 @@ pub fn read_file(name: &str) -> Option<alloc::vec::Vec<u8>> {
     }
 }
 
-/// A file in Solon storage written whole. False if it couldn't be.
+/// A file in Theos storage written whole. False if it couldn't be.
 pub fn write_file(name: &str, data: &[u8]) -> bool {
     sys4(call::WRITE, name.as_ptr() as u64, name.len() as u64, data.as_ptr() as u64, data.len() as u64).0 == 0
 }
 
-/// A frame (`App::frame`) that many of Solon's ticks from now (100 a second); 0: none.
+/// A frame (`App::frame`) that many of Theos's ticks from now (100 a second); 0: none.
 pub fn frame_in(ticks: u64) {
     sys(call::FRAMES, ticks, 0, 0);
 }
 
-/// The fonts as Solon shows them (`abi::layout::FONTS`), for `font`.
+/// The fonts as Theos shows them (`abi::layout::FONTS`), for `font`.
 pub fn fonts_shown(i: usize) -> &'static [u8] {
     let list = abi::layout::FONTS as *const u64;
     unsafe { core::slice::from_raw_parts(*list.add(2 * i) as *const u8, *list.add(2 * i + 1) as usize) }
@@ -198,7 +198,7 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     exit(core::str::from_utf8(&l.0[..end]).unwrap_or("it gave up"))
 }
 
-/// The heap: Solon's own allocator, over memory asked for from Solon as it's needed.
+/// The heap: Theos's own allocator, over memory asked for from Theos as it's needed.
 struct Heap(spin::Mutex<tlsf::Tlsf>);
 
 #[global_allocator]
@@ -208,7 +208,7 @@ static HEAP: Heap = Heap(spin::Mutex::new(tlsf::Tlsf::new()));
 const GROW: usize = 1 << 20;
 
 impl Heap {
-    /// More memory from Solon, enough for `size` bytes lined up to `align`. False: the
+    /// More memory from Theos, enough for `size` bytes lined up to `align`. False: the
     /// app has had its share.
     fn grow(t: &mut tlsf::Tlsf, size: usize, align: usize) -> bool {
         // (The allocator looks for a block a step bigger than asked, up to 1/32 more, so it
@@ -248,7 +248,7 @@ unsafe impl GlobalAlloc for Heap {
 }
 
 /// How big the heap may get and how much of it is used (as the kernel's `memory::heap_use`):
-/// what it has, and what more Solon would give it.
+/// what it has, and what more Theos would give it.
 pub fn heap_use() -> (usize, usize) {
     let (size, free) = {
         let t = HEAP.0.lock();
@@ -260,7 +260,7 @@ pub fn heap_use() -> (usize, usize) {
 
 // ---- work on every core ---------------------------------------------------------------------
 
-/// `f(0) .. f(n - 1)`, spread over every core Solon has, each in this app's memory; comes
+/// `f(0) .. f(n - 1)`, spread over every core Theos has, each in this app's memory; comes
 /// back when all are done.
 pub fn parallel(n: usize, f: &(dyn Fn(usize) + Sync)) {
     if n <= 1 || THREADS.load(Relaxed) <= 1 {
@@ -315,7 +315,7 @@ pub mod interrupts {
 }
 
 pub mod smp {
-    //! The kernel's shared work: here, parts on every core through Solon.
+    //! The kernel's shared work: here, parts on every core through Theos.
 
     pub type Task = alloc::boxed::Box<dyn FnOnce() + Send>;
 
@@ -327,7 +327,7 @@ pub mod smp {
         super::THREADS.load(core::sync::atomic::Ordering::Relaxed) as usize
     }
 
-    /// A long job on a core of its own: not for an app (it's already alongside Solon, on a
+    /// A long job on a core of its own: not for an app (it's already alongside Theos, on a
     /// core of its own while it works): done where it's asked for instead.
     pub fn spawn(task: Task) -> Result<(), Task> {
         Err(task)
@@ -521,7 +521,7 @@ pub mod hda {
 }
 
 pub mod camera {
-    //! The camera's pictures (for a program with the camera right): decoded by Solon.
+    //! The camera's pictures (for a program with the camera right): decoded by Theos.
 
     use crate::abi::call;
 
@@ -648,7 +648,7 @@ pub mod save {
     use alloc::string::String;
 
     /// A file of `total` bytes begun: its handle and the name it was given (another, if that
-    /// one is taken). None: it couldn't be (no Solon storage, or no room).
+    /// one is taken). None: it couldn't be (no Theos storage, or no room).
     pub fn begin(name: &str, total: u64) -> Option<(u64, String)> {
         let mut buf = alloc::vec![0u8; 512];
         buf[..name.len().min(512)].copy_from_slice(&name.as_bytes()[..name.len().min(512)]);
@@ -684,9 +684,9 @@ pub mod mediaio {
         Memory(&'static [u8]),
         /// A file on a USB drive (read on demand).
         Usb { drive: u32, vol: usize, entry: DirEntry },
-        /// A file in Solon storage (and the folder it's in).
+        /// A file in Theos storage (and the folder it's in).
         Library { dir: DirEntry, entry: DirEntry },
-        /// A file on the stick Solon started from.
+        /// A file on the stick Theos started from.
         Boot { entry: DirEntry },
     }
 
@@ -695,7 +695,7 @@ pub mod mediaio {
         fn read_all(&mut self, src: &Source) -> Option<Vec<u8>>;
     }
 
-    /// Reads from Solon storage and USB drives.
+    /// Reads from Theos storage and USB drives.
     pub struct LibIo<'a> {
         pub storage: &'a mut Storage,
         pub usb: &'a mut Usb,
@@ -859,7 +859,7 @@ pub fn hint(what: u64, which: u64) {
 }
 
 pub mod speak {
-    //! Reading aloud with Solon's voice, as the kernel's `speak` is used.
+    //! Reading aloud with Theos's voice, as the kernel's `speak` is used.
 
     use crate::abi::{call, speak as op};
     use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -957,11 +957,11 @@ pub fn status_bits(bits: u64) {
     sys(call::STATUS, bits | native, 0, 0);
 }
 
-/// The graphics chip's render engine, through Solon (`call::RENDER3D`).
+/// The graphics chip's render engine, through Theos (`call::RENDER3D`).
 pub mod render3d {
     use super::{abi, call, sys};
 
-    /// Solon draws triangles with the render engine on this computer.
+    /// Theos draws triangles with the render engine on this computer.
     pub fn can() -> bool {
         sys(call::RENDER3D, abi::render3d::CAN, 0, 0).0 == 0
     }
@@ -997,7 +997,7 @@ pub fn open_in(app: &str, file: u32, dir: u32) {
 }
 
 pub mod keys {
-    //! The kernel's `keys` names, for an app: scancodes into keys (Solon does it: it knows
+    //! The kernel's `keys` names, for an app: scancodes into keys (Theos does it: it knows
     //! the keyboard layout chosen in Settings), and the clipboard.
 
     use crate::abi::{call, key};
@@ -1035,7 +1035,7 @@ pub mod keys {
         pub alt: bool,
         pub caps: bool,
         pub altgr: bool,
-        /// All of it, as Solon keeps it (`abi::key`'s bits).
+        /// All of it, as Theos keeps it (`abi::key`'s bits).
         state: u64,
     }
 
@@ -1124,7 +1124,7 @@ pub trait App {
     fn wheel_at(&mut self, steps: i32, _x: i32, _y: i32, r: gfx::Rect) -> bool {
         self.wheel(steps, r)
     }
-    /// The frame asked for with `frame_in` (`now`: Solon's ticks).
+    /// The frame asked for with `frame_in` (`now`: Theos's ticks).
     fn frame(&mut self, _now: u64, _r: gfx::Rect) -> bool {
         false
     }
@@ -1152,7 +1152,7 @@ pub trait App {
     }
     /// The list scrolled to `v` (by its scroll bar).
     fn set_scroll(&mut self, _v: i32) {}
-    /// Solon storage or a USB drive came or went, or files changed: lists made before may
+    /// Theos storage or a USB drive came or went, or files changed: lists made before may
     /// be out of date.
     fn changed(&mut self) -> bool {
         false
@@ -1193,7 +1193,7 @@ pub trait App {
 
 /// What the desktop asks an app to open (`App::open`).
 pub enum Open {
-    /// A file in Solon storage, and the folder it's in.
+    /// A file in Theos storage, and the folder it's in.
     Library { dir: fs::DirEntry, entry: fs::DirEntry },
     /// A file on a USB drive, a phone or a disc.
     Usb { drive: u32, vol: usize, entry: fs::DirEntry },
@@ -1203,10 +1203,10 @@ pub enum Open {
     LookUp(alloc::string::String),
     /// The app's own item by its place in its list (a note, a person the search found).
     Item(usize),
-    /// A file on the drive Solon started from.
+    /// A file on the drive Theos started from.
     Boot { entry: fs::DirEntry },
-    /// Photos to show: where they're from, the files (for each, its folder in Solon storage,
-    /// or the USB drive and volume it's on, or neither: on the drive Solon started from or
+    /// Photos to show: where they're from, the files (for each, its folder in Theos storage,
+    /// or the USB drive and volume it's on, or neither: on the drive Theos started from or
     /// loaded with it), which to open.
     Photos { origin: alloc::string::String, items: alloc::vec::Vec<PhotoItem>, open_at: Option<usize> },
 }
@@ -1268,9 +1268,9 @@ fn take_open() -> Option<Open> {
     }
 }
 
-/// Show this video picture at `place` in the window: Solon puts it there itself (on the
+/// Show this video picture at `place` in the window: Theos puts it there itself (on the
 /// display engine's overlay plane where it can, else converted on every core) and draws just
-/// that part of the screen again when only it changed. False if Solon couldn't take it.
+/// that part of the screen again when only it changed. False if Theos couldn't take it.
 pub fn video_frame(f: &video::h264d::Frame, place: gfx::Rect) -> bool {
     let mut w = abi::wire::W::new();
     for p in [&f.y, &f.u, &f.v] {
@@ -1327,7 +1327,7 @@ pub fn next_event() -> Event {
 
 static EVENT_TICKS: AtomicU64 = AtomicU64::new(0);
 
-/// Solon's ticks when the last thing that happened in the window happened (not when the
+/// Theos's ticks when the last thing that happened in the window happened (not when the
 /// app got to it): for telling a double-click, whatever the app was busy with in between.
 pub fn event_ticks() -> u64 {
     EVENT_TICKS.load(Relaxed)
@@ -1358,7 +1358,7 @@ pub fn run(mut app: impl App) -> ! {
     let mut c = gfx::Canvas::new(1, 1);
     let mut r = gfx::Rect::new(0, 0, 0, 0);
     // (An app that draws only through its canvas's calls can be drawn at the screen's own
-    // pixels: Solon is told so, and sends the scale with the size.)
+    // pixels: Theos is told so, and sends the scale with the size.)
     if app.native() {
         NATIVE.store(true, Relaxed);
         status_bits(0);
@@ -1446,7 +1446,7 @@ pub fn run(mut app: impl App) -> ! {
     }
 }
 
-/// Go wrong on purpose (`event::TEST`): for trying that Solon stops this app and nothing else.
+/// Go wrong on purpose (`event::TEST`): for trying that Theos stops this app and nothing else.
 fn go_wrong(how: i32) -> bool {
     use core::hint::black_box;
     match how {
@@ -1461,9 +1461,9 @@ fn go_wrong(how: i32) -> bool {
         },
         3 => {
             // (The kernel's own code is here in every address space.)
-            let solons = black_box(0xFFFF_FFFF_8000_0000u64) as *mut u64;
-            unsafe { core::ptr::write_volatile(solons, 0) };
-            log("fail test: wrote into Solon's own memory");
+            let kernel_word = black_box(0xFFFF_FFFF_8000_0000u64) as *mut u64;
+            unsafe { core::ptr::write_volatile(kernel_word, 0) };
+            log("fail test: wrote into Theos's own memory");
         }
         4 => {
             let mut all: alloc::vec::Vec<alloc::vec::Vec<u8>> = alloc::vec::Vec::new();
@@ -1472,7 +1472,7 @@ fn go_wrong(how: i32) -> bool {
             }
         }
         5 => {
-            // Interrupts off and the processor stopped: only Solon itself may.
+            // Interrupts off and the processor stopped: only Theos itself may.
             #[cfg(target_arch = "x86_64")]
             unsafe {
                 core::arch::asm!("cli", "hlt")
@@ -1512,7 +1512,7 @@ fn go_wrong(how: i32) -> bool {
     false
 }
 
-/// Where the program starts: `main!(|| the app)` makes the first function Solon runs, which
+/// Where the program starts: `main!(|| the app)` makes the first function Theos runs, which
 /// never returns.
 #[macro_export]
 macro_rules! main {

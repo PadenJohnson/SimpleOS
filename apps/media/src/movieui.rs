@@ -251,7 +251,7 @@ impl MovieApp {
 
     // ---- media ------------------------------------------------------------------------------
 
-    /// Find everything usable: photos, phone and camera videos and songs in Solon storage
+    /// Find everything usable: photos, phone and camera videos and songs in Theos storage
     /// (and on the boot drive).
     fn scan(&mut self, storage: &mut Storage, usb: &mut Usb) {
         self.bin.clear();
@@ -281,7 +281,7 @@ impl MovieApp {
                 }
             }
         }
-        // Yours (Solon storage) first, then the boot drive's.
+        // Yours (Theos storage) first, then the boot drive's.
         self.bin.sort_by(|a, b| a.path.starts_with("boot:").cmp(&b.path.starts_with("boot:")).then_with(|| crate::fs::natural_cmp(&a.path, &b.path)));
         self.scanned = true;
         kprintln!("movie: {} photos, {} videos, {} music files", self.count(Kind::Photo), self.count(Kind::Video), self.count(Kind::Music));
@@ -718,9 +718,9 @@ impl MovieApp {
         let shown = self.shown();
         if shown.is_empty() {
             let msg = match self.bin_tab {
-                Kind::Photo => ["No photos in Solon yet.", "Use Import to bring some in."],
+                Kind::Photo => ["No photos in Theos yet.", "Use Import to bring some in."],
                 Kind::Video => ["No videos yet.", "Import them from a phone or camera."],
-                Kind::Music => ["No music yet.", "Songs in Solon storage show up here."],
+                Kind::Music => ["No music yet.", "Songs in Theos storage show up here."],
             };
             c.text_centered(g.x + g.w / 2, g.y + 40, msg[0], Size::Small, false, DIM);
             c.text_centered(g.x + g.w / 2, g.y + 62, msg[1], Size::Small, false, DIM);

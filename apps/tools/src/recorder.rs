@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 use crate::gfx::{rgb, text_width, Canvas, Rect, Size};
 use crate::hda::{InputInfo, RATE};
-// (Part of the tools program, which runs separately: the microphone through Solon, the
+// (Part of the tools program, which runs separately: the microphone through Theos, the
 // sound-in right.)
 use crate::interrupts::HZ;
 
@@ -214,7 +214,7 @@ impl Recorder {
         }
         let (y, m, d) = crate::rtc::date();
         let mut vc = Vec::new();
-        let vendor = b"Solon Voice Recorder";
+        let vendor = b"Theos Voice Recorder";
         vc.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
         vc.extend_from_slice(vendor);
         let comments = [format!("TITLE=Recording {:04}-{:02}-{:02}", y, m, d), String::from("ALBUM=Recordings")];

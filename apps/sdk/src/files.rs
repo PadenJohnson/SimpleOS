@@ -1,6 +1,6 @@
 //! Files, as the kernel's code names them: `fs::DirEntry`, `fs::FsError`,
 //! `library::Storage`, `usb::Usb`. Here each operation is a call (`call::FS`) done on the
-//! first core; an entry's `first_cluster` holds the handle Solon gave it (`appabi::wire`),
+//! first core; an entry's `first_cluster` holds the handle Theos gave it (`appabi::wire`),
 //! nothing else of where it is on a disk, so an app reaches only what it has been shown. A
 //! program needs the files right for any of it.
 
@@ -55,7 +55,7 @@ pub mod fs {
                 FsError::Corrupt => "The drive's file system looks damaged",
                 FsError::TooBig => "File is too large",
                 FsError::ReadOnly => "This drive is read-only",
-                FsError::Full => "Solon storage is full",
+                FsError::Full => "Theos storage is full",
                 FsError::Exists => "A file with that name already exists",
                 FsError::Locked => "Kids mode keeps the family's files as they are",
                 FsError::NeedsKey => "This drive is locked with BitLocker",
@@ -199,12 +199,12 @@ fn pairs(req: &W) -> Vec<(DirEntry, DirEntry)> {
 }
 
 pub mod library {
-    //! Solon storage, as the kernel's `library::Storage` is used.
+    //! Theos storage, as the kernel's `library::Storage` is used.
 
     use super::*;
 
     pub struct Storage {
-        /// There is Solon storage (as when this was made: `refresh`).
+        /// There is Theos storage (as when this was made: `refresh`).
         pub library: Option<()>,
     }
 
@@ -221,7 +221,7 @@ pub mod library {
             s
         }
 
-        /// Whether there's Solon storage, asked again.
+        /// Whether there's Theos storage, asked again.
         pub fn refresh(&mut self) {
             let has = ask(W::new().u8(op::HAS)).is_ok_and(|b| b.first() == Some(&1));
             self.library = has.then_some(());
@@ -311,7 +311,7 @@ pub mod library {
             let b = ask(W::new().u8(op::UNRECYCLE).str(name))?;
             R::new(&b).str().ok_or(FsError::Io)
         }
-        /// The photos the boot loader loaded with Solon (when there's no Solon storage).
+        /// The photos the boot loader loaded with Theos (when there's no Theos storage).
         pub fn loaded_photos(&mut self) -> Vec<DirEntry> {
             many(W::new().u8(op::LOADED_PHOTOS)).unwrap_or_default()
         }
@@ -324,7 +324,7 @@ pub mod library {
         }
     }
 
-    /// The Recycle bin's folder in Solon storage (lists leave it out).
+    /// The Recycle bin's folder in Theos storage (lists leave it out).
     pub const BIN: &str = "Recycle bin";
 
     /// A spreadsheet (what Spreadsheets lists).
@@ -333,7 +333,7 @@ pub mod library {
         (n.ends_with(".xlsx") || n.ends_with(".csv")) && !n.starts_with("~$")
     }
 
-    /// The files in a folder of the drive Solon started from (the books that come on the
+    /// The files in a folder of the drive Theos started from (the books that come on the
     /// stick), as the kernel's `display::boot_folder` gives them.
     pub fn boot_folder(folder: &str) -> Result<Vec<DirEntry>, alloc::string::String> {
         super::many(super::W::new().u8(super::op::BOOT_LIST).str(folder)).map_err(|e| alloc::string::String::from(e.message()))
@@ -392,7 +392,7 @@ pub mod usb {
             Usb
         }
 
-        /// Every browsable volume and phone storage (not Solon's own stick).
+        /// Every browsable volume and phone storage (not Theos's own stick).
         pub fn sources(&self) -> Vec<UsbSource> {
             let Ok(b) = ask(W::new().u8(op::SOURCES)) else { return Vec::new() };
             let mut r = R::new(&b);

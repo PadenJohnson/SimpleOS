@@ -1,12 +1,12 @@
-//! The Mail app: reading email offline. Solon has no internet, so there is no inbox to fetch
+//! The Mail app: reading email offline. Theos has no internet, so there is no inbox to fetch
 //! from — instead this shows the mailbox files someone brings on a USB stick, the way Books
 //! shows e-books. Gmail, Outlook, Apple Mail and Thunderbird can all save a message as a
 //! `.eml` file or a whole folder of mail as a `.mbox` file; drop those on a USB drive, or in
-//! a "Mail" folder in Solon storage, and they appear here.
+//! a "Mail" folder in Theos storage, and they appear here.
 //!
 //! Three views: the list of mailbox files, the messages inside one, and a message open to
 //! read (its From/To/Subject/Date, its text, and its attachments, which can be saved into
-//! Solon storage). `mail.rs` does the parsing; nothing is ever sent.
+//! Theos storage). `mail.rs` does the parsing; nothing is ever sent.
 
 use alloc::format;
 use alloc::string::String;
@@ -170,10 +170,10 @@ impl MailApp {
             let x = r.x + 40;
             c.text(x, r.y + 96, "No mail yet", Size::Medium, true, INK);
             for (k, l) in [
-                "Solon reads email that you bring on a USB stick — it never goes online.",
+                "Theos reads email that you bring on a USB stick — it never goes online.",
                 "In Gmail, Outlook, Apple Mail or Thunderbird, save a message as a file",
                 "(.eml), or export a mailbox (.mbox), and put it on a USB drive or in a",
-                "folder called Mail in Solon storage. Your messages and their attachments",
+                "folder called Mail in Theos storage. Your messages and their attachments",
                 "show up here to read and save.",
             ]
             .iter()
@@ -209,7 +209,7 @@ impl MailApp {
     fn draw_inbox(&self, c: &mut Canvas, r: Rect, k: usize) {
         self.bar(c, r, "< Mail", self.boxes.get(k).map(|b| b.name.as_str()).unwrap_or("Mail"));
         if self.msgs.is_empty() {
-            c.text(r.x + 40, r.y + BAR + 40, "This mailbox has no messages Solon could read.", Size::Small, false, DIM);
+            c.text(r.x + 40, r.y + BAR + 40, "This mailbox has no messages Theos could read.", Size::Small, false, DIM);
             return;
         }
         let area = Rect::new(r.x, r.y + BAR, r.w, r.h - BAR);
@@ -479,7 +479,7 @@ impl MailApp {
         self.status = Some(match r {
             Ok(Some(fname)) => format!("Saved \"{}\" in {} (Saved from email)", fname, home),
             Ok(None) => format!("\"{}\" is already saved", name),
-            Err(_) => format!("Couldn't save \"{}\" (is Solon storage set up?)", name),
+            Err(_) => format!("Couldn't save \"{}\" (is Theos storage set up?)", name),
         });
     }
 
@@ -584,7 +584,7 @@ impl MailApp {
     }
 }
 
-/// A file that might be email Solon can read.
+/// A file that might be email Theos can read.
 fn is_mail(name: &str) -> bool {
     let l = name.to_ascii_lowercase();
     l.ends_with(".eml") || l.ends_with(".mbox") || l.ends_with(".emlx")
@@ -645,7 +645,7 @@ fn icon_square(c: &mut Canvas, x: i32, y: i32, color: u32, glyph: &str) {
 }
 
 /// A small document icon (a bordered sheet with a few lines), for attachments. Drawn rather
-/// than a glyph so it shows in Solon's font.
+/// than a glyph so it shows in Theos's font.
 fn sheet(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, color: u32) {
     c.round_rect(x, y, w, h, 2, color);
     c.round_rect(x + 1, y + 1, w - 2, h - 2, 2, rgb(252, 253, 255));

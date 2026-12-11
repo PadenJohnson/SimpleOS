@@ -6,7 +6,7 @@
 //!
 //! A small software 3D renderer: quads with textures or flat colours, perspective-correct
 //! texture mapping with mipmaps, a depth buffer, near-plane clipping, light from one side plus
-//! the machine's own lights, see-through glass, and glows. All the artwork is Solon's own.
+//! the machine's own lights, see-through glass, and glows. All the artwork is Theos's own.
 
 use alloc::vec;
 use alloc::vec::Vec;

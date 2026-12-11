@@ -1,4 +1,4 @@
-//! Photos app: a scrollable thumbnail grid and a full-size viewer. In Solon's library the
+//! Photos app: a scrollable thumbnail grid and a full-size viewer. In Theos's library the
 //! grid also has Favorites (a heart in the viewer) and Albums (named groups of photos, kept
 //! in the library as Favorites.txt and Albums.txt), and a search box finds photos by their
 //! name or their folder's (imports are in dated, named folders: "2024", "vacation").
@@ -199,7 +199,7 @@ pub struct Photos {
     shown: Shown,
     search: crate::textfield::TextField,
     search_focus: bool,
-    /// Favorites and albums work (Solon's library is showing).
+    /// Favorites and albums work (Theos's library is showing).
     collections: bool,
     favorites: Vec<String>,
     albums: Vec<(String, Vec<String>)>,
@@ -636,7 +636,7 @@ impl Photos {
             Some(i) if i < self.photos.len() => Mode::View(i),
             _ => Mode::Grid,
         };
-        kprintln!("solon: photos from {} ({} files)", self.origin, self.photos.len());
+        kprintln!("theos: photos from {} ({} files)", self.origin, self.photos.len());
     }
 
     pub fn origin(&self) -> &str {
@@ -846,11 +846,11 @@ impl Photos {
                 let image = shrink_owned(full, max_w, max_h);
                 let thumb = image.shrink_to_fit(THUMB_W as usize, THUMB_H as usize);
                 p.fp = bytes_hash.map(|b| (b, crate::math::similar::phash(&thumb.px, thumb.w, thumb.h)));
-                kprintln!("solon: photo {} {}x{} loaded in {} ms", p.name, p.src_w, p.src_h, (ticks() - t0) * 1000 / HZ);
+                kprintln!("theos: photo {} {}x{} loaded in {} ms", p.name, p.src_w, p.src_h, (ticks() - t0) * 1000 / HZ);
                 State::Ready { image: (viewing == Some(i)).then_some(image), thumb }
             }
             Err(e) => {
-                kprintln!("solon: photo {} failed: {}", p.name, e);
+                kprintln!("theos: photo {} failed: {}", p.name, e);
                 State::Failed(e)
             }
         };
@@ -864,7 +864,7 @@ impl Photos {
         }
         self.note_date(i, taken);
         if !self.needs_loading() {
-            kprintln!("solon: all photos loaded");
+            kprintln!("theos: all photos loaded");
             self.dates_settled();
             self.find_duplicates();
         }
@@ -946,21 +946,21 @@ impl Photos {
                     p.src_w = w;
                     p.src_h = h;
                     p.fp = Some(fp);
-                    kprintln!("solon: photo {} {}x{} loaded in {} ms", p.name, w, h, ms);
+                    kprintln!("theos: photo {} {}x{} loaded in {} ms", p.name, w, h, ms);
                     State::Ready { image: None, thumb }
                 }
                 Some(Err(e)) => {
-                    kprintln!("solon: photo {} failed: {}", p.name, e);
+                    kprintln!("theos: photo {} failed: {}", p.name, e);
                     State::Failed(e)
                 }
                 None => State::Failed("not decoded"),
             };
         }
         if work.len() > 1 {
-            kprintln!("solon: {} photos decoded at once on {} cores ({} group{}) in {} ms", work.len(), crate::smp::threads(), groups, if groups == 1 { "" } else { "s" }, ms);
+            kprintln!("theos: {} photos decoded at once on {} cores ({} group{}) in {} ms", work.len(), crate::smp::threads(), groups, if groups == 1 { "" } else { "s" }, ms);
         }
         if !self.needs_loading() {
-            kprintln!("solon: all photos loaded");
+            kprintln!("theos: all photos loaded");
             self.dates_settled();
             self.find_duplicates();
         }
@@ -1612,14 +1612,14 @@ impl Photos {
         self.zoom = 100;
         self.pan_from = None;
         self.selected = Some(i);
-        kprintln!("solon: view photo {}", self.photos[i].name);
+        kprintln!("theos: view photo {}", self.photos[i].name);
     }
 
     fn back_to_grid(&mut self, r: Rect) {
         self.mode = Mode::Grid;
         self.view_cache = None;
         self.scroll_to_selected(r);
-        kprintln!("solon: photo grid");
+        kprintln!("theos: photo grid");
     }
 
     fn step(&mut self, delta: i32) -> bool {

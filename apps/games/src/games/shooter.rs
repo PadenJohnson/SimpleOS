@@ -4,7 +4,7 @@
 //!
 //! The decks are squares on a grid, and the game moves, sees and fights on the grid; what's
 //! shown is built of them in three dimensions (`shooter3d.rs`: walls, floors, doors, and
-//! robots and pick-ups made of solid shapes) and drawn by Solon's 3D graphics core, at half
+//! robots and pick-ups made of solid shapes) and drawn by Theos's 3D graphics core, at half
 //! the window's size each way and doubled.
 
 use alloc::format;

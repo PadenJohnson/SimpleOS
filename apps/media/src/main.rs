@@ -1,8 +1,8 @@
-//! Solon's music, photo and media editing apps as a program of their own, started for one of
-//! them in each window (`solon_app::arg`): Music, the Sound Editor, the Video Editor and
+//! Theos's music, photo and media editing apps as a program of their own, started for one of
+//! them in each window (`theos_app::arg`): Music, the Sound Editor, the Video Editor and
 //! Photos. Each is its
 //! source as it was written inside the kernel (moved here; the media files' helpers in
-//! `src/movie.rs` the kernel shares), with what the desktop did for it done through Solon's
+//! `src/movie.rs` the kernel shares), with what the desktop did for it done through Theos's
 //! calls: playing as Music, Videos' and the editors' own players, keeping the computer awake
 //! while something plays, the media keys, a song sent to the Sound Editor, saving videos and
 //! recordings, the playlists kept for each person.
@@ -12,9 +12,9 @@
 
 extern crate alloc;
 #[macro_use]
-extern crate solon_app;
+extern crate theos_app;
 
-pub use solon_app::{apps, clicks, cpu, font, fs, gfx, hda, image, imgfmt, interrupts, keys, library, math, media, raster, rtc, smp, speak, usb, video};
+pub use theos_app::{apps, clicks, cpu, font, fs, gfx, hda, image, imgfmt, interrupts, keys, library, math, media, raster, rtc, smp, speak, usb, video};
 
 #[allow(dead_code)]
 mod cdcopy;
@@ -65,17 +65,17 @@ mod textfield;
 
 /// Names the kernel's code looks for.
 pub mod desktop {
-    pub use solon_app::apps::App;
+    pub use theos_app::apps::App;
 
     /// The app with this name (as the Applications menu names it).
     pub fn app_named(name: &str) -> Option<App> {
-        solon_app::apps::ALL.iter().copied().find(|a| a.name().eq_ignore_ascii_case(name))
+        theos_app::apps::ALL.iter().copied().find(|a| a.name().eq_ignore_ascii_case(name))
     }
 }
 pub mod people {
     //! Whether there are people set up (Photos offers "My picture" then).
     pub fn offered() -> bool {
-        solon_app::read_file("People.txt").is_some_and(|t| !t.is_empty())
+        theos_app::read_file("People.txt").is_some_and(|t| !t.is_empty())
     }
 }
 pub mod touch {
@@ -87,10 +87,10 @@ pub mod touch {
         Pages,
     }
 }pub mod disk {
-    pub use solon_app::text::human;
+    pub use theos_app::text::human;
 }
 pub mod settings {
-    pub use solon_app::text::when_text;
+    pub use theos_app::text::when_text;
 }
 pub mod import {
     pub fn is_photo(name: &str) -> bool {
@@ -98,7 +98,7 @@ pub mod import {
     }
 }
 pub mod display {
-    //! The drive Solon started from: the songs that come on the stick.
+    //! The drive Theos started from: the songs that come on the stick.
     use alloc::string::String;
     use alloc::vec::Vec;
 
@@ -150,10 +150,10 @@ impl Window {
     fn new() -> Window {
         let mut storage = Storage::new();
         let mut usb = Usb::new();
-        let settings = solon_app::settings_text();
-        solon_app::clicks_from_settings(&settings);
-        solon_app::text::set_clock24(solon_app::setting(&settings, "clock24").as_deref() == Some("1"));
-        let tool = match solon_app::arg() {
+        let settings = theos_app::settings_text();
+        theos_app::clicks_from_settings(&settings);
+        theos_app::text::set_clock24(theos_app::setting(&settings, "clock24").as_deref() == Some("1"));
+        let tool = match theos_app::arg() {
             0 => {
                 let mut m = alloc::boxed::Box::new(music::MusicApp::new());
                 m.opened(&mut storage, &mut usb);
@@ -164,7 +164,7 @@ impl Window {
                 let a = s.opened();
                 let mut w = Window { tool: Tool::Sound(s), storage, usb, said: (false, false), playing: None, binned: alloc::vec::Vec::new() };
                 w.sound(a);
-                solon_app::frame_in(1);
+                theos_app::frame_in(1);
                 return w;
             }
             2 => {
@@ -178,16 +178,16 @@ impl Window {
                 Tool::Photos(p)
             }
             _ => {
-                // H.264 with the graphics chip's video engine, where Solon has one.
+                // H.264 with the graphics chip's video engine, where Theos has one.
                 media::dec::set_h264_elsewhere(kernel_h264);
                 let mut v = alloc::boxed::Box::new(videos::VideosApp::new());
-                let t = solon_app::read_own("Videos.txt");
+                let t = theos_app::read_own("Videos.txt");
                 v.load_resume(t.as_deref().and_then(|t| core::str::from_utf8(t).ok()));
                 v.opened(&mut storage, &mut usb);
                 Tool::Videos(v)
             }
         };
-        solon_app::frame_in(1);
+        theos_app::frame_in(1);
         Window { tool, storage, usb, said: (false, false), playing: None, binned: alloc::vec::Vec::new() }
     }
 
@@ -202,7 +202,7 @@ impl Window {
                     Source::Usb { entry, .. } | Source::Boot { entry } => (entry.first_cluster, 0),
                     Source::Memory(_) => return false,
                 };
-                solon_app::open_in("Sound Editor", file, dir);
+                theos_app::open_in("Sound Editor", file, dir);
                 true
             }
         }
@@ -229,7 +229,7 @@ impl Window {
             movieui::MovieAction::None => false,
             movieui::MovieAction::Redraw => true,
             movieui::MovieAction::Toast(m) => {
-                solon_app::notice(&m, 5);
+                theos_app::notice(&m, 5);
                 true
             }
         }
@@ -252,9 +252,9 @@ impl Window {
                 p.start_edit(i, can_save, can_save && can_replace, has_original);
             }
             PhotoAction::Save(i, choice, edits, spots) => {
-                solon_app::notice("Saving your photo...", 60);
+                theos_app::notice("Saving your photo...", 60);
                 let r = save_edit(p, storage, usb, i, choice, edits, &spots);
-                solon_app::notice(&match r {
+                theos_app::notice(&match r {
                     Ok(name) => alloc::format!("Saved {}", name),
                     Err(e) => alloc::format!("Couldn't save: {}", e),
                 }, 5);
@@ -268,38 +268,38 @@ impl Window {
                     Ok((dir, e)) => {
                         p.end_edit();
                         p.replace_item(i, e.name.clone(), Source::Library { dir, entry: e });
-                        solon_app::notice("Original restored", 5);
+                        theos_app::notice("Original restored", 5);
                     }
-                    Err(e) => solon_app::notice(&alloc::format!("Couldn't revert: {}", e.message()), 6),
+                    Err(e) => theos_app::notice(&alloc::format!("Couldn't revert: {}", e.message()), 6),
                 }
             }
             PhotoAction::Dates(text) => {
-                solon_app::write_file("PhotoDates.txt", text.as_bytes());
+                theos_app::write_file("PhotoDates.txt", text.as_bytes());
             }
             PhotoAction::Collections(fav, alb) => {
                 // (Favourites are each person's own; the albums are everyone's.)
-                solon_app::write_own("Favorites.txt", fav.as_bytes());
-                solon_app::write_file("Albums.txt", alb.as_bytes());
+                theos_app::write_own("Favorites.txt", fav.as_bytes());
+                theos_app::write_file("Albums.txt", alb.as_bytes());
             }
             PhotoAction::Print(i) => p.start_print(i, printers()),
             PhotoAction::DoPrint { indices, layout, printer } => {
                 let photos: alloc::vec::Vec<(u32, u32)> = indices.iter().filter_map(|&i| handles(p.source(i)?)).collect();
                 let (kind, id) = printer_number(printer.id);
                 let paper = print::Paper::ALL.iter().position(|x| *x == layout.paper).unwrap_or(0) as u8;
-                let mut w = solon_app::abi::wire::W::new();
+                let mut w = theos_app::abi::wire::W::new();
                 w.u8(kind).u32(id).u8(paper).u8(layout.per_page.min(9) as u8).u8(layout.fill as u8).u8(layout.color as u8).u8(layout.copies.min(99) as u8).u32(photos.len() as u32);
                 for (f, d) in photos {
                     w.u32(f).u32(d);
                 }
-                if solon_app::sys(solon_app::abi::call::PRINT_PHOTOS, w.0.as_ptr() as u64, w.0.len() as u64, 0).0 != 0 {
-                    solon_app::notice("Couldn't print: that printer isn't there any more", 6);
+                if theos_app::sys(theos_app::abi::call::PRINT_PHOTOS, w.0.as_ptr() as u64, w.0.len() as u64, 0).0 != 0 {
+                    theos_app::notice("Couldn't print: that printer isn't there any more", 6);
                 }
             }
             PhotoAction::Wallpaper(i) | PhotoAction::Picture(i) => {
                 let picture = matches!(a, PhotoAction::Picture(_));
                 if let Some((file, _)) = p.source(i).and_then(handles) {
-                    let call = if picture { solon_app::abi::call::SET_PICTURE } else { solon_app::abi::call::SET_WALLPAPER };
-                    solon_app::sys(call, file as u64, 0, 0);
+                    let call = if picture { theos_app::abi::call::SET_PICTURE } else { theos_app::abi::call::SET_WALLPAPER };
+                    theos_app::sys(call, file as u64, 0, 0);
                 }
             }
             PhotoAction::Recycle(list) => {
@@ -323,9 +323,9 @@ impl Window {
                     (n, None) => alloc::format!("{} photos moved to the Recycle bin", n),
                 };
                 if names.is_empty() {
-                    solon_app::notice(&msg, 8);
+                    theos_app::notice(&msg, 8);
                 } else {
-                    solon_app::offer_undo(&msg);
+                    theos_app::offer_undo(&msg);
                     self.binned = names;
                 }
             }
@@ -346,13 +346,13 @@ impl Window {
         };
         if (busy, awake) != self.said {
             self.said = (busy, awake);
-            solon_app::status_all(busy, false, awake);
+            theos_app::status_all(busy, false, awake);
         }
         if let Tool::Music(m) = &self.tool {
             let now = m.now_playing();
             if now.as_ref().map(|(n, s, _)| (n.clone(), *s)) != self.playing {
                 if let Some((name, size, title)) = &now {
-                    solon_app::recent(name, *size, title);
+                    theos_app::recent(name, *size, title);
                 }
                 self.playing = now.map(|(n, s, _)| (n, s));
             }
@@ -360,21 +360,21 @@ impl Window {
     }
 }
 
-/// The library's photos in Photos (or, with no Solon storage, those loaded with Solon), with
+/// The library's photos in Photos (or, with no Theos storage, those loaded with Theos), with
 /// the favourites, albums and when they were taken.
 fn show_library(p: &mut photosui::Photos, storage: &mut Storage, usb: &mut Usb) {
     let items: alloc::vec::Vec<(alloc::string::String, Source)> = storage.all_photos(usb).into_iter().map(|(dir, e)| (e.name.clone(), Source::Library { dir, entry: e })).collect();
     if items.is_empty() {
         let loaded: alloc::vec::Vec<_> = storage.loaded_photos().into_iter().map(|e| (e.name.clone(), Source::Boot { entry: e })).collect();
-        p.set(alloc::string::String::from(if loaded.is_empty() { "Solon library" } else { "Boot drive" }), loaded, None);
+        p.set(alloc::string::String::from(if loaded.is_empty() { "Theos library" } else { "Boot drive" }), loaded, None);
     } else {
-        p.set(alloc::string::String::from("Solon library"), items, None);
+        p.set(alloc::string::String::from("Theos library"), items, None);
     }
     let text = |b: Option<alloc::vec::Vec<u8>>| b.and_then(|b| alloc::string::String::from_utf8(b).ok());
-    let (fav, alb) = (text(solon_app::read_own("Favorites.txt")), text(solon_app::read_file("Albums.txt")));
+    let (fav, alb) = (text(theos_app::read_own("Favorites.txt")), text(theos_app::read_file("Albums.txt")));
     p.set_collections(fav.as_deref(), alb.as_deref());
-    p.set_dates(text(solon_app::read_file("PhotoDates.txt")).as_deref());
-    solon_app::frame_in(1);
+    p.set_dates(text(theos_app::read_file("PhotoDates.txt")).as_deref());
+    theos_app::frame_in(1);
 }
 
 /// A photo's bytes, from wherever it is.
@@ -388,7 +388,7 @@ fn fetch(storage: &mut Storage, usb: &mut Usb, src: &Source) -> Result<photos::B
     }
 }
 
-/// A photo's handles for Solon's calls: its own and its folder's (0 if none).
+/// A photo's handles for Theos's calls: its own and its folder's (0 if none).
 fn handles(src: &Source) -> Option<(u32, u32)> {
     match src {
         Source::Library { dir, entry } => Some((entry.first_cluster, dir.first_cluster)),
@@ -429,7 +429,7 @@ fn save_edit(p: &mut photosui::Photos, storage: &mut Storage, usb: &mut Usb, i: 
     }
 }
 
-/// A printer's kind and number as Solon's calls give them.
+/// A printer's kind and number as Theos's calls give them.
 fn printer_number(id: print::PrinterId) -> (u8, u32) {
     match id {
         print::PrinterId::Usb(n) => (1, n),
@@ -441,10 +441,10 @@ fn printer_number(id: print::PrinterId) -> (u8, u32) {
 
 /// The printers there are, as the print dialog wants them.
 fn printers() -> alloc::vec::Vec<print::PrinterInfo> {
-    use solon_app::abi::{call, wire};
+    use theos_app::abi::{call, wire};
     let mut buf = alloc::vec![0u8; 4096];
     let n = loop {
-        let (n, need) = solon_app::sys(call::PRINTERS, buf.as_mut_ptr() as u64, buf.len() as u64, 0);
+        let (n, need) = theos_app::sys(call::PRINTERS, buf.as_mut_ptr() as u64, buf.len() as u64, 0);
         if n != call::NONE {
             break n as usize;
         }
@@ -471,29 +471,29 @@ fn printers() -> alloc::vec::Vec<print::PrinterInfo> {
     out
 }
 
-/// H.264 decoded by Solon with the graphics chip's video engine (`call::H264`), for a
+/// H.264 decoded by Theos with the graphics chip's video engine (`call::H264`), for a
 /// computer that has one: packets handed over, pictures copied back in display order.
 struct KernelH264;
 
-/// The player's H.264 decoder, if Solon offers one (else the player decodes it itself).
+/// The player's H.264 decoder, if Theos offers one (else the player decodes it itself).
 fn kernel_h264(avcc: &[u8], annexb: bool) -> Option<alloc::boxed::Box<dyn media::dec::VideoDec>> {
-    use solon_app::abi::{call, h264};
-    let ok = solon_app::sys4(call::H264, h264::OPEN, avcc.as_ptr() as u64, avcc.len() as u64, annexb as u64).0 == 0;
+    use theos_app::abi::{call, h264};
+    let ok = theos_app::sys4(call::H264, h264::OPEN, avcc.as_ptr() as u64, avcc.len() as u64, annexb as u64).0 == 0;
     if ok {
-        kprintln!("videos: H.264 decoded by Solon with the graphics chip's video engine");
+        kprintln!("videos: H.264 decoded by Theos with the graphics chip's video engine");
     }
     ok.then(|| alloc::boxed::Box::new(KernelH264) as alloc::boxed::Box<dyn media::dec::VideoDec>)
 }
 
 impl media::dec::VideoDec for KernelH264 {
     fn decode(&mut self, data: &[u8]) {
-        solon_app::sys4(solon_app::abi::call::H264, solon_app::abi::h264::DECODE, data.as_ptr() as u64, data.len() as u64, 0);
+        theos_app::sys4(theos_app::abi::call::H264, theos_app::abi::h264::DECODE, data.as_ptr() as u64, data.len() as u64, 0);
     }
     fn pop(&mut self) -> Option<media::dec::Pic> {
-        use solon_app::abi::{call, h264};
+        use theos_app::abi::{call, h264};
         let mut buf = alloc::vec![0u8; 1 << 20];
         let n = loop {
-            let (n, need) = solon_app::sys4(call::H264, h264::POP, buf.as_mut_ptr() as u64, buf.len() as u64, 0);
+            let (n, need) = theos_app::sys4(call::H264, h264::POP, buf.as_mut_ptr() as u64, buf.len() as u64, 0);
             if n != call::NONE {
                 break n as usize;
             }
@@ -503,26 +503,26 @@ impl media::dec::VideoDec for KernelH264 {
             }
             return None;
         };
-        let mut r = solon_app::abi::wire::R::new(&buf[..n]);
+        let mut r = theos_app::abi::wire::R::new(&buf[..n]);
         let (width, height, stride, crop_x, crop_y, flags) = (r.u32()? as usize, r.u32()? as usize, r.u32()? as usize, r.u32()? as usize, r.u32()? as usize, r.u8()?);
         let (y, u, v) = (r.bytes()?.to_vec(), r.bytes()?.to_vec(), r.bytes()?.to_vec());
         Some(media::dec::Pic::Yuv(video::h264d::Frame { width, height, y, u, v, stride, crop_x, crop_y, bt709: flags & 1 != 0, full_range: flags & 2 != 0, poc: 0 }))
     }
     fn flush(&mut self) {
-        solon_app::sys4(solon_app::abi::call::H264, solon_app::abi::h264::FLUSH, 0, 0, 0);
+        theos_app::sys4(theos_app::abi::call::H264, theos_app::abi::h264::FLUSH, 0, 0, 0);
     }
     fn reset(&mut self) {
-        solon_app::sys4(solon_app::abi::call::H264, solon_app::abi::h264::RESET, 0, 0, 0);
+        theos_app::sys4(theos_app::abi::call::H264, theos_app::abi::h264::RESET, 0, 0, 0);
     }
 }
 
 impl Drop for KernelH264 {
     fn drop(&mut self) {
-        solon_app::sys4(solon_app::abi::call::H264, solon_app::abi::h264::CLOSE, 0, 0, 0);
+        theos_app::sys4(theos_app::abi::call::H264, theos_app::abi::h264::CLOSE, 0, 0, 0);
     }
 }
 
-impl solon_app::App for Window {
+impl theos_app::App for Window {
     fn draw(&mut self, c: &mut Canvas, r: Rect) {
         match &mut self.tool {
             Tool::Music(m) => m.draw(c, r),
@@ -535,7 +535,7 @@ impl solon_app::App for Window {
 
     fn press(&mut self, x: i32, y: i32, r: Rect, right: bool) -> bool {
         let (storage, usb) = (&mut self.storage, &mut self.usb);
-        let t = solon_app::event_ticks();
+        let t = theos_app::event_ticks();
         let redraw = match &mut self.tool {
             Tool::Music(m) if right => m.on_right_press(x, y, r),
             _ if right => false,
@@ -635,21 +635,21 @@ impl solon_app::App for Window {
             Tool::Videos(v) => {
                 let a = v.tick(now, storage, usb, true);
                 if let Some(t) = v.take_resume() {
-                    solon_app::write_own("Videos.txt", t.as_bytes());
+                    theos_app::write_own("Videos.txt", t.as_bytes());
                 }
                 self.after();
-                solon_app::frame_in(1);
+                theos_app::frame_in(1);
                 return matches!(a, videos::VideosAction::Redraw);
             }
             // Photos: the thumbnails decoded a few at a time, on every core.
             Tool::Photos(p) => {
                 let redraw = if p.needs_loading() { p.load_next(&mut |src: &Source| fetch(storage, usb, src)) } else { false };
-                solon_app::frame_in(if p.needs_loading() { 1 } else { 20 });
+                theos_app::frame_in(if p.needs_loading() { 1 } else { 20 });
                 return redraw | self.photos();
             }
         };
         self.after();
-        solon_app::frame_in(1);
+        theos_app::frame_in(1);
         redraw
     }
 
@@ -685,7 +685,7 @@ impl solon_app::App for Window {
                 true
             }
             // (The library changed: shown again if it's what Photos is showing.)
-            Tool::Photos(p) if matches!(p.origin(), "Solon library" | "" | "Boot drive") => {
+            Tool::Photos(p) if matches!(p.origin(), "Theos library" | "" | "Boot drive") => {
                 self.storage.refresh();
                 show_library(p, &mut self.storage, &mut self.usb);
                 true
@@ -700,36 +700,36 @@ impl solon_app::App for Window {
         if let Tool::Photos(p) = &mut self.tool {
             show_library(p, &mut self.storage, &mut self.usb);
         }
-        solon_app::notice(&if back == names.len() { alloc::format!("{} back", if back == 1 { alloc::string::String::from("1 photo is") } else { alloc::format!("{} photos are", back) }) } else { alloc::format!("Only {} of {} could be put back", back, names.len()) }, 4);
+        theos_app::notice(&if back == names.len() { alloc::format!("{} back", if back == 1 { alloc::string::String::from("1 photo is") } else { alloc::format!("{} photos are", back) }) } else { alloc::format!("Only {} of {} could be put back", back, names.len()) }, 4);
         true
     }
 
-    fn open(&mut self, what: solon_app::Open) -> bool {
-        use solon_app::Open;
+    fn open(&mut self, what: theos_app::Open) -> bool {
+        use theos_app::Open;
         let (storage, usb) = (&mut self.storage, &mut self.usb);
         let redraw = match (&mut self.tool, what) {
             (Tool::Photos(p), Open::Photos { origin, items, open_at }) => {
                 let items = items
                     .into_iter()
                     .map(|it| match it {
-                        solon_app::PhotoItem::Library { dir, entry } => (entry.name.clone(), Source::Library { dir, entry }),
-                        solon_app::PhotoItem::Usb { drive, vol, entry } => (entry.name.clone(), Source::Usb { drive, vol, entry }),
-                        solon_app::PhotoItem::Boot { entry } => (entry.name.clone(), Source::Boot { entry }),
+                        theos_app::PhotoItem::Library { dir, entry } => (entry.name.clone(), Source::Library { dir, entry }),
+                        theos_app::PhotoItem::Usb { drive, vol, entry } => (entry.name.clone(), Source::Usb { drive, vol, entry }),
+                        theos_app::PhotoItem::Boot { entry } => (entry.name.clone(), Source::Boot { entry }),
                     })
                     .collect();
                 p.set(origin, items, open_at);
-                solon_app::frame_in(1);
+                theos_app::frame_in(1);
                 true
             }
             (Tool::Videos(v), Open::Named(name, size)) => {
                 if !v.play_file(&name, size, storage, usb) {
-                    solon_app::notice("Videos couldn't find that video", 4);
+                    theos_app::notice("Videos couldn't find that video", 4);
                 }
                 true
             }
             (Tool::Music(m), Open::Named(name, size)) => {
                 if !m.play_file(&name, size, storage, usb) {
-                    solon_app::notice("Music couldn't find that song", 4);
+                    theos_app::notice("Music couldn't find that song", 4);
                 }
                 true
             }
@@ -792,11 +792,11 @@ impl solon_app::App for Window {
             Tool::Videos(v) => {
                 v.closed();
                 if let Some(t) = v.take_resume() {
-                    solon_app::write_own("Videos.txt", t.as_bytes());
+                    theos_app::write_own("Videos.txt", t.as_bytes());
                 }
             }
         }
     }
 }
 
-solon_app::main!(Window::new);
+theos_app::main!(Window::new);

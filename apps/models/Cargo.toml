@@ -2,9 +2,9 @@
 name = "models"
 version = "0.1.0"
 edition = "2021"
-description = "Solon's 3D Viewer and 3D Editor as a program of their own, run for one of them in each window"
+description = "Theos's 3D Viewer and 3D Editor as a program of their own, run for one of them in each window"
 
 [dependencies]
-solon-app = { path = "../sdk" }
+theos-app = { path = "../sdk" }
 libm = "0.2"
 spin = "0.9"

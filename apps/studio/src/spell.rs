@@ -1,5 +1,5 @@
 //! The text box's spelling, left out here: a recording's titles aren't checked (the
-//! dictionary stays in Solon). The names are the kernel's `spell.rs`'s.
+//! dictionary stays in Theos). The names are the kernel's `spell.rs`'s.
 
 use alloc::vec::Vec;
 

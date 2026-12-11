@@ -3,7 +3,7 @@
 # target; these are for building by hand from this directory (PCs).
 
 [build]
-target = "x86_64-solon-app.json"
+target = "x86_64-theos-app.json"
 
 [unstable]
 json-target-spec = true

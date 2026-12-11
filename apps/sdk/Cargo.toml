@@ -1,8 +1,8 @@
 [package]
-name = "solon-app"
+name = "theos-app"
 version = "0.1.0"
 edition = "2021"
-description = "What a separate Solon app is built with: the calls into Solon, memory, and Solon's own drawing, fonts and maths"
+description = "What a separate Theos app is built with: the calls into Theos, memory, and Theos's own drawing, fonts and maths"
 
 [dependencies]
 spin = "0.9"

@@ -1,5 +1,5 @@
 //! Neon Grill's machine in three dimensions, as the player standing at it sees it: drawn by
-//! Solon's 3D graphics core on the games' stage, from the physics itself.
+//! Theos's 3D graphics core on the games' stage, from the physics itself.
 //!
 //! - The playfield is the table's flat artwork (`art.rs`) on a plane, with its lamps unlit;
 //!   a lamp that's on is its lit picture laid over its place.

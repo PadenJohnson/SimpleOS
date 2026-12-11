@@ -3,7 +3,7 @@
 //! (with the pointer and clicks drawn in) or one window of it, the camera, titles and plain
 //! colours. It's coded as H.264 (`video::h264::Live`: bands of macroblock rows on as many
 //! cores as are free, unchanged blocks skipped without being looked at twice) in the
-//! studio's own turns, which Solon's app engine runs on a core of their own, so the desktop
+//! studio's own turns, which Theos's app engine runs on a core of their own, so the desktop
 //! never waits for it; the same turns make the studio's preview. The sound, mixed by the app, is coded as FLAC there; both go into an MP4
 //! kept in memory until it's saved.
 //!

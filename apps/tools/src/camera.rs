@@ -1,6 +1,6 @@
 //! Camera: the picture from a USB webcam or a laptop's built-in camera, shown like a mirror
 //! (or not), and photos taken into Photos, in a "Camera" folder, at once or after a 3-second
-//! countdown. Part of the tools program, which runs separately: Solon decodes the camera's
+//! countdown. Part of the tools program, which runs separately: Theos decodes the camera's
 //! pictures and keeps the photos (the camera right).
 
 use alloc::format;
@@ -48,11 +48,11 @@ impl Camera {
     }
 
     pub fn opened(&mut self) {
-        solon_app::camera::want(true);
+        theos_app::camera::want(true);
     }
 
     pub fn closed(&mut self) {
-        solon_app::camera::want(false);
+        theos_app::camera::want(false);
         self.pic = None;
         self.countdown = None;
     }
@@ -60,7 +60,7 @@ impl Camera {
     /// Called every tick while the app is open: the newest picture. True to redraw.
     pub fn tick(&mut self, now: u64) -> Option<CameraAction> {
         let mut redraw = false;
-        if let Some(img) = solon_app::camera::take() {
+        if let Some(img) = theos_app::camera::take() {
             self.pic = Some(img);
             redraw = true;
         }
@@ -118,7 +118,7 @@ impl Camera {
     pub fn draw(&self, c: &mut Canvas, r: Rect) {
         c.fill_rect(r.x, r.y, r.w, r.h, BG);
         let area = Rect::new(r.x + 16, r.y + 16, r.w - 32, r.h - 120);
-        let ((cams, problem), want) = (solon_app::camera::state(), true);
+        let ((cams, problem), want) = (theos_app::camera::state(), true);
         match &self.pic {
             Some(img) => {
                 let fit = scale_to_fit(img, area.w as usize, area.h as usize);

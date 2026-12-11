@@ -1,4 +1,4 @@
-//! Reading email, the offline way. Solon has no internet by design, so "email" here is the
+//! Reading email, the offline way. Theos has no internet by design, so "email" here is the
 //! mailbox files that Gmail, Outlook, Apple Mail and Thunderbird can save and that someone
 //! brings on a USB stick: a single message (`.eml`) or a whole mailbox of them (`.mbox`).
 //!
@@ -8,7 +8,7 @@
 //! then a body; the body may be one piece of text, or many "MIME" parts (some text, some
 //! files) nested inside each other. `messages` splits an mbox into its messages first.
 //!
-//! Nothing is ever sent — Solon only reads these files. The Mail app can save a message you
+//! Nothing is ever sent — Theos only reads these files. The Mail app can save a message you
 //! write as a `.eml` file, to send from a computer that is online.
 
 use alloc::format;

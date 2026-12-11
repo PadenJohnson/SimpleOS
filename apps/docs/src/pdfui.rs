@@ -1063,7 +1063,7 @@ impl DocEditor for PdfEd {
                     self.current = pos;
                     EdAction::Redraw
                 }
-                None => EdAction::Message(format!("\"{}\" isn't a photo Solon can read.", name)),
+                None => EdAction::Message(format!("\"{}\" isn't a photo Theos can read.", name)),
             },
             _ => EdAction::None,
         }

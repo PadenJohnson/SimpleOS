@@ -1,7 +1,7 @@
 //! The 3D Viewer and the 3D Editor as a program of their own: one is started in each
-//! window (`solon_app::arg()`: 0 the Viewer, 1 the Editor), their source moved here from the
+//! window (`theos_app::arg()`: 0 the Viewer, 1 the Editor), their source moved here from the
 //! kernel as it was. The Viewer's models are drawn by the graphics chip's render engine
-//! through Solon where it can (`solon_app::render3d`), else on every core here; the Editor
+//! through Theos where it can (`theos_app::render3d`), else on every core here; the Editor
 //! gets every move and button as they are (`App::mouse`), as Blender works.
 
 #![no_std]
@@ -9,9 +9,9 @@
 
 extern crate alloc;
 #[macro_use]
-extern crate solon_app;
+extern crate theos_app;
 
-pub use solon_app::{cpu, fs, gfx, image, interrupts, keys, library, math, smp, usb};
+pub use theos_app::{cpu, fs, gfx, image, interrupts, keys, library, math, smp, usb};
 
 #[allow(dead_code)]
 mod editor3d;
@@ -30,7 +30,7 @@ pub mod photos {
 /// allows).
 pub mod memory {
     pub fn heap_use() -> (usize, usize) {
-        solon_app::heap_use()
+        theos_app::heap_use()
     }
 }
 
@@ -38,7 +38,7 @@ use editor3d::{Editor3d, FromViewer};
 use gfx::{Canvas, Rect};
 use interrupts::HZ;
 use library::Storage;
-use solon_app::abi::status;
+use theos_app::abi::status;
 use usb::Usb;
 use viewer3d::Viewer3d;
 
@@ -51,14 +51,14 @@ struct Window {
     tool: Tool,
     storage: Storage,
     usb: Usb,
-    /// The state last told to Solon (`status_bits`).
+    /// The state last told to Theos (`status_bits`).
     told: u64,
 }
 
 impl Window {
     fn new() -> Window {
         let (mut storage, mut usb) = (Storage::new(), Usb::new());
-        let tool = match solon_app::arg() {
+        let tool = match theos_app::arg() {
             0 => {
                 let mut v = alloc::boxed::Box::new(Viewer3d::new());
                 v.opened(&mut storage, &mut usb);
@@ -68,11 +68,11 @@ impl Window {
         };
         let mut w = Window { tool, storage, usb, told: u64::MAX };
         w.tell();
-        solon_app::frame_in(1);
+        theos_app::frame_in(1);
         w
     }
 
-    /// Solon told what it is now: kept awake while a ray traced picture gets finer; the
+    /// Theos told what it is now: kept awake while a ray traced picture gets finer; the
     /// Editor wanting every move and button, and every move while something follows the
     /// pointer.
     fn tell(&mut self) {
@@ -82,12 +82,12 @@ impl Window {
         };
         if bits != self.told {
             self.told = bits;
-            solon_app::status_bits(bits);
+            theos_app::status_bits(bits);
         }
     }
 }
 
-impl solon_app::App for Window {
+impl theos_app::App for Window {
     fn draw(&mut self, c: &mut Canvas, r: Rect) {
         match &mut self.tool {
             Tool::Viewer(v) => v.draw(c, r),
@@ -103,8 +103,8 @@ impl solon_app::App for Window {
         let redraw = v.on_press(x, y, r, &mut self.storage, &mut self.usb);
         // Its Edit button: the solid or the model goes to the 3D Editor.
         match v.take_edit() {
-            Some(FromViewer::Solid(k)) => solon_app::open_in("3D Editor", 0, k as u32),
-            Some(FromViewer::File(dir, file)) => solon_app::open_in("3D Editor", file.first_cluster, dir.first_cluster),
+            Some(FromViewer::Solid(k)) => theos_app::open_in("3D Editor", 0, k as u32),
+            Some(FromViewer::File(dir, file)) => theos_app::open_in("3D Editor", file.first_cluster, dir.first_cluster),
             None => {}
         }
         self.tell();
@@ -133,7 +133,7 @@ impl solon_app::App for Window {
     }
 
     fn wheel_at(&mut self, steps: i32, x: i32, y: i32, r: Rect) -> bool {
-        // (Solon's steps are the other way round from the wheel's own clicks.)
+        // (Theos's steps are the other way round from the wheel's own clicks.)
         let wheel = (-steps).clamp(-127, 127) as i8;
         match &mut self.tool {
             Tool::Viewer(v) => v.on_wheel(wheel, x, r),
@@ -156,7 +156,7 @@ impl solon_app::App for Window {
         self.tell();
         // Turning, refining or falling: every tick; else a look ten times a second (a
         // message to take down, the model to turn again).
-        solon_app::frame_in(if redraw { 1 } else { HZ / 10 });
+        theos_app::frame_in(if redraw { 1 } else { HZ / 10 });
         redraw
     }
 
@@ -171,12 +171,12 @@ impl solon_app::App for Window {
         }
     }
 
-    fn open(&mut self, what: solon_app::Open) -> bool {
+    fn open(&mut self, what: theos_app::Open) -> bool {
         let Tool::Editor(e) = &mut self.tool else { return false };
-        // The 3D Viewer's Edit: its solid, or its model in Solon storage.
+        // The 3D Viewer's Edit: its solid, or its model in Theos storage.
         let from = match what {
-            solon_app::Open::Item(k) => FromViewer::Solid(k),
-            solon_app::Open::Library { dir, entry } => FromViewer::File(dir, entry),
+            theos_app::Open::Item(k) => FromViewer::Solid(k),
+            theos_app::Open::Library { dir, entry } => FromViewer::File(dir, entry),
             _ => return false,
         };
         e.take_from_viewer(from, &mut self.storage, &mut self.usb);
@@ -191,4 +191,4 @@ impl solon_app::App for Window {
     }
 }
 
-solon_app::main!(Window::new);
+theos_app::main!(Window::new);

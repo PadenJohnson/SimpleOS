@@ -1,6 +1,6 @@
-//! Documents app: the spreadsheets in Solon storage and on USB drives, a "New spreadsheet"
-//! button, and the spreadsheet editor. Saving goes to Solon storage (USB drives are only
-//! ever added to, so a spreadsheet opened from one is saved into Solon's Documents folder).
+//! Documents app: the spreadsheets in Theos storage and on USB drives, a "New spreadsheet"
+//! button, and the spreadsheet editor. Saving goes to Theos storage (USB drives are only
+//! ever added to, so a spreadsheet opened from one is saved into Theos's Documents folder).
 
 use alloc::format;
 use alloc::string::String;
@@ -61,7 +61,7 @@ struct PrintSetup {
 
 enum Dialog {
     None,
-    /// Name for a new file in Solon's Documents folder.
+    /// Name for a new file in Theos's Documents folder.
     SaveName(TextField),
     /// A CSV file now has things CSV can't hold.
     CsvChoice,
@@ -131,11 +131,11 @@ impl DocsApp {
         self.open.is_some()
     }
 
-    /// Re-scan Solon storage and USB drives for spreadsheets.
+    /// Re-scan Theos storage and USB drives for spreadsheets.
     pub fn refresh(&mut self, storage: &mut Storage, usb: &mut Usb) {
         let mut items = Vec::new();
         for (dir, e) in storage.all_documents(usb) {
-            let place = if dir.name.is_empty() { String::from("Solon storage") } else { format!("Solon storage / {}", dir.name) };
+            let place = if dir.name.is_empty() { String::from("Theos storage") } else { format!("Theos storage / {}", dir.name) };
             items.push(Item { name: e.name.clone(), place, size: e.size, mtime: e.mtime, src: DocSrc::Library { dir, entry: e } });
         }
         // The most recently changed first.
@@ -199,7 +199,7 @@ impl DocsApp {
         let Some(open) = &mut self.open else { return DocsAction::None };
         open.ed.finish_edit();
         if storage.library.is_none() {
-            self.dialog = Dialog::Message(String::from("Set up Solon storage first (in the Disks app) to save documents."));
+            self.dialog = Dialog::Message(String::from("Set up Theos storage first (in the Disks app) to save documents."));
             return DocsAction::Redraw;
         }
         match &open.origin {
@@ -250,7 +250,7 @@ impl DocsApp {
         }
     }
 
-    /// Save as a new file `name` (+ extension) in `dir` (Solon's Documents folder if None).
+    /// Save as a new file `name` (+ extension) in `dir` (Theos's Documents folder if None).
     fn write_new(&mut self, storage: &mut Storage, usb: &mut Usb, dir: Option<DirEntry>, name: &str, kind: Kind) -> DocsAction {
         let dir = match dir.map(Ok).unwrap_or_else(|| storage.documents_dir(usb)) {
             Ok(d) => d,
@@ -265,7 +265,7 @@ impl DocsApp {
         match storage.save_file(usb, &dir, None, &file, &bytes) {
             Ok(new) => {
                 kprintln!("docs: saved new \"{}\" in \"{}\" ({} bytes)", new.name, dir.name, bytes.len());
-                let place = if dir.name.is_empty() { String::from("Solon storage") } else { dir.name.clone() };
+                let place = if dir.name.is_empty() { String::from("Theos storage") } else { dir.name.clone() };
                 let msg = format!("Saved \"{}\" in {}", new.name, place);
                 open.name = new.name.clone();
                 open.kind = kind;
@@ -387,10 +387,10 @@ impl DocsApp {
         c.set_clip(list);
         let lib = self.items.len() - self.usb_count;
         let head = |c: &mut Canvas, y: i32, t: &str| c.text(r.x + 22, y, t, Size::Small, true, DIM);
-        head(c, top + 8 - self.scroll, if lib > 0 { "In Solon storage" } else { "Nothing in Solon storage yet" });
+        head(c, top + 8 - self.scroll, if lib > 0 { "In Theos storage" } else { "Nothing in Theos storage yet" });
         if self.usb_count > 0 {
             let y = self.row(r, lib).y - 26;
-            head(c, y, "On USB drives and phones (saving keeps a copy in Solon storage)");
+            head(c, y, "On USB drives and phones (saving keeps a copy in Theos storage)");
         }
         for (i, it) in self.items.iter().enumerate() {
             let b = self.row(r, i);
@@ -418,7 +418,7 @@ impl DocsApp {
         match &self.dialog {
             Dialog::SaveName(f) => {
                 c.text(d.x + 24, d.y + 20, "Save spreadsheet", Size::Medium, true, INK);
-                line(c, 0, "Name (saved in Solon storage / Documents):");
+                line(c, 0, "Name (saved in Theos storage / Documents):");
                 f.draw(c, Rect::new(d.x + 24, d.y + 92, d.w - 48, 38));
             }
             Dialog::CsvChoice => {

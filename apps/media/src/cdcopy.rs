@@ -1,5 +1,5 @@
 //! Copying an audio CD into Music: each track read from the disc, packed losslessly as FLAC
-//! (about half the size of the CD's own sound, every sample the same) and saved in Solon
+//! (about half the size of the CD's own sound, every sample the same) and saved in Theos
 //! storage under Music/<album>/ with its title, artist, album and track number. A few
 //! seconds of sound per step, so the screen keeps up.
 
@@ -213,7 +213,7 @@ impl CdCopy {
 
     fn flac_file(&self, t: &Tags) -> Vec<u8> {
         let mut vc = Vec::new();
-        let vendor = b"Solon";
+        let vendor = b"Theos";
         vc.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
         vc.extend_from_slice(vendor);
         let mut comments = Vec::new();

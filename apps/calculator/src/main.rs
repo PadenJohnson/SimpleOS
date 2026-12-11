@@ -1,14 +1,14 @@
 //! The Calculator as a program of its own. `calculator.rs` is the app as it was written
 //! for inside the kernel, unchanged: the names it draws, measures and reads keys with
-//! (`crate::gfx`, `crate::font`, `crate::raster`, `crate::keys`) are Solon's own drawing
-//! code built into it by `solon-app`, and the keys turned into characters by Solon.
+//! (`crate::gfx`, `crate::font`, `crate::raster`, `crate::keys`) are Theos's own drawing
+//! code built into it by `theos-app`, and the keys turned into characters by Theos.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
-pub use solon_app::{font, gfx, keys, raster};
+pub use theos_app::{font, gfx, keys, raster};
 
 mod calculator;
 
@@ -16,7 +16,7 @@ use gfx::{Canvas, Rect};
 
 struct Calculator(calculator::Calculator);
 
-impl solon_app::App for Calculator {
+impl theos_app::App for Calculator {
     /// (Drawn only through its canvas: sharp at every text size.)
     fn native(&self) -> bool {
         true
@@ -42,4 +42,4 @@ impl solon_app::App for Calculator {
     }
 }
 
-solon_app::main!(|| Calculator(calculator::Calculator::new()));
+theos_app::main!(|| Calculator(calculator::Calculator::new()));

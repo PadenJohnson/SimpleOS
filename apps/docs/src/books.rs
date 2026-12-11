@@ -1,9 +1,9 @@
 //! The Books app: e-books (EPUB) on a shelf, and a page-by-page reader. Books come from the
-//! "books" folder of Solon's stick (ten public-domain classics ship there), a Books folder in
-//! Solon storage, and USB drives. The reader shows one page at a time in Noto Serif: click
+//! "books" folder of Theos's stick (ten public-domain classics ship there), a Books folder in
+//! Theos storage, and USB drives. The reader shows one page at a time in Noto Serif: click
 //! the right side or press the right arrow for the next page, the left for the one before;
 //! Contents jumps to a chapter, A- and A+ change the size, and each book opens where it was
-//! left (Books.txt in Solon storage).
+//! left (Books.txt in Theos storage).
 
 use alloc::format;
 use alloc::string::String;
@@ -334,7 +334,7 @@ impl BooksApp {
             c.text(x, r.y + 100, "No books yet", Size::Medium, true, INK);
             for (k, l) in [
                 "E-books in the EPUB format (.epub) show up here, from:",
-                "  -  a folder called Books in Solon storage (copy them there with Files),",
+                "  -  a folder called Books in Theos storage (copy them there with Files),",
                 "  -  a USB stick or drive that's plugged in.",
                 "Thousands of free classics are at Standard Ebooks and Project Gutenberg.",
             ]

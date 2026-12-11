@@ -1,4 +1,4 @@
-//! The Videos app: every video in Solon storage, on USB drives and on phones, with a picture
+//! The Videos app: every video in Theos storage, on USB drives and on phones, with a picture
 //! of each, and a player with sound, full screen and volume. Decoding is in `media`.
 
 use alloc::format;
@@ -28,7 +28,7 @@ const BAR_H: i32 = 64;
 
 struct Item {
     name: String,
-    /// Where it is: "Solon storage", a drive's or phone's name.
+    /// Where it is: "Theos storage", a drive's or phone's name.
     place: String,
     src: Source,
     size: u64,
@@ -227,7 +227,7 @@ impl VideosApp {
         self.fullscreen && self.player.is_some()
     }
 
-    /// Find every video in Solon storage, on the boot drive, on USB drives and on phones.
+    /// Find every video in Theos storage, on the boot drive, on USB drives and on phones.
     pub fn opened(&mut self, storage: &mut Storage, usb: &mut Usb) {
         if self.player.is_some() {
             return;
@@ -235,7 +235,7 @@ impl VideosApp {
         let mut items = Vec::new();
         for (name, bytes) in BOOT_FILES.lock().iter() {
             if is_video(name) {
-                items.push(item(name.clone(), String::from("Solon stick"), Source::Memory(bytes), bytes.len() as u64));
+                items.push(item(name.clone(), String::from("Theos stick"), Source::Memory(bytes), bytes.len() as u64));
             }
         }
         if storage.library.is_some() {
@@ -250,7 +250,7 @@ impl VideosApp {
                             }
                         } else if is_video(&e.name) && e.size > 0 {
                             let size = e.size;
-                            items.push(item(e.name.clone(), String::from("Solon storage"), Source::Library { dir: dir.clone(), entry: e }, size));
+                            items.push(item(e.name.clone(), String::from("Theos storage"), Source::Library { dir: dir.clone(), entry: e }, size));
                         }
                     }
                 }
@@ -315,7 +315,7 @@ impl VideosApp {
         }
         c.text(r.x + 16, r.y + 14, "Videos", Size::Medium, true, TEXT);
         if self.items.is_empty() {
-            crate::icons::empty_state(c, crate::desktop::App::Videos, r.x + r.w / 2, r.y + r.h / 2 - 100, "No videos yet.", "Videos in Solon storage, on USB drives and on phones show up here.", TEXT, DIM);
+            crate::icons::empty_state(c, crate::desktop::App::Videos, r.x + r.w / 2, r.y + r.h / 2 - 100, "No videos yet.", "Videos in Theos storage, on USB drives and on phones show up here.", TEXT, DIM);
             return;
         }
         c.set_clip(Rect::new(r.x, r.y + 48, r.w, r.h - 48));
@@ -356,12 +356,12 @@ impl VideosApp {
         let show_bar = self.show_bar();
         let Some(p) = self.player.as_ref() else { return };
         match &p.picture {
-            // Shown by Solon (`solon_app::video_frame`: on the overlay plane, or converted on
-            // every core): black around it; Solon puts the picture over its place.
+            // Shown by Theos (`theos_app::video_frame`: on the overlay plane, or converted on
+            // every core): black around it; Theos puts the picture over its place.
             None if p.over.is_some() => {
                 let o = p.over.unwrap();
                 c.fill_rect(r.x, r.y, r.w, r.h, 0);
-                c.fill_rect(o.x, o.y, o.w, o.h, solon_app::abi::VIDEO_KEY);
+                c.fill_rect(o.x, o.y, o.w, o.h, theos_app::abi::VIDEO_KEY);
             }
             Some(img) => {
                 // Black only around the picture (it's redrawn for every frame).
@@ -569,10 +569,10 @@ impl VideosApp {
         }
         self.notice = None;
         if self.fullscreen {
-            solon_app::fullscreen(false);
+            theos_app::fullscreen(false);
         }
         self.fullscreen = false;
-        solon_app::video_off();
+        theos_app::video_off();
     }
 
     fn seek_to(&mut self, ms: u64) {
@@ -591,7 +591,7 @@ impl VideosApp {
 
     fn set_fullscreen(&mut self, on: bool) {
         self.fullscreen = on && self.player.is_some();
-        solon_app::fullscreen(self.fullscreen);
+        theos_app::fullscreen(self.fullscreen);
         self.controls_until = TICKS.load(Relaxed) + 3 * HZ;
         if let Some(p) = self.player.as_mut() {
             p.picture = None; // made again at the new size
@@ -678,7 +678,7 @@ impl VideosApp {
                         }
                     }
                 }
-                // A new picture (or a new size): handed to Solon, which shows it in its place
+                // A new picture (or a new size): handed to Theos, which shows it in its place
                 // (on the display engine's overlay plane where that can be, which converts and
                 // enlarges; else converted on every core, and only that part of the screen
                 // drawn again); a picture that isn't plain YUV converted here.
@@ -690,11 +690,11 @@ impl VideosApp {
                 let id = p.file.current().map(|c| c.0);
                 if id.is_some() && (id != p.shown || !same_size) {
                     let t1 = crate::cpu::now_us();
-                    let by_solon = match p.file.current().filter(|_| p.file.rotation() == 0) {
-                        Some((_, Pic::Yuv(f))) => solon_app::video_frame(f, place),
+                    let by_theos = match p.file.current().filter(|_| p.file.rotation() == 0) {
+                        Some((_, Pic::Yuv(f))) => theos_app::video_frame(f, place),
                         _ => false,
                     };
-                    if by_solon {
+                    if by_theos {
                         if p.over != Some(place) || p.picture.is_some() {
                             p.over = Some(place);
                             p.picture = None;
@@ -704,8 +704,8 @@ impl VideosApp {
                         p.shown = id;
                         stats.pictures += 1;
                     } else if p.over.take().is_some() {
-                        // (Not shown by Solon any more: drawn here from the next look on.)
-                        solon_app::video_off();
+                        // (Not shown by Theos any more: drawn here from the next look on.)
+                        theos_app::video_off();
                         p.shown = None;
                         redraw = true;
                         dirty = Some(pic);

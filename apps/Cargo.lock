@@ -13,7 +13,7 @@ name = "calculator"
 version = "0.1.0"
 dependencies = [
  "libm",
- "solon-app",
+ "theos-app",
 ]
 
 [[package]]
@@ -33,8 +33,8 @@ dependencies = [
  "libm",
  "miniz_oxide",
  "ruzstd",
- "solon-app",
  "spin",
+ "theos-app",
  "ttf-parser",
  "zune-core",
  "zune-jpeg",
@@ -45,8 +45,8 @@ name = "games"
 version = "0.1.0"
 dependencies = [
  "libm",
- "solon-app",
  "spin",
+ "theos-app",
 ]
 
 [[package]]
@@ -77,8 +77,8 @@ dependencies = [
  "jpeg-encoder",
  "libm",
  "miniz_oxide",
- "solon-app",
  "spin",
+ "theos-app",
 ]
 
 [[package]]
@@ -95,8 +95,8 @@ name = "models"
 version = "0.1.0"
 dependencies = [
  "libm",
- "solon-app",
  "spin",
+ "theos-app",
 ]
 
 [[package]]
@@ -124,20 +124,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
-name = "solon-app"
-version = "0.1.0"
-dependencies = [
- "libm",
- "miniz_oxide",
- "noto-sans-mono-bitmap",
- "spin",
- "ttf-parser",
- "zune-core",
- "zune-jpeg",
- "zune-png",
-]
-
-[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -151,8 +137,22 @@ name = "studio"
 version = "0.1.0"
 dependencies = [
  "libm",
- "solon-app",
  "spin",
+ "theos-app",
+]
+
+[[package]]
+name = "theos-app"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "miniz_oxide",
+ "noto-sans-mono-bitmap",
+ "spin",
+ "ttf-parser",
+ "zune-core",
+ "zune-jpeg",
+ "zune-png",
 ]
 
 [[package]]
@@ -162,8 +162,8 @@ dependencies = [
  "jpeg-encoder",
  "libm",
  "miniz_oxide",
- "solon-app",
  "spin",
+ "theos-app",
 ]
 
 [[package]]

@@ -7,7 +7,7 @@
 //!
 //! Recording goes on with the window minimized or behind others (Ctrl+Alt+R or Windows+Alt+R
 //! starts and stops it from anywhere; Ctrl+Alt+P pauses). It's a program of its own, run by
-//! Solon's app engine alongside the desktop on a core of its own; the only one Solon lets
+//! Theos's app engine alongside the desktop on a core of its own; the only one Theos lets
 //! see the screen, hear the computer and the microphones, see the camera and save
 //! recordings. The pictures are made and coded in its turns with every core sharing the
 //! coding (`studiorec.rs`); the sound is mixed here, a few times a second: the microphone
@@ -227,7 +227,7 @@ struct Saving {
     name: String,
     head: Vec<u8>,
     payload: Vec<u8>,
-    /// The file being written (Solon's handle for it), and how far.
+    /// The file being written (Theos's handle for it), and how far.
     handle: Option<u64>,
     off: u64,
 }
@@ -855,7 +855,7 @@ impl Studio {
         redraw
     }
 
-    /// Write the next piece of the file being saved (Videos > Recordings: Solon begins it
+    /// Write the next piece of the file being saved (Videos > Recordings: Theos begins it
     /// there, and gives it another name if that one is taken). True: redraw.
     fn save_piece(&mut self) -> bool {
         let Some(sv) = self.saving.as_mut() else { return false };
@@ -901,7 +901,7 @@ impl Studio {
                     crate::save::end(h, false);
                 }
                 kprintln!("studio: saving failed");
-                self.message = Some((String::from("The recording couldn't be saved: is there Solon storage (set it up in Disks), and room on it?"), now + 10 * HZ));
+                self.message = Some((String::from("The recording couldn't be saved: is there Theos storage (set it up in Disks), and room on it?"), now + 10 * HZ));
                 true
             }
         }

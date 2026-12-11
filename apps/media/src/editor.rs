@@ -1502,15 +1502,15 @@ impl Editor {
         let dim = rgb(110, 116, 126);
         c.text(d.x + 24, d.y + 22, "Save edited photo", Size::Medium, true, ink);
         if !self.can_save {
-            c.text(d.x + 24, d.y + 62, "Edited photos are saved in Solon storage.", Size::Small, false, ink);
-            c.text(d.x + 24, d.y + 82, "Set it up in Disks (\"Set up Solon storage\") first.", Size::Small, false, ink);
+            c.text(d.x + 24, d.y + 62, "Edited photos are saved in Theos storage.", Size::Small, false, ink);
+            c.text(d.x + 24, d.y + 82, "Set it up in Disks (\"Set up Theos storage\") first.", Size::Small, false, ink);
             button(c, Self::dlg_cancel(r), "OK", rgb(226, 230, 236), ink);
             return;
         }
         let why = if self.can_replace {
             "The original can always be restored with \"Revert to original\"."
         } else {
-            "This photo isn't in Solon storage, so it can only be saved as a copy."
+            "This photo isn't in Theos storage, so it can only be saved as a copy."
         };
         c.text(d.x + 24, d.y + 62, why, Size::Small, false, dim);
         button(c, Self::dlg_copy(r), "Save as a new copy", crate::gfx::accent(), rgb(255, 255, 255));

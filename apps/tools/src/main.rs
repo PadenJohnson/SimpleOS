@@ -1,20 +1,20 @@
-//! Solon's everyday tools as a program of their own, started for one of them in each
-//! window (`solon_app::arg`): Experiments, the Guide, Mail, the Camera, the Voice Recorder,
+//! Theos's everyday tools as a program of their own, started for one of them in each
+//! window (`theos_app::arg`): Experiments, the Guide, Mail, the Camera, the Voice Recorder,
 //! the Clock, the Calendar, Notes and Contacts. Each is its source as it was written inside
 //! the kernel (`lab.rs`, `guide.rs`, the Clock's, Calendar's, Notes' and Contacts' files and
 //! the icons from `src/`, which the desktop still reads their files with; Mail, the Camera
 //! and the Voice Recorder moved here), with what the desktop used to do for it (keeping a
 //! photo, saving a recording, pointing at something, keeping the notes and the alarms,
-//! ringing, Undo) done here through Solon's calls.
+//! ringing, Undo) done here through Theos's calls.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 #[macro_use]
-extern crate solon_app;
+extern crate theos_app;
 
-pub use solon_app::{apps, clicks, cpu, font, fs, gfx, hda, image, interrupts, keys, library, math, raster, rtc, smp, speak, usb, video};
+pub use theos_app::{apps, clicks, cpu, font, fs, gfx, hda, image, interrupts, keys, library, math, raster, rtc, smp, speak, usb, video};
 
 #[allow(dead_code)]
 mod camera;
@@ -86,15 +86,15 @@ mod textfield;
 
 /// Names the kernel's code looks for.
 pub mod desktop {
-    pub use solon_app::apps::App;
+    pub use theos_app::apps::App;
 
     /// The app with this name (as the Applications menu names it).
     pub fn app_named(name: &str) -> Option<App> {
-        solon_app::apps::ALL.iter().copied().find(|a| a.name().eq_ignore_ascii_case(name))
+        theos_app::apps::ALL.iter().copied().find(|a| a.name().eq_ignore_ascii_case(name))
     }
 }
 pub mod disk {
-    pub use solon_app::text::human;
+    pub use theos_app::text::human;
 }
 pub mod settings {
     //! What the Clock, Calendar and Notes take from Settings: the 24-hour clock, the town
@@ -102,7 +102,7 @@ pub mod settings {
     use alloc::format;
     use alloc::string::String;
 
-    pub use solon_app::text::{clock24, when_text};
+    pub use theos_app::text::{clock24, when_text};
 
     #[derive(Clone, Copy, PartialEq)]
     pub struct Settings {
@@ -123,17 +123,17 @@ pub mod settings {
     impl Settings {
         /// As chosen in Settings now.
         pub fn now() -> Settings {
-            let t = solon_app::settings_text();
-            let n = |k: &str| solon_app::setting(&t, k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            let t = theos_app::settings_text();
+            let n = |k: &str| theos_app::setting(&t, k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
             let s = Settings {
                 clock24: n("clock24") != 0,
                 place: n("place") as u16,
                 saver: (n("saver") as usize).min(SAVERS.len() - 1),
                 saver_wait: (n("saver_wait") as usize).min(SAVER_WAIT.len() - 1),
                 slide_time: (n("slide_time") as usize).min(SLIDE_TIME.len() - 1),
-                shuffle: solon_app::setting(&t, "shuffle").as_deref() != Some("0"),
+                shuffle: theos_app::setting(&t, "shuffle").as_deref() != Some("0"),
             };
-            solon_app::text::set_clock24(s.clock24);
+            theos_app::text::set_clock24(s.clock24);
             crate::holidays::set_country(crate::places::country(s.place));
             s
         }
@@ -171,14 +171,14 @@ pub mod settings {
     }
 }
 pub mod photos {
-    pub use solon_app::gfx::{ellipsize, ellipsize_left};
-    pub use solon_app::mediaio::Source;
+    pub use theos_app::gfx::{ellipsize, ellipsize_left};
+    pub use theos_app::mediaio::Source;
 }
 pub mod movie {
-    pub use solon_app::mediaio::Io;
+    pub use theos_app::mediaio::Io;
 }
 pub mod movieui {
-    pub use solon_app::mediaio::LibIo;
+    pub use theos_app::mediaio::LibIo;
 }
 
 use gfx::{Canvas, Rect};
@@ -220,7 +220,7 @@ struct Window {
 
 /// One of the person's own files, as text.
 fn own_text(name: &str) -> Option<alloc::string::String> {
-    solon_app::read_own(name).and_then(|b| alloc::string::String::from_utf8(b).ok())
+    theos_app::read_own(name).and_then(|b| alloc::string::String::from_utf8(b).ok())
 }
 
 fn now() -> u64 {
@@ -231,11 +231,11 @@ impl Window {
     fn new() -> Window {
         let mut storage = Storage::new();
         let mut usb = Usb::new();
-        let tool = match solon_app::arg() {
+        let tool = match theos_app::arg() {
             0 => {
                 let mut l = alloc::boxed::Box::new(lab::Lab::new());
                 l.opened(now());
-                solon_app::frame_in(1);
+                theos_app::frame_in(1);
                 Tool::Lab(l)
             }
             1 => {
@@ -251,19 +251,19 @@ impl Window {
             3 => {
                 let mut c = camera::Camera::new();
                 c.opened();
-                solon_app::frame_in(1);
+                theos_app::frame_in(1);
                 Tool::Camera(c)
             }
             4 => {
                 let mut r = recorder::Recorder::new();
                 r.opened();
-                solon_app::frame_in(1);
+                theos_app::frame_in(1);
                 Tool::Recorder(r)
             }
             5 => {
                 let mut c = clock::ClockApp::new();
-                c.load(solon_app::read_file("Clock.txt").and_then(|b| alloc::string::String::from_utf8(b).ok()).as_deref());
-                solon_app::frame_in(1);
+                c.load(theos_app::read_file("Clock.txt").and_then(|b| alloc::string::String::from_utf8(b).ok()).as_deref());
+                theos_app::frame_in(1);
                 Tool::Clock(c)
             }
             6 => {
@@ -312,26 +312,26 @@ impl Window {
             _ => None,
         };
         if let Some((d, msg)) = deleted {
-            solon_app::offer_undo(&msg);
+            theos_app::offer_undo(&msg);
             self.deleted = Some(d);
         }
         if let Tool::Clock(c) = &self.tool {
             if c.timer_running() != self.busy {
                 self.busy = c.timer_running();
-                solon_app::status(self.busy, false);
+                theos_app::status(self.busy, false);
             }
         }
     }
 
     fn save_alarms(t: &str) {
-        if !solon_app::write_file("Clock.txt", t.as_bytes()) {
-            solon_app::notice("Couldn't save the alarms", 5);
+        if !theos_app::write_file("Clock.txt", t.as_bytes()) {
+            theos_app::notice("Couldn't save the alarms", 5);
         }
     }
 
     fn save_own(name: &str, t: &str, what: &str) {
-        if !solon_app::write_own(name, t.as_bytes()) {
-            solon_app::notice(&alloc::format!("Couldn't save your {}", what), 5);
+        if !theos_app::write_own(name, t.as_bytes()) {
+            theos_app::notice(&alloc::format!("Couldn't save your {}", what), 5);
         }
     }
 
@@ -370,12 +370,12 @@ impl Window {
 
     fn notes(&mut self, a: notes::NotesAction) -> bool {
         self.typing_until = now() + 3 * interrupts::HZ;
-        solon_app::frame_in(50);
+        theos_app::frame_in(50);
         match a {
             notes::NotesAction::None => false,
             notes::NotesAction::Redraw => true,
             notes::NotesAction::Toast(m) => {
-                solon_app::notice(&m, 4);
+                theos_app::notice(&m, 4);
                 true
             }
         }
@@ -388,14 +388,14 @@ impl Window {
             GuideAction::None => false,
             GuideAction::Redraw => true,
             GuideAction::Speak(t) => {
-                solon_app::speak::say(solon_app::speak::SAMPLE, &t);
+                theos_app::speak::say(theos_app::speak::SAMPLE, &t);
                 true
             }
             GuideAction::Show(t) => {
                 match t {
-                    Target::App(app) => solon_app::hint(1, app as u64),
-                    Target::Gather => solon_app::hint(2, 0),
-                    Target::Power => solon_app::hint(3, 0),
+                    Target::App(app) => theos_app::hint(1, app as u64),
+                    Target::Gather => theos_app::hint(2, 0),
+                    Target::Power => theos_app::hint(3, 0),
                 }
                 true
             }
@@ -409,8 +409,8 @@ impl Window {
             camera::CameraAction::None => false,
             camera::CameraAction::Redraw => true,
             camera::CameraAction::Save(name, jpeg) => {
-                let kept = solon_app::save_photo("Camera", &name, &jpeg);
-                c.saved(if kept { Ok(name) } else { Err(alloc::string::String::from("there's no Solon storage, or no room on it")) }, now());
+                let kept = theos_app::save_photo("Camera", &name, &jpeg);
+                c.saved(if kept { Ok(name) } else { Err(alloc::string::String::from("there's no Theos storage, or no room on it")) }, now());
                 true
             }
         }
@@ -425,7 +425,7 @@ impl Window {
             recorder::RecorderAction::Save(name, data) => {
                 self.storage.refresh();
                 if self.storage.library.is_none() {
-                    rec.saved(Err(alloc::string::String::from("there's no Solon storage (set it up in Disks)")), now());
+                    rec.saved(Err(alloc::string::String::from("there's no Theos storage (set it up in Disks)")), now());
                     return true;
                 }
                 let (storage, usb) = (&mut self.storage, &mut self.usb);
@@ -454,7 +454,7 @@ impl Window {
     }
 }
 
-impl solon_app::App for Window {
+impl theos_app::App for Window {
     /// Drawn only through their canvas's calls (sharp at every text size), except Experiments
     /// and the Camera, which write their pictures' pixels themselves.
     fn native(&self) -> bool {
@@ -505,13 +505,13 @@ impl solon_app::App for Window {
                 redraw
             }
             Tool::Calendar(cal) => {
-                let a = cal.on_press(x, y, r, solon_app::event_ticks());
+                let a = cal.on_press(x, y, r, theos_app::event_ticks());
                 let redraw = Self::cal(a);
                 self.everyday_after();
                 redraw
             }
             Tool::Notes(n) => {
-                let a = n.on_press(x, y, r, solon_app::event_ticks());
+                let a = n.on_press(x, y, r, theos_app::event_ticks());
                 let redraw = self.notes(a);
                 self.everyday_after();
                 redraw
@@ -524,16 +524,16 @@ impl solon_app::App for Window {
             }
             Tool::Frame(f) => match f.on_press(x, y, r, &self.settings) {
                 photoframe::FrameAction::None => false,
-                // (Settings' own: changed through Solon, only these four.)
+                // (Settings' own: changed through Theos, only these four.)
                 photoframe::FrameAction::Change(n) => {
                     let text = alloc::format!("saver={}\nsaver_wait={}\nslide_time={}\nshuffle={}", n.saver, n.saver_wait, n.slide_time, n.shuffle as u8);
-                    if solon_app::sys(solon_app::abi::call::CHANGE_SETTINGS, text.as_ptr() as u64, text.len() as u64, 0).0 == 0 {
+                    if theos_app::sys(theos_app::abi::call::CHANGE_SETTINGS, text.as_ptr() as u64, text.len() as u64, 0).0 == 0 {
                         self.settings = n;
                     }
                     true
                 }
                 photoframe::FrameAction::Start => {
-                    solon_app::sys(solon_app::abi::call::SLIDESHOW, 0, 0, 0);
+                    theos_app::sys(theos_app::abi::call::SLIDESHOW, 0, 0, 0);
                     false
                 }
             },
@@ -576,7 +576,7 @@ impl solon_app::App for Window {
                 let k = n.on_key(sc, _r, now());
                 if k.is_some() {
                     self.typing_until = now() + 3 * interrupts::HZ;
-                    solon_app::frame_in(50);
+                    theos_app::frame_in(50);
                 }
                 k
             }
@@ -613,24 +613,24 @@ impl solon_app::App for Window {
             Tool::Clock(k) => {
                 let (redraw, done) = k.tick(now, true);
                 if let Some(t) = done {
-                    solon_app::ring(&t);
+                    theos_app::ring(&t);
                 }
                 self.everyday_after();
                 // (Ten a second keeps the timer and the stopwatch moving.)
-                solon_app::frame_in(10);
+                theos_app::frame_in(10);
                 return redraw;
             }
             Tool::Notes(n) => {
                 if let Some(t) = n.tick(Some(now)) {
                     Self::save_own("Notes.txt", &t, "notes");
                 } else if now < self.typing_until {
-                    solon_app::frame_in(50);
+                    theos_app::frame_in(50);
                 }
                 return false;
             }
             _ => return false,
         };
-        solon_app::frame_in(1);
+        theos_app::frame_in(1);
         redraw
     }
 
@@ -638,7 +638,7 @@ impl solon_app::App for Window {
         // (The desktop wrote the alarms itself: a one-time alarm that rang is off now.)
         match &mut self.tool {
             Tool::Clock(k) => {
-                k.load(solon_app::read_file("Clock.txt").and_then(|b| alloc::string::String::from_utf8(b).ok()).as_deref());
+                k.load(theos_app::read_file("Clock.txt").and_then(|b| alloc::string::String::from_utf8(b).ok()).as_deref());
                 true
             }
             Tool::Mail(m) => {
@@ -657,13 +657,13 @@ impl solon_app::App for Window {
         }
     }
 
-    fn open(&mut self, what: solon_app::Open) -> bool {
+    fn open(&mut self, what: theos_app::Open) -> bool {
         match (&mut self.tool, what) {
-            (Tool::Notes(n), solon_app::Open::Item(i)) => {
+            (Tool::Notes(n), theos_app::Open::Item(i)) => {
                 n.show(i);
                 true
             }
-            (Tool::Contacts(p), solon_app::Open::Item(i)) => {
+            (Tool::Contacts(p), theos_app::Open::Item(i)) => {
                 p.show(i);
                 true
             }
@@ -706,7 +706,7 @@ impl solon_app::App for Window {
             }
             _ => return false,
         };
-        solon_app::notice(&back, 4);
+        theos_app::notice(&back, 4);
         true
     }
 
@@ -724,4 +724,4 @@ impl solon_app::App for Window {
     }
 }
 
-solon_app::main!(Window::new);
+theos_app::main!(Window::new);

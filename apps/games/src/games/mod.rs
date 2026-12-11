@@ -1,6 +1,6 @@
 //! Games: Neon Grill Pinball (an original table), Starbase Breach (an original first-person
 //! shooter), Solitaire, FreeCell, Mines and Sudoku: one program that runs separately from
-//! Solon (`apps/games`), started for one game in each game's window.
+//! Theos (`apps/games`), started for one game in each game's window.
 //! Shared bits: random numbers, smooth lines, little sound effects, best scores.
 
 pub mod cards;
@@ -268,7 +268,7 @@ impl Sfx {
 
 // ---- best scores --------------------------------------------------------------------------------
 
-/// Kept in /Games.txt in Solon storage.
+/// Kept in /Games.txt in Theos storage.
 #[derive(Clone, Default, PartialEq)]
 pub struct Scores {
     /// Mines best times (seconds) per level; 0 = none yet.

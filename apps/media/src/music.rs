@@ -1,5 +1,5 @@
-//! The Music app: every song in Solon storage, on USB drives and phones, and the demo songs
-//! on the Solon stick (or the disk Solon was installed on). Songs by title, artist, album or
+//! The Music app: every song in Theos storage, on USB drives and phones, and the demo songs
+//! on the Theos stick (or the disk Theos was installed on). Songs by title, artist, album or
 //! length; albums with their covers; artists. A player with previous/next, shuffle, repeat
 //! and volume that keeps playing while other windows are in front (one song runs straight
 //! into the next). Any song can be opened in the Sound Editor.
@@ -57,7 +57,7 @@ fn time_text(ms: u64) -> String {
 
 pub struct Song {
     pub name: String,
-    /// Where it is: "Solon storage", a drive's or phone's name, "Demo songs".
+    /// Where it is: "Theos storage", a drive's or phone's name, "Demo songs".
     pub place: String,
     pub src: Source,
     pub size: u64,
@@ -368,7 +368,7 @@ impl MusicApp {
                 songs.push(Song::new(e.name.clone(), String::from("Demo songs"), Source::Boot { entry: e }, size, fi));
             }
         }
-        // Solon storage, everywhere but the Recycle bin and the hidden originals.
+        // Theos storage, everywhere but the Recycle bin and the hidden originals.
         if storage.library.is_some() {
             if let Ok(root) = storage.root(usb) {
                 let mut stack = vec![(root, 0u32)];
@@ -384,7 +384,7 @@ impl MusicApp {
                             }
                         } else if is_music(&e.name) && e.size > 0 {
                             let size = e.size;
-                            songs.push(Song::new(e.name.clone(), String::from("Solon storage"), Source::Library { dir: dir.clone(), entry: e }, size, fi));
+                            songs.push(Song::new(e.name.clone(), String::from("Theos storage"), Source::Library { dir: dir.clone(), entry: e }, size, fi));
                         }
                     }
                 }
@@ -1153,7 +1153,7 @@ impl MusicApp {
             if cp.done() {
                 let msg = match &cp.problem {
                     Some(p) => format!("{} ({} of {} songs copied)", p, cp.copied, cp.total()),
-                    None => format!("Copied {} songs to {} in Solon storage", cp.copied, cp.folder),
+                    None => format!("Copied {} songs to {} in Theos storage", cp.copied, cp.folder),
                 };
                 kprintln!("music: CD copy finished: {}", msg);
                 self.copy = None;
@@ -1166,12 +1166,12 @@ impl MusicApp {
                 redraw = true;
             }
         }
-        // The playlists: read once Solon storage is there, saved when they change.
+        // The playlists: read once Theos storage is there, saved when they change.
         if storage.library.is_some() {
             if !self.pl_loaded {
                 self.pl_loaded = true;
-                // (The person's own playlists: Solon knows whose they are.)
-                if let Some(t) = solon_app::read_own(&self.pl_file) {
+                // (The person's own playlists: Theos knows whose they are.)
+                if let Some(t) = theos_app::read_own(&self.pl_file) {
                     self.load_playlists(&String::from_utf8_lossy(&t));
                 }
             }
@@ -1240,7 +1240,7 @@ impl MusicApp {
     pub fn save_playlists(&mut self, storage: &mut Storage, usb: &mut Usb) {
         if storage.library.is_some() && core::mem::take(&mut self.pl_dirty) {
             let text = self.playlists_text();
-            if !solon_app::write_own(&self.pl_file, text.as_bytes()) {
+            if !theos_app::write_own(&self.pl_file, text.as_bytes()) {
                 kprintln!("music: couldn't save {}", self.pl_file);
             }
             let _ = usb;
@@ -1453,7 +1453,7 @@ impl MusicApp {
         c.set_clip(a);
         if self.songs.is_empty() {
             let msg = if self.scanned { "No music yet." } else { "Looking for music..." };
-            crate::icons::empty_state(c, crate::desktop::App::Music, a.x + a.w / 2, a.y + a.h / 2 - 110, msg, "Songs in Solon storage, on USB drives and on phones show up here.", INK, DIM);
+            crate::icons::empty_state(c, crate::desktop::App::Music, a.x + a.w / 2, a.y + a.h / 2 - 110, msg, "Songs in Theos storage, on USB drives and on phones show up here.", INK, DIM);
         } else if matches!(self.view, View::Songs) && self.list.is_empty() && !self.search.text.trim().is_empty() {
             c.text_centered(a.x + a.w / 2, a.y + a.h / 2 - 30, "No songs match", Size::Medium, true, INK);
             let hint = format!("Nothing has \"{}\" in its title, artist or album. Esc clears the search.", self.search.text.trim());
@@ -1890,7 +1890,7 @@ impl MusicApp {
                 return MusicAction::None;
             }
             if io.storage.library.is_none() {
-                self.message = Some((String::from("There's no Solon storage to copy the CD into"), now + 4 * HZ));
+                self.message = Some((String::from("There's no Theos storage to copy the CD into"), now + 4 * HZ));
                 return MusicAction::Redraw;
             }
             let (drive, vol) = self.cd.unwrap();
@@ -1902,7 +1902,7 @@ impl MusicApp {
             let s = self.playing.as_ref().map(|p| p.song).or(self.selected);
             if let Some(i) = s {
                 if self.songs[i].problem.is_some() {
-                    self.message = Some((String::from("This song can't be opened: Solon can't play it yet"), now + 3 * HZ));
+                    self.message = Some((String::from("This song can't be opened: Theos can't play it yet"), now + 3 * HZ));
                     return MusicAction::Redraw;
                 }
                 return MusicAction::Edit(self.songs[i].src.clone(), self.songs[i].name.clone());

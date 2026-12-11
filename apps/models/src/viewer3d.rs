@@ -1,8 +1,8 @@
 //! 3D Viewer: turn a solid thing round and look at it. Three solids are built in (a cube, a
-//! ball and a ring); models in Solon storage are listed beside them: STL files, the kind 3D
+//! ball and a ring); models in Theos storage are listed beside them: STL files, the kind 3D
 //! printers take, and Wavefront OBJ files.
 //!
-//! It is also the first thing drawn with Solon's 3D graphics core (`g3d`): every picture
+//! It is also the first thing drawn with Theos's 3D graphics core (`g3d`): every picture
 //! here goes through its vertex stage, clipping, rasterizer, depth test and fragment stage,
 //! spread over the processor's cores. The line under the picture says how long that took.
 //!
@@ -70,7 +70,7 @@ pub struct Viewer3d {
     light: Option<Mesh>,
     middle: math::V3,
     radius: f32,
-    /// Model files found in Solon storage: the folder each is in, and the file.
+    /// Model files found in Theos storage: the folder each is in, and the file.
     files: Vec<(DirEntry, DirEntry)>,
     /// Which is shown: 0 to 2 the solids, from 3 the files.
     chosen: usize,
@@ -107,8 +107,8 @@ pub struct Viewer3d {
     chip: Option<Chip>,
 }
 
-/// What the graphics chip's render engine draws a model from (through Solon:
-/// `solon_app::render3d`, which keeps the engine's own memory for it): the model's colour
+/// What the graphics chip's render engine draws a model from (through Theos:
+/// `theos_app::render3d`, which keeps the engine's own memory for it): the model's colour
 /// as a picture (one pixel, or the checks in that colour), and each corner as the engine
 /// takes it, for the picture and for the highlights.
 struct Chip {
@@ -131,7 +131,7 @@ struct LitBy {
     shine: f32,
 }
 
-/// Whether Solon draws triangles with the graphics chip's render engine here (asked once).
+/// Whether Theos draws triangles with the graphics chip's render engine here (asked once).
 static CHIP_CAN: spin::Once<bool> = spin::Once::new();
 
 /// A raw pointer that may be shared between cores (each writes its own corners).
@@ -223,7 +223,7 @@ impl Viewer3d {
         self.rt = None;
         self.fresh();
         if self.chip.take().is_some() {
-            solon_app::render3d::free();
+            theos_app::render3d::free();
         }
     }
 
@@ -410,7 +410,7 @@ impl Viewer3d {
         // The graphics chip's render engine draws the triangles where it can (Intel Ivy
         // Bridge, once it passed its test): the light worked out here at each corner, the
         // filling in, the hidden surfaces and the picture's colours by the chip.
-        if *CHIP_CAN.call_once(solon_app::render3d::can) {
+        if *CHIP_CAN.call_once(theos_app::render3d::can) {
             let whole = !(self.light.is_some() && (self.turning || self.drag.is_some()));
             let by = LitBy { mvp: proj.mul(&view).mul(&model), model, normals: model, light: math::normalize(SUN), eye, ambient: 0.22, shine: 0.45 };
             if self.render_chip(w, h, by, aside, whole) {
@@ -549,10 +549,10 @@ impl Viewer3d {
             return false;
         }
         // The backdrop (already in `frame`) under it; the picture times the light, then the
-        // highlights added where the same surface is: by the engine, through Solon.
+        // highlights added where the same surface is: by the engine, through Theos.
         let side = if ch.colour.len() == 1 { 1 } else { 64 };
         let shine = (shader.shine > 0.0).then_some(&ch.shine[..]);
-        if !solon_app::render3d::draw(w, h, &mut frame.px[..w * h], &ch.corners, shine, &mesh.indices, side, side, &ch.colour, *checkered) {
+        if !theos_app::render3d::draw(w, h, &mut frame.px[..w * h], &ch.corners, shine, &mesh.indices, side, side, &ch.colour, *checkered) {
             return false;
         }
         *drawn = mesh.triangles() as u32;
@@ -588,7 +588,7 @@ impl Viewer3d {
         c.text(r.x + 20, y, "Your models", Size::Small, true, DIM);
         y += 28;
         if self.files.is_empty() {
-            for line in ["Models in Solon storage", "show here: STL files (for", "3D printers) and OBJ files."] {
+            for line in ["Models in Theos storage", "show here: STL files (for", "3D printers) and OBJ files."] {
                 c.text(r.x + 20, y, line, Size::Small, false, DIM);
                 y += 22;
             }

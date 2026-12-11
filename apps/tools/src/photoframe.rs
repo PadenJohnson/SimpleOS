@@ -1,6 +1,6 @@
 //! Photo Frame: the screensaver's and the photo frame's choices (what shows when the computer
 //! is left alone, after how long, how long each photo stays, mixed up or in order) and a
-//! button to start the photos now. The choices are Settings' own, changed through Solon (only
+//! button to start the photos now. The choices are Settings' own, changed through Theos (only
 //! these four, which its program lists); the slideshow itself is the desktop's.
 
 use alloc::format;
@@ -30,7 +30,7 @@ pub enum FrameAction {
 }
 
 pub struct FrameApp {
-    /// Photos in Solon storage (counted when the window opens).
+    /// Photos in Theos storage (counted when the window opens).
     pub photos: usize,
 }
 

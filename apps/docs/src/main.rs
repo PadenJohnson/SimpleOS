@@ -1,8 +1,8 @@
-//! Solon's document and reading apps as a program of their own, started for one of them in
-//! each window (`solon_app::arg`): Writer, PDF, the Text Editor, Paint, Spreadsheets, Books
+//! Theos's document and reading apps as a program of their own, started for one of them in
+//! each window (`theos_app::arg`): Writer, PDF, the Text Editor, Paint, Spreadsheets, Books
 //! and the Encyclopedia. Each is its source as it was written inside the kernel (moved here,
 //! or built from `src/` where the kernel shares it), with what the desktop did for it done
-//! here through Solon's calls: the printers and printing, the window's title, a file opened
+//! here through Theos's calls: the printers and printing, the window's title, a file opened
 //! from Files or the search, where each book was left, the spelling dictionary.
 
 #![no_std]
@@ -10,9 +10,9 @@
 
 extern crate alloc;
 #[macro_use]
-extern crate solon_app;
+extern crate theos_app;
 
-pub use solon_app::{apps, clicks, cpu, font, fs, gfx, image, imgfmt, interrupts, keys, library, math, media, raster, rtc, smp, usb, video};
+pub use theos_app::{apps, clicks, cpu, font, fs, gfx, image, imgfmt, interrupts, keys, library, math, media, raster, rtc, smp, usb, video};
 
 #[allow(dead_code)]
 mod books;
@@ -80,34 +80,34 @@ mod zim;
 
 /// Names the kernel's code looks for.
 pub mod desktop {
-    pub use solon_app::apps::App;
+    pub use theos_app::apps::App;
 
     /// The app with this name (as the Applications menu names it).
     pub fn app_named(name: &str) -> Option<App> {
-        solon_app::apps::ALL.iter().copied().find(|a| a.name().eq_ignore_ascii_case(name))
+        theos_app::apps::ALL.iter().copied().find(|a| a.name().eq_ignore_ascii_case(name))
     }
 }
 pub mod photos {
-    pub use solon_app::gfx::{ellipsize, ellipsize_left};
-    pub use solon_app::mediaio::Source;
+    pub use theos_app::gfx::{ellipsize, ellipsize_left};
+    pub use theos_app::mediaio::Source;
 }
 pub mod movie {
-    pub use solon_app::mediaio::Io;
+    pub use theos_app::mediaio::Io;
 }
 pub mod movieui {
-    pub use solon_app::mediaio::LibIo;
+    pub use theos_app::mediaio::LibIo;
 }
 pub mod speak {
-    pub use solon_app::speak::*;
+    pub use theos_app::speak::*;
 }
 pub mod disk {
-    pub use solon_app::text::human;
+    pub use theos_app::text::human;
 }
 pub mod settings {
-    pub use solon_app::text::when_text;
+    pub use theos_app::text::when_text;
 }
 pub mod display {
-    //! The drive Solon started from: the books that come on the stick.
+    //! The drive Theos started from: the books that come on the stick.
     use alloc::string::String;
     use alloc::vec::Vec;
 
@@ -128,7 +128,7 @@ use docshell::{DocApp, DocShell, DocsAction};
 use gfx::{Canvas, Rect};
 use library::Storage;
 use print::{Layout, Paper, PrinterId, PrinterInfo};
-use solon_app::abi::{call, wire};
+use theos_app::abi::{call, wire};
 use usb::Usb;
 
 enum Doc {
@@ -155,16 +155,16 @@ impl Window {
         let mut storage = Storage::new();
         let mut usb = Usb::new();
         // Spelling and clicks as chosen in Settings, and the words added to the dictionary.
-        let settings = solon_app::settings_text();
-        if let Some(m) = solon_app::setting(&settings, "spelling").and_then(|v| v.parse::<usize>().ok()) {
+        let settings = theos_app::settings_text();
+        if let Some(m) = theos_app::setting(&settings, "spelling").and_then(|v| v.parse::<usize>().ok()) {
             spell::set_mode(m);
         }
-        solon_app::clicks_from_settings(&settings);
-        solon_app::text::set_clock24(solon_app::setting(&settings, "clock24").as_deref() == Some("1"));
-        if let Some(t) = solon_app::read_file("Dictionary.txt") {
+        theos_app::clicks_from_settings(&settings);
+        theos_app::text::set_clock24(theos_app::setting(&settings, "clock24").as_deref() == Some("1"));
+        if let Some(t) = theos_app::read_file("Dictionary.txt") {
             spell::load_user(core::str::from_utf8(&t).unwrap_or(""));
         }
-        let doc = match solon_app::arg() {
+        let doc = match theos_app::arg() {
             0 => Doc::Shell(DocShell::new(&writer::KIND, writer::new_doc, writer::load) as Box<dyn DocApp>),
             1 => Doc::Shell(DocShell::new(&pdfui::KIND, pdfui::new_doc, pdfui::load) as Box<dyn DocApp>),
             2 => Doc::Shell(DocShell::new(&textedit::KIND, textedit::new_doc, textedit::load) as Box<dyn DocApp>),
@@ -172,7 +172,7 @@ impl Window {
             4 => Doc::Sheets(documents::DocsApp::new()),
             5 => {
                 let mut b = books::BooksApp::new();
-                let t = solon_app::read_own("Books.txt");
+                let t = theos_app::read_own("Books.txt");
                 b.load_places(t.as_deref().and_then(|t| core::str::from_utf8(t).ok()));
                 Doc::Books(b)
             }
@@ -182,7 +182,7 @@ impl Window {
         core::mem::swap(&mut w.storage, &mut storage);
         core::mem::swap(&mut w.usb, &mut usb);
         w.look_again();
-        solon_app::frame_in(1);
+        theos_app::frame_in(1);
         w
     }
 
@@ -205,7 +205,7 @@ impl Window {
             DocsAction::None => false,
             DocsAction::Redraw => true,
             DocsAction::Toast(m) => {
-                solon_app::notice(&m, 5);
+                theos_app::notice(&m, 5);
                 self.look_again();
                 true
             }
@@ -220,7 +220,7 @@ impl Window {
             }
             DocsAction::Print { pages, layout, printer } => {
                 if !print(&pages, layout, &printer) {
-                    solon_app::notice("Couldn't print: that printer isn't there any more", 6);
+                    theos_app::notice("Couldn't print: that printer isn't there any more", 6);
                 }
                 true
             }
@@ -241,7 +241,7 @@ impl Window {
     /// Where each book was left, kept in the person's Books.txt (when it changed).
     fn keep_places(&mut self, t: String) {
         if self.places.as_deref() != Some(t.as_str()) {
-            if solon_app::write_own("Books.txt", t.as_bytes()) {
+            if theos_app::write_own("Books.txt", t.as_bytes()) {
                 self.places = Some(t);
             }
         }
@@ -255,14 +255,14 @@ impl Window {
             _ => None,
         };
         if title != self.title {
-            solon_app::title(title.as_deref().unwrap_or(""));
+            theos_app::title(title.as_deref().unwrap_or(""));
             self.title = title;
         }
         if let Doc::Books(b) = &self.doc {
             let now = b.now_reading();
             if now.as_ref().map(|(n, s, _)| (n.clone(), *s)) != self.reading {
                 if let Some((name, size, title)) = &now {
-                    solon_app::recent(name, *size, title);
+                    theos_app::recent(name, *size, title);
                 }
                 self.reading = now.map(|(n, s, _)| (n, s));
             }
@@ -270,7 +270,7 @@ impl Window {
         if spell::take_dirty() {
             // (Another window may have added words too: theirs are kept with these.)
             let mine = spell::user_text();
-            let mut all: Vec<String> = solon_app::read_file("Dictionary.txt").and_then(|t| String::from_utf8(t).ok()).unwrap_or_default().lines().map(String::from).collect();
+            let mut all: Vec<String> = theos_app::read_file("Dictionary.txt").and_then(|t| String::from_utf8(t).ok()).unwrap_or_default().lines().map(String::from).collect();
             for w in mine.lines() {
                 if !all.iter().any(|a| a == w) {
                     all.push(String::from(w));
@@ -278,7 +278,7 @@ impl Window {
             }
             let mut text = all.join("\n");
             text.push('\n');
-            solon_app::write_file("Dictionary.txt", text.as_bytes());
+            theos_app::write_file("Dictionary.txt", text.as_bytes());
         }
     }
 }
@@ -287,7 +287,7 @@ impl Window {
 fn printers() -> Vec<PrinterInfo> {
     let mut buf = alloc::vec![0u8; 4096];
     let n = loop {
-        let (n, need) = solon_app::sys(call::PRINTERS, buf.as_mut_ptr() as u64, buf.len() as u64, 0);
+        let (n, need) = theos_app::sys(call::PRINTERS, buf.as_mut_ptr() as u64, buf.len() as u64, 0);
         if n != call::NONE {
             break n as usize;
         }
@@ -317,7 +317,7 @@ fn printers() -> Vec<PrinterInfo> {
 /// Hand the pages over and print them: false if the printer has gone.
 fn print(pages: &[Canvas], layout: Layout, printer: &PrinterInfo) -> bool {
     for p in pages {
-        if solon_app::sys(call::PRINT_PAGE, p.px.as_ptr() as u64, p.w as u64, p.h as u64).0 != 0 {
+        if theos_app::sys(call::PRINT_PAGE, p.px.as_ptr() as u64, p.w as u64, p.h as u64).0 != 0 {
             return false;
         }
     }
@@ -330,10 +330,10 @@ fn print(pages: &[Canvas], layout: Layout, printer: &PrinterInfo) -> bool {
     let paper = Paper::ALL.iter().position(|p| *p == layout.paper).unwrap_or(0) as u8;
     let mut w = wire::W::new();
     w.u8(kind).u32(id).u8(paper).u8(layout.per_page.min(9) as u8).u8(layout.fill as u8).u8(layout.color as u8).u8(layout.copies.min(99) as u8);
-    solon_app::sys(call::PRINT, w.0.as_ptr() as u64, w.0.len() as u64, 0).0 == 0
+    theos_app::sys(call::PRINT, w.0.as_ptr() as u64, w.0.len() as u64, 0).0 == 0
 }
 
-impl solon_app::App for Window {
+impl theos_app::App for Window {
     fn draw(&mut self, c: &mut Canvas, r: Rect) {
         let (storage, usb) = (&mut self.storage, &mut self.usb);
         match &mut self.doc {
@@ -357,11 +357,11 @@ impl solon_app::App for Window {
             }
             _ if right => false,
             Doc::Shell(d) => {
-                let a = d.on_press(x, y, r, solon_app::event_ticks(), storage, usb);
+                let a = d.on_press(x, y, r, theos_app::event_ticks(), storage, usb);
                 self.docs(a)
             }
             Doc::Sheets(d) => {
-                let a = d.on_press(x, y, r, solon_app::event_ticks(), storage, usb);
+                let a = d.on_press(x, y, r, theos_app::event_ticks(), storage, usb);
                 self.docs(a)
             }
             Doc::Books(b) => {
@@ -445,7 +445,7 @@ impl solon_app::App for Window {
         }
         self.after();
         match self.doc {
-            Doc::Books(_) | Doc::Wiki(_) => solon_app::frame_in(if soon { 1 } else { 200 }),
+            Doc::Books(_) | Doc::Wiki(_) => theos_app::frame_in(if soon { 1 } else { 200 }),
             _ => {}
         }
         redraw
@@ -475,9 +475,9 @@ impl solon_app::App for Window {
         true
     }
 
-    fn open(&mut self, what: solon_app::Open) -> bool {
+    fn open(&mut self, what: theos_app::Open) -> bool {
         use docshell::DocSrc;
-        use solon_app::Open;
+        use theos_app::Open;
         let (storage, usb) = (&mut self.storage, &mut self.usb);
         let redraw = match (&mut self.doc, what) {
             (Doc::Shell(d), Open::Library { dir, entry }) => {
@@ -499,7 +499,7 @@ impl solon_app::App for Window {
             (Doc::Books(b), Open::Named(name, _)) => {
                 let a = b.open_file(&name, storage, usb);
                 if b.now_reading().is_none() {
-                    solon_app::notice("Books couldn't find that book", 4);
+                    theos_app::notice("Books couldn't find that book", 4);
                 }
                 self.books(a) | true
             }
@@ -514,4 +514,4 @@ impl solon_app::App for Window {
     }
 }
 
-solon_app::main!(Window::new);
+theos_app::main!(Window::new);
