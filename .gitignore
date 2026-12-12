@@ -1,5 +1,4 @@
-# Not kept in git: build output, the boot folder and test results, and the Limine binaries
-# (cloned separately).
+# Not kept in git: build output, the boot folder and test results.
 
 # Build output (kernel and tools)
 target/
@@ -10,7 +9,7 @@ target/
 /test-out
 /ovmf_vars.fd
 
-# Limine bootloader binaries (cloned separately; see run.ps1)
+# Limine's binaries, which Theos used before it had its own boot loader (an old clone)
 /limine
 
 # Python caches (the test tools)
