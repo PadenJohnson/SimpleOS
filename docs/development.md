@@ -1241,6 +1241,20 @@ tested with `--arm`, now at any screen size. Measured on the Pi 4:
   the Pi), and the release's files packed faster: `xz -3` instead of `-6` (80 s instead of 145
   for the 195 MB image, which comes out 1.5% bigger) and `zip -1` (17 s instead of 39).
 
+## The Family Pack in the images (2026-12-11)
+
+`tools/make-usb.sh` (and `--pi`) put the Family Pack (`~/.cache/theos-family/pack`, made once
+by `tools/make-family-pack.py --no-zip`, which it runs if the pack isn't there) into the
+stick's `family` folder, laid out as Theos storage is: `Photos/Family Pack`, `Videos`,
+`Music/Family Songs`, `Books/Children's Books`. The boot partition is sized to what's on it
+plus 128 MiB (`boot_mib`; 1.3 GiB with the pack, 4 KiB clusters above 256 MiB). At the first
+start with storage, `src/family.rs` copies it in from the desktop's main loop, 512 KiB a step
+(`Storage::begin_file`, `write_part`, `finish_file`: a file shows only once it's whole),
+skipping names that are there already, and writes `Family Pack.txt` at the end. The zips in
+the release leave `family` out (the pack is its own download for them). The pre-push hook's
+boot tests use the images themselves with `test.sh --snapshot` (QEMU's `snapshot=on`)
+rather than copying each first.
+
 ## The pre-push hook
 
 Pushing `main` runs `.githooks/pre-push` (turn it on once per clone with

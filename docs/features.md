@@ -380,7 +380,16 @@ Theos's own files (its settings, albums, places in books) aren't listed.
 
 ## The Family Pack (new)
 
-- A download of its own beside the USB images (the release "family-pack"): 25 cartoons and
+- Comes with Theos (since 2026-12-11): the USB images carry it in the boot partition's
+  `family` folder, and the first time Theos has storage it copies it in, in the background
+  ("Adding the Family Pack's photos, films, songs and books to Theos storage..."): the photos
+  in Photos (a "Family Pack" folder), the films in Videos, the songs in Music ("Family
+  Songs") and the books in Books ("Children's Books"). From then on they're the family's own,
+  to keep or delete (what's deleted doesn't come back: `Family Pack.txt` in Theos storage
+  notes it was done), and installing Theos on a computer takes them along. Nothing already in
+  storage is replaced; a copy that stopped part way goes on at the next start.
+- Also a download of its own (the release "family-pack", for sticks made by hand or before):
+  25 cartoons and
   short films (Steamboat Willie and Mickey's other early cartoons, the Silly Symphonies'
   Skeleton Dance and seasons, Oswald, Felix the Cat, Gertie the Dinosaur, three of the 1940s
   Superman cartoons, Popeye Meets Sindbad, A Trip to the Moon, Buster Keaton's One Week,

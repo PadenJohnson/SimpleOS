@@ -98,6 +98,10 @@ means approving once more.) With Secure Boot off, none of this appears.
 - **First boot from the image (Option A):** Theos automatically sets up a "Theos Library"
   partition in the rest of the stick. Photos you import, and edited photos, are kept there
   and travel with the stick. Import shows it under *This computer → Theos storage*.
+  Then, in the background, Theos puts the **Family Pack** that comes with it into that
+  storage (about 1 GB: a note says when it starts and when it's done, a few minutes on a
+  USB 3 stick): photos in Photos, cartoons and films in Videos, songs in Music and picture
+  books in Books, to keep or delete like your own. Use a stick of 4 GB or more.
 - **Option B sticks** have no library; you can view photos from other drives but not
   import or save edits, unless the PC has free internal disk space for *Set up Theos storage*.
 - **Other USB drives and SD card readers are only written to when you ask.** Files can add
