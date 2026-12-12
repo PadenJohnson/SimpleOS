@@ -1,0 +1,47 @@
+# Theos's boot loader, in a workspace of its own. MIT licence (LICENSE), unlike the rest of
+# Theos. Built by tools/make-usb.sh and tools/make-esp.sh:
+#   cargo build --release --target x86_64-unknown-uefi    (PCs: EFI/BOOT/BOOTX64.EFI)
+#   cargo build --release --target i686-unknown-uefi      (PCs with 32-bit UEFI: BOOTIA32.EFI)
+#   cargo build --release --target aarch64-unknown-uefi   (the Raspberry Pi: BOOTAA64.EFI)
+#   cargo build --release --target i686-theos-bios.json --features bios \
+#       --bin theosboot-bios --bin theosboot-mbr          (old BIOS PCs: mkimg bios-install)
+[workspace]
+
+[package]
+name = "theosboot"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "theosboot"
+path = "src/main.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "theosboot-bios"
+path = "src/bios/main.rs"
+test = false
+bench = false
+required-features = ["bios"]
+
+[[bin]]
+name = "theosboot-mbr"
+path = "src/bios/mbr.rs"
+test = false
+bench = false
+required-features = ["bios"]
+
+[features]
+bios = []
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+[profile.dev]
+panic = "abort"
