@@ -87,9 +87,11 @@ doesn't know Theos yet and asks you to approve it:
    before Theos was renamed in December 2026: **SOLONBOOT** and **SOLON-SECURE-BOOT.efi**.)
 5. Choose **Continue**, then **Yes**, then **Reboot**.
 
-After that, Theos starts with no questions, from the stick or after installing it. The
-approval only has to be done again if Theos's boot loader (Limine) is updated, which the
-release notes will say. With Secure Boot off, none of this appears.
+After that, Theos starts with no questions, from the stick or after installing it. Theos's
+boot loader then checks that Theos itself is signed by its makers, so a new version of Theos
+needs no new approval; only a new boot loader does, which the release notes will say. (A
+stick made before December 2026 has Limine as its boot loader: writing the new image onto it
+means approving once more.) With Secure Boot off, none of this appears.
 
 ## 4. What to expect
 
@@ -140,7 +142,8 @@ release notes will say. With Secure Boot off, none of this appears.
 - If Theos hits a problem it shows a **red "Theos stopped" screen** with details. Take a
   photo of that too.
 - If nothing appears after choosing the stick, note the last thing on screen (a black
-  screen, a Limine message, or the PC returning to its boot menu) and the PC's make and model.
+  screen, a "Theos couldn't start" message, or the PC returning to its boot menu) and the PC's
+  make and model.
 - If the laptop doesn't wake from **deep sleep** and has to be switched off with the power
   button, note which keyboard lights (Caps Lock, Num Lock, Scroll Lock) were on, and whether
   the power light was pulsing (asleep) or steady: Theos lights them as it goes (Scroll Lock
@@ -150,7 +153,8 @@ release notes will say. With Secure Boot off, none of this appears.
   before sleeping, and the next time it starts it switches to light sleep by itself.
 
 To check the crash screen itself, add the line `    cmdline: crashtest` to the end of
-`boot\limine.conf` on the stick: Theos will show the red screen two seconds after starting.
+`boot\theos.conf` on the stick (`boot\limine.conf` on a stick made before December 2026):
+Theos will show the red screen two seconds after starting.
 Remove the line afterwards.
 
 ## Phones

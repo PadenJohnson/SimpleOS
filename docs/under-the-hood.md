@@ -228,6 +228,7 @@ i7-3740QM, Intel graphics, a second monitor on its VGA socket). Driver work is f
 | Path | What it is |
 |---|---|
 | [`src/`](../src) | The kernel: start-up, drivers, the desktop and the built-in apps, in Rust ([a map of it](../src/README.md)) |
+| [`loader/`](../loader) | The boot loader: UEFI (64-bit, 32-bit, ARM) and old BIOS, checking the kernel's signature with Secure Boot on (MIT licence) |
 | [`apps/`](../apps) | Apps that run separately from the kernel, as programs of their own (the Calculator, the games, the Recording Studio, the everyday tools, the document and reading apps, and the media apps), and the library they're built with |
 | [`docs/`](.) | The feature list, guides for real PCs and for development, driver notes, screenshots |
 | [`tools/`](../tools) | The USB image builder, a disk image tool, and tests that check Theos's code against FFmpeg and others |
@@ -237,5 +238,5 @@ i7-3740QM, Intel graphics, a second monitor on its VGA socket). Driver work is f
 | [`vendor/acpi/`](../vendor/acpi) | The acpi crate (ACPI tables and the AML interpreter) with Theos's fixes ([what changed](../vendor/acpi/README.theos.md)) |
 | [`samples/`](../samples) | Test photos for development |
 | `run.sh`, `test.sh` | Run Theos in QEMU, and headless tests (`run.ps1`, `test.ps1` on Windows) |
-| `Cargo.toml`, `build.rs`, `linker.ld`, `limine.conf` | The crate, its build script, the kernel's memory layout (`linker-aarch64.ld` for ARM), the boot menu |
+| `Cargo.toml`, `build.rs`, `linker.ld`, `theos.conf` | The crate, its build script, the kernel's memory layout (`linker-aarch64.ld` for ARM), the boot settings |
 | `x86_64-theos.json` | Theos's build target: bare-metal x86-64 with the floating-point and vector unit in use |

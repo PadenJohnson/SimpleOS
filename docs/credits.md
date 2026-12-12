@@ -2,8 +2,10 @@
 
 Theos is built on:
 
-- [Limine](https://github.com/limine-bootloader/limine), the boot loader, and
-  [shim](https://github.com/rhboot/shim) for Secure Boot.
+- [shim](https://github.com/rhboot/shim) for Secure Boot. Theos's own boot loader speaks
+  [Limine](https://github.com/limine-bootloader/limine)'s boot protocol (Theos started with
+  Limine until December 2026), and its Ed25519 follows [TweetNaCl](https://tweetnacl.cr.yp.to/)
+  (public domain).
 - [Noto](https://fonts.google.com/noto) fonts by Google (SIL Open Font License) and
   [SCOWL](http://wordlist.aspell.net/) word lists for spelling.
 - Desktop photos released as CC0 by photographers on Wikimedia Commons

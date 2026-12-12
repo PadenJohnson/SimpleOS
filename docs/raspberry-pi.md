@@ -79,7 +79,7 @@ develop and test on.
 - **Starting**: the Pi's boot loader reads the stick's MBR (which lists the boot partition as an
   EFI one, type 0xEF), loads the UEFI firmware from it ([github.com/pftf/RPi4](https://github.com/pftf/RPi4),
   EDK2 built for the Pi 4: `RPI_EFI.fd`, with the Pi's own `start4.elf` and `config.txt`), which
-  starts Limine (`EFI/BOOT/BOOTAA64.EFI`), which starts Theos's ARM kernel (`boot/kernel`). The
+  starts Theos's boot loader (`EFI/BOOT/BOOTAA64.EFI`), which starts Theos's ARM kernel (`boot/kernel`). The
   disk is otherwise GPT, like the PC stick, so Theos adds its storage partition the same way.
 - **What Theos learns from the firmware**: its ACPI tables say where the interrupt controller
   (GIC-400), the serial port and the cores are, and how to turn off (PSCI). The firmware's own

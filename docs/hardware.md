@@ -43,8 +43,9 @@ board's Ethernet and Wi-Fi stay unused.
    voltage is doubled back (the board halves it) and +5 V and +12 V are read through the
    board's dividers (LibreHardwareMonitor's table for this board).
 
-2. **All the cores (started).** Limine's MP request starts the other cores; Theos takes
-   each over (its own GDT, TSS and double-fault stack, the IDT every core shares, interrupts
+2. **All the cores (started).** Theos starts the other cores itself (INIT and STARTUP, their
+   APIC IDs from the ACPI MADT; on ARM its boot loader starts them through PSCI), or takes
+   over the ones a boot loader started (Limine, on older sticks); Theos takes each over (its own GDT, TSS and double-fault stack, the IDT every core shares, interrupts
    off) and parks it in MONITOR/MWAIT on a job counter. `smp::run(n, f)` spreads `f(0..n)`
    over every core, the caller's included, and returns when all are done. Only
    self-contained work goes to the other cores (decoding, scaling); drivers, disks, the
@@ -125,6 +126,18 @@ board's Ethernet and Wi-Fi stay unused.
 6. **Smaller things.** Four of the chipset controller's USB 3 ports report a connection but
    never finish link training (front-panel cabling, probably); Theos gives up on them after a
    warm reset each, which costs boot time. The board's RGB lights (an ASUS Aura USB device).
+
+## Theos's own boot loader (2026-12-11)
+
+Theos no longer needs Limine: its own boot loader ([`loader/`](../loader/README.md)) starts it
+on 64-bit and 32-bit UEFI, the old BIOS (from the MBR, with VESA modes and the monitor's EDID)
+and the Raspberry Pi 4 (dropping from the firmware's EL2 to EL1, the cores through PSCI). On a
+PC the kernel starts its other cores itself, from the ACPI MADT, with the same INIT and
+STARTUP it uses after deep sleep. With Secure Boot on, the loader starts only a kernel signed
+with its key ([secureboot/README.md](../secureboot/README.md)). Tested in QEMU (OVMF, IA32
+OVMF, OVMF with Microsoft's keys, SeaBIOS, AAVMF under KVM and emulated at EL2); not yet on
+real hardware, where the first thing to check is the log's `smp:` line (all the cores
+started) and that the boot photos and the stick are found.
 
 ## Network cards, for the local network (2026-12-05)
 

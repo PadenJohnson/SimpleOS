@@ -1,9 +1,9 @@
 # Developing Theos
 
 Theos is a single Rust crate built for its own bare-metal target,
-[`x86_64-theos.json`](../x86_64-theos.json), and booted by
-[Limine](https://github.com/limine-bootloader/limine). Everything runs in the kernel: drivers,
-the desktop and the apps.
+[`x86_64-theos.json`](../x86_64-theos.json), and started by its own boot loader
+([`loader/`](../loader), below). Everything runs in the kernel: drivers, the desktop and the
+apps.
 
 The same crate also builds for 64-bit ARM (the Raspberry Pi 4) with Rust's own
 `aarch64-unknown-none` target: `cargo build --release --target aarch64-unknown-none`. What's
@@ -32,12 +32,9 @@ still accept the old name:
   they are; their SOLONLOG.TXT is kept with the new log.
 - A drive with a "Solon Backup" folder and no "Theos Backup" is backed up to and restored
   from that folder.
-- A resolution being tried, noted in `limine.conf` as `# solon-trial`, is still found.
+- A resolution being tried, noted in the boot settings as `# solon-trial`, is still found.
 - The library's GPT partition type still ends in the bytes "SOLONL", and the kernel's build
   tag is still `SOLON-KERNEL:` (computers set up before look for it in an update).
-- Limine's SBAT entry (`secureboot/sbat.csv`) is unchanged: a change would change Limine's
-  hash, and every PC with Secure Boot on would have to approve it again in shim's blue
-  screen.
 - The ACPI test tables (`tools/acpitest/tests/`) are compiled AML whose OEM ID is "SOLON",
   and the test writes the same into its own tables.
 
@@ -51,11 +48,9 @@ still accept the old name:
   - Windows: QEMU for Windows; the PowerShell scripts (`run.ps1`, `test.ps1`) find it.
   - For the ARM build (`./test.sh --arm`): `qemu-system-arm` and `qemu-efi-aarch64` (AAVMF).
     On a Raspberry Pi 4 or 5 running Linux, QEMU uses KVM and Theos boots in seconds.
-- The Limine binaries, once per clone:
-
-  ```sh
-  git clone https://github.com/limine-bootloader/limine.git --branch=v9.x-binary --depth=1
-  ```
+- Nothing else: the boot loader is built with the rest (`loader/`, its own workspace; the
+  first build compiles `core` for each of its four targets). Building a release image makes
+  a key for signing kernels the first time (see [The boot loader](#the-boot-loader-2026-12-11)).
 
 ## Commands
 
@@ -77,7 +72,7 @@ Host tools (each its own crate under `tools/`, built for the computer you work o
 
 | Tool | What it checks or makes |
 |---|---|
-| `tools/mkimg` | Builds FAT/exFAT/GPT test disks and the USB image, checks partition tables, decodes print jobs, copies files out of disk images (`exfat-get`), looks up crash addresses (`sym`), makes the stick's kernel without its symbol table (`strip`) |
+| `tools/mkimg` | Builds FAT/exFAT/GPT test disks and the USB image, checks partition tables, decodes print jobs, copies files out of disk images (`exfat-get`), looks up crash addresses (`sym`), makes the stick's kernel without its symbol table (`strip`), signs kernels and puts the key into the boot loader (`sign-kernel`, `sign-loader`, `check-signature`), puts the boot loader's old-BIOS stages into an image (`bios-install`) |
 | `tools/mediatest` | The players' decoders, frame by frame and sample by sample against FFmpeg (`audio`, `video`, `native`; `alac` compares Apple Lossless at full precision), song tags (`tags`), decoding speed (`speed`; on four threads as the kernel spreads a VP9 picture's tile columns over its cores, `MT_THREADS=1` for one) |
 | `tools/videotest` | The H.264 encoder and decoder, AAC, FLAC, MP4 and AVI code against Windows' own codecs; `videotest accel <file.mp4>...` decodes through a stand-in for the graphics chip's video engine and compares |
 | `tools/cdtest` | Audio CDs (a pretend disc, sample by sample, CD-Text); `cdtest udf <image> [folder]` reads a UDF disc image (from `genisoimage -udf`, `mkudffs`) and compares every file with the folder it was made from; `cdtest ntfs <image> [folder]` does the same for an NTFS volume (from `mkntfs -F`, filled through a loop mount); `cdtest drivecheck` runs Disks' "Check real size" (`src/drivecheck.rs`) on thirty pretend drives (genuine, fakes that lose or wrap round, with a write cache, worn, write-protected) and checks each verdict and that every drive is left as it was |
@@ -1276,6 +1271,48 @@ Raspberry Pi 4 the hook runs on), at the cost of code split into more pieces, wh
 few percent slower; `THEOS_FULL_BUILD=1 git push` builds the usual way. Building release
 kernels by hand, set `CARGO_INCREMENTAL=1` too, or the next push starts from scratch. Each step
 logs to `test-out/` and the hook says how long it has taken so far.
+
+## The boot loader (2026-12-11)
+
+Theos starts with its own boot loader ([`loader/`](../loader), MIT licence, [what it does and
+how](../loader/README.md)) in place of Limine, for every way Theos starts: 64-bit UEFI (behind
+shim for Secure Boot), 32-bit UEFI, the Raspberry Pi 4's UEFI firmware and the old BIOS (an
+MBR and a second stage before the boot partition, put there by `mkimg bios-install`). It
+speaks Limine's boot protocol, so the kernel didn't change to be started by it, and sticks
+made with Limine still start new kernels (the hook replaces only their kernel). Its settings
+are `boot/theos.conf` (`theos.conf` at the top of the repository; older sticks have
+`boot/limine.conf`, which it reads too, as does Theos when it writes a resolution to try).
+
+What changed in the kernel: on a PC it starts the other cores itself when the loader leaves
+them alone (no MP answer): their APIC IDs from the ACPI MADT (`firmware::local_apics`), then
+INIT and STARTUP at the code that wakes them after deep sleep (`smp::start_others`, sharing
+`restart_all`'s loop). With Limine it still takes the cores Limine started.
+
+**Secure Boot**: the release images' kernels are signed (`mkimg sign-kernel`: Ed25519, the
+signature in the last 128 bytes of the file) and the loader carries the public key
+(`mkimg sign-loader`); with Secure Boot on it starts only a kernel signed with it. The secret
+key is `~/.config/theos/kernel-signing.key` on the computer that builds the release, made
+the first time (keep a copy: sticks made with a key start only kernels signed with it while
+Secure Boot is on). Theos's updater refuses a kernel signed with another key than the
+installed loader's. The details, and how shim's first-time approval was tested, are in
+[secureboot/README.md](../secureboot/README.md).
+
+Tests (each reached Theos's desktop):
+
+| How | Command |
+|---|---|
+| 64-bit UEFI, the development boot folder | `./test.sh --smp 4` |
+| 32-bit UEFI | `OVMF_CODE=.../OVMF32_CODE_4M.fd OVMF_VARS=.../OVMF32_VARS_4M.fd ./test.sh --smp 2` (Debian's `ovmf-ia32`) |
+| The release image, UEFI and old BIOS | `./test.sh --no-build --boot-stick <copy of dist/theos.img> [--legacy-bios]` (as the hook does) |
+| Secure Boot | `./test.sh --secure-boot --reset-secure-boot --boot-stick <copy>` with shim's key manager driven by `--events` ([the keys](../secureboot/README.md#tests)) |
+| ARM under KVM | `./test.sh --arm --qemu <qemu-system-aarch64> --smp 4` |
+| ARM at EL2, PSCI by SMC (as on a Pi 4) | `QEMU_EXTRA="-machine virtualization=on" ./test.sh --arm --tcg ...` |
+
+Two things learned on the way: shim refuses a program whose section has no bytes in the file
+but claims initialised data ("Section 2 is inside image headers"; the loader's zeroed
+variables), so `mkimg add-sbat` marks such sections as uninitialised; and a PSCI call may
+change x1-x17 (KVM zeroes x1-x3), which, not declared, lost the loop's place and started one
+core of three.
 
 ## Trying it on a real PC
 
