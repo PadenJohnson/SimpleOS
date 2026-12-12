@@ -47,6 +47,8 @@
 #                       controller; the image's size must be a power of two)
 #   --no-boot-photos    boot drive without sample photos
 #   --boot-stick IMG    boot like a real PC from this image as the only USB stick (writable, in place)
+#   --snapshot          with --boot-stick: what Theos writes goes to a temporary file and the image
+#                       stays as it was (no copy needed first)
 #   --legacy-bios       boot with SeaBIOS instead of UEFI
 #   --cmdline TEXT      kernel command line (development boot only), e.g. "testprinter=pcl"
 #   --resolution WxH    screen mode (development boot only), e.g. "1920x1080" (with --arm, any
@@ -90,7 +92,7 @@ cd "$(dirname "$0")"
 root=$(pwd)
 
 tout=test-out no_build=0 seconds=8 wait_for="" qemu=qemu-system-x86_64 boot_stick="" cmdline="" resolution="" smp="" cpu="" music="" acpi_table="" usb_bus=xhci memory=1G rtc=""
-arm=0 tcg=0 mic=0 qemu_set=0 no_boot_photos=0 legacy_bios=0 stick_on_usb2=0 no_esp=0 sound=0 expect_exit=0 secure_boot=0 reset_sb=0
+snapshot=0 arm=0 tcg=0 mic=0 qemu_set=0 no_boot_photos=0 legacy_bios=0 stick_on_usb2=0 no_esp=0 sound=0 expect_exit=0 secure_boot=0 reset_sb=0
 expect=() events=() photos=() usb=() internal=() expect_set=0
 net="" nic=e1000
 
@@ -133,6 +135,7 @@ while [ $# -gt 0 ]; do
     nobootphotos) no_boot_photos=1 ;;
     legacybios) legacy_bios=1 ;;
     stickonusb2) stick_on_usb2=1 ;;
+    snapshot) snapshot=1 ;;
     noesp) no_esp=1 ;;
     sound) sound=1 ;;
     mic) mic=1 ;;
@@ -279,14 +282,15 @@ if [ $sound = 1 ]; then
     args+=(-audiodev wav,id=snd0,path=$tout/sound.wav -device intel-hda -device hda-output,audiodev=snd0)
   fi
 fi
+snap=""; [ $snapshot = 1 ] && snap=",snapshot=on"
 if [ -n "$boot_stick" ] && [ $stick_on_usb2 = 1 ]; then
   # The stick on a USB 2 (EHCI) controller, which Theos doesn't drive (like some laptops' ports).
   args+=(-device usb-ehci,id=ehci
-         -drive "if=none,id=bootstick,format=raw,file=$(q "$boot_stick")"
+         -drive "if=none,id=bootstick,format=raw,file=$(q "$boot_stick")$snap"
          -device usb-storage,bus=ehci.0,drive=bootstick,bootindex=0)
 elif [ -n "$boot_stick" ]; then
   args+=(-device qemu-xhci,id=xhci
-         -drive "if=none,id=bootstick,format=raw,file=$(q "$boot_stick")"
+         -drive "if=none,id=bootstick,format=raw,file=$(q "$boot_stick")$snap"
          -device usb-storage,bus=xhci.0,drive=bootstick,bootindex=0)
   xhci=1
 fi
