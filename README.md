@@ -114,15 +114,15 @@ full, the hardware it runs on and how the code is laid out;
 
 ```sh
 git clone https://github.com/PadenJohnson/Theos.git && cd Theos
-git clone https://github.com/limine-bootloader/limine.git --branch=v9.x-binary --depth=1
 ./run.sh            # build and run it in a QEMU window
 ./test.sh --help    # headless tests that drive the mouse and keyboard and take screenshots
 tools/make-usb.sh   # build dist/theos.img for a real PC (--pi for a Raspberry Pi 4)
 ```
 
-Theos is built on [Limine](https://github.com/limine-bootloader/limine) and
-[shim](https://github.com/rhboot/shim), [Noto](https://fonts.google.com/noto) fonts, public-domain
-photos, music, films and books, and a few small Rust crates: [all the credits](docs/credits.md).
+Theos starts with its own boot loader ([`loader/`](loader), for UEFI, old BIOS and the
+Raspberry Pi, with Secure Boot through [shim](https://github.com/rhboot/shim)). It's built on
+[Noto](https://fonts.google.com/noto) fonts, public-domain photos, music, films and books, and a
+few small Rust crates: [all the credits](docs/credits.md).
 
 ## License
 
