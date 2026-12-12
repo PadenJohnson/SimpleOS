@@ -2025,6 +2025,126 @@ fn sdf_speed() {
     check("sdf: quick enough to draw at the screen's own resolution (a window's box with exact edges within 2.5 times a plain fill, its shadow under 7 ms, on one core)", ms_box < 2.5 * ms_fill.max(0.4) && ms_sh < 7.0, (ms_box, ms_fill, ms_sh));
 }
 
+/// The water in a basin as its surface, both ways (`math::basin`, the Experiments' pool).
+fn basin_checks() {
+    use math::basin::Basin;
+    let g = 9.81f32;
+    // Still water stays still.
+    let mut b = Basin::new(128, 72, 0.0125);
+    b.fill(0.2);
+    for _ in 0..300 {
+        b.step(1.0 / 30.0);
+    }
+    let still = b.h.iter().map(|h| (h - 0.2).abs()).fold(0.0f32, f32::max).max(b.u.iter().chain(b.v.iter()).map(|v| v.abs()).fold(0.0f32, f32::max));
+    check("basin: still water stays still", still < 1e-6, still);
+    // A dam let go onto a dry floor (the same across the basin), against Ritter's solution.
+    let (h0, x0, t_end) = (1.0f32, 10.0f32, 1.0f32);
+    let mut b = Basin::new(800, 4, 0.025);
+    for j in 0..4 {
+        for i in 0..800 {
+            b.h[j * 800 + i] = if (i as f32 + 0.5) * 0.025 < x0 { h0 } else { 0.0 };
+        }
+    }
+    let v0 = b.volume();
+    let mut lowest = 0.0f32;
+    let mut t = 0.0;
+    while t < t_end - 1e-6 {
+        b.step(1.0 / 120.0);
+        t += 1.0 / 120.0;
+        lowest = lowest.min(b.h.iter().fold(0.0f32, |a, &h| a.min(h)));
+    }
+    let c0 = (g * h0).sqrt();
+    let ritter = |x: f32| -> f32 {
+        let s = (x - x0) / t_end;
+        if s <= -c0 { h0 } else if s >= 2.0 * c0 { 0.0 } else { (2.0 * c0 - s).powi(2) / (9.0 * g) }
+    };
+    let at_dam = b.depth_at(x0, 0.05);
+    let mut err = 0.0f32;
+    for i in 0..800 {
+        let x = (i as f32 + 0.5) * 0.025;
+        err += (b.h[800 + i] - ritter(x)).abs();
+    }
+    let profile = err * 0.025 / (h0 * 3.0 * c0 * t_end);
+    let front = (0..800).rev().find(|&i| b.h[800 + i] > 0.01).map(|i| (i as f32 + 0.5) * 0.025).unwrap_or(0.0);
+    let want_front = x0 + (2.0 * c0 - 3.0 * (g * 0.01f32).sqrt()) * t_end;
+    println!("      a dam 1 m deep let go, after 1 s: {:.4} m deep where it stood (Ritter: {:.4}); the profile within {:.2}% of the lake's depth on average; a centimetre deep {:.2} m out ({:.2})", at_dam, 4.0 / 9.0 * h0, profile * 100.0, front - x0, want_front - x0);
+    // (Only the depth where the dam stood is checked: over the dry floor, this way of working
+    // the water out, which doesn't keep its momentum, runs well behind Ritter's front; the
+    // pool's never dry. `shallow`'s scheme is the one for that.)
+    check("basin: a dam let go onto a dry floor: 4/9 of the depth where it stood (to 4%), as Ritter's solution", (at_dam / (4.0 / 9.0 * h0) - 1.0).abs() < 0.04, (at_dam, profile, front));
+    check("basin: no water made or lost (to a part in 100,000), none ever below a dry floor", (b.volume() / v0 - 1.0).abs() < 1e-5 && lowest >= 0.0, (b.volume() / v0, lowest));
+    // The pool's first sloshing along its length: back and forth in 2L/√(g·h).
+    let (len, wid, depth) = (1.6f32, 0.9f32, 0.2f32);
+    let mut b = Basin::new(128, 72, len / 128.0);
+    for j in 0..72 {
+        for i in 0..128 {
+            let x = (i as f32 + 0.5) * b.dx;
+            b.h[j * 128 + i] = depth + 0.004 * (core::f32::consts::PI * x / len).cos();
+        }
+    }
+    let v0 = b.volume();
+    let (mut crossings, mut last, mut first_t, mut last_t) = (0, b.depth_at(0.006, wid / 2.0) - depth, 0.0f32, 0.0f32);
+    let dt = 1.0 / 240.0;
+    let mut t = 0.0f32;
+    while t < 12.0 {
+        b.step(dt);
+        t += dt;
+        let e = b.depth_at(0.006, wid / 2.0) - depth;
+        if (e > 0.0) != (last > 0.0) {
+            // (The moment it crossed, between the two steps.)
+            let at = t - dt * e / (e - last);
+            if crossings == 0 {
+                first_t = at;
+            }
+            last_t = at;
+            crossings += 1;
+        }
+        last = e;
+    }
+    let period = 2.0 * (last_t - first_t) / (crossings - 1) as f32;
+    let want = 2.0 * len / (g * depth).sqrt();
+    println!("      the pool sloshing end to end: every {:.3} s (2L/√(gh): {:.3} s), {} times across in 12 s", period, want, crossings);
+    check("basin: the pool's first slosh in 2L/√(g·h) (to 2%), its water kept", (period / want - 1.0).abs() < 0.02 && (b.volume() / v0 - 1.0).abs() < 1e-5, (period, want));
+    // A pebble's rings: as high along x as along y (the same to rounding), and the other way
+    // (along the diagonal) close; going out at √(g·h) (measured between two moments: a dent
+    // r across starts its ring about r behind).
+    let mut b = Basin::new(160, 160, 0.01);
+    b.fill(0.2);
+    b.splash(0.8, 0.8, 0.04, 0.02);
+    let crest = |b: &Basin, dx: f32, dy: f32| -> (f32, f32) {
+        // (Where the water's highest going out that way.)
+        let (mut best, mut at) = (f32::MIN, 0.0f32);
+        for k in 1..700 {
+            let r = k as f32 * 0.001;
+            let h = b.depth_at(0.8 + dx * r, 0.8 + dy * r);
+            if h > best {
+                best = h;
+                at = r;
+            }
+        }
+        (best - 0.2, at)
+    };
+    let run = |b: &mut Basin, secs: f32| {
+        let mut t = 0.0;
+        while t < secs - 1e-6 {
+            b.step(1.0 / 240.0);
+            t += 1.0 / 240.0;
+        }
+    };
+    let (t1, t2) = (0.2f32, 0.45f32);
+    run(&mut b, t1);
+    let (_, r1) = crest(&b, 1.0, 0.0);
+    run(&mut b, t2 - t1);
+    let (ax, rx) = crest(&b, 1.0, 0.0);
+    let (ay, ry) = crest(&b, 0.0, 1.0);
+    let s = core::f32::consts::FRAC_1_SQRT_2;
+    let (ad, rd) = crest(&b, s, s);
+    let speed = (rx - r1) / (t2 - t1);
+    let want = (g * 0.2f32).sqrt();
+    println!("      a pebble's ring after {} s: {:.2} mm high {:.3} m out along x, {:.2} mm {:.3} m along y, {:.2} mm {:.3} m along the diagonal; going out at {:.3} m/s (√(gh): {:.3})", t2, ax * 1000.0, rx, ay * 1000.0, ry, ad * 1000.0, rd, speed, want);
+    check("basin: a pebble's rings the same along x and y, within 5% along the diagonal, going out at √(g·h) (to 4%)", (ax - ay).abs() < 1e-6 && rx == ry && (ad / ax - 1.0).abs() < 0.05 && (rd / rx - 1.0).abs() < 0.03 && (speed / want - 1.0).abs() < 0.04, (ax, ay, ad, rx, rd, speed));
+}
+
 fn shallow_checks() {
     use math::shallow::{Channel, Spray};
     let g = 9.81f32;
@@ -4385,7 +4505,13 @@ fn main() {
     // `mathtest tilt in.ppm...`: how far each photo leans (math::hough), at the editor's size.
     let args: Vec<String> = std::env::args().collect();
     // `mathtest shapes`: only the coordinate systems and the shapes drawn by their distance.
-    // `mathtest shallow`: only the water as columns.
+    // `mathtest shallow`: only the water as columns. `mathtest basin`: only the pool's water.
+    if args.get(1).map(|s| s.as_str()) == Some("basin") {
+        basin_checks();
+        let (bad, n) = unsafe { (BAD, CHECKS) };
+        println!("{} checks, {} failed", n, bad);
+        std::process::exit(if bad == 0 { 0 } else { 1 });
+    }
     if args.get(1).map(|s| s.as_str()) == Some("shallow") {
         shallow_checks();
         let (bad, n) = unsafe { (BAD, CHECKS) };
@@ -4590,7 +4716,7 @@ fn main() {
             }
             return;
         }
-        // mathtest scene liquid|waves|wavestip|wavestap|cloth|rope|jelly|patterns|zebra|mandel|planets|eight|sand out.ppm
+        // mathtest scene pool|poolevening|poolnight|poolpour|poolwaves|poolslosh|poolrain|poolball|cloth|rope|jelly|patterns|zebra|mandel|planets|eight|sand out.ppm
         // [w h seconds]: a scene after that long, timed.
         Some("scene") if args.len() >= 4 => {
             par::set_runner(pool::run, 4);
@@ -4598,8 +4724,7 @@ fn main() {
             let (w, h, secs) = (n(4, 840), n(5, 580), n(6, 4));
             let name = args[2].as_str();
             let mut s: Box<dyn sim::Scene> = match name {
-                "liquid" => Box::new(sim::liquid::LiquidScene::new(w, h)),
-                "waves" | "wavestip" | "wavestap" => Box::new(sim::waves::WaveScene::new(w, h)),
+                "pool" | "poolevening" | "poolnight" | "poolpour" | "poolwaves" | "poolslosh" | "poolrain" | "poolball" => Box::new(sim::pool::PoolScene::new(w, h)),
                 "beach" | "beachswell" | "beachnoon" | "beachsunset" | "beachnight" | "beachswellsunset" => Box::new(sim::beach::BeachScene::new(w, h)),
                 "cloth" | "rope" | "jelly" => Box::new(sim::cloth::ClothScene::new(w, h, 3)),
                 "patterns" | "zebra" | "coral" | "maze" | "giraffe" => Box::new(sim::patterns::PatternScene::new(w, h, 3)),
@@ -4626,8 +4751,16 @@ fn main() {
                     s.button(2);
                     s.button(2);
                 }
-                "wavestap" => s.button(1),
-                "wavestip" => s.button(2),
+                "poolevening" => s.button(6),
+                "poolnight" => {
+                    s.button(6);
+                    s.button(6);
+                }
+                "poolrain" => s.button(1),
+                "poolpour" => s.button(2),
+                "poolwaves" => s.button(3),
+                "poolslosh" => s.button(4),
+                "poolball" => s.button(5),
                 "rope" => s.button(1),
                 "jelly" => s.button(2),
                 "zebra" => s.button(1),
@@ -4795,6 +4928,7 @@ fn main() {
     geom_checks();
     sdf_checks();
     shallow_checks();
+    basin_checks();
     motion_checks();
     px_checks();
     diff_checks();
