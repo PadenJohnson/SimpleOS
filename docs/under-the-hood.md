@@ -78,9 +78,10 @@ measured, not estimated.
   stir ink into water in a dish and it curls into whirls as water does, the inks mixing as
   real ink on paper (blue over yellow is green); drop pebbles in a garden pond and watch the
   rings spread, the long waves leading, the water mirroring the sky and bending the light to
-  the pebbles as real water does; let a few thousand drops of water go in a glass tank and
-  tip it, or the same tank with the water worked out as its surface, waves under real gravity
-  (new); stand on a beach as the waves break and run up the sand, with the sea worked out
+  the pebbles as real water does; play with a tiled pool (pebbles, toys, a jug, rain, a
+  paddle making waves, a slosh), its water worked out across its whole surface and the
+  sunlight bent through it into the bright lines on its floor, by day, evening or night
+  with lamps under the water (new); stand on a beach as the waves break and run up the sand, with the sea worked out
   either as games draw it or as the shallow-water equations say, at four times of day
   (new); pull a flag about in the wind (and tear it), swing ropes, throw solid jelly that
   keeps its volume; grow a leopard's spots and a zebra's stripes on a ball; fly over the

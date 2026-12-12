@@ -902,26 +902,30 @@ you grab, stir and pour things where they are:
   the pebbles wobble as the light bends through the waves, the water takes the red out of
   the light the further it goes, and the bright net that dances on a pool's floor is there
   (the waves' crests gather sunlight like lenses). Calm stills it.
-- **Pouring water**: a narrow glass tank on a table with a few thousand drops of water let
-  go from one side, so they rush across, climb the far wall and splash. Drag through it to
-  push it about; Tap pours more in from a tap; "Tip the tank" rocks it, and you see the
-  tank tip as the water sloshes; Again starts over. Each drop keeps the others round it no
-  closer than water's own, so it can't be squeezed.
-- **Waves in a tank** (new): the same glass tank, the water worked out another way: not as
-  drops but as its surface, 160 thin columns each with a depth and a flow, under real
-  gravity (the drops' is a tenth of it, so they fall as in slow motion). Let go from one
-  side it rushes across the dry floor, piles up the far wall and comes back as a wall of
-  water; Tap pours a stream in; "Tip the tank" sloshes it; drag through it to push it.
-  Where it runs up a wall or a front breaks, loose drops of spray fly off and fall back
-  in. Far less work than the drops (about half a millisecond a step against 14 on the same
-  computer), at the price that water can't fold over itself: the two side by side show
-  what each way of doing water is good at.
+- **A pool** (new, in place of "Pouring water" and "Waves in a tank"): a tiled pool set
+  into a stone terrace, with rubber ducks and a beach ball floating on it, seen from above
+  at an angle (drag outside the water to walk round it). Click the water to drop a pebble
+  in and watch the rings spread and come back off the walls; drag through it to send waves
+  across; pick up a duck or the ball and put it down somewhere else. Pour tips a jug over
+  the edge and fills the pool (until it's full); Rain falls drop by drop under a grey sky;
+  Waves starts a paddle at the far end, sending regular waves the length of the pool to
+  meet the ones coming back; Slosh jolts the basin so the water surges to one end and back;
+  Ball drops another beach ball in with a splash; Light goes through day, evening (the low
+  sun leaving half the pool in the walls' shadow) and night (lamps under the water lighting
+  it from below). The water is worked out across its whole surface (128 by 72 columns,
+  under real gravity: the pool sloshes end to end in 2.28 seconds, as 2L/√(g·depth) says),
+  and drawn by following the light at every point of it: the tiles and the dark line along
+  the floor seen through it, bent by every ripple, the sky and the walls mirrored at the
+  angle you look at it, the sun's glint, and the bright lines that wander over a pool's
+  floor (the sunlight bent through each little patch of the surface and followed down to
+  where it lands). The toys float at the water's level, lean with its waves, drift with it
+  and push it aside as they go.
 - **A beach** (new): sand sloping up out of the sea and waves rolling in, seen standing on
   the beach, to show two ways of doing a sea and how the light changes it. "Water: swell"
   is the open sea as most games draw it, waves of several lengths added up: quick and
   lively, but it doesn't know the beach is there, so the waves don't slow or break and at
   the sand's edge the water only rises and falls. "Water: surf" is the same columns of
-  depth and flow as Waves in a tank, forty strips of them across the shore over the
+  depth and flow worked out along a line (the shallow-water equations), forty strips of them across the shore over the
   beach's own floor: the waves slow as the water shallows, crowd together, steepen and
   break into foam (first on a sandbar offshore), then run up the sand and drain back,
   leaving it darker where it's wet. "Light" goes through morning, noon, sunset and night,
