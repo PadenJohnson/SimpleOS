@@ -13,7 +13,15 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+// Kernel signatures (Secure Boot): the boot loader's own code, shared.
+#[path = "../../../loader/src/ed25519.rs"]
+mod ed25519;
+#[path = "../../../loader/src/sha512.rs"]
+mod sha512;
+#[path = "../../../loader/src/signed.rs"]
+mod signed;
 
 const SECTOR: usize = 512;
 
@@ -1174,6 +1182,116 @@ fn extract_job(input: &Path, outdir: &Path) -> bool {
     decode_pwg(&body[i..], outdir) > 0
 }
 
+/// A 32-bit ELF program's loaded bytes from address `base` on (its segments laid out flat).
+fn elf32_flat(path: &Path, base: u32) -> Result<Vec<u8>, String> {
+    let b = fs::read(path).map_err(|e| format!("{}: {}", path.display(), e))?;
+    if b.len() < 52 || &b[..4] != b"\x7fELF" || b[4] != 1 {
+        return Err(format!("{} isn't a 32-bit ELF program", path.display()));
+    }
+    let rd16 = |o: usize| u16::from_le_bytes([b[o], b[o + 1]]) as usize;
+    let rd32 = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    let (phoff, phsize, phnum) = (rd32(28) as usize, rd16(42), rd16(44));
+    let mut out: Vec<u8> = Vec::new();
+    for i in 0..phnum {
+        let o = phoff + i * phsize;
+        let (ty, off, vaddr, filesz) = (rd32(o), rd32(o + 4) as usize, rd32(o + 8), rd32(o + 16) as usize);
+        if ty != 1 || filesz == 0 || vaddr < base {
+            continue;
+        }
+        let at = (vaddr - base) as usize;
+        if out.len() < at + filesz {
+            out.resize(at + filesz, 0);
+        }
+        out[at..at + filesz].copy_from_slice(&b[off..off + filesz]);
+    }
+    Ok(out)
+}
+
+fn bios_install(img_path: &Path, mbr_elf: &Path, stage2_elf: &Path) -> Result<String, String> {
+    let mbr = elf32_flat(mbr_elf, 0x7c00)?;
+    let stage2 = elf32_flat(stage2_elf, 0x8000)?;
+    if mbr.len() > 440 {
+        return Err(format!("the first stage is {} bytes (440 at most)", mbr.len()));
+    }
+    let mut img = fs::read(img_path).map_err(|e| format!("{}: {}", img_path.display(), e))?;
+    if img.len() < 1024 * 1024 || img[510] != 0x55 || img[511] != 0xAA {
+        return Err("not a partitioned disk image".into());
+    }
+    // Where the second stage can go: after the GPT's partition array (or the MBR), before
+    // the first partition.
+    let (start, end) = if &img[512..520] == b"EFI PART" {
+        let h = &img[512..612];
+        let entries = le64(h, 72);
+        let (n, size) = (le32(h, 80) as u64, le32(h, 84) as u64);
+        let first = (0..n)
+            .map(|i| ((entries * 512 + i * size) as usize, size as usize))
+            .filter(|&(o, _)| img[o..o + 16].iter().any(|&x| x != 0))
+            .map(|(o, _)| le64(&img, o + 32))
+            .min()
+            .unwrap_or(2048);
+        (entries + (n * size + 511) / 512, first)
+    } else {
+        let first = (0..4).map(|i| le32(&img, 446 + i * 16 + 8) as u64).filter(|&l| l > 0).min().unwrap_or(2048);
+        (1, first)
+    };
+    let sectors = (stage2.len() as u64 + 511) / 512;
+    if start + sectors > end {
+        return Err(format!("no room for the second stage ({} sectors) between sector {} and the first partition at {}", sectors, start, end));
+    }
+    let mark = mbr.windows(8).position(|w| w == b"THEOSMBR").ok_or("the first stage has no THEOSMBR mark")?;
+    let mut code = mbr.clone();
+    code[mark - 12..mark - 4].copy_from_slice(&start.to_le_bytes());
+    code[mark - 4..mark - 2].copy_from_slice(&(sectors as u16).to_le_bytes());
+    img[..code.len()].copy_from_slice(&code);
+    let at = start as usize * 512;
+    img[at..at + stage2.len()].copy_from_slice(&stage2);
+    for b in &mut img[at + stage2.len()..(start + sectors) as usize * 512] {
+        *b = 0;
+    }
+    fs::write(img_path, img).map_err(|e| e.to_string())?;
+    Ok(format!("bios-install: first stage {} bytes, second stage {} sectors from sector {}", mbr.len(), sectors, start))
+}
+
+/// The secret key kernels are signed with (32 bytes), made the first time.
+fn signing_key() -> [u8; 32] {
+    let path = std::env::var_os("THEOS_SIGNING_KEY").map(PathBuf::from).unwrap_or_else(|| {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).expect("no home folder for the signing key");
+        PathBuf::from(home).join(".config").join("theos").join("kernel-signing.key")
+    });
+    if let Ok(k) = fs::read(&path) {
+        return k.as_slice().try_into().unwrap_or_else(|_| panic!("{}: not a signing key (32 bytes)", path.display()));
+    }
+    let mut seed = [0u8; 32];
+    random(&mut seed);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).unwrap();
+        f.write_all(&seed).unwrap();
+    }
+    #[cfg(not(unix))]
+    fs::write(&path, seed).unwrap();
+    eprintln!("mkimg: made a new key for signing Theos kernels: {} (keep a copy somewhere safe: sticks made with it only start kernels signed with it while Secure Boot is on)", path.display());
+    seed
+}
+
+#[cfg(unix)]
+fn random(buf: &mut [u8]) {
+    use std::io::Read;
+    fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(buf)).expect("no /dev/urandom");
+}
+
+#[cfg(windows)]
+fn random(buf: &mut [u8]) {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn SystemFunction036(buf: *mut u8, len: u32) -> u8;
+    }
+    assert!(unsafe { SystemFunction036(buf.as_mut_ptr(), buf.len() as u32) } != 0, "no random numbers");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
@@ -1250,6 +1368,56 @@ fn main() {
         Some("exfat-get") if args.len() == 5 => {
             std::process::exit(if exfat_get(Path::new(&args[2]), &args[3], Path::new(&args[4])) { 0 } else { 1 });
         }
+        // Secure Boot: the boot loader starts only kernels signed with the key it carries.
+        // The secret key stays on the computer that builds Theos (made the first time;
+        // $THEOS_SIGNING_KEY, else ~/.config/theos/kernel-signing.key).
+        Some("sign-kernel") if args.len() == 4 => {
+            let seed = signing_key();
+            let file = fs::read(&args[2]).unwrap();
+            let (data, _) = signed::split(&file);
+            let mut out = data.to_vec();
+            out.extend_from_slice(&signed::trailer(&seed, data));
+            fs::write(&args[3], out).unwrap();
+            return;
+        }
+        Some("sign-loader") if args.len() == 4 => {
+            let seed = signing_key();
+            let mut efi = fs::read(&args[2]).unwrap();
+            let mark = signed::KEY_MARK;
+            let found: Vec<usize> = efi.windows(mark.len()).enumerate().filter(|(_, w)| w == mark).map(|(i, _)| i).collect();
+            if found.len() != 1 {
+                eprintln!("sign-loader: {} isn't Theos's boot loader (its key's place was found {} times)", args[2], found.len());
+                std::process::exit(1);
+            }
+            let at = found[0] + mark.len();
+            efi[at..at + 32].copy_from_slice(&ed25519::public_key(&seed));
+            fs::write(&args[3], efi).unwrap();
+            return;
+        }
+        Some("check-signature") if args.len() == 4 => {
+            // mkimg check-signature <kernel> <boot loader>
+            let kernel = fs::read(&args[2]).unwrap();
+            let Some(key) = signed::loader_key(&fs::read(&args[3]).unwrap()) else {
+                eprintln!("check-signature: the boot loader carries no key");
+                std::process::exit(1);
+            };
+            let ok = signed::signed_by(&kernel, &key);
+            println!("{}", if ok { "signed by the boot loader's key" } else { "NOT signed by the boot loader's key" });
+            std::process::exit(if ok { 0 } else { 1 });
+        }
+        // Old BIOS PCs: Theos's two-stage boot loader into a disk image (in place of Limine's
+        // installer): the first stage into the MBR's code area, the second into the sectors
+        // after the GPT's partition array (they stay free before the first partition).
+        Some("bios-install") if args.len() == 5 => {
+            match bios_install(Path::new(&args[2]), Path::new(&args[3]), Path::new(&args[4])) {
+                Ok(m) => println!("{}", m),
+                Err(e) => {
+                    eprintln!("bios-install: {}", e);
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
         Some("check") if args.len() == 3 => {
             std::process::exit(if check_disk(Path::new(&args[2])) { 0 } else { 1 });
         }
@@ -1264,6 +1432,9 @@ fn main() {
         eprintln!("       mkimg fatcheck <disk image>");
         eprintln!("       mkimg sym <kernel elf> <hex address>");
         eprintln!("       mkimg strip <kernel elf> <out>   (the kernel without its symbol table, for the stick)");
+        eprintln!("       mkimg sign-kernel <kernel> <out>   (Secure Boot: signed with this computer's key)");
+        eprintln!("       mkimg sign-loader <theosboot.efi> <out>   (the boot loader, carrying that key)");
+        eprintln!("       mkimg check-signature <kernel> <boot loader>");
         std::process::exit(2);
     }
     let src = Path::new(&args[1]);
@@ -1789,6 +1960,15 @@ fn add_section(pe: &[u8], name: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
     hdr[20..24].copy_from_slice(&(raw_ptr as u32).to_le_bytes());
     hdr[36..40].copy_from_slice(&0x4000_0040u32.to_le_bytes()); // initialised data, readable
     out[e..e + 40].copy_from_slice(&hdr);
+    // A section with nothing in the file (only zeroed variables) is marked as such: shim
+    // rejects one that claims initialised data from the file's start ("inside image headers").
+    for i in 0..n {
+        let s = table + i * 40;
+        if rd32(s + 16) == 0 && rd32(s + 20) == 0 {
+            let ch = rd32(s + 36) as u32;
+            out[s + 36..s + 40].copy_from_slice(&((ch & !0x40) | 0x80).to_le_bytes());
+        }
+    }
     out[h + 6..h + 8].copy_from_slice(&((n + 1) as u16).to_le_bytes());
     let init = rd32(opt + 8) + raw_size;
     out[opt + 8..opt + 12].copy_from_slice(&(init as u32).to_le_bytes());

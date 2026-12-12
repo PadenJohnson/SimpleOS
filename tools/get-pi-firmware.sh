@@ -2,7 +2,7 @@
 # Download the Raspberry Pi 4's UEFI firmware (github.com/pftf/RPi4: the EDK2 firmware built for
 # the Pi 4, Pi 400 and Compute Module 4, with the Raspberry Pi's own start files) into
 # ~/.cache/theos-pi/, once. tools/make-usb.sh --pi puts it at the top of the Pi stick: the Pi's
-# boot ROM starts it, it starts Limine (EFI/BOOT/BOOTAA64.EFI), Limine starts Theos.
+# boot ROM starts it, it starts Theos's boot loader (EFI/BOOT/BOOTAA64.EFI), which starts Theos.
 #
 # Usage: tools/get-pi-firmware.sh      prints the folder with the firmware's files
 set -euo pipefail

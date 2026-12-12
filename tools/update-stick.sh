@@ -53,8 +53,10 @@ if [ -z "$mnt" ]; then
   udisksctl mount -b "$boot" >/dev/null || { say "couldn't mount $boot"; exit 1; }
   mnt=$(findmnt -rn -o TARGET -S "$boot" | head -1)
 fi
-if [ ! -f "$mnt/boot/kernel" ] || [ ! -f "$mnt/boot/limine.conf" ]; then
-  say "$boot is labelled $bootlabel but has no boot/kernel and boot/limine.conf; left alone"
+# (boot/theos.conf: Theos's own boot loader; boot/limine.conf: a stick made before it, which
+# Limine starts. Either starts the new kernel.)
+if [ ! -f "$mnt/boot/kernel" ] || { [ ! -f "$mnt/boot/theos.conf" ] && [ ! -f "$mnt/boot/limine.conf" ]; }; then
+  say "$boot is labelled $bootlabel but has no boot/kernel and boot/theos.conf; left alone"
   unmount_all
   exit 1
 fi

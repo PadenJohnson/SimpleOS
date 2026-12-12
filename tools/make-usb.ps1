@@ -38,10 +38,34 @@ $mkimg = "tools\mkimg\target\x86_64-pc-windows-msvc\release\mkimg.exe"
 
 # The kernel goes on the stick without its symbol table (1.6 MB that nothing on the stick
 # reads, which matters on older sticks' 64 MiB boot partition). The build's own copy keeps it,
-# so `mkimg sym` can still name the functions behind a crash screen's addresses.
+# so `mkimg sym` can still name the functions behind a crash screen's addresses. Then it's
+# signed: with Secure Boot on, Theos's boot loader starts only kernels signed with the key it
+# carries (made the first time in %USERPROFILE%\.config\theos\kernel-signing.key; see
+# secureboot\README.md).
 function Copy-Kernel($from, $to) {
-    & $mkimg strip $from $to | Out-Null
+    & $mkimg strip $from "$to.unsigned" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "mkimg strip failed" }
+    & $mkimg sign-kernel "$to.unsigned" $to
+    if ($LASTEXITCODE -ne 0) { throw "mkimg sign-kernel failed" }
+    Remove-Item "$to.unsigned"
+}
+
+# Theos's own boot loader (loader\, its own workspace) built with cargo arguments $args.
+function Build-Loader([string]$cargoArgs) {
+    Push-Location loader
+    $ErrorActionPreference = "Continue"
+    $out = cmd /c "cargo build --release $cargoArgs 2>&1"
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = "Stop"
+    Pop-Location
+    if ($code -ne 0) { $out | Write-Host; throw "the boot loader didn't build" }
+}
+
+# The UEFI loader for target $t, carrying the key kernels are signed with, at $to.
+function Copy-Loader($t, $to) {
+    Build-Loader "--target $t"
+    & $mkimg sign-loader "loader\target\$t\release\theosboot.efi" $to
+    if ($LASTEXITCODE -ne 0) { throw "mkimg sign-loader failed" }
 }
 
 if ($Pi) {
@@ -53,9 +77,9 @@ if ($Pi) {
     if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
     New-Item -ItemType Directory -Force "$stage\EFI\BOOT", "$stage\boot" | Out-Null
     Copy-Item -Recurse -Force "$fw\*" "$stage\"
-    Copy-Item limine\BOOTAA64.EFI "$stage\EFI\BOOT\BOOTAA64.EFI"
+    Copy-Loader aarch64-unknown-uefi "$stage\EFI\BOOT\BOOTAA64.EFI"
     Copy-Kernel target\aarch64-unknown-none\release\theos "$stage\boot\kernel"
-    Copy-Item limine.conf "$stage\boot\limine.conf"
+    Copy-Item theos.conf "$stage\boot\theos.conf"
     if ((Get-Command bash -ErrorAction SilentlyContinue) -and (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
         bash tools/make-demo-music.sh "$stage/music"
         if ($LASTEXITCODE -ne 0) { throw "making the demo songs failed" }
@@ -92,22 +116,24 @@ Write-Host "3/4 Assembling dist\theos-usb ..."
 $stage = "dist\theos-usb"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force "$stage\EFI\BOOT", "$stage\boot" | Out-Null
-# Secure Boot (see secureboot\README.md): the firmware starts shim, shim starts Limine
-# (with an .sbat section), and the first time shim's key manager adds Limine's fingerprint.
+# Secure Boot (see secureboot\README.md): the firmware starts shim, shim starts Theos's boot
+# loader (with an .sbat section), and the first time shim's key manager adds the loader's
+# fingerprint; the loader then checks the kernel's signature.
 # THEOS-SECURE-BOOT.efi is the same file at the top of the stick, easy to pick.
 . "$PSScriptRoot\secureboot.ps1"
 Copy-Item secureboot\shimx64.efi "$stage\EFI\BOOT\BOOTX64.EFI"
 Copy-Item secureboot\mmx64.efi "$stage\EFI\BOOT\mmx64.efi"
-Invoke-TheosSecureLoader "limine\BOOTX64.EFI" "$stage\EFI\BOOT\grubx64.efi" $mkimg
+Copy-Loader x86_64-unknown-uefi "$stage\theosboot.efi"
+Invoke-TheosSecureLoader "$stage\theosboot.efi" "$stage\EFI\BOOT\grubx64.efi" $mkimg
+Remove-Item "$stage\theosboot.efi"
 Copy-Item "$stage\EFI\BOOT\grubx64.efi" "$stage\THEOS-SECURE-BOOT.efi"
 # PCs whose 64-bit processor comes with 32-bit UEFI firmware (Bay Trail and Cherry Trail
 # tablets and mini PCs, the first Intel Macs) look for this name instead. There's no signed
 # shim for them: Secure Boot must be off there.
-Copy-Item limine\BOOTIA32.EFI "$stage\EFI\BOOT\BOOTIA32.EFI"
-Copy-Item limine\limine-bios.sys "$stage\boot\limine-bios.sys"
+Copy-Loader i686-unknown-uefi "$stage\EFI\BOOT\BOOTIA32.EFI"
 Copy-Kernel target\x86_64-theos\release\theos "$stage\boot\kernel"
 # Same boot entry as development, without the test photos.
-Copy-Item limine.conf "$stage\boot\limine.conf"
+Copy-Item theos.conf "$stage\boot\theos.conf"
 # The demo songs for the Music app (public-domain recordings): made by make-demo-music.sh,
 # which needs bash (Git for Windows has it), curl and FFmpeg.
 if ((Get-Command bash -ErrorAction SilentlyContinue) -and (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
@@ -149,13 +175,10 @@ See docs\real-pc-guide.md in the Theos project for the full guide.
 Write-Host "4/4 Building dist\theos.img ..."
 & $mkimg usbimg dist\theos.img $stage
 if ($LASTEXITCODE -ne 0) { throw "image build failed" }
-# Make the image bootable on legacy BIOS PCs too.
-$ErrorActionPreference = "Continue"
-$bios = & limine\limine.exe bios-install dist\theos.img 2>&1
-$code = $LASTEXITCODE
-$ErrorActionPreference = "Stop"
-$bios | Write-Host
-if ($code -ne 0) { throw "limine bios-install failed" }
+# Make the image bootable on legacy BIOS PCs too: the boot loader's two BIOS stages.
+Build-Loader "--target i686-theos-bios.json --features bios --bin theosboot-bios --bin theosboot-mbr"
+& $mkimg bios-install dist\theos.img loader\target\i686-theos-bios\release\theosboot-mbr loader\target\i686-theos-bios\release\theosboot-bios
+if ($LASTEXITCODE -ne 0) { throw "mkimg bios-install failed" }
 & $mkimg check dist\theos.img
 if ($LASTEXITCODE -ne 0) { throw "image check failed" }
 

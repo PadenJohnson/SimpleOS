@@ -1,17 +1,16 @@
 # Secure Boot for Theos's boot loader.
 #
 # Theos starts under Secure Boot through shim (Microsoft-signed, from Fedora; in
-# secureboot\), which starts Limine. Shim only starts programs that carry an ".sbat"
-# section, so Limine gets one here.
+# secureboot\), which starts Theos's own boot loader. Shim only starts programs that carry an
+# ".sbat" section, so the loader gets one here.
 #
 # The first time a PC starts Theos with Secure Boot on, shim's key manager asks once to add
 # the fingerprint (hash) of Theos's boot loader: "Enroll hash from disk", then pick
-# THEOS-SECURE-BOOT.efi on the stick. (Enrolling a signing key instead doesn't work: shim
-# then requires the loader to have the kernel checked by shim, which Limine doesn't do, and
-# halts with "Bootloader has not verified loaded image".) The fingerprint only changes when
-# Limine itself is updated, not when Theos is.
+# THEOS-SECURE-BOOT.efi on the stick. The loader then starts only kernels signed with the key
+# it carries (mkimg sign-loader, sign-kernel), so updating Theos doesn't change the
+# fingerprint; only a new boot loader does.
 #
-#   . .\tools\secureboot.ps1 ; Invoke-TheosSecureLoader <limine BOOTX64.EFI> <out.efi> <mkimg>
+#   . .\tools\secureboot.ps1 ; Invoke-TheosSecureLoader <theosboot.efi> <out.efi> <mkimg>
 
 $script:TheosRoot = Split-Path $PSScriptRoot
 

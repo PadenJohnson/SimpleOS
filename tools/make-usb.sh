@@ -10,16 +10,11 @@
 #                              with the Pi's UEFI firmware (tools/get-pi-firmware.sh)
 #       -> dist/theos-pi.img   disk image for a USB stick (or an SD card)
 #
-# Needs a C compiler (for Limine's installer) besides Rust.
+# Needs only Rust (the boot loader is Theos's own, in loader/).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 pi=0
 [ "${1:-}" = --pi ] && pi=1
-
-if [ ! -f limine/BOOTX64.EFI ]; then
-  echo "Limine binaries not found. Run: git clone https://github.com/limine-bootloader/limine.git --branch=v9.x-binary --depth=1" >&2
-  exit 1
-fi
 
 quiet() {   # run a build; show its output only if it fails
   local out
@@ -64,13 +59,29 @@ mkimg=tools/mkimg/target/$host/release/mkimg
 
 # The kernel goes on the stick without its symbol table (1.6 MB that nothing on the stick
 # reads, which matters on older sticks' 64 MiB boot partition). The build's own copy keeps it,
-# so `mkimg sym` can still name the functions behind a crash screen's addresses.
-put_kernel() { quiet "$mkimg" strip "$1" "$2"; }
+# so `mkimg sym` can still name the functions behind a crash screen's addresses. Then it's
+# signed: with Secure Boot on, Theos's boot loader starts only kernels signed with the key it
+# carries (made the first time in ~/.config/theos/kernel-signing.key; see secureboot/README.md).
+put_kernel() { quiet "$mkimg" strip "$1" "$2.unsigned"; "$mkimg" sign-kernel "$2.unsigned" "$2"; rm "$2.unsigned"; }
+
+# Theos's own boot loader (loader/, its own workspace) for UEFI target $1, carrying the key
+# kernels are signed with, at $2.
+put_loader() {
+  (cd loader && quiet cargo build --release --target "$1")
+  "$mkimg" sign-loader "loader/target/$1/release/theosboot.efi" "$2"
+}
+
+# For old BIOS PCs: its two stages, put into the disk image $1 (the first in the MBR, the
+# second before the boot partition).
+bios_install() {
+  (cd loader && quiet cargo build --release --target i686-theos-bios.json --features bios --bin theosboot-bios --bin theosboot-mbr)
+  "$mkimg" bios-install "$1" loader/target/i686-theos-bios/release/theosboot-mbr loader/target/i686-theos-bios/release/theosboot-bios
+}
 
 if [ $pi = 1 ]; then
   echo "1/4 Building the kernel for 64-bit ARM (release)..."
   CARGO_TARGET_DIR=${PI_TARGET_DIR:-target} quiet cargo build --release --target aarch64-unknown-none
-  echo "2/4 Building the image tool, getting the Raspberry Pi 4's UEFI firmware..."
+  echo "2/4 Building the image tool and the boot loader, getting the Raspberry Pi 4's UEFI firmware..."
   (cd tools/mkimg && quiet cargo build --release --target "$host")
   fw=$(tools/get-pi-firmware.sh)
   echo "3/4 Assembling dist/theos-pi-usb ..."
@@ -79,9 +90,9 @@ if [ $pi = 1 ]; then
   mkdir -p "$stage/EFI/BOOT" "$stage/boot"
   # At the top: the Pi's start files and its UEFI firmware (config.txt says to start it).
   cp -r "$fw"/. "$stage"/
-  cp limine/BOOTAA64.EFI "$stage/EFI/BOOT/BOOTAA64.EFI"
+  put_loader aarch64-unknown-uefi "$stage/EFI/BOOT/BOOTAA64.EFI"
   put_kernel "${PI_TARGET_DIR:-target}/aarch64-unknown-none/release/theos" "$stage/boot/kernel"
-  cp limine.conf "$stage/boot/limine.conf"
+  cp theos.conf "$stage/boot/theos.conf"
   demo_files "$stage"
   sed 's/$/\r/' > "$stage/THEOS-README.txt" <<'README'
 Theos for the Raspberry Pi 4 - bootable USB files
@@ -112,31 +123,30 @@ fi
 echo "1/4 Building the kernel (release)..."
 quiet cargo build --release
 
-echo "2/4 Building the image tool and Limine's installer..."
+echo "2/4 Building the image tool and the boot loader..."
 (cd tools/mkimg && quiet cargo build --release --target "$host")
-if [ ! -x limine/limine ] || [ limine/limine.c -nt limine/limine ]; then
-  quiet make -C limine limine
-fi
 
 echo "3/4 Assembling dist/theos-usb ..."
 stage=dist/theos-usb
 rm -rf "$stage"
 mkdir -p "$stage/EFI/BOOT" "$stage/boot"
 # Secure Boot (see secureboot/README.md and tools/secureboot.ps1): the firmware starts shim,
-# shim starts Limine (with an .sbat section), and the first time shim's key manager adds
-# Limine's fingerprint. THEOS-SECURE-BOOT.efi is the same file at the top of the stick.
+# shim starts Theos's boot loader (with an .sbat section), and the first time shim's key
+# manager adds the loader's fingerprint; the loader then checks the kernel's signature.
+# THEOS-SECURE-BOOT.efi is the same file at the top of the stick.
 cp secureboot/shimx64.efi "$stage/EFI/BOOT/BOOTX64.EFI"
 cp secureboot/mmx64.efi "$stage/EFI/BOOT/mmx64.efi"
-"$mkimg" add-sbat limine/BOOTX64.EFI "$stage/EFI/BOOT/grubx64.efi" secureboot/sbat.csv
+put_loader x86_64-unknown-uefi "$stage/theosboot.efi"
+"$mkimg" add-sbat "$stage/theosboot.efi" "$stage/EFI/BOOT/grubx64.efi" secureboot/sbat.csv
+rm "$stage/theosboot.efi"
 cp "$stage/EFI/BOOT/grubx64.efi" "$stage/THEOS-SECURE-BOOT.efi"
 # PCs whose 64-bit processor comes with 32-bit UEFI firmware (Bay Trail and Cherry Trail
 # tablets and mini PCs, the first Intel Macs) look for this name instead. There's no signed
 # shim for them: Secure Boot must be off there.
-cp limine/BOOTIA32.EFI "$stage/EFI/BOOT/BOOTIA32.EFI"
-cp limine/limine-bios.sys "$stage/boot/limine-bios.sys"
+put_loader i686-unknown-uefi "$stage/EFI/BOOT/BOOTIA32.EFI"
 put_kernel target/x86_64-theos/release/theos "$stage/boot/kernel"
 # Same boot entry as development, without the test photos.
-cp limine.conf "$stage/boot/limine.conf"
+cp theos.conf "$stage/boot/theos.conf"
 demo_files "$stage"
 # CRLF line ends, like the Windows build, so Notepad shows it properly.
 sed 's/$/\r/' > "$stage/THEOS-README.txt" <<'EOF'
@@ -156,7 +166,7 @@ EOF
 echo "4/4 Building dist/theos.img ..."
 "$mkimg" usbimg dist/theos.img "$stage"
 # Make the image bootable on legacy BIOS PCs too.
-limine/limine bios-install dist/theos.img
+bios_install dist/theos.img
 "$mkimg" check dist/theos.img
 # Which commit this is (publish-usb.sh checks it); "+" when built with uncommitted changes.
 dirty=""; git diff --quiet HEAD -- || dirty="+"
