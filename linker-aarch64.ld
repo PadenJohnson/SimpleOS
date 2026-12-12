@@ -1,5 +1,5 @@
-/* Linker script for 64-bit ARM (Raspberry Pi and other ARM computers): as linker.ld. Limine maps it in the top 2 GiB of the
-   address space; Limine's requests come first, then code, read-only data and data, each in
+/* Linker script for 64-bit ARM (Raspberry Pi and other ARM computers): as linker.ld. The boot loader maps it in the top 2 GiB
+   of the address space; the boot protocol's requests come first, then code, read-only data and data, each in
    its own loadable segment. */
 
 OUTPUT_FORMAT(elf64-littleaarch64)
@@ -17,7 +17,7 @@ PHDRS
 
 SECTIONS
 {
-    /* Limine requires the kernel in the top 2 GiB of the address space. */
+    /* The boot protocol (Limine's) wants the kernel in the top 2 GiB of the address space. */
     . = 0xffffffff80000000;
 
     .requests : {
