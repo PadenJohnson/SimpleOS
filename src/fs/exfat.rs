@@ -52,9 +52,30 @@ fn sum32(sum: u32, b: u8) -> u32 {
     sum.rotate_right(1).wrapping_add(b as u32)
 }
 
-/// The up-case table Theos writes: ASCII a-z map to A-Z, everything else to itself.
+/// Theos's up-case table: ASCII a-z map to A-Z, everything else to itself.
 fn default_upcase() -> Vec<u16> {
     (0u16..128).map(|c| if (b'a' as u16..=b'z' as u16).contains(&c) { c - 32 } else { c }).collect()
+}
+
+/// The same as written in a volume: compressed (0xFFFF then a count: that many characters
+/// mapping to themselves) and covering every character, as exFAT asks. Until 2026-12-11 Theos
+/// wrote only the first 128 entries, which Linux (and Windows) don't accept: they then fold
+/// accented letters by their own table, and can't open a name like "Frère Jacques" that
+/// Theos's own table hashed. The mapping is the same either way.
+fn upcase_bytes() -> Vec<u8> {
+    let mut v: alloc::vec::Vec<u16> = alloc::vec![0xFFFF, 0x61];
+    v.extend(b'A' as u16..=b'Z' as u16);
+    v.extend([0xFFFF, (0x1_0000 - 0x7B) as u16]);
+    v.iter().flat_map(|c| c.to_le_bytes()).collect()
+}
+
+/// The up-case table as Theos wrote it before (128 entries, uncompressed).
+fn old_upcase_bytes() -> Vec<u8> {
+    default_upcase().iter().flat_map(|c| c.to_le_bytes()).collect()
+}
+
+fn upcase_sum(b: &[u8]) -> u32 {
+    b.iter().fold(0u32, |s, &x| sum32(s, x))
 }
 
 impl ExFat {
@@ -352,10 +373,10 @@ impl ExFat {
     /// Load the allocation bitmap and up-case table so the volume can be modified.
     pub fn enable_writes(&mut self, io: &mut VolumeIo, dev: &mut dyn BlockDev) -> Result<(), FsError> {
         let root = DirEntry::dir(String::new(), self.root_cluster);
-        let (raw, _) = self.dir_bytes(io, dev, &root)?;
+        let (raw_root, root_chain) = self.dir_bytes(io, dev, &root)?;
         let mut bitmap_at = None;
         let mut upcase_at = None;
-        for e in raw.chunks_exact(32) {
+        for e in raw_root.chunks_exact(32) {
             match e[0] {
                 0x00 => break,
                 0x81 if e[1] & 1 == 0 => bitmap_at = Some((le32(e, 20), le64(e, 24))),
@@ -384,6 +405,22 @@ impl ExFat {
             let mut raw = Vec::new();
             self.read_clusters(io, dev, &chain, &mut raw)?;
             raw.truncate(uc_len as usize);
+            // Theos's old short table: written again whole (the same mapping, so every name's
+            // hash stays right), so other computers accept it.
+            if raw == old_upcase_bytes() {
+                let new = upcase_bytes();
+                let at = raw_root.chunks_exact(32).position(|e| e[0] == 0x82);
+                if let (Some(i), true) = (at, new.len() as u64 <= cb) {
+                    self.write_clusters(io, dev, &chain[..1], &new)?;
+                    let mut e = [0u8; 32];
+                    e.copy_from_slice(&raw_root[i * 32..i * 32 + 32]);
+                    e[4..8].copy_from_slice(&upcase_sum(&new).to_le_bytes());
+                    e[24..32].copy_from_slice(&(new.len() as u64).to_le_bytes());
+                    io.write_at(dev, self.record_offset(&root_chain, i), &e)?;
+                    kprintln!("exfat: the up-case table written whole (it was Theos's old short one)");
+                    raw = new;
+                }
+            }
             // Decode (possibly compressed: 0xFFFF, n = "n identity entries").
             upcase.clear();
             let vals: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
@@ -998,7 +1035,7 @@ pub fn format(dev: &mut dyn BlockDev, start: u64, blocks: u64, label: &str, seri
     // Layout of the heap: allocation bitmap, up-case table, root directory.
     let bitmap_len = (clusters as u64 + 7) / 8;
     let bitmap_clusters = ((bitmap_len + cluster_bytes - 1) / cluster_bytes) as u32;
-    let upcase: Vec<u8> = default_upcase().iter().flat_map(|c| c.to_le_bytes()).collect();
+    let upcase: Vec<u8> = upcase_bytes();
     let upcase_cluster = 2 + bitmap_clusters;
     let root_cluster = upcase_cluster + 1;
     let used = root_cluster - 1; // clusters 2..=root_cluster

@@ -386,6 +386,12 @@ pub fn boot_folder(storage: &mut Storage, usb: &mut Usb, folder: &str) -> Result
     })
 }
 
+/// The files and folders in a folder of the boot partition (one from `boot_folder`, or from
+/// this).
+pub fn boot_list(storage: &mut Storage, usb: &mut Usb, dir: &fs::DirEntry) -> Result<Vec<fs::DirEntry>, String> {
+    with_boot_read(storage, usb, |vol, dev| vol.list(dev, dir).map_err(|e| String::from(e.message())))
+}
+
 /// Part of a file in the boot partition (from `boot_folder`).
 pub fn boot_read_part(storage: &mut Storage, usb: &mut Usb, file: &fs::DirEntry, offset: u64, len: usize) -> Option<Vec<u8>> {
     with_boot_read(storage, usb, |vol, dev| vol.read_part(dev, file, offset, len).map_err(|e| String::from(e.message()))).ok()

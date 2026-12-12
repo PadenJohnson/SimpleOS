@@ -51,6 +51,7 @@ summary of what it does.
 | `drivecheck.rs` | Checking that a USB stick or card is really as big as it says: test marks in a few hundred places in its empty space, read back twice, looked for at the places a fake would also put them, and what was there put back; verdicts genuine, fake (and its real size), or worn |
 | `raid.rs` | RAID volumes put back together from their disks: Intel Rapid Storage (RAID 0, 1, 5, 10, Matrix RAID) and Linux md (0.90 and 1.x superblocks; linear, RAID 0, 1, 4, 5, 6, 10); reading around a missing disk; writing to healthy Intel RAID 0, 1 and 10 with the dirty mark Rapid Storage uses |
 | `library.rs`, `install.rs`, `update.rs`, `backup.rs` | Theos storage, installing, updating from USB, backups |
+| `family.rs` | The Family Pack that comes on the stick, copied into Theos storage the first time |
 | `hda.rs` | Sound: HD Audio controllers, the computer's jacks and the monitors |
 
 ## The desktop and its apps

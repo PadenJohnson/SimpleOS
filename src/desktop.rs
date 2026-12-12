@@ -682,6 +682,8 @@ pub struct Desktop {
     /// The local network: printers and scanners in the house, never the internet.
     net: crate::lan::Net,
     backup: crate::backup::BackupApp,
+    /// The Family Pack that comes on the stick, copied into Theos storage once.
+    family: crate::family::Family,
     /// The photo frame / screensaver, while it's showing.
     slideshow: Option<crate::frame::Slideshow>,
     /// A scroll bar being dragged: the app, and where on the bar it was grabbed.
@@ -932,6 +934,7 @@ impl Desktop {
             printers_app: crate::printers::PrintersApp::new(),
             net: crate::lan::Net::new(),
             backup: crate::backup::BackupApp::new(),
+            family: crate::family::Family::new(),
             slideshow: None,
             sb_drag: None,
             last_input: 0,
@@ -2529,7 +2532,7 @@ impl Desktop {
 
     pub fn busy(&self) -> bool {
         // (Something fading in is drawn again each tick until it's all there.)
-        !self.appear.is_empty() || self.job.is_some() || self.copy.is_some() || self.disks.busy() || self.backup.busy() || self.import.busy() || self.slideshow.as_ref().map_or(false, |s| s.busy())
+        !self.appear.is_empty() || self.job.is_some() || self.copy.is_some() || self.disks.busy() || self.backup.busy() || self.import.busy() || self.family.busy() || self.slideshow.as_ref().map_or(false, |s| s.busy())
     }
 
     /// How many ticks the main loop may sleep when nothing has just happened (the timer is set
@@ -3015,6 +3018,21 @@ impl Desktop {
         if self.backup.busy() {
             let a = self.backup.step(&mut self.storage, &mut self.usb, now);
             redraw |= self.backup_action(a, now);
+        }
+        // The Family Pack that comes with Theos, into Theos storage once (when the start has
+        // settled, and not alongside a backup).
+        if self.storage.library.is_some() && !self.backup.busy() && (self.family.busy() || now >= 20 * HZ) {
+            match self.family.step(&mut self.storage, &mut self.usb) {
+                Some(crate::family::Event::Started) => {
+                    self.toast = Some((String::from("Adding the Family Pack's photos, films, songs and books to Theos storage..."), now + 8 * HZ));
+                    redraw = true;
+                }
+                Some(crate::family::Event::Finished(n)) if n > 0 => {
+                    self.toast = Some((String::from("The Family Pack is ready in Photos, Videos, Music and Books"), now + 8 * HZ));
+                    redraw = true;
+                }
+                _ => {}
+            }
         }
         if !self.display_checked {
             self.display_checked = true;
