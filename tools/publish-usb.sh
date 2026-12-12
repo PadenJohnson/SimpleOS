@@ -17,13 +17,15 @@ tag=latest
 # owner/name from the origin remote (https://github.com/o/r(.git) or git@github.com:o/r(.git)).
 repo=$(git remote get-url origin | sed -E 's#^(https://github.com/|git@github.com:)##; s#\.git$##')
 
-# The images are mostly empty space and already-compressed files (photos, songs, books). xz's
-# level 3 and zip's level 1: on the 195 MB image 80 s instead of 145 for a file 1.5% bigger
-# (120 MB against 118), and the zip 17 s instead of 39 for 1% more.
+# The images are mostly empty space and already-compressed files (films, photos, songs,
+# books). xz's level 0 and zip's level 1: on the 1.3 GB image with the Family Pack, 3.5 minutes
+# instead of 6.5 at level 3 for a file 0.7% bigger (1112 MB against 1104); the zip 17 s instead
+# of 39 for 1% more. The zips (for copying onto a stick by hand) leave the Family Pack out:
+# it's a download of its own for them.
 pack() {
   (cd dist && rm -f theos-usb.zip theos.img.xz theos-pi-usb.zip theos-pi.img.xz SHA256SUMS.txt &&
-    zip -qr -1 theos-usb.zip theos-usb && xz -T0 -3 -k theos.img &&
-    zip -qr -1 theos-pi-usb.zip theos-pi-usb && xz -T0 -3 -k theos-pi.img &&
+    zip -qr -1 theos-usb.zip theos-usb -x 'theos-usb/family/*' && xz -T0 -0 -k theos.img &&
+    zip -qr -1 theos-pi-usb.zip theos-pi-usb -x 'theos-pi-usb/family/*' && xz -T0 -0 -k theos-pi.img &&
     sha256sum theos.img.xz theos-usb.zip theos-pi.img.xz theos-pi-usb.zip > SHA256SUMS.txt)
 }
 
@@ -48,10 +50,10 @@ upload)
   notes=$(cat <<EOF
 The newest Theos for a real PC, built from commit $short ($(git log -1 --format=%cs "$sha")): $(git log -1 --format=%s "$sha")
 
-- **theos.img.xz**: write it to a USB stick with balenaEtcher or Rufus (DD Image mode), which take the compressed file as it is, then boot the PC from the stick. Works on UEFI and old BIOS PCs, and keeps your photo library on the stick.
-- **theos-usb.zip**: or unzip it onto a stick formatted as FAT32 (UEFI PCs only).
+- **theos.img.xz**: write it to a USB stick with balenaEtcher or Rufus (DD Image mode), which take the compressed file as it is, then boot the PC from the stick. Works on UEFI and old BIOS PCs, and keeps your photo library on the stick. The Family Pack comes with it: public-domain photos, cartoons and films, songs and picture books, in Photos, Videos, Music and Books from the first start (a stick of 4 GB or more).
+- **theos-usb.zip**: or unzip it onto a stick formatted as FAT32 (UEFI PCs only; the Family Pack is its own download).
 - **theos-pi.img.xz**: the same for a **Raspberry Pi 4** (or Pi 400): write it to a USB stick with Raspberry Pi Imager or balenaEtcher and start the Pi from it (see docs/raspberry-pi.md). New, not yet tried on a real Pi.
-- **theos-pi-usb.zip**: or unzip it onto a FAT32 stick for the Pi.
+- **theos-pi-usb.zip**: or unzip it onto a FAT32 stick for the Pi (the Family Pack is its own download).
 - **SHA256SUMS.txt**: checksums of the files.
 
 Secure Boot can stay on: the first time, approve Theos once in the blue shim screen (see docs/real-pc-guide.md).

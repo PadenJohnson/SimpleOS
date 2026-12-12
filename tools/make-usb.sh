@@ -53,6 +53,34 @@ demo_files() {
   fi
 }
 
+# The Family Pack (public-domain photos, films, songs and picture books, made once by
+# tools/make-family-pack.py into ~/.cache/theos-family/pack) in the stick's "family" folder,
+# laid out as Theos storage is: Theos copies it into storage the first time it has some
+# (src/family.rs), so it comes with every new Theos ($1: the stick's folder).
+family_files() {
+  local pack=${THEOS_FAMILY:-$HOME/.cache/theos-family/pack}
+  if [ ! -d "$pack/Photos" ] && command -v python3 >/dev/null && command -v ffmpeg >/dev/null; then
+    quiet python3 tools/make-family-pack.py --no-zip
+  fi
+  if [ -d "$pack/Photos" ]; then
+    mkdir -p "$1/family/Photos/Family Pack"
+    cp -r "$pack/Photos/." "$1/family/Photos/Family Pack/"
+    cp -r "$pack/Videos" "$pack/Music" "$pack/Books" "$1/family/"
+  else
+    echo "   (the Family Pack left out: tools/make-family-pack.py needs python3, FFmpeg and the internet, once)"
+  fi
+}
+
+# The boot partition's size in MiB for the folder $1: what's in it and 128 MiB more (a new
+# kernel is written beside the old one when Theos updates itself), in 64 MiB steps, 192 at
+# least.
+boot_mib() {
+  local used; used=$(du -sm "$1" | cut -f1)
+  local mib=$(( (used + 128 + 63) / 64 * 64 ))
+  [ $mib -lt 192 ] && mib=192
+  echo $mib
+}
+
 # tools/ would otherwise inherit the kernel's bare-metal target from .cargo/config.toml.
 host=$(cd tools/mkimg && rustc -vV | sed -n 's/^host: //p')
 mkimg=tools/mkimg/target/$host/release/mkimg
@@ -94,6 +122,7 @@ if [ $pi = 1 ]; then
   put_kernel "${PI_TARGET_DIR:-target}/aarch64-unknown-none/release/theos" "$stage/boot/kernel"
   cp theos.conf "$stage/boot/theos.conf"
   demo_files "$stage"
+  family_files "$stage"
   sed 's/$/\r/' > "$stage/THEOS-README.txt" <<'README'
 Theos for the Raspberry Pi 4 - bootable USB files
 =================================================
@@ -108,7 +137,7 @@ Theos. The Pi has no clock that keeps time while it's off: set the time in Setti
 See docs/raspberry-pi.md in the Theos project for the full guide.
 README
   echo "4/4 Building dist/theos-pi.img ..."
-  "$mkimg" piimg dist/theos-pi.img "$stage"
+  "$mkimg" piimg dist/theos-pi.img "$stage" "$(boot_mib "$stage")"
   "$mkimg" check dist/theos-pi.img
   dirty=""; git diff --quiet HEAD -- || dirty="+"
   echo "$(git rev-parse HEAD)$dirty" > dist/BUILD-pi
@@ -148,6 +177,7 @@ put_kernel target/x86_64-theos/release/theos "$stage/boot/kernel"
 # Same boot entry as development, without the test photos.
 cp theos.conf "$stage/boot/theos.conf"
 demo_files "$stage"
+family_files "$stage"
 # CRLF line ends, like the Windows build, so Notepad shows it properly.
 sed 's/$/\r/' > "$stage/THEOS-README.txt" <<'EOF'
 Theos - bootable USB files
@@ -164,7 +194,7 @@ See docs\real-pc-guide.md in the Theos project for the full guide.
 EOF
 
 echo "4/4 Building dist/theos.img ..."
-"$mkimg" usbimg dist/theos.img "$stage"
+"$mkimg" usbimg dist/theos.img "$stage" "$(boot_mib "$stage")"
 # Make the image bootable on legacy BIOS PCs too.
 bios_install dist/theos.img
 "$mkimg" check dist/theos.img

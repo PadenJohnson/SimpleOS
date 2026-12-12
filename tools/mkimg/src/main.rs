@@ -27,9 +27,35 @@ const SECTOR: usize = 512;
 
 // ---- file tree -------------------------------------------------------------------
 
+/// A file's bytes: in memory, or on the disk (read only while they're put into an image, so a
+/// tree of a gigabyte of films isn't held in memory beside the image).
+#[derive(Clone)]
+enum Data {
+    Mem(Vec<u8>),
+    Disk(PathBuf, usize),
+}
+
+impl Data {
+    fn len(&self) -> usize {
+        match self {
+            Data::Mem(v) => v.len(),
+            Data::Disk(_, n) => *n,
+        }
+    }
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn bytes(&self) -> std::borrow::Cow<'_, [u8]> {
+        match self {
+            Data::Mem(v) => std::borrow::Cow::Borrowed(v),
+            Data::Disk(p, _) => std::borrow::Cow::Owned(fs::read(p).unwrap_or_else(|e| panic!("{}: {}", p.display(), e))),
+        }
+    }
+}
+
 #[derive(Clone)]
 enum Node {
-    File { name: String, data: Vec<u8>, frag: bool },
+    File { name: String, data: Data, frag: bool },
     Dir { name: String, children: Vec<Node> },
 }
 
@@ -42,10 +68,10 @@ impl Node {
 }
 
 fn file(name: &str, data: &[u8]) -> Node {
-    Node::File { name: name.into(), data: data.to_vec(), frag: false }
+    Node::File { name: name.into(), data: Data::Mem(data.to_vec()), frag: false }
 }
 fn frag_file(name: &str, data: &[u8]) -> Node {
-    Node::File { name: name.into(), data: data.to_vec(), frag: true }
+    Node::File { name: name.into(), data: Data::Mem(data.to_vec()), frag: true }
 }
 fn dir(name: &str, children: Vec<Node>) -> Node {
     Node::Dir { name: name.into(), children }
@@ -62,7 +88,7 @@ fn fnv(data: &[u8]) -> u32 {
 fn manifest(node: &Node, out: &mut Vec<String>) {
     match node {
         Node::File { name, data, .. } => {
-            out.push(format!("usb: read \"{}\" {} bytes fnv {:08x}", name, data.len(), fnv(data)))
+            out.push(format!("usb: read \"{}\" {} bytes fnv {:08x}", name, data.len(), fnv(&data.bytes())))
         }
         Node::Dir { children, .. } => children.iter().for_each(|c| manifest(c, out)),
     }
@@ -353,7 +379,7 @@ impl Fat {
                     } else {
                         let n = (data.len() + self.cluster_bytes() - 1) / self.cluster_bytes();
                         let chain = self.alloc(n, *frag);
-                        self.write_chain(&chain, data);
+                        self.write_chain(&chain, &data.bytes());
                         chain[0]
                     };
                     ents.extend(fat_entries(name, sn, lfn, flags, 0x20, cluster, data.len() as u32));
@@ -604,7 +630,7 @@ impl ExFat {
                     } else {
                         let n = (data.len() + self.cb() - 1) / self.cb();
                         let (chain, contiguous) = self.alloc(n, *frag);
-                        self.write(&chain, data);
+                        self.write(&chain, &data.bytes());
                         if !contiguous {
                             self.chain_fat(&chain);
                         }
@@ -863,7 +889,38 @@ fn windows_like(path: &Path, mib: usize, samples: &Path) {
 }
 
 fn gpt_image_multi(total: usize, parts: &[(&str, usize, Vec<u8>, &str)]) -> Vec<u8> {
+    let layout: Vec<(&str, usize, usize, &str)> = parts.iter().map(|(t, s, v, n)| (*t, *s, v.len() / SECTOR, *n)).collect();
+    let (head, tail) = gpt_tables(total, &layout);
     let mut img = vec![0u8; total * SECTOR];
+    img[..head.len()].copy_from_slice(&head);
+    for (_, start, vol, _) in parts {
+        img[start * SECTOR..start * SECTOR + vol.len()].copy_from_slice(vol);
+    }
+    let t = (total - 33) * SECTOR;
+    img[t..t + tail.len()].copy_from_slice(&tail);
+    img
+}
+
+/// The same written straight into a file (a big image isn't put together in memory first).
+fn write_gpt_image(out: &Path, total: usize, parts: &[(&str, usize, Vec<u8>, &str)]) {
+    use std::io::{Seek, SeekFrom, Write};
+    let layout: Vec<(&str, usize, usize, &str)> = parts.iter().map(|(t, s, v, n)| (*t, *s, v.len() / SECTOR, *n)).collect();
+    let (head, tail) = gpt_tables(total, &layout);
+    let mut f = fs::File::create(out).unwrap();
+    f.set_len((total * SECTOR) as u64).unwrap();
+    f.write_all(&head).unwrap();
+    for (_, start, vol, _) in parts {
+        f.seek(SeekFrom::Start((start * SECTOR) as u64)).unwrap();
+        f.write_all(vol).unwrap();
+    }
+    f.seek(SeekFrom::Start(((total - 33) * SECTOR) as u64)).unwrap();
+    f.write_all(&tail).unwrap();
+}
+
+/// A GPT disk's tables for partitions (type, first sector, sectors, name): its first 34
+/// sectors (protective MBR, header, entries) and its last 33 (the backup entries and header).
+fn gpt_tables(total: usize, parts: &[(&str, usize, usize, &str)]) -> (Vec<u8>, Vec<u8>) {
+    let mut img = vec![0u8; 34 * SECTOR];
     let e = &mut img[446..462];
     e[1..4].copy_from_slice(&[0x00, 0x02, 0x00]);
     e[4] = 0xEE;
@@ -873,16 +930,15 @@ fn gpt_image_multi(total: usize, parts: &[(&str, usize, Vec<u8>, &str)]) -> Vec<
     img[510] = 0x55;
     img[511] = 0xAA;
     let mut entries = vec![0u8; 128 * 128];
-    for (i, (ty, start, vol, name)) in parts.iter().enumerate() {
+    for (i, (ty, start, sectors, name)) in parts.iter().enumerate() {
         let e = &mut entries[i * 128..(i + 1) * 128];
         e[0..16].copy_from_slice(&guid_bytes(ty));
         e[16..32].copy_from_slice(&guid_bytes(&format!("5010A126-0000-4000-8000-00000000000{}", i + 2)));
         e[32..40].copy_from_slice(&(*start as u64).to_le_bytes());
-        e[40..48].copy_from_slice(&((start + vol.len() / SECTOR - 1) as u64).to_le_bytes());
+        e[40..48].copy_from_slice(&((start + sectors - 1) as u64).to_le_bytes());
         for (k, u) in name.encode_utf16().enumerate() {
             e[56 + k * 2..58 + k * 2].copy_from_slice(&u.to_le_bytes());
         }
-        img[start * SECTOR..start * SECTOR + vol.len()].copy_from_slice(vol);
     }
     let ecrc = crc32(&entries);
     let header = |me: u64, other: u64, elba: u64| -> Vec<u8> {
@@ -907,9 +963,10 @@ fn gpt_image_multi(total: usize, parts: &[(&str, usize, Vec<u8>, &str)]) -> Vec<
     img[SECTOR..SECTOR + 92].copy_from_slice(&header(1, last, 2));
     img[2 * SECTOR..2 * SECTOR + entries.len()].copy_from_slice(&entries);
     let be = total - 33;
-    img[be * SECTOR..be * SECTOR + entries.len()].copy_from_slice(&entries);
-    img[(total - 1) * SECTOR..(total - 1) * SECTOR + 92].copy_from_slice(&header(last, 1, be as u64));
-    img
+    let mut tail = vec![0u8; 33 * SECTOR];
+    tail[..entries.len()].copy_from_slice(&entries);
+    tail[32 * SECTOR..32 * SECTOR + 92].copy_from_slice(&header(last, 1, be as u64));
+    (img, tail)
 }
 
 /// Check a GPT disk image: both headers and entry arrays valid and identical, partitions
@@ -1014,7 +1071,8 @@ fn tree_from(dirpath: &Path) -> Vec<Node> {
         if e.file_type().unwrap().is_dir() {
             out.push(dir(&name, tree_from(&e.path())));
         } else {
-            out.push(file(&name, &fs::read(e.path()).unwrap()));
+            let size = e.metadata().unwrap().len() as usize;
+            out.push(Node::File { name, data: Data::Disk(e.path(), size), frag: false });
         }
     }
     out
@@ -1024,26 +1082,32 @@ fn tree_from(dirpath: &Path) -> Vec<Node> {
 /// (192 MiB unless asked for more: the kernel, room for a new one while updating, the demo
 /// songs and the demo books with their pictures).
 fn usb_image(out: &Path, espdir: &Path, esp_sectors: usize) {
-    fs::write(out, usb_image_bytes(espdir, esp_sectors)).unwrap();
+    let vol = boot_volume(espdir, esp_sectors);
+    write_gpt_image(out, 2048 + esp_sectors + 2048, &[("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", 2048, vol, "Theos boot")]);
 }
 
 const ESP_SECTORS: usize = 192 * 1024 * 1024 / SECTOR;
 
-fn usb_image_bytes(espdir: &Path, esp_sectors: usize) -> Vec<u8> {
+/// The boot partition (FAT32, "THEOSBOOT") with a folder's files. (The files are let go once
+/// it's made: with the Family Pack they and the partition are 1.1 and 1.3 GB.)
+fn boot_volume(espdir: &Path, esp_sectors: usize) -> Vec<u8> {
     let tree = tree_from(espdir);
-    let vol = Fat::new(FatKind::F32, esp_sectors, 1, 0, 2048, "THEOSBOOT").build(&tree, "THEOSBOOT");
-    let total = 2048 + esp_sectors + 2048; // 1 MiB slack at the end for the backup GPT
-    gpt_image_multi(total, &[("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", 2048, vol, "Theos boot")])
+    // 512-byte clusters up to 256 MiB (as the boot partition always was), 4 KiB above (the
+    // Family Pack's films): fewer clusters to follow, as Windows formats such a size.
+    let spc = if esp_sectors * SECTOR > 256 << 20 { 8 } else { 1 };
+    Fat::new(FatKind::F32, esp_sectors, spc, 0, 2048, "THEOSBOOT").build(&tree, "THEOSBOOT")
 }
 
 /// The Raspberry Pi 4 image: the same, with a "hybrid" MBR. The Pi's boot ROM reads the MBR
 /// and wants the boot partition there as an EFI one (type 0xEF, first entry); the second entry
 /// still marks the disk as GPT (from block 1), which the Pi's UEFI firmware and Theos use
 /// (Theos adds its storage partition to the GPT and leaves the MBR alone).
-fn pi_image(out: &Path, espdir: &Path) {
-    let mut img = usb_image_bytes(espdir, ESP_SECTORS);
+fn pi_image(out: &Path, espdir: &Path, esp_sectors: usize) {
+    use std::io::{Seek, SeekFrom, Write};
+    usb_image(out, espdir, esp_sectors);
+    let mut mbr = [0u8; 64];
     let mut entry = |slot: usize, ty: u8, start: u32, len: u32| {
-        let e = &mut img[446 + slot * 16..462 + slot * 16];
+        let e = &mut mbr[slot * 16..slot * 16 + 16];
         e.fill(0);
         e[1..4].copy_from_slice(&[0xFE, 0xFF, 0xFF]);
         e[4] = ty;
@@ -1051,9 +1115,11 @@ fn pi_image(out: &Path, espdir: &Path) {
         e[8..12].copy_from_slice(&start.to_le_bytes());
         e[12..16].copy_from_slice(&len.to_le_bytes());
     };
-    entry(0, 0xEF, 2048, ESP_SECTORS as u32);
+    entry(0, 0xEF, 2048, esp_sectors as u32);
     entry(1, 0xEE, 1, 2047);
-    fs::write(out, img).unwrap();
+    let mut f = fs::OpenOptions::new().write(true).open(out).unwrap();
+    f.seek(SeekFrom::Start(446)).unwrap();
+    f.write_all(&mbr).unwrap();
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -1213,7 +1279,21 @@ fn bios_install(img_path: &Path, mbr_elf: &Path, stage2_elf: &Path) -> Result<St
     if mbr.len() > 440 {
         return Err(format!("the first stage is {} bytes (440 at most)", mbr.len()));
     }
-    let mut img = fs::read(img_path).map_err(|e| format!("{}: {}", img_path.display(), e))?;
+    // (Only the disk's start is read and written: up to its first partition.)
+    let mut img = {
+        use std::io::Read;
+        let mut f = fs::File::open(img_path).map_err(|e| format!("{}: {}", img_path.display(), e))?;
+        let mut b = vec![0u8; 4 << 20];
+        let mut n = 0;
+        while n < b.len() {
+            match f.read(&mut b[n..]).map_err(|e| e.to_string())? {
+                0 => break,
+                k => n += k,
+            }
+        }
+        b.truncate(n);
+        b
+    };
     if img.len() < 1024 * 1024 || img[510] != 0x55 || img[511] != 0xAA {
         return Err("not a partitioned disk image".into());
     }
@@ -1235,7 +1315,7 @@ fn bios_install(img_path: &Path, mbr_elf: &Path, stage2_elf: &Path) -> Result<St
         (1, first)
     };
     let sectors = (stage2.len() as u64 + 511) / 512;
-    if start + sectors > end {
+    if start + sectors > end || (start + sectors) as usize * 512 > img.len() {
         return Err(format!("no room for the second stage ({} sectors) between sector {} and the first partition at {}", sectors, start, end));
     }
     let mark = mbr.windows(8).position(|w| w == b"THEOSMBR").ok_or("the first stage has no THEOSMBR mark")?;
@@ -1248,7 +1328,11 @@ fn bios_install(img_path: &Path, mbr_elf: &Path, stage2_elf: &Path) -> Result<St
     for b in &mut img[at + stage2.len()..(start + sectors) as usize * 512] {
         *b = 0;
     }
-    fs::write(img_path, img).map_err(|e| e.to_string())?;
+    {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new().write(true).open(img_path).map_err(|e| e.to_string())?;
+        f.write_all(&img[..(start + sectors) as usize * 512]).map_err(|e| e.to_string())?;
+    }
     Ok(format!("bios-install: first stage {} bytes, second stage {} sectors from sector {}", mbr.len(), sectors, start))
 }
 
@@ -1333,8 +1417,10 @@ fn main() {
             fs::write(&args[2], iso_image(&tree_from(Path::new(&args[3])), &args[4])).unwrap();
             return;
         }
-        Some("piimg") if args.len() == 4 => {
-            pi_image(Path::new(&args[2]), Path::new(&args[3]));
+        // (An optional fifth, as for usbimg: the boot partition's size in MiB.)
+        Some("piimg") if args.len() == 4 || args.len() == 5 => {
+            let mib: usize = args.get(4).map_or(ESP_SECTORS * SECTOR / (1024 * 1024), |s| s.parse().expect("the boot partition's size in MiB"));
+            pi_image(Path::new(&args[2]), Path::new(&args[3]), mib * 1024 * 1024 / SECTOR);
             println!("wrote {}", args[2]);
             return;
         }
@@ -2056,7 +2142,7 @@ fn iso_dirs(nodes: &[Node], joliet: bool, parent: (u32, u32), next: &mut u32, fi
                 entries.push(iso_record(&iso_name(name, true, joliet), e, sz, true));
             }
             Node::File { name, data, .. } => {
-                let e = file_at(data);
+                let e = file_at(&data.bytes());
                 entries.push(iso_record(&iso_name(name, false, joliet), e, data.len() as u32, false));
             }
         }
@@ -2083,7 +2169,7 @@ fn iso_image(tree: &[Node], label: &str) -> Vec<u8> {
         for n in nodes {
             match n {
                 Node::File { data: d, .. } => {
-                    data.push((*next, d.clone()));
+                    data.push((*next, d.bytes().into_owned()));
                     *next += d.len().div_ceil(ISO_SECTOR).max(1) as u32;
                 }
                 Node::Dir { children, .. } => place(children, next, data),
