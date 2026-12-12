@@ -41,11 +41,12 @@ tools/make-usb.sh --pi > test-out/make-pi.log 2>&1 || fail "tools/make-usb.sh --
 took
 # The boot tests, all at once (each in its own folder; 768 MB each, so three fit).
 echo "pre-push: boot tests of the images (UEFI, BIOS and the Raspberry Pi's, at the same time)..."
+# (The images themselves, with what Theos writes kept in a temporary file: --snapshot. A copy
+# of each, 1.3 GB with the Family Pack, took a while and space.)
 boot() { # name, image, extra test.sh options
   local name=$1 img=$2; shift 2
-  cp "$img" "test-out/stick-$name.img"
   ./test.sh --no-build --out "test-out/boot-$name" --memory 768M --seconds 240 --wait-for "theos: desktop ready" \
-    --boot-stick "test-out/stick-$name.img" "$@" > "test-out/usb-$name.log" 2>&1
+    --boot-stick "$img" --snapshot "$@" > "test-out/usb-$name.log" 2>&1
 }
 boot uefi dist/theos.img & t1=$!
 boot bios dist/theos.img --legacy-bios & t2=$!
@@ -60,7 +61,6 @@ ok=1
 wait $t1 || { echo "pre-push: the image didn't boot (UEFI); see test-out/usb-uefi.log" >&2; ok=0; }
 wait $t2 || { echo "pre-push: the image didn't boot (BIOS); see test-out/usb-bios.log" >&2; ok=0; }
 [ -z "$t3" ] || wait $t3 || { echo "pre-push: the Raspberry Pi image didn't boot; see test-out/usb-pi.log" >&2; ok=0; }
-rm -f test-out/stick-*.img
 [ $ok = 1 ] || fail "a boot test failed"
 took
 # Compressing them for the release once they've booted. (Alongside the boot tests, xz on every
