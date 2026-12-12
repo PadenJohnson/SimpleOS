@@ -1,7 +1,7 @@
 //! Experiments: things made of mathematics to watch and play with (`sim/`, on the
 //! mathematics core's solvers), each a little world drawn in 3D on the 3D core's stage:
-//! ink stirred in water in a dish, a garden pond, water poured and sloshed in a glass tank,
-//! a flag, ropes and jellies, animals' coats growing on a ball, the Mandelbrot set as a
+//! ink stirred in water in a dish, a garden pond, a pool to play with (pebbles, toys, a jug,
+//! rain, a paddle, the light bent onto its tiles), a beach, a flag, ropes and jellies, animals' coats growing on a ball, the Mandelbrot set as a
 //! landscape, planets, a sandbox, and blocks and balls (the physics engine). Chosen from a
 //! list down the left; each has its own buttons along the top. Ink, the pond, the planets
 //! and the Mandelbrot set are also screensavers (`Saver`; the ink flat across the screen).
@@ -29,8 +29,7 @@ const STEP_TICKS: u64 = HZ * 3 / 100;
 pub enum Tab {
     Ink,
     Pond,
-    Liquid,
-    Waves,
+    Pool,
     Beach,
     Cloth,
     Patterns,
@@ -41,11 +40,10 @@ pub enum Tab {
 }
 
 /// The list down the left: each experiment and its name there.
-const TABS: [(Tab, &str); 11] = [
+const TABS: [(Tab, &str); 10] = [
     (Tab::Ink, "Ink in water"),
     (Tab::Pond, "A pond"),
-    (Tab::Liquid, "Pouring water"),
-    (Tab::Waves, "Waves in a tank"),
+    (Tab::Pool, "A pool"),
     (Tab::Beach, "A beach"),
     (Tab::Cloth, "Cloth, rope, jelly"),
     (Tab::Patterns, "Spots and stripes"),
@@ -59,8 +57,7 @@ impl Tab {
     /// The newer ones, made through `sim::Scene`.
     fn scene(self, w: usize, h: usize, seed: u32) -> Option<Box<dyn Scene>> {
         Some(match self {
-            Tab::Liquid => Box::new(crate::sim::liquid::LiquidScene::new(w, h)),
-            Tab::Waves => Box::new(crate::sim::waves::WaveScene::new(w, h)),
+            Tab::Pool => Box::new(crate::sim::pool::PoolScene::new(w, h)),
             Tab::Beach => Box::new(crate::sim::beach::BeachScene::new(w, h)),
             Tab::Cloth => Box::new(crate::sim::cloth::ClothScene::new(w, h, seed)),
             Tab::Patterns => Box::new(crate::sim::patterns::PatternScene::new(w, h, seed)),

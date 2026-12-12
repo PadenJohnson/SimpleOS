@@ -92,6 +92,8 @@
 //! - `shallow`: water as its surface: columns of depth and flow (the shallow-water equations,
 //!   Kurganov and Petrova's scheme), waves, sloshing, a dam let go and bores under real
 //!   gravity for a few hundred numbers a step, and loose drops for the splashes.
+//! - `basin`: the same in both directions, over a flat floor (a pool: ripples, sloshing,
+//!   waves off a paddle, water poured in), on a staggered grid that never makes or loses water.
 //! - `geom`: Theos's coordinate systems in one place (the screen, layouts, pages, glyphs, the
 //!   3D world, clip space, textures: which way each axis points and what its unit is), the
 //!   vectors of either precision, 2D transforms, boxes, 4 x 4 matrices, layout and paper units.
@@ -106,6 +108,7 @@
 
 pub mod aes;
 pub mod audio;
+pub mod basin;
 pub mod blur;
 pub mod check;
 pub mod colour;
