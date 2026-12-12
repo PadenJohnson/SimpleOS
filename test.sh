@@ -260,7 +260,7 @@ fi
 # 4. Disks and devices
 if [ -z "$boot_stick" ] && [ $no_esp = 0 ]; then
   # ARM: "virt" has no IDE; the boot folder goes on a virtio disk (Limine on QEMU's ARM UEFI
-  # crashes starting from a USB drive).
+  # crashed starting from a USB drive; Theos's own loader is untried there).
   if [ $arm = 1 ]; then args+=(-drive if=none,id=esp,format=raw,file=fat:rw:$esp_dir -device virtio-blk-pci,drive=esp)
   else args+=(-drive format=raw,file=fat:rw:$esp_dir); fi
 fi
