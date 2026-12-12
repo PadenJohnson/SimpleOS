@@ -1,6 +1,7 @@
 # Theos: one no_std Rust crate for 64-bit PCs, built for the bare-metal
-# x86_64-unknown-none target (see .cargo/config.toml) and started by Limine. The dependencies
-# are small no_std crates: Limine's boot protocol, x86-64 structures, locks, the heap
+# x86_64-unknown-none target (see .cargo/config.toml) and started by Theos's own boot loader
+# (loader/). The dependencies are small no_std crates: the boot protocol (Limine's, which
+# Theos's loader speaks), x86-64 structures, locks, the heap
 # allocator, JPEG/PNG and zlib codecs, maths, TrueType font parsing, and the ACPI tables and
 # interpreter (vendor/acpi: the acpi crate with Theos's fixes; it logs through `log`).
 
