@@ -262,9 +262,10 @@ impl BooksApp {
                 }
             }
         }
-        // The same book in two places: once.
-        found.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
-        found.dedup_by(|a, b| a.0 == b.0 && a.2 == b.2);
+        // The same book in two places, or two editions under one name (the stick's illustrated
+        // one and a plain one in Theos storage): once, the bigger copy (the one with pictures).
+        found.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then(b.2.cmp(&a.2)));
+        found.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
         kprintln!("books: {} found", found.len());
         self.entries = found
             .into_iter()
