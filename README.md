@@ -79,11 +79,11 @@ More: [every screenshot](docs/screenshots.md).
 
 ## Get started
 
-1. Download **`theos.img.xz`** (about 115 MB) from the [latest release](https://github.com/PadenJohnson/Theos/releases/tag/latest).
+1. Download **`theos.img.xz`** (about 1.1 GB, with the Family Pack) from the [latest release](https://github.com/PadenJohnson/Theos/releases/tag/latest).
    It's rebuilt and tested automatically every time the code changes.
 2. Write it to a USB stick with [Rufus](https://rufus.ie) (DD image mode) or
-   [balenaEtcher](https://etcher.balena.io). This erases the stick; any size works, and 8 GB or
-   more leaves room for photos.
+   [balenaEtcher](https://etcher.balena.io). This erases the stick; 4 GB or more, and 8 GB or
+   more leaves room for your own photos.
 3. Start the PC from the stick (the boot menu key at power-on, often F8, F11 or F12). Secure Boot
    can stay on: the first time, approve Theos once in the blue screen.
 
@@ -92,10 +92,10 @@ Your photos and documents are kept on the stick itself; to keep Theos on the com
 good, open **Disks** and choose **Install Theos here**. The full walk-through is in
 [docs/real-pc-guide.md](docs/real-pc-guide.md).
 
-**The Family Pack** is a separate download (1 GB, in [its own release](https://github.com/PadenJohnson/Theos/releases/tag/family-pack)):
-25 cartoons and short films (Steamboat Willie, Felix the Cat, Popeye...), 29 songs and pieces
-of music, 26 photos and 25 picture books, all in the public domain. Copy its folders onto a
-USB stick and plug it in.
+**The Family Pack comes with it:** 25 cartoons and short films (Steamboat Willie, Felix the
+Cat, Popeye...), 29 songs and pieces of music, 26 photos and 25 picture books, all in the
+public domain. At the first start Theos puts them in Photos, Videos, Music and Books, yours to
+keep or delete. (For a stick made by hand, it's also [a download of its own](https://github.com/PadenJohnson/Theos/releases/tag/family-pack).)
 
 ## Support Theos
 
