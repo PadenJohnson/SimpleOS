@@ -420,6 +420,13 @@ fn capture() {
     }
 }
 
+/// Before starting the other cores at the wake-up code for the first time (the boot loader
+/// left them as the firmware had them): the state they take on there, as for waking.
+pub fn prepare_cores() {
+    capture();
+    save_msrs();
+}
+
 /// Sleep. Returns Ok once awake again (devices still to be set up), Err if the computer didn't
 /// go to sleep. The other cores must be stopped and the devices quiet; interrupts are off
 /// throughout.

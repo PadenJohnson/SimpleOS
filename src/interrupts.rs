@@ -257,6 +257,11 @@ pub fn wake_first_core() {
     }
 }
 
+/// The first core's local APIC ID (once interrupts are set up).
+pub fn first_core_id() -> u32 {
+    FIRST_ID.load(Ordering::Relaxed)
+}
+
 pub fn init(prefer_apic: bool) {
     // Load our own GDT so we don't depend on the one Limine left behind.
     let (gdt, sel) = &*GDT;

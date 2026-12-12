@@ -5,7 +5,8 @@
 //! settings live in Theos storage and aren't touched. The new kernel is written next to the
 //! old one, read back and compared, and then the directory entry is switched over in one
 //! sector write, so a power cut leaves either the old or the new kernel, never neither.
-//! (The bootloader itself stays: a new bootloader would need reinstalling.)
+//! (The boot loader itself stays: a new boot loader would need reinstalling. With Secure Boot
+//! it starts only kernels signed with its key, so a kernel signed with another key is refused.)
 
 use alloc::format;
 use alloc::string::String;
@@ -101,6 +102,13 @@ pub fn apply(storage: &mut Storage, disk: usize, data: &[u8]) -> Result<(), Stri
         vol.enable_writes(dev).map_err(|e| e.message())?;
         let root = vol.root();
         let boot = vol.find(dev, &root, "boot").map_err(|e| e.message())?.filter(|e| e.is_dir).ok_or("the boot partition has no boot folder")?;
+        // With Secure Boot on, this disk's boot loader starts only kernels signed with the key
+        // it carries: a kernel signed with another would leave the computer unable to start.
+        if let Some(key) = loader_key(&mut vol, dev) {
+            if !crate::signed::signed_by(data, &key) {
+                return Err(String::from("This version of Theos was signed by someone other than the maker of the Theos on this computer, so it might not start with Secure Boot on. Install it instead of updating."));
+            }
+        }
         // A leftover from an update that stopped part way.
         let _ = vol.fat_delete(dev, &boot, "kernel.new");
         let staged = vol.create_file(dev, &boot, "kernel.new", data).map_err(|e| format!("writing the new version: {}", e.message()))?;
@@ -123,4 +131,22 @@ pub fn apply(storage: &mut Storage, disk: usize, data: &[u8]) -> Result<(), Stri
         Some(Err(e)) => Err(e),
         None => Err(String::from("disk not found")),
     }
+}
+
+/// The kernel-signing key the boot loader on this boot partition carries (Theos's own loader:
+/// EFI/BOOT/grubx64.efi behind shim, or BOOTX64.EFI / BOOTAA64.EFI), if it has one.
+fn loader_key(vol: &mut fs::Volume, dev: &mut dyn fs::BlockDev) -> Option<[u8; 32]> {
+    let root = vol.root();
+    let efi = vol.find(dev, &root, "EFI").ok()??;
+    let boot = vol.find(dev, &efi, "BOOT").ok()??;
+    for name in ["grubx64.efi", "BOOTX64.EFI", "BOOTAA64.EFI"] {
+        let Some(f) = vol.find(dev, &boot, name).ok().flatten() else { continue };
+        if f.size > 8 * 1024 * 1024 {
+            continue;
+        }
+        if let Some(k) = vol.read_file(dev, &f).ok().and_then(|d| crate::signed::loader_key(&d)) {
+            return Some(k);
+        }
+    }
+    None
 }

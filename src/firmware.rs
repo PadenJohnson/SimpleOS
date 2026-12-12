@@ -154,6 +154,32 @@ pub fn ioapics() -> (Vec<IoApic>, Vec<Override>, bool) {
 }
 
 #[cfg(target_arch = "x86_64")]
+/// The cores the MADT lists as enabled: their local APIC IDs (x2APIC ones too), in its order.
+pub fn local_apics() -> Vec<u32> {
+    let Some(m) = table(b"APIC") else { return Vec::new() };
+    let mut ids = Vec::new();
+    let mut o = 44;
+    while o + 2 <= m.len() {
+        let (kind, len) = (m[o], m[o + 1] as usize);
+        if len < 2 || o + len > m.len() {
+            break;
+        }
+        let id = match kind {
+            // Processor local APIC: UID, APIC ID, flags (bit 0: enabled).
+            0 if len >= 8 && rd32(m, o + 4) & 1 != 0 => Some(m[o + 3] as u32),
+            // Processor local x2APIC: reserved, x2APIC ID, flags, UID.
+            9 if len >= 16 && rd32(m, o + 8) & 1 != 0 => Some(rd32(m, o + 4)),
+            _ => None,
+        };
+        if let Some(id) = id.filter(|i| !ids.contains(i)) {
+            ids.push(id);
+        }
+        o += len;
+    }
+    ids
+}
+
+#[cfg(target_arch = "x86_64")]
 /// Where an ISA interrupt arrives (GSI) and how (polarity and trigger flags, as in `Override`).
 pub fn isa_route(overrides: &[Override], irq: u8) -> (u32, u16) {
     overrides.iter().find(|o| o.irq == irq).map_or((irq as u32, 0), |o| (o.gsi, o.flags))

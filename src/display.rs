@@ -8,7 +8,7 @@
 //!   and a lower resolution is drawn at its size and scaled up to fill the screen, the way a
 //!   monitor shows a resolution that isn't its own.
 //! - Only a resolution bigger than the start-up mode on other graphics needs a restart: it's
-//!   written into the boot loader's settings (limine.conf) with a "# theos-trial" note, and
+//!   written into the boot loader's settings (boot/theos.conf) with a "# theos-trial" note, and
 //!   after the restart Theos asks "Keep this resolution?". If nobody answers, the old one
 //!   goes back.
 
@@ -399,18 +399,30 @@ pub fn read_config(storage: &mut Storage, usb: &mut Usb) -> Result<String, Strin
             Some(d) if d.is_dir => d,
             _ => root.clone(),
         };
-        let file = vol.find(dev, &dir, "limine.conf").map_err(|e| String::from(e.message()))?.ok_or("limine.conf is missing")?;
+        let (file, _) = config_file(vol, dev, &dir)?;
         let data = vol.read_file(dev, &file).map_err(|e| String::from(e.message()))?;
         Ok(String::from_utf8_lossy(&data).into_owned())
     })
 }
 
+/// The boot loader settings' file and its name: theos.conf (Theos's own boot loader), or
+/// limine.conf on a stick or disk set up before it (started by Limine, which reads the same
+/// form).
+fn config_file(vol: &mut fs::Volume, dev: &mut dyn fs::BlockDev, dir: &fs::DirEntry) -> Result<(fs::DirEntry, &'static str), String> {
+    for name in ["theos.conf", "limine.conf"] {
+        if let Some(f) = vol.find(dev, dir, name).map_err(|e| String::from(e.message()))? {
+            return Ok((f, name));
+        }
+    }
+    Err(String::from("the boot settings (boot/theos.conf) are missing"))
+}
+
 /// Keep the boot loader's own words ("Loading executable...") off the screen before the boot
 /// screen: add "quiet: yes" to an older install's limine.conf, once (after its global
-/// settings' first line, before the boot entry).
+/// settings' first line, before the boot entry). (Theos's own loader shows nothing.)
 pub fn ensure_quiet_boot(storage: &mut Storage, usb: &mut Usb) {
     let Ok(text) = read_config(storage, usb) else { return };
-    if text.lines().any(|l| l.trim().to_ascii_lowercase().starts_with("quiet:")) {
+    if !text.lines().any(|l| l.trim() == "protocol: limine") || text.lines().any(|l| l.trim().to_ascii_lowercase().starts_with("quiet:")) {
         return;
     }
     let mut out = String::new();
@@ -443,13 +455,15 @@ pub fn write_config(storage: &mut Storage, usb: &mut Usb, text: &str) -> Result<
             Some(d) if d.is_dir => d,
             _ => root.clone(),
         };
-        let _ = vol.fat_delete(dev, &dir, "limine.new");
-        let staged = vol.create_file(dev, &dir, "limine.new", data).map_err(|e| format!("writing the new settings: {}", e.message()))?;
+        let (_, name) = config_file(vol, dev, &dir)?;
+        let new = if name == "theos.conf" { "theos.new" } else { "limine.new" };
+        let _ = vol.fat_delete(dev, &dir, new);
+        let staged = vol.create_file(dev, &dir, new, data).map_err(|e| format!("writing the new settings: {}", e.message()))?;
         if vol.read_file(dev, &staged).map_err(|e| String::from(e.message()))? != data {
-            let _ = vol.fat_delete(dev, &dir, "limine.new");
+            let _ = vol.fat_delete(dev, &dir, new);
             return Err(String::from("the new settings didn't read back correctly"));
         }
-        vol.fat_swap_in(dev, &dir, "limine.conf", "limine.new").map_err(|e| format!("switching the settings: {}", e.message()))?;
+        vol.fat_swap_in(dev, &dir, name, new).map_err(|e| format!("switching the settings: {}", e.message()))?;
         Ok(())
     })
 }
@@ -469,7 +483,7 @@ pub fn write_boot_files(storage: &mut Storage, usb: &mut Usb, files: &[(&str, &[
     })
 }
 
-/// The resolution limine.conf asks for (None = the firmware's choice).
+/// The resolution the boot settings ask for (None = the firmware's choice).
 pub fn configured(text: &str) -> Option<(u32, u32)> {
     text.lines().find_map(|l| l.trim().strip_prefix("resolution:")).and_then(parse_res)
 }
@@ -486,7 +500,7 @@ pub fn trial(text: &str) -> Option<Option<(u32, u32)>> {
     Some(parse_res(p))
 }
 
-/// limine.conf with a new resolution (None = let the firmware choose), optionally marked as
+/// The boot settings with a new resolution (None = let the firmware choose), optionally marked as
 /// a trial that can go back to `previous`.
 pub fn with_resolution(text: &str, res: Option<(u32, u32)>, trial_previous: Option<Option<(u32, u32)>>) -> String {
     let mut out = String::new();

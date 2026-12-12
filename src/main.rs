@@ -191,6 +191,13 @@ mod search;
 mod stamp;
 mod xz;
 mod update;
+// Kernel signatures (Secure Boot): the boot loader's own code (loader/, MIT), shared.
+#[path = "../loader/src/ed25519.rs"]
+mod ed25519;
+#[path = "../loader/src/sha512.rs"]
+mod sha512;
+#[path = "../loader/src/signed.rs"]
+mod signed;
 mod usbaudio;
 mod usbprint;
 mod uvc;
@@ -553,10 +560,15 @@ extern "C" fn kernel_main() -> ! {
     // The processor, the motherboard and its sensors (Settings, This PC, and the log).
     bootscreen::step(&screen, 26, 32, "Waking up the processor's cores...");
     // The cores' APIC IDs, for counting cores and threads (hybrid processors too).
+    // (Without the boot loader's list, from the ACPI tables: Theos's own loader leaves the
+    // other cores to Theos.)
     #[cfg(target_arch = "x86_64")]
-    if let Some(mp) = MP_REQUEST.get_response() {
-        cpu::set_apic_ids(mp.cpus().iter().map(|c| c.lapic_id).collect());
-    }
+    let core_ids: alloc::vec::Vec<u32> = match MP_REQUEST.get_response() {
+        Some(mp) => mp.cpus().iter().map(|c| c.lapic_id).collect(),
+        None => firmware::local_apics(),
+    };
+    #[cfg(target_arch = "x86_64")]
+    cpu::set_apic_ids(core_ids.clone());
     kprintln!("cpu: {}", cpu::describe());
     // Boot option "msrtest": a register no processor has must read as "not there", not crash.
     #[cfg(target_arch = "x86_64")]
@@ -578,13 +590,20 @@ extern "C" fn kernel_main() -> ! {
     }
     #[cfg(target_arch = "x86_64")]
     kprintln!("hwmon: {}", hwmon::init());
-    // Boot option "onecore": leave the other cores alone (Limine still starts them; they sleep).
+    // Boot option "onecore": leave the other cores alone (started by the boot loader, they sleep).
     let one_core = EXECUTABLE_CMDLINE_REQUEST.get_response().and_then(|r| r.cmdline().to_str().ok()).is_some_and(|c| c.split_whitespace().any(|w| w == "onecore"));
     if let Some(mp) = MP_REQUEST.get_response() {
         if one_core {
             smp::park(mp);
         } else {
             smp::init(mp);
+        }
+    } else {
+        #[cfg(target_arch = "x86_64")]
+        if one_core {
+            kprintln!("smp: {} more cores left asleep (boot option onecore)", core_ids.len().saturating_sub(1));
+        } else {
+            smp::start_others(&core_ids);
         }
     }
     smp::bench();

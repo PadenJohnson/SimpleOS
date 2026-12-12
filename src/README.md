@@ -2,7 +2,8 @@
 
 All of Theos is one Rust program running on the bare machine (`no_std`, Theos's own target
 `x86_64-theos.json`: bare-metal x86-64 with the floating-point and vector unit in use; or Rust's
-`aarch64-unknown-none` for 64-bit ARM, the Raspberry Pi 4). [Limine](https://github.com/limine-bootloader/limine) loads it;
+`aarch64-unknown-none` for 64-bit ARM, the Raspberry Pi 4). Theos's own boot loader
+(`loader/`, speaking Limine's boot protocol) loads it;
 `main.rs` sets the PC up and then runs the desktop's main loop, which polls the drivers between
 frames. There are no processes, no system calls and no network. Every file starts with a short
 summary of what it does.

@@ -1,9 +1,10 @@
 //! Installing Theos on an internal disk, from the USB stick it was started from.
 //!
-//! 1. The stick's boot area is copied block for block: the protective MBR (Limine's BIOS
-//!    first stage), the shortened partition array with Limine's BIOS code after it, the boot
-//!    partition (Limine for UEFI, its config and the kernel) and the second half of Limine's
-//!    BIOS code just past it. So the disk starts on UEFI and old BIOS PCs like the stick does.
+//! 1. The stick's boot area is copied block for block: the protective MBR (the boot loader's
+//!    first stage for old BIOS PCs), the partition array with the loader's second stage after
+//!    it, the boot partition (the UEFI loaders, the settings and the kernel) and the 2 MiB just
+//!    past it (where Limine, on sticks made before Theos's own loader, kept the rest of its BIOS
+//!    code). So the disk starts on UEFI and old BIOS PCs like the stick does.
 //! 2. The disk gets its own partition table (whole disk, boot partition only, new IDs).
 //! 3. Theos storage is created after that and everything in the stick's Theos storage is
 //!    copied in (photos, documents, settings, the Recycle bin, hidden originals).

@@ -482,10 +482,44 @@ mod pc {
     /// happen): INIT, then STARTUP at the wake-up code, one core at a time.
     pub fn restart_all() {
         let ids = AP_IDS.lock().clone();
+        let up = start(&ids);
+        kprintln!("smp: {} worker cores started again", up);
+    }
+
+    /// Start the other cores when the boot loader didn't (Theos's own loader leaves them as the
+    /// firmware has them): `ids` are every core's local APIC IDs, from the ACPI tables; they're
+    /// started at the wake-up code, as after deep sleep. Returns how many will take work.
+    pub fn start_others(ids: &[u32]) -> usize {
+        crate::cpu::note_core();
+        let mwait = __cpuid(1).ecx & (1 << 3) != 0;
+        MWAIT.store(mwait, SeqCst);
+        let me = crate::interrupts::first_core_id();
+        let others: Vec<u32> = ids.iter().copied().filter(|&i| i != me).collect();
+        if others.is_empty() {
+            kprintln!("smp: one core");
+            return 0;
+        }
+        // INIT and STARTUP go through the local APIC, and the wake-up code needs low memory.
+        if !crate::interrupts::ipi_possible() || crate::sleep::low_page().is_none() {
+            kprintln!("smp: {} more cores left asleep (no local APIC or no low memory to start them with)", others.len());
+            return 0;
+        }
+        if !mwait {
+            kprintln!("smp: no MONITOR/MWAIT on this processor: waiting cores halt and are woken by interrupt");
+        }
+        crate::sleep::prepare_cores();
+        *AP_IDS.lock() = others.clone();
+        let up = start(&others);
+        kprintln!("smp: {} of {} more cores ready for work", up, others.len());
+        up
+    }
+
+    /// INIT, then STARTUP at the wake-up code, one core at a time: how many came up.
+    fn start(ids: &[u32]) -> usize {
         PARK.store(false, SeqCst);
         STARTED.store(0, SeqCst);
         let mut up = 0;
-        for id in ids {
+        for &id in ids {
             let stack: &'static mut [u8] = alloc::vec![0u8; 64 * 1024].leak();
             let top = (stack.as_ptr() as u64 + stack.len() as u64) & !15;
             let Some(low) = crate::sleep::prepare_trampoline(ap_resume_entry as *const () as usize as u64, top) else { break };
@@ -505,7 +539,7 @@ mod pc {
             }
         }
         WORKERS.store(up, SeqCst);
-        kprintln!("smp: {} worker cores started again", up);
+        up
     }
 
     fn wait_us(us: u64) {

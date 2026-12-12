@@ -471,9 +471,9 @@ pub fn esp(g: &Gpt) -> Option<(usize, u64, u64)> {
 }
 
 /// Installer: after the boot area of Theos's stick has been copied onto an internal disk,
-/// give the disk its own partition table. It has the same shape as the stick's (Limine
-/// keeps its BIOS code right after the shortened entry array, so the array must stay the
-/// same size), holds only the boot partition, spans the whole disk, and gets new IDs.
+/// give the disk its own partition table. It has the same shape as the stick's (the boot
+/// loader's BIOS stage lies right after the entry array, so the array must stay the same
+/// size), holds only the boot partition, spans the whole disk, and gets new IDs.
 pub fn install_table(dev: &mut dyn BlockDev, total: u64, stick: &Gpt, esp_slot: usize, disk_guid: [u8; 16], esp_guid: [u8; 16]) -> Result<(), FsError> {
     let bs = dev.block_size();
     let esize = le32(&stick.header, 84) as usize;
@@ -490,7 +490,7 @@ pub fn install_table(dev: &mut dyn BlockDev, total: u64, stick: &Gpt, esp_slot: 
     write_padded(dev, total - 1, &header_bytes(&base, total - 1, 1, backup_entries, ecrc))?;
     write_padded(dev, stick.entries_lba, &entries)?;
     write_padded(dev, 1, &header_bytes(&base, 1, total - 1, stick.entries_lba, ecrc))?;
-    // Protective MBR: keep the boot code (Limine's first stage), fix the size.
+    // Protective MBR: keep the boot code (the boot loader's first stage), fix the size.
     let mut mbr = vec![0u8; bs];
     dev.read_blocks(0, &mut mbr)?;
     for i in 0..4 {
